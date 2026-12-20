@@ -83,6 +83,7 @@ pub fn signup(
     email_address: Option<&str>,
     credential: AccountCredential<'_>,
 ) -> AppResult<(String, Option<String>)> {
+    store.require_confirmed_recovery_key()?;
     let http = crate::net::http(url)?;
     let email = email_address.map(email).transpose()?;
     let pinned = store.linked_server().map(str::to_owned);
@@ -679,6 +680,40 @@ pub mod tests {
         assert_eq!(session.unsynced_changes(), Ok(Some(1)));
         assert_eq!(session.sync_now().unwrap().unwrap().items, 1);
         assert_eq!(session.unsynced_changes(), Ok(Some(0)));
+    }
+
+    #[test]
+    fn signup_does_not_connect_before_the_recovery_key_is_confirmed() {
+        use std::io::ErrorKind;
+        use std::net::TcpListener;
+
+        use super::{AccountCredential, account_id, parse_secret_key, signup};
+
+        let device = Scratch::new("unconfirmed-signup");
+        let session = &device.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        let account = account_id(&kit.account).unwrap();
+        let secret_key = parse_secret_key(&kit.secret_key, account, true).unwrap();
+        let credential = AccountCredential {
+            secret_key: &secret_key,
+            password: PASSWORD,
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+
+        let result = session.with(|open| {
+            let live = session.live(open);
+            signup(&mut open.store, live, account, &url, None, credential)
+        });
+
+        assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert_eq!(
+            result,
+            Err(AppError::from(
+                obsidian_vault::VaultError::RecoveryKeyUnconfirmed
+            ))
+        );
     }
 
     #[test]

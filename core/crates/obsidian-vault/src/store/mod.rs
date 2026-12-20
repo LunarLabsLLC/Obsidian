@@ -2691,7 +2691,10 @@ impl VaultStore {
                 registry.epoch(),
                 registry.keyring().ok_or(VaultError::Tampered)?,
             )
-            .map_err(|_| VaultError::Tampered)?;
+            .map_err(|error| match error {
+                VaultError::UnsupportedVersion => VaultError::UnsupportedVersion,
+                _ => VaultError::Tampered,
+            })?;
             check_account_keys(&registry, &keyring)?;
         }
         Ok(registry)
@@ -4790,14 +4793,16 @@ mod tests {
         .unwrap();
         let recovery_blob = RecoveryBlob::seal(&public, account, &info.id, epoch, &next).unwrap();
         let sealed = BTreeMap::from([(other, sha256(&blob))]);
-        let epoch_entry = |registry: &mut Registry, uek, ask, ring: &Keyring| {
-            registry
+        let epoch_entry = |uek, ask, keyring| {
+            store
+                .registry
+                .clone()
                 .append(
                     EntryKind::Epoch {
                         user_key: next.user_key_id(),
                         uek,
                         ask,
-                        keyring: ring.seal(&next, account, epoch).unwrap(),
+                        keyring,
                         sealed: sealed.clone(),
                         recovery_blob: Some(sha256(&recovery_blob)),
                     },
@@ -4807,8 +4812,11 @@ mod tests {
                 .unwrap()
         };
         let before = std::fs::read(&fixture.path).unwrap();
-        let mut matching = store.registry.clone();
-        let good = epoch_entry(&mut matching, real_uek, real_ask, &real);
+        let good = epoch_entry(
+            real_uek.clone(),
+            real_ask,
+            real.seal(&next, account, epoch).unwrap(),
+        );
         assert_eq!(
             store
                 .adopt_epoch(std::slice::from_ref(&good), other, &other_key, &blob)
@@ -4816,12 +4824,31 @@ mod tests {
             Some(VaultError::RotationRequired)
         );
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
-        let mut mismatched = store.registry.clone();
-        let bad = epoch_entry(&mut mismatched, junk_uek, junk_ask, &real);
+        let bad = epoch_entry(
+            junk_uek,
+            junk_ask,
+            real.seal(&next, account, epoch).unwrap(),
+        );
         assert_eq!(
             store.adopt_epoch(&[bad], other, &other_key, &blob).err(),
             Some(VaultError::Tampered)
         );
+        let mut corrupted = real.seal(&next, account, epoch).unwrap();
+        corrupted.ciphertext[0] ^= 1;
+        let unsupported = account::tests::unsupported_keyring(
+            &next,
+            &WrapContext::AccountKeyring { account, epoch },
+        );
+        for (keyring, error) in [
+            (corrupted, VaultError::Tampered),
+            (unsupported, VaultError::UnsupportedVersion),
+        ] {
+            let entry = epoch_entry(real_uek.clone(), real_ask, keyring);
+            assert_eq!(
+                store.adopt_epoch(&[entry], other, &other_key, &blob).err(),
+                Some(error)
+            );
+        }
         assert_eq!(std::fs::read(&fixture.path).unwrap(), before);
         assert_eq!(
             store.apply(vec![Change::Registry(good)]).err(),

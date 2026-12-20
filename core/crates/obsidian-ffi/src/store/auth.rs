@@ -28,6 +28,7 @@ const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
 
 struct PlainWire<'a> {
     transport: &'a dyn SyncTransport,
+    deletion_session: Option<(&'a ObsidianStore, u64)>,
     failure: Option<ObsidianError>,
 }
 
@@ -35,8 +36,27 @@ impl<'a> PlainWire<'a> {
     fn new(transport: &'a dyn SyncTransport) -> Self {
         Self {
             transport,
+            deletion_session: None,
             failure: None,
         }
+    }
+
+    fn for_deletion(
+        transport: &'a dyn SyncTransport,
+        store: &'a ObsidianStore,
+        generation: u64,
+    ) -> Self {
+        Self {
+            deletion_session: Some((store, generation)),
+            ..Self::new(transport)
+        }
+    }
+
+    fn check_generation(&self) -> Result<(), ObsidianError> {
+        if let Some((store, generation)) = self.deletion_session {
+            with_deletion_generation(store, generation, |_| Ok(()))?;
+        }
+        Ok(())
     }
 
     fn post_cbor<Req, Res>(
@@ -60,10 +80,22 @@ impl<'a> PlainWire<'a> {
         decode_canonical(bytes, MAX_COMMIT_REQUEST_LEN).map_err(|_| ObsidianError::InvalidData)
     }
 
-    fn send_raw(&mut self, request: SyncRequest) -> Result<SyncResponse, ObsidianError> {
+    fn send_raw(&self, request: SyncRequest) -> Result<SyncResponse, ObsidianError> {
+        self.check_generation()?;
         self.transport
             .send(request)
             .map_err(|_| ObsidianError::SyncTransport)
+    }
+
+    fn send_deletion_mutation(&self, request: SyncRequest) -> Result<SyncResponse, ObsidianError> {
+        match self.send_raw(request) {
+            Err(ObsidianError::SyncTransport)
+            | Ok(SyncResponse {
+                status: 408 | 500..=599,
+                ..
+            }) => Err(ObsidianError::AccountDeletionOutcomeUnknown),
+            result => result,
+        }
     }
 }
 
@@ -81,13 +113,13 @@ impl Transport for PlainWire<'_> {
             proof,
             mailbox_read_secret: None,
         };
-        match self.transport.send(request) {
+        match self.send_raw(request) {
             Ok(response) => Ok(HttpResponse {
                 status: response.status,
                 body: response.body,
             }),
-            Err(_) => {
-                self.failure = Some(ObsidianError::SyncTransport);
+            Err(error) => {
+                self.failure = Some(error);
                 Err(SessionError::Unreachable)
             }
         }
@@ -302,6 +334,7 @@ pub(super) fn sign_up_server(
             return Err(ObsidianError::InvalidInput);
         }
 
+        store.require_confirmed_recovery_key()?;
         let mut wire = PlainWire::new(transport.as_ref());
         if pinned.is_none() {
             let (root_key, epoch) = store.account_root_key(credential)?;
@@ -509,21 +542,41 @@ fn decode_deletion_status(bytes: &[u8]) -> Result<AccountDeletionStatusView, Obs
     })
 }
 
+fn deletion_client(session: &Session) -> Result<Client, ObsidianError> {
+    if session.store.linked_server().is_none() {
+        return Err(ObsidianError::NotAllowed);
+    }
+    Ok(Client::open(&session.store)?)
+}
+
+fn with_deletion_generation<T>(
+    obsidian: &ObsidianStore,
+    generation: u64,
+    run: impl FnOnce(&Session) -> Result<T, ObsidianError>,
+) -> Result<T, ObsidianError> {
+    obsidian.with(|session| {
+        if session.generation != generation {
+            return Err(ObsidianError::Locked);
+        }
+        run(session)
+    })
+}
+
 pub(super) fn account_deletion_status(
     obsidian: &ObsidianStore,
     transport: Arc<dyn SyncTransport>,
 ) -> Result<AccountDeletionStatusView, ObsidianError> {
-    obsidian.with(|session| {
-        if session.store.linked_server().is_none() {
-            return Err(ObsidianError::NotAllowed);
-        }
-        let client = Client::open(&session.store)?;
+    let (generation, request) = obsidian.with(|session| {
+        let client = deletion_client(session)?;
         let request = account_deletion_request(&client, &session.store, stamp_now()?)?;
-        let mut wire = PlainWire::new(transport.as_ref());
-        let response = wire.send_raw(SyncRequest::from(&request))?;
-        let bytes = check_ok(&response)?;
-        decode_deletion_status(bytes)
-    })
+        Ok((session.generation, SyncRequest::from(&request)))
+    })?;
+    let wire = PlainWire::for_deletion(transport.as_ref(), obsidian, generation);
+    let result = wire
+        .send_raw(request)
+        .and_then(|response| decode_deletion_status(check_ok(&response)?));
+    wire.check_generation()?;
+    result
 }
 
 pub(super) fn schedule_account_deletion(
@@ -532,16 +585,8 @@ pub(super) fn schedule_account_deletion(
     password: SecretBytes,
     transport: Arc<dyn SyncTransport>,
 ) -> Result<AccountDeletionStatusView, ObsidianError> {
-    let account = VaultStore::account_id(&obsidian.path)?.ok_or(ObsidianError::InvalidInput)?;
-    let secret_key = SecretKey::parse(secret_key.text()?.trim(), account)
-        .map_err(|_| ObsidianError::WrongCredential)?;
-    let password_text = password.text()?;
-
-    obsidian.with(|session| {
-        if session.store.linked_server().is_none() {
-            return Err(ObsidianError::NotAllowed);
-        }
-        let client = Client::open(&session.store)?;
+    let (generation, server) = obsidian.with(|session| {
+        let client = deletion_client(session)?;
         let server = client
             .state()
             .server_pin()
@@ -549,51 +594,72 @@ pub(super) fn schedule_account_deletion(
             .0
             .trim_end_matches('/')
             .to_owned();
-        let mut wire = PlainWire::new(transport.as_ref());
+        Ok((session.generation, server))
+    })?;
+    let account = VaultStore::account_id(&obsidian.path)?.ok_or(ObsidianError::InvalidInput)?;
+    let secret_key = SecretKey::parse(secret_key.text()?.trim(), account)
+        .map_err(|_| ObsidianError::WrongCredential)?;
+    let password_text = password.text()?;
+
+    let mut wire = PlainWire::for_deletion(transport.as_ref(), obsidian, generation);
+    let request = {
         let login = login_opaque(&mut wire, &server, account, &secret_key, password_text)?;
-        let request = schedule_account_deletion_request(
-            &client,
-            &session.store,
-            account,
-            login.login,
-            &login.session_key,
-            stamp_now()?,
-        )?;
-        let response = wire.send_raw(SyncRequest::from(&request))?;
-        if response.status == 409
-            && let Ok(view) = decode_deletion_status(&response.body)
-            && !view.blocking_orgs.is_empty()
-        {
+        with_deletion_generation(obsidian, generation, |session| {
+            let client = deletion_client(session)?;
+            let request = schedule_account_deletion_request(
+                &client,
+                &session.store,
+                account,
+                login.login,
+                &login.session_key,
+                stamp_now()?,
+            )?;
+            Ok(SyncRequest::from(&request))
+        })?
+    };
+    let response = wire.send_deletion_mutation(request)?;
+    if response.status == 409
+        && let Ok(view) = decode_deletion_status(&response.body)
+    {
+        if view.due_at_unix_seconds.is_some() {
+            return Err(ObsidianError::AccountDeletionOutcomeUnknown);
+        }
+        if !view.blocking_orgs.is_empty() {
             return Ok(view);
         }
-        let bytes = check_ok(&response)?;
-        let view = decode_deletion_status(bytes)?;
-        if view.due_at_unix_seconds.is_none() {
-            return Err(ObsidianError::InvalidData);
-        }
-        Ok(view)
-    })
+    }
+    if !(200..300).contains(&response.status) {
+        return Err(ObsidianError::SyncHttp {
+            status: response.status,
+        });
+    }
+    if response.status != 200 {
+        return Err(ObsidianError::AccountDeletionOutcomeUnknown);
+    }
+    let view = decode_deletion_status(&response.body)
+        .map_err(|_| ObsidianError::AccountDeletionOutcomeUnknown)?;
+    if view.due_at_unix_seconds.is_none() || !view.blocking_orgs.is_empty() {
+        return Err(ObsidianError::AccountDeletionOutcomeUnknown);
+    }
+    Ok(view)
 }
 
 pub(super) fn cancel_account_deletion(
     obsidian: &ObsidianStore,
     transport: Arc<dyn SyncTransport>,
 ) -> Result<(), ObsidianError> {
-    obsidian.with(|session| {
-        if session.store.linked_server().is_none() {
-            return Err(ObsidianError::NotAllowed);
-        }
-        let client = Client::open(&session.store)?;
+    let (generation, request) = obsidian.with(|session| {
+        let client = deletion_client(session)?;
         let request = cancel_account_deletion_request(&client, &session.store, stamp_now()?)?;
-        let mut wire = PlainWire::new(transport.as_ref());
-        let response = wire.send_raw(SyncRequest::from(&request))?;
-        if response.status == 204 {
-            return Ok(());
-        }
-        Err(ObsidianError::SyncHttp {
-            status: response.status,
-        })
-    })
+        Ok((session.generation, SyncRequest::from(&request)))
+    })?;
+    let wire = PlainWire::for_deletion(transport.as_ref(), obsidian, generation);
+    let response = wire.send_deletion_mutation(request)?;
+    match response.status {
+        204 => Ok(()),
+        200..=299 => Err(ObsidianError::AccountDeletionOutcomeUnknown),
+        status => Err(ObsidianError::SyncHttp { status }),
+    }
 }
 
 #[cfg(test)]
@@ -720,6 +786,48 @@ mod tests {
 
         store.lock();
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn account_deletion_wire_rejects_requests_from_a_previous_unlock() {
+        let (directory, path) = temp_store_path("deletion-lock");
+        let store = ObsidianStore::new(path.to_str().unwrap().to_owned());
+        let password = b"correct horse battery staple";
+        let created = store
+            .create_account(password.to_vec().into(), PasswordProfile::Constrained)
+            .unwrap();
+        let generation = store.with(|session| Ok(session.generation)).unwrap();
+        let wire = PlainWire::for_deletion(&FailingTransport, &store, generation);
+        let request = || SyncRequest {
+            method: SyncMethod::Delete,
+            url: "https://vault.example.com/v1/account/deletion".to_owned(),
+            body: Vec::new(),
+            proof: None,
+            mailbox_read_secret: None,
+        };
+
+        assert_eq!(
+            wire.send_deletion_mutation(request()).err(),
+            Some(ObsidianError::AccountDeletionOutcomeUnknown)
+        );
+        store.lock();
+        assert_eq!(
+            wire.send_deletion_mutation(request()).err(),
+            Some(ObsidianError::Locked)
+        );
+        store
+            .unlock(Credential::Account {
+                secret_key: SecretBytes::from(created.secret_key.bytes().to_vec()),
+                password: SecretBytes::from(password.to_vec()),
+            })
+            .unwrap();
+        assert_eq!(
+            wire.send_deletion_mutation(request()).err(),
+            Some(ObsidianError::Locked)
+        );
+        assert!(!store.is_locked());
+        store.lock();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

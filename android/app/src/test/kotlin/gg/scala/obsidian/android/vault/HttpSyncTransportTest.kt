@@ -8,10 +8,19 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.MILLISECONDS
+import java.util.concurrent.TimeUnit.NANOSECONDS
+import java.util.concurrent.TimeUnit.SECONDS
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -127,6 +136,150 @@ class HttpSyncTransportTest {
                     mailboxReadSecret = null,
                 ),
             )
+        }
+    }
+
+    @Test
+    fun stalledDnsHoldsFiveCallSlotsAfterCallerDeadlinesUntilCallbacksComplete() {
+        val dnsStarted = CountDownLatch(5)
+        val releaseDns = CountDownLatch(1)
+        val recoveryStarted = CountDownLatch(5)
+        val releaseRecoveryDns = CountDownLatch(1)
+        val transport = HttpSyncTransport(
+            allowLoopbackHttp = true,
+            requestTimeoutMs = 5_000,
+            dnsLookup = {
+                if (it == "localhost") {
+                    dnsStarted.countDown()
+                    releaseDns.await()
+                } else {
+                    recoveryStarted.countDown()
+                    releaseRecoveryDns.await()
+                }
+                throw UnknownHostException(it)
+            },
+        )
+        val request = SyncRequest(
+            method = SyncMethod.GET,
+            url = "http://localhost:8080/v1/info",
+            body = ByteArray(0),
+            proof = null,
+            mailboxReadSecret = null,
+        )
+        val probe = request.copy(url = "https://admission.test/v1/info")
+
+        fun expectFailure(syncRequest: SyncRequest) {
+            assertThrows(SyncTransportException.Failed::class.java) {
+                transport.send(syncRequest)
+            }
+        }
+
+        val callers = Executors.newFixedThreadPool(5) { task ->
+            Thread(task).apply { isDaemon = true }
+        }
+        try {
+            val stalled = List(5) { callers.submit { expectFailure(request) } }
+            assertTrue("Five DNS lookups did not start", dnsStarted.await(5, SECONDS))
+            stalled.forEach { it.get(7, SECONDS) }
+
+            callers.submit { expectFailure(probe) }.get(2, SECONDS)
+            assertEquals("Sixth call reached DNS", 5L, recoveryStarted.count)
+
+            releaseDns.countDown()
+            val recovered = List(5) {
+                callers.submit {
+                    while (!releaseRecoveryDns.await(10, MILLISECONDS)) {
+                        expectFailure(probe)
+                    }
+                }
+            }
+            assertTrue("Five call slots did not recover", recoveryStarted.await(2, SECONDS))
+            releaseRecoveryDns.countDown()
+            recovered.forEach { it.get(5, SECONDS) }
+        } finally {
+            releaseDns.countDown()
+            releaseRecoveryDns.countDown()
+            callers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun mutationsDoNotRetryWhenServerReturns503WithRetryAfterZero() {
+        val requests = AtomicInteger(0)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/mutation") { exchange ->
+            requests.incrementAndGet()
+            exchange.requestBody.use { it.readBytes() }
+            exchange.responseHeaders.add("Retry-After", "0")
+            exchange.sendResponseHeaders(503, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val transport = HttpSyncTransport(allowLoopbackHttp = true)
+            for (method in listOf(SyncMethod.POST, SyncMethod.DELETE)) {
+                requests.set(0)
+                val response = transport.send(
+                    SyncRequest(
+                        method = method,
+                        url = "http://127.0.0.1:${server.address.port}/mutation",
+                        body = if (method == SyncMethod.POST) byteArrayOf(0xa0.toByte()) else ByteArray(0),
+                        proof = null,
+                        mailboxReadSecret = null,
+                    ),
+                )
+                assertEquals(503.toUShort(), response.status)
+                assertEquals("$method requests received by server", 1, requests.get())
+            }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun slowResponseBodyExceedsTotalRequestDeadline() {
+        val wroteBody = AtomicBoolean(false)
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/slow") { exchange ->
+            try {
+                exchange.sendResponseHeaders(200, 16)
+                exchange.responseBody.use { body ->
+                    repeat(16) {
+                        body.write(0x42)
+                        body.flush()
+                        wroteBody.set(true)
+                        if (it < 15) Thread.sleep(250)
+                    }
+                }
+            } catch (_: IOException) {
+            } finally {
+                exchange.close()
+            }
+        }
+        server.start()
+        try {
+            val transport = HttpSyncTransport(
+                allowLoopbackHttp = true,
+                readTimeoutMs = 10_000,
+                requestTimeoutMs = 1_000,
+            )
+            val start = System.nanoTime()
+            assertThrows(SyncTransportException.Failed::class.java) {
+                transport.send(
+                    SyncRequest(
+                        method = SyncMethod.GET,
+                        url = "http://127.0.0.1:${server.address.port}/slow",
+                        body = ByteArray(0),
+                        proof = null,
+                        mailboxReadSecret = null,
+                    ),
+                )
+            }
+            val elapsedMs = NANOSECONDS.toMillis(System.nanoTime() - start)
+            assertTrue(wroteBody.get())
+            assertTrue("Request took ${elapsedMs}ms", elapsedMs < 3_000)
+        } finally {
+            server.stop(0)
         }
     }
 

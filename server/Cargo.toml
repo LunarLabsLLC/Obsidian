@@ -40,6 +40,7 @@ workspace = true
 
 [dev-dependencies]
 http-body-util = "0.1.5"
+obsidian-ffi = { version = "0.0.0", path = "../core/crates/obsidian-ffi" }
 obsidian-server = { path = ".", features = ["s3"] }
 obsidian-keys = { version = "0.0.0", path = "../core/crates/obsidian-keys", features = ["relay", "vectors"] }
 obsidian-model = { version = "0.0.0", path = "../core/crates/obsidian-model" }

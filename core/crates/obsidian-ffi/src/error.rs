@@ -115,6 +115,8 @@ pub enum ObsidianError {
     BreachTransport,
     #[error("this restore would take the account over its vault limit")]
     VaultLimit,
+    #[error("the account deletion request outcome is unknown; check account deletion status")]
+    AccountDeletionOutcomeUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
