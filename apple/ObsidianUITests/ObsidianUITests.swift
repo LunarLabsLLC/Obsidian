@@ -239,6 +239,50 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.buttons["item-Example Mail"].waitForExistence(timeout: 60), "password unlock failed")
     }
 
+    #if os(iOS)
+    func testTogglingTheMasterPasswordKeepsTheUnlockStageStable() {
+        createVault(biometrics: false)
+        tap("lock")
+
+        let label = "Master password"
+        let keyboard = app.keyboards.element
+        let wordmark = app.descendants(matching: .any)["Unlock Obsidian"].firstMatch
+        type(password, intoSecure: label)
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "the software keyboard did not open")
+        XCTAssertTrue(wordmark.exists, "the unlock wordmark was missing with the keyboard open")
+        let baseline = wordmark.frame
+        XCTAssertFalse(baseline.isEmpty, "the unlock wordmark has no accessibility frame")
+        let fieldHeight = app.secureTextFields[label].firstMatch.frame.height
+        XCTAssertGreaterThan(fieldHeight, 0, "the password field has no accessibility frame")
+        XCTAssertLessThan(fieldHeight, 100, "the password field stretches vertically")
+        Tour(app: app, scheme: "native").screen("unlock-with-software-keyboard")
+
+        func assertStageStayedStill(after button: String, field: XCUIElement) {
+            XCTAssertTrue(field.waitForExistence(timeout: 5), "\(button) did not switch the password field")
+            XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "\(button) lost password focus")
+            XCTAssertTrue(keyboard.exists, "\(button) dismissed the software keyboard")
+            XCTAssertEqual(field.frame.height, fieldHeight, accuracy: 1, "\(button) resized the password field")
+            XCTAssertTrue(wordmark.exists, "\(button) hid the unlock wordmark")
+            let frame = wordmark.frame
+            XCTAssertFalse(frame.isEmpty, "\(button) left the unlock wordmark without a frame")
+            XCTAssertEqual(frame.minX, baseline.minX, accuracy: 1, "\(button) moved the unlock wordmark horizontally")
+            XCTAssertEqual(frame.minY, baseline.minY, accuracy: 1, "\(button) moved the unlock wordmark vertically")
+        }
+
+        let revealed = app.textFields[label].firstMatch
+        tap("Show master password")
+        assertStageStayedStill(after: "Show master password", field: revealed)
+        XCTAssertEqual(revealed.value as? String, password)
+
+        tap("Hide master password")
+        assertStageStayedStill(after: "Hide master password", field: app.secureTextFields[label].firstMatch)
+        XCTAssertFalse(revealed.exists, "the plain password field stayed visible")
+
+        tap("unlock")
+        XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the password no longer unlocked the vault")
+    }
+    #endif
+
     func testSearchAndEditKeepTheSavedPassword() {
         createVault(biometrics: false)
         addLogin(
@@ -564,15 +608,41 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "no field \(label)")
         if !field.isHittable { app.swipeUp() }
         field.tap()
-        let keyboard = app.keyboards.element.waitForExistence(timeout: 5)
+        let keyboard = app.keyboards.element
+        let keyboardVisible = keyboard.waitForExistence(timeout: 5)
         Thread.sleep(forTimeInterval: 0.8)
         tour.screen(name)
-        if keyboard {
-            XCTAssertTrue(
-                app.buttons[button].firstMatch.isHittable,
-                "\(button) sits under the software keyboard"
-            )
+        if keyboardVisible {
+            let action = app.buttons[button].firstMatch
+            XCTAssertTrue(action.exists, "no button \(button)")
+            let frame = action.frame
+            XCTAssertFalse(frame.isEmpty, "\(button) has no visible frame")
+            XCTAssertTrue(app.frame.contains(frame), "\(button) is outside the app")
+            XCTAssertFalse(frame.intersects(keyboard.frame), "\(button) sits under the software keyboard")
         }
+    }
+
+    @discardableResult
+    private func assertCreateAboveKeyboard(enabled: Bool) -> XCUIElement? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        let keyboard = app.keyboards.element
+        let create = app.buttons["create"].firstMatch
+        XCTAssertTrue(keyboard.exists, "the software keyboard closed on Create")
+        let keyboardFrame = keyboard.frame
+        XCTAssertFalse(keyboardFrame.isEmpty, "the software keyboard has no visible frame")
+        let field = app.secureTextFields["Master password"].firstMatch
+        XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "lost master password focus")
+        XCTAssertTrue(create.exists, "no Create button")
+        XCTAssertEqual(create.isEnabled, enabled)
+        let frame = create.frame
+        XCTAssertFalse(frame.isEmpty, "Create has no visible frame")
+        XCTAssertTrue(app.frame.contains(frame), "Create is outside the app")
+        XCTAssertLessThan(frame.maxY, keyboardFrame.minY, "Create needs space above the keyboard")
+        return create
+        #else
+        return nil
+        #endif
     }
 
     func testScreenshotTour() {
@@ -580,16 +650,25 @@ final class ObsidianUITests: XCTestCase {
         let tour = Tour(app: app, scheme: appearance)
         let foreignKey = createVault(biometrics: false)
         app.terminate()
-        launch(["-obsidian-appearance", appearance, "-obsidian-reset"])
+        launch(["-obsidian-reset"])
         tour.shot("01-welcome")
         tap("create-vault")
         type("short", intoSecure: "Master password")
         tour.shot("02-create-weak")
+        assertCreateAboveKeyboard(enabled: false)
         type(" and a longer passphrase", intoSecure: "Master password")
         type("short and a longer passphrase", intoSecure: "Repeat master password")
         tour.shot("03-create")
         keyboardShot(tour, "03b-create-keyboard", into: "Master password", keeping: "create")
-        tap("create")
+        if let create = assertCreateAboveKeyboard(enabled: true) {
+            let keyboardFrame = app.keyboards.element.frame
+            let details = "Create \(create.frame), keyboard \(keyboardFrame), isHittable=\(create.isHittable)"
+            XCTContext.runActivity(named: details) { _ in
+                create.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+        } else {
+            tap("create")
+        }
         let key = app.descendants(matching: .any)["recovery-key"].firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 60))
         tour.shot("04-recovery-key")
@@ -650,7 +729,7 @@ final class ObsidianUITests: XCTestCase {
             if app.buttons["Cancel"].firstMatch.exists { app.buttons["Cancel"].firstMatch.tap() }
         }
         app.terminate()
-        launch(["-obsidian-appearance", appearance])
+        launch()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 20))
         tour.shot("10-locked")
         keyboardShot(tour, "11-unlock-keyboard", into: "Master password", keeping: "unlock")

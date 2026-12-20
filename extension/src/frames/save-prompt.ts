@@ -340,6 +340,16 @@ function neverBody(view: PromptView): HTMLElement {
   );
 }
 
+function headerTip(button: HTMLButtonElement): HTMLElement {
+  const tip = h("span", { "data-tip": "end", "data-label": button.ariaLabel }, button);
+  const reset = () => {
+    if (!tip.matches(":hover") && !button.matches(":focus-visible")) delete tip.dataset.dismissed;
+  };
+  tip.addEventListener("pointerleave", reset);
+  button.addEventListener("blur", reset);
+  return tip;
+}
+
 function moreButton(view: PromptView): HTMLElement {
   const button = h(
     "button",
@@ -349,7 +359,6 @@ function moreButton(view: PromptView): HTMLElement {
       "aria-label": "More options",
       "aria-haspopup": "menu",
       "aria-expanded": "false",
-      "data-tip": "start",
     },
     icon("action.more", 14),
   );
@@ -369,7 +378,7 @@ function moreButton(view: PromptView): HTMLElement {
       "end",
     ),
   );
-  return button;
+  return headerTip(button);
 }
 
 function lockedBody(view: PromptView): HTMLElement {
@@ -457,10 +466,12 @@ async function render(): Promise<void> {
         h("span", { class: "inpage__refusal", "aria-hidden": "true", text: "Press ignored. Try again." }),
       ),
       (view.state === "save" || view.state === "update") && moreButton(view),
-      h(
-        "button",
-        { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Dismiss", "data-tip": "start", onclick: dismiss },
-        icon("action.close", 14),
+      headerTip(
+        h(
+          "button",
+          { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Dismiss", onclick: dismiss },
+          icon("action.close", 14),
+        ),
       ),
     ),
     body,
@@ -504,7 +515,15 @@ for (const kind of ["focusin", "focusout"]) {
   });
 }
 window.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && !document.querySelector(":popover-open")) void dismiss();
+  if (event.key !== "Escape" || event.repeat || document.querySelector(":popover-open")) return;
+  for (const tip of root.querySelectorAll<HTMLElement>(".inpage__head [data-tip]")) {
+    if (tip.hasAttribute("data-dismissed") || !tip.matches(":hover, :has(:focus-visible)")) continue;
+    const style = getComputedStyle(tip, "::after");
+    if (style.display === "none" || style.visibility !== "visible") continue;
+    tip.dataset.dismissed = "";
+    return;
+  }
+  void dismiss();
 });
 window.addEventListener("focus", () => {
   if (!unlockedWhileAway) return;

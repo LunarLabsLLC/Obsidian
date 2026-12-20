@@ -1783,6 +1783,7 @@ dependencies = [
  "obsidian-passkey",
  "obsidian-security",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_bytes",
  "subtle",
