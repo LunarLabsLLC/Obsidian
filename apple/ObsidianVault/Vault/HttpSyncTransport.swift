@@ -1,6 +1,6 @@
 import Foundation
 
-private final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+private class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -9,6 +9,52 @@ private final class RedirectRefusingDelegate: NSObject, URLSessionTaskDelegate, 
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         completionHandler(nil)
+    }
+}
+
+private final class BoundedSyncResponseDelegate: RedirectRefusingDelegate, URLSessionDataDelegate, @unchecked Sendable {
+    private let maxBytes: Int
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var body: Data? = Data()
+    private var result: Result<SyncResponse, SyncTransportError> = .failure(.Failed)
+
+    init(maxBytes: Int) {
+        self.maxBytes = maxBytes
+    }
+
+    func waitForResponse() throws -> SyncResponse {
+        semaphore.wait()
+        return try result.get()
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard let receivedBytes = body?.count else {
+            return
+        }
+        guard receivedBytes <= maxBytes, data.count <= maxBytes - receivedBytes else {
+            body = nil
+            dataTask.cancel()
+            return
+        }
+        body?.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        defer {
+            self.body = nil
+            semaphore.signal()
+        }
+        guard error == nil,
+              let http = task.response as? HTTPURLResponse,
+              let body, body.count <= maxBytes
+        else {
+            return
+        }
+        let status = http.statusCode
+        guard (100...599).contains(status), !(300...399).contains(status) else {
+            return
+        }
+        result = .success(SyncResponse(status: UInt16(status), body: body))
     }
 }
 
@@ -76,34 +122,11 @@ public final class HttpSyncTransport: SyncTransport, @unchecked Sendable {
             urlRequest.httpBody = request.body
         }
 
-        let semaphore = DispatchSemaphore(value: 0)
-        var result: Result<SyncResponse, SyncTransportError> = .failure(.Failed)
-        let maxBytes = maxResponseBytes
-        let task = session.dataTask(with: urlRequest) { data, response, error in
-            defer { semaphore.signal() }
-            if error != nil {
-                result = .failure(.Failed)
-                return
-            }
-            guard let http = response as? HTTPURLResponse else {
-                result = .failure(.Failed)
-                return
-            }
-            let status = http.statusCode
-            if status < 100 || status > 599 || (300...399).contains(status) {
-                result = .failure(.Failed)
-                return
-            }
-            let body = data ?? Data()
-            if body.count > maxBytes {
-                result = .failure(.Failed)
-                return
-            }
-            result = .success(SyncResponse(status: UInt16(status), body: body))
-        }
+        let responseDelegate = BoundedSyncResponseDelegate(maxBytes: maxResponseBytes)
+        let task = session.dataTask(with: urlRequest)
+        task.delegate = responseDelegate
         task.resume()
-        semaphore.wait()
-        return try result.get()
+        return try responseDelegate.waitForResponse()
     }
 
     private func validateUrl(_ raw: String) throws -> URL {
