@@ -26,7 +26,10 @@ impl Stop {
 }
 
 impl Control {
-    pub async fn bind_after_user_request(&self, _: String) -> Result<(), Error> {
+    pub async fn bind_after_user_request(
+        &self,
+        _: impl AsRef<str> + Send + Sync + 'static,
+    ) -> Result<(), Error> {
         Err(Error::Unsupported)
     }
 }

@@ -22,7 +22,8 @@ const CONSENT_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub type Shortcuts = Vec<(String, HashMap<String, OwnedVariant>)>;
 type Results = HashMap<String, OwnedVariant>;
-type Bind = (String, oneshot::Sender<Result<(), Error>>);
+type BindParent = Box<dyn AsRef<str> + Send + Sync>;
+type Bind = (BindParent, oneshot::Sender<Result<(), Error>>);
 
 #[derive(Debug)]
 pub enum Error {
@@ -69,10 +70,13 @@ impl Stop {
 }
 
 impl Control {
-    pub async fn bind_after_user_request(&self, parent_window: String) -> Result<(), Error> {
+    pub async fn bind_after_user_request(
+        &self,
+        parent_window: impl AsRef<str> + Send + Sync + 'static,
+    ) -> Result<(), Error> {
         let (send, receive) = oneshot::channel();
         self.commands
-            .send((parent_window, send))
+            .send((Box::new(parent_window), send))
             .await
             .map_err(|_| Error::Ended)?;
         receive.await.map_err(|_| Error::Ended)?
@@ -118,6 +122,7 @@ async fn run(
         owner: None,
         session: None,
         pending: None,
+        bind_parent: None,
     };
     let result = tokio::select! {
         biased;
@@ -139,6 +144,7 @@ struct Portal<'a> {
     owner: Option<OwnedUniqueName>,
     session: Option<OwnedObjectPath>,
     pending: Option<OwnedObjectPath>,
+    bind_parent: Option<BindParent>,
 }
 
 impl Portal<'_> {
@@ -289,6 +295,8 @@ impl Portal<'_> {
                     }
                     attempted = true;
                     active = false;
+                    let parent_window = AsRef::<str>::as_ref(&*parent).to_owned();
+                    self.bind_parent = Some(parent);
                     let result = tokio::select! {
                         biased;
                         _ = reply.closed() => Err(Error::Cancelled),
@@ -297,7 +305,7 @@ impl Portal<'_> {
                             vec![(&action.id, HashMap::from([
                                 ("description", Variant::from(action.description.as_str())),
                             ]))],
-                            parent,
+                            parent_window,
                             request_options(handle),
                         )) => result.and_then(shortcuts),
                     };
@@ -456,9 +464,11 @@ impl Portal<'_> {
     }
 
     async fn close_request(&mut self) {
-        if let (Some(owner), Some(path)) = (&self.owner, self.pending.take()) {
-            close(self.connection, owner, &path, REQUEST).await;
+        if let (Some(owner), Some(path)) = (&self.owner, &self.pending) {
+            close(self.connection, owner, path, REQUEST).await;
         }
+        self.pending = None;
+        drop(self.bind_parent.take());
     }
 }
 
