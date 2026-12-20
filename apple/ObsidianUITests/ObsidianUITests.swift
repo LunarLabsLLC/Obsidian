@@ -622,6 +622,29 @@ final class ObsidianUITests: XCTestCase {
         }
     }
 
+    @discardableResult
+    private func assertCreateAboveKeyboard(enabled: Bool) -> XCUIElement? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        let keyboard = app.keyboards.element
+        let create = app.buttons["create"].firstMatch
+        XCTAssertTrue(keyboard.exists, "the software keyboard closed on Create")
+        let keyboardFrame = keyboard.frame
+        XCTAssertFalse(keyboardFrame.isEmpty, "the software keyboard has no visible frame")
+        let field = app.secureTextFields["Master password"].firstMatch
+        XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "lost master password focus")
+        XCTAssertTrue(create.exists, "no Create button")
+        XCTAssertEqual(create.isEnabled, enabled)
+        let frame = create.frame
+        XCTAssertFalse(frame.isEmpty, "Create has no visible frame")
+        XCTAssertTrue(app.frame.contains(frame), "Create is outside the app")
+        XCTAssertLessThan(frame.maxY, keyboardFrame.minY, "Create needs space above the keyboard")
+        return create
+        #else
+        return nil
+        #endif
+    }
+
     func testScreenshotTour() {
         let appearance = ProcessInfo.processInfo.environment["OBSIDIAN_APPEARANCE"] ?? "light"
         let tour = Tour(app: app, scheme: appearance)
@@ -632,11 +655,20 @@ final class ObsidianUITests: XCTestCase {
         tap("create-vault")
         type("short", intoSecure: "Master password")
         tour.shot("02-create-weak")
+        assertCreateAboveKeyboard(enabled: false)
         type(" and a longer passphrase", intoSecure: "Master password")
         type("short and a longer passphrase", intoSecure: "Repeat master password")
         tour.shot("03-create")
         keyboardShot(tour, "03b-create-keyboard", into: "Master password", keeping: "create")
-        tap("create")
+        if let create = assertCreateAboveKeyboard(enabled: true) {
+            let keyboardFrame = app.keyboards.element.frame
+            let details = "Create \(create.frame), keyboard \(keyboardFrame), isHittable=\(create.isHittable)"
+            XCTContext.runActivity(named: details) { _ in
+                create.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+        } else {
+            tap("create")
+        }
         let key = app.descendants(matching: .any)["recovery-key"].firstMatch
         XCTAssertTrue(key.waitForExistence(timeout: 60))
         tour.shot("04-recovery-key")
