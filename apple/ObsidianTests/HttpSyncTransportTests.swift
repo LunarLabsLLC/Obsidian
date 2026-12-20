@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import ObsidianVault
 import XCTest
 
@@ -191,7 +192,7 @@ final class HttpSyncTransportTests: XCTestCase {
 
         let transport = HttpSyncTransport(
             allowLoopbackHttp: true,
-            maxResponseBytes: 256,
+            maxResponseBytes: 4,
             protocolClasses: [StubSyncURLProtocol.self]
         )
         let errResponse = try transport.send(
@@ -219,5 +220,56 @@ final class HttpSyncTransportTests: XCTestCase {
         ) { error in
             XCTAssertTrue(error is SyncTransportError)
         }
+    }
+
+    func testOversizedStreamIsCancelledBeforeItFinishes() throws {
+        let queue = DispatchQueue(label: "obsidian.test.http-response")
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        let listener = try NWListener(using: parameters)
+        defer { listener.cancel() }
+
+        let ready = expectation(description: "loopback listener is ready")
+        listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+        let cap = 32 * 1024
+        let responded = expectation(description: "server sent the oversized partial response")
+        let partial = Data(repeating: 0x61, count: 3 * cap)
+        let headers = Data("HTTP/1.1 200 OK\r\nContent-Length: \(8 * cap)\r\n\r\n".utf8)
+        listener.newConnectionHandler = { connection in
+            connection.start(queue: queue)
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 4096) { _, _, _, error in
+                guard error == nil else { return }
+                connection.send(content: headers + partial, completion: .contentProcessed { error in
+                    if let error { XCTFail("Could not send the partial response: \(error)") }
+                    responded.fulfill()
+                })
+            }
+            queue.asyncAfter(deadline: .now() + 15) { connection.cancel() }
+        }
+        listener.start(queue: queue)
+        wait(for: [ready], timeout: 5)
+        let port = try XCTUnwrap(listener.port)
+
+        let transport = HttpSyncTransport(allowLoopbackHttp: true, timeoutSeconds: 10, maxResponseBytes: cap)
+        let returned = expectation(description: "send returned before the stalled response timed out")
+        DispatchQueue.global().async {
+            defer { returned.fulfill() }
+            do {
+                _ = try transport.send(
+                    request: SyncRequest(
+                        method: .get,
+                        url: "http://127.0.0.1:\(port.rawValue)/v1/info",
+                        body: Data(),
+                        proof: nil,
+                        mailboxReadSecret: nil
+                    )
+                )
+                XCTFail("Expected the oversized response to fail")
+            } catch SyncTransportError.Failed {
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+        wait(for: [responded, returned], timeout: 5)
     }
 }
