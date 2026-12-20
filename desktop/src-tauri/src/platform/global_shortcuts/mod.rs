@@ -15,6 +15,8 @@ pub struct GlobalShortcuts;
 #[cfg(not(target_os = "linux"))]
 impl GlobalShortcuts {
     pub fn start(_: &tauri::AppHandle) {}
+
+    pub fn shutdown(_: &tauri::AppHandle) {}
 }
 
 #[cfg(not(target_os = "linux"))]
