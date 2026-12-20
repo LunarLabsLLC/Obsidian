@@ -1,8 +1,32 @@
 import ObsidianVault
 import SwiftUI
 
+struct Icon: View {
+    let glyph: IconGlyph
+    let size: CGFloat
+
+    init(_ glyph: IconGlyph, size: CGFloat = Size.icon) {
+        self.glyph = glyph
+        self.size = size
+    }
+
+    var body: some View {
+        glyph.outline
+            .applying(CGAffineTransform(scaleX: size / IconGlyph.grid, y: size / IconGlyph.grid))
+            .fill(.foreground)
+            .layoutDirectionBehavior(glyph == .chevronLeft || glyph == .chevronRight ? .mirrors : .fixed)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+enum KeyCap {
+    case system(String)
+    case glyph(IconGlyph)
+}
+
 struct PrimaryButtonStyle: ButtonStyle {
-    var icon = "return"
+    var icon: KeyCap = .system("return")
     var busy = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -12,7 +36,7 @@ struct PrimaryButtonStyle: ButtonStyle {
 
 private struct PrimaryKey: View {
     let configuration: ButtonStyleConfiguration
-    let icon: String
+    let icon: KeyCap
     let busy: Bool
     @State private var hovering = false
     @Environment(\.palette) private var palette
@@ -60,8 +84,13 @@ private struct PrimaryKey: View {
                 ProgressView()
                     .tint(palette.textOnAccent)
             } else {
-                Image(systemName: icon)
-                    .font(.system(size: Size.icon, weight: .medium))
+                switch icon {
+                case .system(let name):
+                    Image(systemName: name)
+                        .font(.system(size: Size.icon, weight: .medium))
+                case .glyph(let glyph):
+                    Icon(glyph)
+                }
             }
         }
         .frame(width: Size.cap)
@@ -178,9 +207,7 @@ struct FieldError: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
-            Image(systemName: "exclamationmark.octagon")
-                .font(.system(size: Size.iconError, weight: .medium))
-                .accessibilityHidden(true)
+            Icon(.statusDanger, size: Size.iconError)
             Text(text)
                 .textStyle(.support)
         }
@@ -371,8 +398,7 @@ struct SecretField: View {
             Button {
                 revealed.toggle()
             } label: {
-                Image(systemName: revealed ? "eye.slash" : "eye")
-                    .font(.system(size: Size.icon))
+                Icon(revealed ? .actionConceal : .actionReveal)
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel(revealed ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
@@ -383,12 +409,10 @@ struct SecretField: View {
 struct PlainField: View {
     let label: String
     @Binding var text: String
-    var icon: String?
     var keyboard: FieldKeyboard = .text
     var invalid = false
     var focus: FocusState<Bool>.Binding?
     @FocusState private var ownFocus: Bool
-    @Environment(\.palette) private var palette
 
     enum FieldKeyboard {
         case text, url, email
@@ -396,11 +420,6 @@ struct PlainField: View {
 
     var body: some View {
         InputBox(invalid: invalid, focused: focus?.wrappedValue ?? ownFocus) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: Size.icon))
-                    .foregroundStyle(palette.textTertiary)
-            }
             TextField("", text: $text)
                 .textStyle(.bodyLarge)
                 .textFieldStyle(.plain)
@@ -460,8 +479,7 @@ struct ItemRow: View {
                 }
             }
             Spacer(minLength: Space.x8)
-            Image(systemName: "chevron.right")
-                .font(.system(size: Size.iconSm))
+            Icon(.chevronRight, size: Size.iconSm)
                 .foregroundStyle(palette.textTertiary)
         }
         .padding(.horizontal, Space.x16)
@@ -524,8 +542,7 @@ struct ValueRow: View {
     private var buttons: some View {
         if concealed, let onReveal {
             Button(action: onReveal) {
-                Image(systemName: revealed == nil ? "eye" : "eye.slash")
-                    .font(.system(size: Size.icon))
+                Icon(revealed == nil ? .actionReveal : .actionConceal)
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel(revealed == nil ? "Show \(label.lowercased())" : "Hide \(label.lowercased())")
@@ -533,8 +550,7 @@ struct ValueRow: View {
         }
         if let onCopy {
             Button(action: onCopy) {
-                Image(systemName: "doc.on.doc")
-                    .font(.system(size: Size.icon))
+                Icon(.actionCopy)
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("Copy \(label.lowercased())")
@@ -551,8 +567,7 @@ struct Banner: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.x12) {
-            Image(systemName: failure ? "exclamationmark.octagon" : "info.circle")
-                .font(.system(size: Size.iconError, weight: .medium))
+            Icon(failure ? .statusDanger : .statusInfo, size: Size.iconError)
                 .foregroundStyle(failure ? palette.danger : palette.textSecondary)
             Text(text)
                 .textStyle(.support)
@@ -560,8 +575,7 @@ struct Banner: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let dismiss {
                 Button(action: dismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: Size.iconSm))
+                    Icon(.actionClose, size: Size.iconSm)
                 }
                 .buttonStyle(IconButtonStyle())
                 .accessibilityLabel("Dismiss")
@@ -589,16 +603,14 @@ struct Toast: View {
     var body: some View {
         HStack(spacing: Space.x12) {
             if failure {
-                Image(systemName: "exclamationmark.triangle")
-                    .font(.system(size: Size.iconSm))
+                Icon(.statusWarning, size: Size.iconSm)
                     .foregroundStyle(palette.danger)
             }
             Text(text)
                 .textStyle(.body)
                 .foregroundStyle(failure ? palette.danger : palette.textPrimary)
             Button(action: dismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: Size.iconSm))
+                Icon(.actionClose, size: Size.iconSm)
             }
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel("Dismiss")
