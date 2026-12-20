@@ -154,7 +154,7 @@ struct ItemListView: View {
                 Button {
                     showingSettings = true
                 } label: {
-                    Image(systemName: "gearshape")
+                    Icon(.actionSettings, size: Size.iconLg)
                 }
                 .accessibilityLabel("Settings")
                 .accessibilityIdentifier("vault-settings")
@@ -163,7 +163,7 @@ struct ItemListView: View {
                 Button {
                     model.newLogin()
                 } label: {
-                    Image(systemName: "plus")
+                    Icon(.actionAdd, size: Size.iconLg)
                 }
                 .accessibilityLabel("New login")
                 .accessibilityIdentifier("new-login")
@@ -172,7 +172,7 @@ struct ItemListView: View {
                 Button {
                     model.lock()
                 } label: {
-                    Image(systemName: "lock")
+                    Icon(.actionLock, size: Size.iconLg)
                 }
                 .accessibilityLabel("Lock")
                 .accessibilityIdentifier("lock")
@@ -192,7 +192,7 @@ struct ItemListView: View {
                     } label: {
                         Text("New login")
                     }
-                    .buttonStyle(PrimaryButtonStyle(icon: "plus"))
+                    .buttonStyle(PrimaryButtonStyle(icon: .glyph(.actionAdd)))
                     .padding(.top, Space.x8)
                     .accessibilityIdentifier("new-login-empty")
                 }

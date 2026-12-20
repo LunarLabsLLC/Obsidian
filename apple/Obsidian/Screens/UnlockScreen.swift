@@ -218,7 +218,7 @@ struct UnlockScreen: View {
                 } label: {
                     BusyLabel(text: "Unlock with \(biometry.name)", busyText: "Unlocking", busy: model.busy)
                 }
-                .buttonStyle(PrimaryButtonStyle(icon: biometry.symbol, busy: model.busy))
+                .buttonStyle(PrimaryButtonStyle(icon: .system(biometry.symbol), busy: model.busy))
                 .disabled(model.busy)
                 .accessibilityIdentifier("unlock-biometry")
             }

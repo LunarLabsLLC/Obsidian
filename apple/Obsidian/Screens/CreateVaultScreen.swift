@@ -81,8 +81,7 @@ struct CreateVaultScreen: View {
             Button {
                 model.phase = .welcome
             } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: Size.icon))
+                Icon(.chevronLeft)
             }
             .buttonStyle(IconButtonStyle())
             .disabled(model.busy)
