@@ -100,6 +100,72 @@ enum Messages {
         }
     }
 
+    static let backupScope = "Save a copy of your own vaults, including Trash."
+    static let backupStillWorking = "Still working. Keep Obsidian open."
+
+    static func backupRefused(_ refusal: BackupRefusal) -> String {
+        switch refusal {
+        case .noRecoveryKey: return "This vault has no Recovery Key. It can’t make an encrypted backup."
+        case .unconfirmedRecoveryKey: return "Save and check your Recovery Key first."
+        case .notMade: return "Couldn’t make the backup. Try again."
+        case .notSaved: return "Couldn’t save the file here."
+        }
+    }
+
+    static let restoreScope = "Review what this backup would add. Your existing items stay as they are."
+    static let restoreUnseen = "Check your vault, then reopen the backup to see what’s left."
+    static let restoreLinked = "Opening a backup isn’t available yet while this vault syncs with a server."
+
+    static func restoreRefused(_ refusal: RestoreRefusal) -> String {
+        switch refusal {
+        case .unreadable: return "Couldn’t read this file. Choose it again."
+        case .mistypedKey: return recoveryKeyMistyped
+        case .unopened: return "This Recovery Key does not open the backup, or the file was changed."
+        case .newer: return "Update Obsidian to open this backup."
+        case .vaultLimit: return "This backup would exceed the account’s vault limit."
+        case .linked: return restoreLinked
+        case .notOpened: return "Couldn’t open the backup. Try again."
+        case .notAdded: return "Couldn’t finish restoring. Check the vault before trying again."
+        }
+    }
+
+    static func count(_ number: Int, _ noun: String) -> String {
+        "\(number.formatted()) \(noun)\(number == 1 ? "" : "s")"
+    }
+
+    static func restoreTitle(_ counts: RestoreCounts, recounted: Bool) -> String {
+        if counts.addsNothing {
+            return counts.already == 0 ? "This backup is empty" : "Nothing new in this backup"
+        }
+        return recounted ? "Your vault changed. Review the new numbers." : "Review the backup"
+    }
+
+    static func restoreHeadline(_ counts: RestoreCounts) -> String {
+        if counts.added > 0 { return count(counts.added, "item") }
+        if counts.vaults > 0 { return count(counts.vaults, "vault") }
+        return count(counts.folders, "folder")
+    }
+
+    static func restoreAlreadyHere(_ counts: RestoreCounts) -> String {
+        counts.already == 1 ? "1 item is already here." : "All \(count(counts.already, "item")) are already here."
+    }
+
+    static func restoreCreates(_ counts: RestoreCounts) -> [String] {
+        [
+            counts.vaults > 0 ? count(counts.vaults, "new vault") : nil,
+            counts.folders > 0 ? count(counts.folders, "new folder") : nil,
+        ].compactMap { $0 }
+    }
+
+    static func restoreDetails(_ counts: RestoreCounts) -> String {
+        var parts = restoreCreates(counts)
+        if counts.trashed > 0 {
+            let verb = counts.trashed == 1 ? "goes" : "go"
+            parts.append("\(counts.trashed.formatted()) of the \(count(counts.added, "item")) \(verb) to Trash")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     static func describe(_ error: Error, biometry: Biometry?) -> String {
         let name = biometry?.name ?? "Biometric unlock"
         if let error = error as? DeviceKeyError {

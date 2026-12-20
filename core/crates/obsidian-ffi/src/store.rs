@@ -48,6 +48,7 @@ struct Session {
     new_recovery_key: Option<RecoveryKey>,
     pending_recovery_key: Option<RecoveryKey>,
     pending_restore: Option<PendingRestore>,
+    restore_request: Option<u64>,
 }
 
 struct PendingRestore {
@@ -67,6 +68,7 @@ impl Session {
             new_recovery_key: None,
             pending_recovery_key: None,
             pending_restore: None,
+            restore_request: None,
         }
     }
 }
@@ -824,22 +826,11 @@ impl ObsidianStore {
         file: Vec<u8>,
         recovery_key: SecretBytes,
     ) -> Result<RestorePreview, ObsidianError> {
-        self.cancel_restore()?;
-        let (contents, created) = obsidian_vault::open_backup(&file, &recovery(&recovery_key)?)?;
-        let ticket = hex(&obsidian_crypto::random_bytes::<16>()?);
-        self.with(|session| {
-            let pending = session.pending_restore.insert(PendingRestore {
-                ticket,
-                created,
-                contents,
-                preview: None,
-                failed_apply: None,
-            });
-            let preview = restore_preview(&session.store, pending);
-            if preview.is_err() {
-                session.pending_restore = None;
-            }
-            preview
+        self.preview_restore_with(|| {
+            Ok(obsidian_vault::open_backup(
+                &file,
+                &recovery(&recovery_key)?,
+            )?)
         })
     }
 
@@ -853,6 +844,7 @@ impl ObsidianStore {
     pub fn cancel_restore(&self) -> Result<(), ObsidianError> {
         self.with(|session| {
             session.pending_restore = None;
+            session.restore_request = None;
             Ok(())
         })
     }
@@ -949,6 +941,44 @@ impl ObsidianStore {
 
     fn ticket(&self) -> u64 {
         self.tickets.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn preview_restore_with(
+        &self,
+        open: impl FnOnce() -> Result<(BackupContents, u64), ObsidianError>,
+    ) -> Result<RestorePreview, ObsidianError> {
+        let request = self.ticket();
+        let generation = self.with(|session| {
+            session.pending_restore = None;
+            session.restore_request = Some(request);
+            Ok(session.generation)
+        })?;
+        let opened = open().and_then(|(contents, created)| {
+            let ticket = hex(&obsidian_crypto::random_bytes::<16>()?);
+            Ok((contents, created, ticket))
+        });
+        self.with(|session| {
+            if session.generation != generation {
+                return Err(ObsidianError::Locked);
+            }
+            if session.restore_request != Some(request) {
+                return Err(ObsidianError::NoPendingRestore);
+            }
+            session.restore_request = None;
+            let (contents, created, ticket) = opened?;
+            let pending = session.pending_restore.insert(PendingRestore {
+                ticket,
+                created,
+                contents,
+                preview: None,
+                failed_apply: None,
+            });
+            let preview = restore_preview(&session.store, pending);
+            if preview.is_err() {
+                session.pending_restore = None;
+            }
+            preview
+        })
     }
 
     fn with<T>(
@@ -1424,6 +1454,42 @@ impl Drop for Release<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_previews_cannot_finish_after_cancel_or_reunlock() {
+        let directory = std::env::temp_dir().join(format!(
+            "obsidian-ffi-restore-request-{}",
+            HEXLOWER.encode(&obsidian_crypto::random_bytes::<8>().unwrap())
+        ));
+        let path = directory.join("vault.sqlite");
+        let store = ObsidianStore::new(path.to_string_lossy().into_owned());
+        let password = || b"correct horse battery".to_vec().into();
+        store
+            .create(NewProtection::Password {
+                password: password(),
+                profile: PasswordProfile::Constrained,
+            })
+            .unwrap();
+        let error = store.preview_restore_with(|| {
+            store.cancel_restore().unwrap();
+            Err(ObsidianError::BackupUnopened)
+        });
+        assert_eq!(error.err(), Some(ObsidianError::NoPendingRestore));
+
+        let error = store.preview_restore_with(|| {
+            store.lock();
+            store
+                .unlock(Credential::Password {
+                    password: password(),
+                })
+                .unwrap();
+            Err(ObsidianError::BackupUnopened)
+        });
+        assert_eq!(error.err(), Some(ObsidianError::Locked));
+        assert!(!store.is_locked());
+        store.lock();
+        let _ = std::fs::remove_dir_all(directory);
+    }
 
     #[test]
     fn a_failed_create_leaves_no_session_and_no_store() {

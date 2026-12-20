@@ -10,6 +10,8 @@ import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.RestorePreview
+import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
@@ -116,6 +118,16 @@ interface Vault {
     fun scheduleAccountDeletion(secretKey: ByteArray, password: ByteArray): AccountDeletionStatusView
 
     fun cancelAccountDeletion()
+
+    fun createBackup(): ByteArray
+
+    fun previewRestore(file: ByteArray, recoveryKey: ByteArray): RestorePreview
+
+    fun recountRestore(ticket: String): RestorePreview
+
+    fun cancelRestore()
+
+    fun applyRestore(ticket: String): RestoreSummary
 
     fun close()
 }

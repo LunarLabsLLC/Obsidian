@@ -1,7 +1,20 @@
 package gg.scala.obsidian.android
 
+import android.content.ActivityNotFoundException
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import gg.scala.obsidian.android.backup.BackupDocument
+import gg.scala.obsidian.android.backup.BackupFailure
+import gg.scala.obsidian.android.backup.BackupState
+import gg.scala.obsidian.android.backup.BackupStep
+import gg.scala.obsidian.android.backup.PickedBackup
+import gg.scala.obsidian.android.backup.RestoreFailure
+import gg.scala.obsidian.android.backup.RestoreState
+import gg.scala.obsidian.android.backup.RestoreStep
+import gg.scala.obsidian.android.backup.counts
+import gg.scala.obsidian.android.backup.review
+import gg.scala.obsidian.android.vault.RECOVERY_KEY_LENGTH
 import gg.scala.obsidian.android.vault.UnacceptedProtection
 import gg.scala.obsidian.android.vault.Vault
 import gg.scala.obsidian.android.vault.recoveryKeyCharacters
@@ -26,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.IOException
 
 /**
  * @author Luna
@@ -37,6 +51,7 @@ class VaultViewModel(
     private val copyToClipboard: (String, ByteArray) -> Unit,
     private val strongBiometrics: () -> Boolean = { false },
     private val worker: CoroutineDispatcher = Dispatchers.IO,
+    private val elapsedMillis: () -> Long = SystemClock::elapsedRealtime,
 ) : ViewModel() {
     private val state = MutableStateFlow(VaultUiState())
     private val gate = Any()
@@ -50,11 +65,19 @@ class VaultViewModel(
     private var lossDismissed = false
     private var revealRequest = 0L
     private var revealExpiry: Job? = null
+    private var backup: BackupState? = null
+    private var backupRequest = 0
+    private var sealedBackup: ByteArray? = null
+    private var restore: RestoreState? = null
+    private var restoreRequest = 0
+    private var restoreHeldUntil: Long? = null
+    private var restoreExpiry: Job? = null
+    private val restoreLane = worker.limitedParallelism(1)
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
     fun start() = work {
         val closed = closed()
-        update { closed }
+        update { closed.copy(resuming = restore != null) }
     }
 
     fun password(value: String) {
@@ -230,6 +253,8 @@ class VaultViewModel(
             state.update { it.copy(generator = null) }
             concealReveal()
             forgetRecoveryKey()
+            if (state.value.route == Route.BACKUP && backup?.step !in OUTLIVES_LOCK) dropBackup()
+            if (state.value.route == Route.RESTORE) interruptRestore()
         }
         session.lock()
         val closed = closed()
@@ -373,13 +398,27 @@ class VaultViewModel(
             concealReveal()
             state.update { it.copy(route = Route.SETTINGS, copied = null, notice = null) }
         }
+        loadSettings()
+    }
+
+    private fun loadSettings() {
         work {
             val ready = biometricsReady()
             val strong = strongBiometrics()
             val protection = session.deviceProtection()
+            val offered = try {
+                !linked()
+            } catch (_: ObsidianException) {
+                null
+            }
             update {
                 if (it.route != Route.SETTINGS) return@update it
-                it.copy(screenLockReady = ready, biometricStrong = strong, protection = protection)
+                it.copy(
+                    screenLockReady = ready,
+                    biometricStrong = strong,
+                    protection = protection,
+                    restoreOffered = offered,
+                )
             }
         }
     }
@@ -434,6 +473,321 @@ class VaultViewModel(
                 }
             }
         }
+    }
+
+    fun openBackup() {
+        synchronized(gate) {
+            if (state.value.route != Route.SETTINGS) return
+            state.update { it.copy(route = Route.BACKUP, notice = null) }
+            backup?.let {
+                show(it)
+                return
+            }
+            show(BackupState())
+        }
+        work {
+            val step = backupReadiness()
+            synchronized(gate) {
+                if (backup == BackupState()) show(BackupState(step))
+            }
+        }
+    }
+
+    fun leaveBackup() {
+        synchronized(gate) {
+            if (state.value.route != Route.BACKUP) return
+            if (backup?.step != BackupStep.WRITING) dropBackup()
+            state.update { it.copy(route = Route.SETTINGS, backup = null) }
+        }
+        loadSettings()
+    }
+
+    fun showBackupKit() = work {
+        val pending = session.pendingRecoveryKey()
+        synchronized(gate) {
+            if (backup?.step != BackupStep.KEY_PENDING) return@synchronized
+            show(BackupState())
+            if (pending.isNotEmpty()) {
+                update { it.copy(route = Route.RECOVERY_KEY, recoveryKey = pending, backup = null) }
+            }
+        }
+    }
+
+    fun makeBackup() {
+        val request = synchronized(gate) {
+            if (state.value.route != Route.BACKUP || backup?.step != BackupStep.READY) return
+            show(BackupState(BackupStep.MAKING))
+            ++backupRequest
+        }
+        work {
+            val sealed = try {
+                session.createBackup()
+            } catch (_: ObsidianException) {
+                null
+            }
+            val next = if (sealed != null) {
+                BackupState(BackupStep.SEALED)
+            } else {
+                val step = backupReadiness()
+                BackupState(step, BackupFailure.NOT_MADE.takeIf { step == BackupStep.READY })
+            }
+            settle(request, next, sealed)
+        }
+    }
+
+    fun chooseBackupLocation(launch: () -> Unit) {
+        val request = synchronized(gate) {
+            if (state.value.route != Route.BACKUP || backup?.step != BackupStep.SEALED) return
+            show(BackupState(BackupStep.CHOOSING))
+            backupRequest
+        }
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            settle(request, BackupState(failure = BackupFailure.NOT_WRITTEN))
+        }
+    }
+
+    fun backupLocationChosen(document: BackupDocument?) {
+        synchronized(gate) {
+            val sealed = sealedBackup
+            sealedBackup = null
+            if (document == null) {
+                if (sealed != null) show(BackupState())
+                return
+            }
+            if (sealed == null) {
+                if (backup == null && state.value.route in LOCKED_AFTER_RESTART) {
+                    backup = BackupState(failure = BackupFailure.NOT_WRITTEN)
+                }
+                viewModelScope.launch(worker) { document.discardIfEmpty() }
+                return
+            }
+            show(BackupState(BackupStep.WRITING))
+            val request = backupRequest
+            viewModelScope.launch(worker) { settle(request, written(document, sealed)) }
+        }
+    }
+
+    private fun written(document: BackupDocument, sealed: ByteArray): BackupState = try {
+        BackupState(BackupStep.SAVED, fileName = document.write(sealed))
+    } catch (_: Exception) {
+        BackupState(failure = BackupFailure.NOT_WRITTEN)
+    }
+
+    private fun backupReadiness(): BackupStep = try {
+        when {
+            !session.hasRecoveryKey() -> BackupStep.NO_KEY
+            session.pendingRecoveryKey().isNotEmpty() -> BackupStep.KEY_PENDING
+            else -> BackupStep.READY
+        }
+    } catch (_: ObsidianException) {
+        BackupStep.READY
+    }
+
+    private fun settle(request: Int, next: BackupState, sealed: ByteArray? = null) = synchronized(gate) {
+        if (request != backupRequest) return@synchronized
+        sealedBackup = sealed
+        show(next)
+    }
+
+    private fun show(next: BackupState) {
+        backup = next
+        state.update { if (it.route == Route.BACKUP) it.copy(backup = next) else it }
+    }
+
+    private fun dropBackup() {
+        backupRequest++
+        sealedBackup = null
+        backup = null
+    }
+
+    fun openRestore() {
+        synchronized(gate) {
+            if (state.value.route != Route.SETTINGS || state.value.restoreOffered != true) return
+            state.update { it.copy(route = Route.RESTORE, recoveryKey = "", notice = null) }
+            show(RestoreState())
+        }
+    }
+
+    fun leaveRestore() {
+        synchronized(gate) {
+            if (state.value.route != Route.RESTORE || restore?.step == RestoreStep.ADDING) return
+            dropRestore()
+            state.update { it.copy(route = Route.SETTINGS, restore = null, recoveryKey = "") }
+        }
+        viewModelScope.launch(restoreLane) { refusal { session.cancelRestore() } }
+        loadSettings()
+    }
+
+    fun chooseRestoreFile(launch: () -> Unit) {
+        synchronized(gate) {
+            val shown = restore ?: return
+            if (state.value.route != Route.RESTORE || shown.step !in CHOOSES_FILE) return
+            stopHoldingRestore()
+            show(shown.copy(step = RestoreStep.CHOOSING, failure = null))
+            state.update { it.copy(recoveryKey = "", error = null, errorField = null) }
+        }
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            restoreFileChosen { throw IOException() }
+        }
+    }
+
+    fun restoreFileChosen(read: (() -> PickedBackup)?) {
+        synchronized(gate) {
+            val held = restore?.takeIf { it.step == RestoreStep.CHOOSING }
+            if (held == null) {
+                if (read != null && restore == null && state.value.route in LOCKED_AFTER_RESTART) {
+                    show(RestoreState())
+                }
+                return
+            }
+            holdRestore()
+            if (read == null) {
+                show(held.copy(step = if (held.file == null) RestoreStep.FILE else RestoreStep.KEY))
+                return
+            }
+            show(RestoreState(RestoreStep.READING))
+            val request = restoreRequest
+            viewModelScope.launch(worker) {
+                val picked = try {
+                    read()
+                } catch (_: Exception) {
+                    null
+                }
+                settleRestore(request) {
+                    if (picked == null) {
+                        RestoreState(failure = RestoreFailure.UNREADABLE)
+                    } else {
+                        RestoreState(RestoreStep.KEY, file = picked)
+                    }
+                }
+            }
+        }
+    }
+
+    fun openRestoreFile() {
+        val typed = state.value.recoveryKey
+        val (request, file) = synchronized(gate) {
+            val file = restore?.takeIf { it.step == RestoreStep.KEY }?.file ?: return
+            if (state.value.route != Route.RESTORE || typed.length != RECOVERY_KEY_LENGTH) return
+            show(RestoreState(RestoreStep.OPENING, file = file))
+            restoreRequest to file
+        }
+        work(on = restoreLane) {
+            val settled = try {
+                refuseLinkedRestore()
+                val review = typed.toByteArray()
+                    .consumed { session.previewRestore(file.sealed, it) }
+                    .review(file.name)
+                settleRestore(request) {
+                    state.update { it.copy(recoveryKey = "") }
+                    RestoreState(RestoreStep.REVIEW, review = review)
+                }
+            } catch (refused: ObsidianException) {
+                val mismatch = backupKeyMessage(refused)
+                settleRestore(request) {
+                    if (mismatch != null) {
+                        state.update { it.copy(error = mismatch, errorField = Field.RECOVERY_KEY) }
+                    }
+                    RestoreState(
+                        step = RestoreStep.KEY,
+                        file = file,
+                        failure = RestoreFailure.of(refused, RestoreFailure.NOT_OPENED).takeIf { mismatch == null },
+                    )
+                }
+            }
+            if (!settled) refusal { session.cancelRestore() }
+        }
+    }
+
+    fun addRestored() {
+        val (request, shown) = synchronized(gate) {
+            val shown = restore?.takeIf { it.step == RestoreStep.REVIEW } ?: return
+            if (state.value.route != Route.RESTORE || shown.review?.counts?.addsNothing != false) return
+            show(shown.copy(step = RestoreStep.ADDING))
+            restoreRequest to shown
+        }
+        val review = shown.review ?: return
+        work(on = restoreLane) {
+            val next = try {
+                refuseLinkedRestore()
+                try {
+                    RestoreState(RestoreStep.DONE, added = session.applyRestore(review.ticket).counts())
+                } catch (_: ObsidianException.RestoreOutdated) {
+                    shown.copy(
+                        review = session.recountRestore(review.ticket).review(review.fileName),
+                        recounts = shown.recounts + 1,
+                    )
+                }
+            } catch (refused: ObsidianException) {
+                refusal { session.cancelRestore() }
+                RestoreState(failure = RestoreFailure.of(refused, RestoreFailure.NOT_ADDED))
+            }
+            settleRestore(request) { next }
+        }
+    }
+
+    fun finishRestore() = work {
+        val items = session.items(null)
+        synchronized(gate) {
+            if (restore?.step != RestoreStep.DONE) return@synchronized
+            val shown = update { it.copy(route = Route.LIST, restore = null, query = "", items = items) }
+            if (shown) dropRestore()
+        }
+    }
+
+    private fun linked(): Boolean = session.syncStatus().let { it.serverUrl != null || it.registered }
+
+    private fun refuseLinkedRestore() {
+        if (linked()) throw ObsidianException.SyncRequired()
+    }
+
+    private fun settleRestore(request: Int, next: () -> RestoreState): Boolean = synchronized(gate) {
+        if (request != restoreRequest) return false
+        show(next())
+        true
+    }
+
+    private fun show(next: RestoreState) {
+        restore = next
+        state.update {
+            if (it.route == Route.RESTORE) it.copy(restore = next) else it.copy(resuming = true)
+        }
+    }
+
+    private fun interruptRestore() {
+        val step = restore?.step
+        if (step == RestoreStep.CHOOSING || step == RestoreStep.READING) return
+        dropRestore()
+        if (step == RestoreStep.ADDING) restore = RestoreState(failure = RestoreFailure.INTERRUPTED)
+    }
+
+    private fun holdRestore() {
+        stopHoldingRestore()
+        restoreHeldUntil = elapsedMillis() + HOLD_RESTORE_MILLIS
+        restoreExpiry = viewModelScope.launch {
+            delay(HOLD_RESTORE_MILLIS)
+            synchronized(gate) {
+                if (state.value.route == Route.RESTORE) return@synchronized
+                dropRestore()
+                state.update { it.copy(resuming = false) }
+            }
+        }
+    }
+
+    private fun stopHoldingRestore() {
+        restoreExpiry?.cancel()
+        restoreExpiry = null
+        restoreHeldUntil = null
+    }
+
+    private fun dropRestore() {
+        stopHoldingRestore()
+        restoreRequest++
+        restore = null
     }
 
     fun leftForeground() = lock()
@@ -799,7 +1153,16 @@ class VaultViewModel(
             return
         }
         val items = session.items(state.value.query)
-        update { it.copy(password = "", route = Route.LIST, items = items) }
+        update {
+            it.copy(
+                password = "",
+                recoveryKey = "",
+                route = home(),
+                backup = backup,
+                restore = restore,
+                items = items,
+            )
+        }
     }
 
     private fun Work.showItems(notice: String? = null) {
@@ -807,7 +1170,9 @@ class VaultViewModel(
         update {
             forgetRecoveryKey()
             it.copy(
-                route = Route.LIST,
+                route = home(),
+                backup = backup,
+                restore = restore,
                 recoveryKey = "",
                 password = "",
                 repeat = "",
@@ -815,6 +1180,15 @@ class VaultViewModel(
                 items = items,
                 notice = notice,
             )
+        }
+    }
+
+    private fun home(): Route {
+        if (restoreHeldUntil?.let { elapsedMillis() >= it } == true) dropRestore()
+        return when {
+            restore != null -> Route.RESTORE
+            backup != null -> Route.BACKUP
+            else -> Route.LIST
         }
     }
 
@@ -841,6 +1215,7 @@ class VaultViewModel(
             recoveryOffered = session.hasRecoveryKey(),
             deviceUnlockOff = state.value.deviceUnlockOff
                 ?: lossReason(ready).takeIf { !lossDismissed && session.deviceKeyLost() },
+            resuming = restore != null,
         )
     }
 
@@ -855,6 +1230,8 @@ class VaultViewModel(
             generation++
             clearGenerated()
             forgetRecoveryKey()
+            dropBackup()
+            dropRestore()
             state.value = VaultUiState()
         }
         session.lock()
@@ -867,7 +1244,11 @@ class VaultViewModel(
         fill(0)
     }
 
-    private fun work(savingDraft: Boolean = false, step: suspend Work.() -> Unit) {
+    private fun work(
+        savingDraft: Boolean = false,
+        on: CoroutineDispatcher = worker,
+        step: suspend Work.() -> Unit,
+    ) {
         val work = Work(synchronized(gate) { generation })
         viewModelScope.launch {
             val started = work.update {
@@ -880,7 +1261,7 @@ class VaultViewModel(
             }
             if (!started) return@launch
             try {
-                withContext(worker) { work.step() }
+                withContext(on) { work.step() }
             } catch (failure: ObsidianException) {
                 if (failure is ObsidianException.DeviceKey &&
                     failure.reason is DeviceKeyException.Invalidated
@@ -966,11 +1347,17 @@ class VaultViewModel(
         }
 
     private fun recoveryKeyMessage(refused: ObsidianException): String? = when (refused) {
-        is ObsidianException.RecoveryKeyMistyped, is ObsidianException.InvalidInput ->
-            "This Recovery Key has a mistyped character. Compare each group with the copy you saved."
+        is ObsidianException.RecoveryKeyMistyped, is ObsidianException.InvalidInput -> MISTYPED_RECOVERY_KEY
         is ObsidianException.WrongCredential ->
             "This looks like a valid Recovery Key, but it does not open this vault. Use the one " +
                 "you saved for the vault on this device."
+        else -> null
+    }
+
+    private fun backupKeyMessage(refused: ObsidianException): String? = when (refused) {
+        is ObsidianException.RecoveryKeyMistyped -> MISTYPED_RECOVERY_KEY
+        is ObsidianException.BackupUnopened, is ObsidianException.BackupPasswordOnly ->
+            "This Recovery Key does not open the backup, or the file was changed."
         else -> null
     }
 
@@ -983,6 +1370,12 @@ class VaultViewModel(
 
     private companion object {
         val SETTING_A_PASSWORD = setOf(Route.CREATE, Route.NEW_PASSWORD)
+        val OUTLIVES_LOCK = setOf(BackupStep.CHOOSING, BackupStep.WRITING)
+        val LOCKED_AFTER_RESTART = setOf(Route.LOADING, Route.UNLOCK)
+        val CHOOSES_FILE = setOf(RestoreStep.FILE, RestoreStep.KEY)
+        const val HOLD_RESTORE_MILLIS = 300_000L
+        const val MISTYPED_RECOVERY_KEY = "This Recovery Key has a mistyped character. Compare each " +
+            "group with the copy you saved."
         const val WRONG_MASTER_PASSWORD = "That is not the master password for this vault."
         const val NEW_PASSWORD_NOT_CONFIRMED = "Your master password was not changed. Confirm with " +
             "your fingerprint, face or screen lock to save it."

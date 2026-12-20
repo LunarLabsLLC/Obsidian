@@ -8,6 +8,7 @@ use crate::error::{AppError, AppResult};
 use crate::platform::{clipboard, files};
 use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
+use crate::transfer::restore::{PickedBackup, RestoreReview, RestoreSummary};
 use crate::vault::Session;
 use crate::vault::account::{KitView, Status};
 use crate::vault::items::{Code, Detail, ItemInput, SetupQr, Snapshot, Version};
@@ -113,7 +114,7 @@ pub async fn save_kit(app: AppHandle) -> AppResult<bool> {
     run(app, |app, session| {
         let text = session.kit_text()?;
         const NAME: &str = "obsidian-recovery-kit.txt";
-        refuse_kit_id_name(session, NAME)?;
+        refuse_kit_id_name(recovery_kit_id(session).as_deref(), NAME)?;
         let Some(path) = file_dialog(app)
             .set_file_name(NAME)
             .blocking_save_file()
@@ -121,7 +122,7 @@ pub async fn save_kit(app: AppHandle) -> AppResult<bool> {
         else {
             return Ok(false);
         };
-        refuse_chosen_name(session, &path)?;
+        refuse_chosen_name(recovery_kit_id(session).as_deref(), &path)?;
         crate::platform::files::write_to_destination(&path, text.as_bytes())?;
         Ok(true)
     })
@@ -502,6 +503,49 @@ pub async fn import_apply(app: AppHandle, vault: String) -> AppResult<usize> {
 }
 
 #[tauri::command]
+pub async fn restore_pick(app: AppHandle) -> AppResult<Option<PickedBackup>> {
+    run(app, |app, session| {
+        let picking = session.opening();
+        session.check_local_restore()?;
+        let Some(path) = file_dialog(app)
+            .blocking_pick_file()
+            .and_then(|path| path.into_path().ok())
+        else {
+            return Ok(None);
+        };
+        session.restore_read(picking, &path).map(Some)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn restore_preview(
+    app: AppHandle,
+    ticket: String,
+    recovery_key: Zeroizing<String>,
+) -> AppResult<RestoreReview> {
+    run(app, move |_, session| {
+        session.restore_preview(&ticket, &recovery_key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn restore_recount(app: AppHandle, ticket: String) -> AppResult<RestoreReview> {
+    run(app, move |_, session| session.restore_recount(&ticket)).await
+}
+
+#[tauri::command]
+pub async fn restore_cancel(app: AppHandle, ticket: String) -> AppResult<()> {
+    run(app, move |_, session| session.restore_cancel(&ticket)).await
+}
+
+#[tauri::command]
+pub async fn restore_apply(app: AppHandle, ticket: String) -> AppResult<RestoreSummary> {
+    run(app, move |_, session| session.restore_apply(&ticket, false)).await
+}
+
+#[tauri::command]
 pub async fn export_vault(app: AppHandle, password: Zeroizing<String>) -> AppResult<Option<usize>> {
     run(app, move |app, session| {
         if !session.is_unlocked() {
@@ -522,9 +566,9 @@ pub async fn export_vault(app: AppHandle, password: Zeroizing<String>) -> AppRes
 #[tauri::command]
 pub async fn save_backup(app: AppHandle) -> AppResult<Option<String>> {
     run(app, |app, session| {
-        let backup = session.backup()?;
+        let (backup, kit_id) = session.backup()?;
         let suggested = crate::transfer::backup::suggested_file_name();
-        refuse_kit_id_name(session, &suggested)?;
+        refuse_kit_id_name(kit_id.as_deref(), &suggested)?;
         let Some(path) = file_dialog(app)
             .set_file_name(&suggested)
             .blocking_save_file()
@@ -532,7 +576,7 @@ pub async fn save_backup(app: AppHandle) -> AppResult<Option<String>> {
         else {
             return Ok(None);
         };
-        refuse_chosen_name(session, &path)?;
+        refuse_chosen_name(kit_id.as_deref(), &path)?;
         files::write_backup(&path, &backup).map_err(|_| AppError::FileNotWritten)?;
         Ok(path
             .file_name()
@@ -541,11 +585,8 @@ pub async fn save_backup(app: AppHandle) -> AppResult<Option<String>> {
     .await
 }
 
-fn refuse_kit_id_name(session: &Session, name: &str) -> AppResult<()> {
-    let Some(id) = recovery_kit_id(session) else {
-        return Ok(());
-    };
-    if files::name_carries_recovery_kit_id(name, &id) {
+fn refuse_kit_id_name(kit_id: Option<&str>, name: &str) -> AppResult<()> {
+    if kit_id.is_some_and(|id| files::name_carries_recovery_kit_id(name, id)) {
         return Err(AppError::Invalid(
             "choose a file name that does not identify this account".to_owned(),
         ));
@@ -553,11 +594,11 @@ fn refuse_kit_id_name(session: &Session, name: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn refuse_chosen_name(session: &Session, path: &std::path::Path) -> AppResult<()> {
+fn refuse_chosen_name(kit_id: Option<&str>, path: &std::path::Path) -> AppResult<()> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Ok(());
     };
-    refuse_kit_id_name(session, name)
+    refuse_kit_id_name(kit_id, name)
 }
 
 fn recovery_kit_id(session: &Session) -> Option<String> {
@@ -665,6 +706,31 @@ mod tests {
     use obsidian_model::{Field, FieldKind, Item, ItemKind};
 
     use super::{GeneratorOptions, Scored, ScoredField};
+
+    #[test]
+    fn a_locked_vault_still_refuses_an_identifying_backup_name() {
+        use crate::error::AppError;
+        use crate::vault::testing::{PASSWORD, Scratch};
+        use std::path::Path;
+
+        let scratch = Scratch::new("backup-name-after-lock");
+        scratch
+            .session
+            .create_account(PASSWORD, None, None)
+            .unwrap();
+        scratch.session.confirm_kit(false).unwrap();
+        let (_, kit_id) = scratch.session.backup().unwrap();
+        let name = format!("backup-{}.obsidian", kit_id.as_deref().unwrap());
+        scratch.session.lock();
+        assert!(matches!(
+            super::refuse_chosen_name(kit_id.as_deref(), Path::new(&name)),
+            Err(AppError::Invalid(_))
+        ));
+        assert!(
+            super::refuse_chosen_name(kit_id.as_deref(), Path::new("vault-backup.obsidian"))
+                .is_ok()
+        );
+    }
 
     #[test]
     fn the_form_scores_a_password_against_the_same_inputs_as_the_report() {

@@ -10,6 +10,8 @@ struct VaultSettingsScreen: View {
     @State private var password = ""
     @State private var failure: String?
     @State private var submitting = false
+    @State private var detent = PresentationDetent.medium
+    @State private var opensBackups: Bool?
 
     private var unlockLabel: String {
         if let biometry = model.biometry {
@@ -25,16 +27,16 @@ struct VaultSettingsScreen: View {
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
                             Button("Done", action: { dismiss() })
-                                .disabled(submitting)
+                                .disabled(submitting || model.restoring)
                         }
                     }
             }
             #if os(macOS)
             .frame(minWidth: Size.flowColumnWide, minHeight: Size.flowColumn)
             #else
-            .presentationDetents([.medium, .large])
+            .presentationDetents([.medium, .large], selection: $detent)
             #endif
-            .interactiveDismissDisabled(submitting)
+            .interactiveDismissDisabled(submitting || model.restoring)
         } else {
             content
         }
@@ -76,6 +78,10 @@ struct VaultSettingsScreen: View {
                 if let failure {
                     FieldError(text: failure)
                 }
+
+                Divider()
+
+                backup
             }
             .padding(Space.x24)
             .frame(maxWidth: Size.flowColumnWide)
@@ -91,6 +97,7 @@ struct VaultSettingsScreen: View {
                 PrivacyCover()
             }
         }
+        .task(id: model.generation) { opensBackups = await model.canOpenBackup() }
         .onDisappear(perform: clear)
         .onChange(of: model.generation) { _, _ in clear() }
         .onChange(of: scenePhase) { _, phase in
@@ -149,6 +156,60 @@ struct VaultSettingsScreen: View {
             }
             failure = message
         }
+    }
+
+    private var backup: some View {
+        VStack(alignment: .leading, spacing: Space.x4) {
+            Text("Backup")
+                .textStyle(.titleSmall)
+                .foregroundStyle(palette.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            backupRow("Encrypted backup", text: Messages.backupScope, identifier: "encrypted-backup") {
+                BackupScreen()
+            }
+            backupRow(
+                "Open an encrypted backup",
+                text: opensBackups == false ? Messages.restoreLinked : Messages.restoreScope,
+                identifier: "open-encrypted-backup"
+            ) {
+                BackupOpenScreen()
+            }
+            .disabled(opensBackups != true)
+        }
+    }
+
+    private func backupRow(
+        _ title: String,
+        text: String,
+        identifier: String,
+        @ViewBuilder destination: () -> some View
+    ) -> some View {
+        NavigationLink {
+            destination()
+                .onAppear { detent = .large }
+        } label: {
+            HStack(spacing: Space.x12) {
+                VStack(alignment: .leading, spacing: Space.x2) {
+                    Text(title)
+                        .textStyle(.body)
+                        .foregroundStyle(palette.textPrimary)
+                    Text(text)
+                        .textStyle(.bodySmall)
+                        .foregroundStyle(palette.textSecondary)
+                }
+                .multilineTextAlignment(.leading)
+                Spacer(minLength: Space.x8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: Size.iconSm))
+                    .foregroundStyle(palette.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: Size.row)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(submitting)
+        .accessibilityIdentifier(identifier)
     }
 
     private func clear() {

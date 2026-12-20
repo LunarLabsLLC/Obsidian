@@ -58,7 +58,11 @@ fun UnlockScreen(
         if (state.password.isEmpty()) passwordFocus.requestFocus() else onUnlock()
     }
     Stage(
-        line = "This vault is on this device only.",
+        line = if (state.resuming) {
+            "Unlock to continue with the backup."
+        } else {
+            "This vault is on this device only."
+        },
         padlock = Sizes.stagePadlock,
         widePadlock = UNLOCK_WIDE_PADLOCK,
         wordmark = Sizes.wordmark,

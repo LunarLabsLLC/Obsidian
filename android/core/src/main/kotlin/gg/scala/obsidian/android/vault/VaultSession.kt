@@ -17,6 +17,8 @@ import gg.scala.obsidian.ffi.ObsidianStore
 import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.RestorePreview
+import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
@@ -191,6 +193,17 @@ class VaultSession(
     ): AccountDeletionStatusView = store.scheduleAccountDeletion(secretKey, password, transport)
 
     override fun cancelAccountDeletion() = store.cancelAccountDeletion(transport)
+
+    override fun createBackup(): ByteArray = store.createBackup()
+
+    override fun previewRestore(file: ByteArray, recoveryKey: ByteArray): RestorePreview =
+        store.previewRestore(file, recoveryKey)
+
+    override fun recountRestore(ticket: String): RestorePreview = store.recountRestore(ticket)
+
+    override fun cancelRestore() = store.cancelRestore()
+
+    override fun applyRestore(ticket: String): RestoreSummary = store.applyRestore(ticket, transport)
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {

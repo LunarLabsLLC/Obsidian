@@ -51,6 +51,7 @@ import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
+import gg.scala.obsidian.android.backup.RestoreStep
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.BottomNavigation
 import gg.scala.obsidian.android.ui.component.DiscardGuard
@@ -65,6 +66,8 @@ import gg.scala.obsidian.android.ui.screen.NewPasswordScreen
 import gg.scala.obsidian.android.ui.screen.PasswordFindings
 import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
 import gg.scala.obsidian.android.ui.screen.RecoveryUnlockScreen
+import gg.scala.obsidian.android.ui.screen.RestoreBackupScreen
+import gg.scala.obsidian.android.ui.screen.SaveBackupScreen
 import gg.scala.obsidian.android.ui.screen.SecurityCheckScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
@@ -141,6 +144,16 @@ class VaultActions(
     val useGenerated: () -> Unit = {},
     val startCreate: () -> Unit = {},
     val backToWelcome: () -> Unit = {},
+    val openBackup: () -> Unit = {},
+    val leaveBackup: () -> Unit = {},
+    val makeBackup: () -> Unit = {},
+    val showBackupKit: () -> Unit = {},
+    val openRestore: () -> Unit = {},
+    val leaveRestore: () -> Unit = {},
+    val chooseRestoreFile: () -> Unit = {},
+    val openRestoreFile: () -> Unit = {},
+    val addRestored: () -> Unit = {},
+    val finishRestore: () -> Unit = {},
 )
 
 @Composable
@@ -205,12 +218,15 @@ private fun VaultContent(
     compact: Boolean,
 ) {
     val unlocked = when (state.route) {
-        Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK -> true
+        Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK,
+        Route.BACKUP, Route.RESTORE -> true
         else -> false
     }
     val listState = key(unlocked) { rememberLazyListState() }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
+    var settingsCaller by remember { mutableStateOf<Route?>(null) }
+    LaunchedEffect(state.route) { if (state.route != Route.SETTINGS) settingsCaller = state.route }
     val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
     Column(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -280,6 +296,9 @@ private fun VaultContent(
                             state = state,
                             onBack = if (compact) null else actions.closeSettings,
                             onChangeDeviceUnlock = actions.askToChangeDeviceUnlock,
+                            onBackup = actions.openBackup,
+                            onRestore = actions.openRestore,
+                            returnedFrom = settingsCaller,
                         )
                     }
                 }
@@ -295,6 +314,41 @@ private fun VaultContent(
                             onTurnOn = actions.turnOnDeviceUnlock,
                             onTurnOff = actions.turnOffDeviceUnlock,
                         )
+                    }
+                }
+                Route.BACKUP -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.leaveBackup)
+                    val backup = state.backup
+                    if (backup != null) {
+                        Pane(Sizes.formPane) {
+                            SaveBackupScreen(
+                                state = backup,
+                                onBack = actions.leaveBackup,
+                                onSave = actions.makeBackup,
+                                onShowKit = actions.showBackupKit,
+                            )
+                        }
+                    }
+                }
+                Route.RESTORE -> {
+                    SecureScreen()
+                    val restore = state.restore
+                    val leave = if (restore?.step == RestoreStep.DONE) actions.finishRestore else actions.leaveRestore
+                    BackHandler(onBack = leave)
+                    if (restore != null) {
+                        Pane(Sizes.formPane) {
+                            RestoreBackupScreen(
+                                state = state,
+                                restore = restore,
+                                zone = zone,
+                                onBack = leave,
+                                onChoose = actions.chooseRestoreFile,
+                                onRecoveryKey = actions.recoveryKey,
+                                onOpen = actions.openRestoreFile,
+                                onAdd = actions.addRestored,
+                            )
+                        }
                     }
                 }
                 Route.LIST, Route.EDIT -> {

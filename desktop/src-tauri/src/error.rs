@@ -15,9 +15,18 @@ pub enum AppError {
     DeviceUnlockUnavailable,
     DeviceUnlockUnsupported,
     FileNotWritten,
+    RecoveryKeyUnconfirmed,
+    NoRecoveryKey,
     Unreachable(String),
     SyncUnavailable,
     Invalid(String),
+    RecoveryKeyMistyped,
+    BackupUnopened,
+    BackupNewer,
+    VaultLimit,
+    RestoreOutdated,
+    RestoreEnded,
+    LinkedRestoreUnavailable,
     Failed(String),
 }
 
@@ -31,6 +40,8 @@ impl From<VaultError> for AppError {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::Crypto(_) => Self::WrongPassword,
+            VaultError::VaultLimit => Self::VaultLimit,
+            VaultError::PreviewOutdated => Self::RestoreOutdated,
             other => Self::Failed(other.to_string()),
         }
     }

@@ -126,6 +126,7 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     func lock() {
         locked = true
+        heldTicket = nil
     }
 
     func personalVaultId() throws -> String {
@@ -179,6 +180,51 @@ final class FakeVault: Vault, @unchecked Sendable {
             note: input.note
         )
         return id
+    }
+
+    var backup = Data()
+    var restore: RestorePreview?
+    private(set) var previews = 0
+    private(set) var applied = 0
+    private let holding = NSLock()
+    private var held: String?
+    private(set) var heldTicket: String? {
+        get { holding.withLock { held } }
+        set { holding.withLock { held = newValue } }
+    }
+
+    func createBackup() throws -> Data {
+        interrupted()
+        if let failure { throw failure }
+        if pending != nil { throw ObsidianError.NotAllowed }
+        return backup
+    }
+
+    func previewRestore(file: Data, recoveryKey: Data) throws -> RestorePreview {
+        previews += 1
+        interrupted()
+        if let failure { throw failure }
+        guard let restore else { throw ObsidianError.BackupUnopened }
+        heldTicket = restore.ticket
+        return restore
+    }
+
+    func recountRestore(ticket: String) throws -> RestorePreview {
+        guard let restore, heldTicket == ticket else { throw ObsidianError.NoPendingRestore }
+        return restore
+    }
+
+    func cancelRestore() throws {
+        heldTicket = nil
+    }
+
+    func applyRestore(ticket: String) throws -> RestoreSummary {
+        interrupted()
+        if let failure { throw failure }
+        let summary = try recountRestore(ticket: ticket).summary
+        heldTicket = nil
+        applied += 1
+        return summary
     }
 
     var syncServerUrl: String?

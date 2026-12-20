@@ -1,16 +1,24 @@
 import type { Ref } from 'react';
 import { FieldError, regroup } from '../kit/controls';
 
-export function formatSecretKey(value: string) {
-  let clean = value
+export const RECOVERY_KEY_LENGTH = 56;
+
+const symbols = (value: string) =>
+  value
     .toUpperCase()
-    .replace(/^\s*S1-/, '')
     .replace(/O/g, '0')
     .replace(/[IL]/g, '1')
     .replace(/[^0-9A-HJKMNP-TV-Z]/g, '');
+
+const grouped = (value: string, length: number) => value.slice(0, length).replace(/(.{4})(?=.)/g, '$1-');
+
+export function formatSecretKey(value: string) {
+  let clean = symbols(value.toUpperCase().replace(/^\s*S1-/, ''));
   if (clean.length > 32 && clean.startsWith('S1')) clean = clean.slice(2);
-  return clean.slice(0, 32).replace(/(.{4})(?=.)/g, '$1-');
+  return grouped(clean, 32);
 }
+
+export const formatRecoveryKey = (value: string) => grouped(symbols(value), RECOVERY_KEY_LENGTH);
 
 const MISMATCH =
   'This key does not pass its check for this account. A character is mistyped, or the key belongs to a different account. Compare each group with your kit.';

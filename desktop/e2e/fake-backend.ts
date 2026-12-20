@@ -1,4 +1,6 @@
-import type { OpenObsidianStatus, Status } from '../src/api';
+import type { ErrorCode, OpenObsidianStatus, PickedBackup, RestoreReview, RestoreSummary, Status } from '../src/api';
+
+type RestoreAnswer<T> = T | { error: ErrorCode };
 
 export const MASTER_PASSWORD = ['lantern', 'quartz', 'meadow', 'otter', '41'].join('-');
 
@@ -33,6 +35,15 @@ export interface FakeOptions {
   stuckSignOuts?: number;
   holdDiscard?: boolean;
   exportFails?: boolean;
+  backupResults?: ({ saved: string | null } | { error: ErrorCode })[];
+  holdBackup?: boolean;
+  restore?: {
+    pick?: RestoreAnswer<PickedBackup | null>[];
+    preview?: RestoreAnswer<RestoreReview>[];
+    recount?: RestoreAnswer<RestoreReview>[];
+    apply?: RestoreAnswer<RestoreSummary>[];
+    hold?: boolean;
+  };
   breachPinned?: string;
   breachPolicyUnreadable?: boolean;
   breachLeadsHere?: boolean;
@@ -76,6 +87,12 @@ export function installFakeBackend(options: FakeOptions) {
   type Fail = { code: string; message?: string };
 
   const syncResults = [...(options.syncResults ?? [])];
+  const backupResults = [...(options.backupResults ?? [])];
+  const restoreAnswer = (answers: unknown[] = []) => {
+    if (!unlocked) return fail('locked');
+    const next = answers.shift() ?? null;
+    return next && typeof next === 'object' && 'error' in next ? fail(String(next.error)) : next;
+  };
   const shortcutResults = [...(options.shortcutResults ?? [])];
   let settingsFlow = false;
   const lockWatchResults = [...(options.lockWatchResults ?? [])];
@@ -409,6 +426,27 @@ export function installFakeBackend(options: FakeOptions) {
     },
     import_pick: () => options.importPreview ?? null,
     export_vault: () => (options.exportFails ? fail('file-not-written') : items.length),
+    save_backup: async () => {
+      if (!unlocked) return fail('locked');
+      if (options.holdBackup) {
+        await new Promise<void>(resolve => Object.assign(window, { __finishBackup: resolve }));
+      }
+      const result = backupResults.shift() ?? { saved: 'obsidian-backup-2026-12-20.obsidian' };
+      if ('saved' in result) return result.saved;
+      if (result.error === 'locked') unlocked = false;
+      return fail(result.error);
+    },
+    restore_pick: () => restoreAnswer(options.restore?.pick),
+    restore_preview: () => restoreAnswer(options.restore?.preview),
+    restore_recount: () => restoreAnswer(options.restore?.recount),
+    restore_cancel: () => (unlocked ? null : fail('locked')),
+    restore_apply: async () => {
+      const generation = lockGeneration;
+      if (options.restore?.hold) {
+        await new Promise<void>(resolve => Object.assign(window, { __finishRestore: resolve }));
+      }
+      return generation === lockGeneration ? restoreAnswer(options.restore?.apply) : fail('locked');
+    },
     sync_now: async () => {
       if (!unlocked) return fail('locked');
       if (!server) return null;

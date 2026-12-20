@@ -5,6 +5,7 @@ import { openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Mark, Spinner, Status, Strength, strengthWord } from '../kit/visual';
 import { ImportFlow } from './Import';
+import { RestoreBackup } from './RestoreBackup';
 
 type Step = 'account' | 'kit' | 'confirm' | 'theme' | 'import';
 
@@ -542,16 +543,19 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
 export function Onboarding({
   resume,
   onSignIn,
+  onLock,
   onDone
 }: {
   resume?: Kit | null;
   onSignIn: () => void;
+  onLock: () => void;
   onDone: () => void;
 }) {
   const [step, setStep] = useState<Step>(resume ? 'kit' : 'account');
   const [kit, setKit] = useState<Kit | null>(resume ?? null);
   const [saved, setSaved] = useState('');
   const [discard, setDiscard] = useState<DiscardState>('idle');
+  const [restoring, setRestoring] = useState(false);
   const main = useRef<HTMLElement>(null);
   const startOver = async () => {
     setDiscard('busy');
@@ -652,7 +656,12 @@ export function Onboarding({
             </div>
           </div>
         )}
-        {step === 'import' && <ImportFlow onDone={onDone} skip={{ label: 'Skip for now' }} />}
+        {step === 'import' &&
+          (restoring ? (
+            <RestoreBackup onLock={onLock} onCancel={() => setRestoring(false)} onDone={onDone} />
+          ) : (
+            <ImportFlow onDone={onDone} onBackup={() => setRestoring(true)} skip={{ label: 'Skip for now' }} />
+          ))}
       </main>
     </div>
   );

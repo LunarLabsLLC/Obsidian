@@ -117,6 +117,7 @@ export function App() {
           key={resume ? 'resume' : 'new'}
           resume={resume}
           onSignIn={() => setScreen('signin')}
+          onLock={locked}
           onDone={() => void route()}
         />
       )}

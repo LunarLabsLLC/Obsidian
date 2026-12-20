@@ -28,6 +28,11 @@ public protocol Vault: Sendable {
     func item(vaultId: String, itemId: String) throws -> ItemView
     func value(vaultId: String, itemId: String, field: String) throws -> String
     @discardableResult func saveLogin(_ input: LoginInput) throws -> String
+    func createBackup() throws -> Data
+    func previewRestore(file: Data, recoveryKey: Data) throws -> RestorePreview
+    func recountRestore(ticket: String) throws -> RestorePreview
+    func cancelRestore() throws
+    func applyRestore(ticket: String) throws -> RestoreSummary
     func strength(of password: String) -> PasswordStrength
     func syncStatus() throws -> SyncStatus
     func syncNow() throws -> SyncNowOutcome

@@ -22,6 +22,7 @@ import {
   type Status as VaultStatus
 } from '../api';
 import { ImportFlow } from '../flows/Import';
+import { RestoreBackup } from '../flows/RestoreBackup';
 import { confirmSignOut } from '../flows/SignOut';
 import {
   type Anchor,
@@ -43,6 +44,7 @@ import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
 import { initials, matches, onWindows, recency, TYPES, typeOf, userLabel } from './model';
 import { Row } from './Row';
+import { receiveBackupOutcome } from './SaveBackup';
 import { Settings, type SettingsTab } from './Settings';
 import { SetupQr } from './SetupQr';
 import { SshApprovals } from './SshApprovals';
@@ -64,7 +66,8 @@ type Page =
   | { kind: 'security' }
   | { kind: 'shared' }
   | { kind: 'settings'; tab: SettingsTab }
-  | { kind: 'import'; back: Page };
+  | { kind: 'import'; back: Page }
+  | { kind: 'restore'; back: Page };
 type Sync = 'local' | 'syncing' | 'synced' | 'maintenance' | 'offline' | 'unavailable' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
@@ -151,6 +154,7 @@ export function Vault({
       : 'Keep your recovery kit handy. You may need the key again to unlock.';
   const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
+  const restoring = useRef(false);
   const shareDialog = useRef<(() => void) | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -305,6 +309,8 @@ export function Vault({
     void reload();
   }, [reload]);
 
+  useEffect(() => receiveBackupOutcome(status.account), [status.account]);
+
   useEffect(() => {
     if (status.protection !== 'none') return;
     announce(`${NOT_KEPT} ${keyReminder}`);
@@ -416,6 +422,7 @@ export function Vault({
   }, [active, snapshot, onLock]);
 
   const guard = (next: () => void) => {
+    if (restoring.current) return announce('Still working. Keep Obsidian open.');
     if (!dirty.current) return next();
     openDialog({
       title: 'Discard this item?',
@@ -954,6 +961,7 @@ export function Vault({
       return;
     } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
+      if (restoring.current) return;
       if (page) setPage(null);
       if (layout === 'narrow' && view.kind !== 'form') setShowItem(false);
       requestAnimationFrame(() => {
@@ -1327,7 +1335,7 @@ export function Vault({
             data-tip="right"
             data-label="Settings"
             aria-label="Settings"
-            aria-current={page?.kind === 'settings' || page?.kind === 'import' ? 'true' : undefined}
+            aria-current={page && ['settings', 'import', 'restore'].includes(page.kind) ? 'true' : undefined}
             onClick={() => showSettings('security')}
           >
             <Icon name="nav.settings" />
@@ -1667,9 +1675,11 @@ export function Vault({
               ? 'Security Center'
               : page?.kind === 'import'
                 ? 'Import'
-                : page?.kind === 'shared'
-                  ? 'Shared links'
-                  : 'Settings'
+                : page?.kind === 'restore'
+                  ? 'Encrypted backup'
+                  : page?.kind === 'shared'
+                    ? 'Shared links'
+                    : 'Settings'
           }
           hidden={!page}
         >
@@ -1712,6 +1722,7 @@ export function Vault({
               }}
               onSync={() => void runSync()}
               onImport={() => setPage({ kind: 'import', back: page })}
+              onOpenBackup={() => setPage({ kind: 'restore', back: page })}
               onConnect={connect}
               onSignOut={signOut}
             />
@@ -1720,9 +1731,26 @@ export function Vault({
             <ImportFlow
               page
               skip={{ label: 'Cancel' }}
+              onBackup={() => setPage({ kind: 'restore', back: page })}
               onDone={async imported => {
                 setPage(imported ? null : page.back);
                 if (imported) await changed();
+              }}
+            />
+          )}
+          {page?.kind === 'restore' && (
+            <RestoreBackup
+              page
+              onLock={onLock}
+              onApplying={applying => {
+                restoring.current = applying;
+              }}
+              onChanged={() => void changed()}
+              onCancel={() => setPage(page.back)}
+              onDone={() => {
+                setQuery('');
+                goScope({ kind: 'all' });
+                requestAnimationFrame(() => listEl.current?.focus());
               }}
             />
           )}
