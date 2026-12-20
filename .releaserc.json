@@ -31,15 +31,7 @@
     [
       "@semantic-release/exec",
       {
-        "generateNotesCmd": "git-cliff --config cliff.toml --unreleased --tag ${nextRelease.gitTag} --strip all",
-        "prepareCmd": "git-cliff --config cliff.toml --tag ${nextRelease.gitTag} --output CHANGELOG.md"
-      }
-    ],
-    [
-      "@semantic-release/git",
-      {
-        "assets": ["CHANGELOG.md"],
-        "message": "chore(release): ${nextRelease.version} [skip ci]"
+        "generateNotesCmd": "git-cliff --config cliff.toml --unreleased --tag ${nextRelease.gitTag} --strip all"
       }
     ],
     [
