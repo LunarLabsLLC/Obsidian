@@ -21,6 +21,16 @@ pub fn raise_main(app: &AppHandle, activation_token: Option<&str>, activation_ti
         let backend = surface.as_ref().map(|surface| surface.display().backend());
         match backend {
             Some(gdk::Backend::Wayland) => {
+                if let Some(token) = activation_token.filter(|token| !token.is_empty()) {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    if let Some(surface) =
+                        gtk_window.window().filter(|surface| surface.is_viewable())
+                    {
+                        surface.set_startup_id(token);
+                    }
+                    return;
+                }
                 if let Some(timestamp) = activation_time {
                     gtk_window.present_with_time(timestamp as u32);
                 } else {
