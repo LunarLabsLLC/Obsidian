@@ -1,5 +1,8 @@
 import ObsidianVault
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct PrimaryButtonStyle: ButtonStyle {
     var icon = "return"
@@ -270,6 +273,7 @@ struct StepDots: View {
 
 struct FlowScroll<Content: View>: View {
     let error: String?
+    var phoneKeyboardAnchor: String?
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -280,7 +284,12 @@ struct FlowScroll<Content: View>: View {
             .onChange(of: error) { reveal(scroll) }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentInsets.bottom
-            } action: { _, _ in
+            } action: { previous, bottom in
+                #if os(iOS)
+                if let phoneKeyboardAnchor, bottom > previous, error == nil, UIDevice.current.userInterfaceIdiom == .phone {
+                    scroll.scrollTo(phoneKeyboardAnchor)
+                }
+                #endif
                 reveal(scroll)
             }
         }

@@ -603,14 +603,17 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 10), "no field \(label)")
         if !field.isHittable { app.swipeUp() }
         field.tap()
-        let keyboard = app.keyboards.element.waitForExistence(timeout: 5)
+        let keyboard = app.keyboards.element
+        let keyboardVisible = keyboard.waitForExistence(timeout: 5)
         Thread.sleep(forTimeInterval: 0.8)
         tour.screen(name)
-        if keyboard {
-            XCTAssertTrue(
-                app.buttons[button].firstMatch.isHittable,
-                "\(button) sits under the software keyboard"
-            )
+        if keyboardVisible {
+            let action = app.buttons[button].firstMatch
+            XCTAssertTrue(action.exists, "no button \(button)")
+            let frame = action.frame
+            XCTAssertFalse(frame.isEmpty, "\(button) has no visible frame")
+            XCTAssertTrue(app.frame.contains(frame), "\(button) is outside the app")
+            XCTAssertFalse(frame.intersects(keyboard.frame), "\(button) sits under the software keyboard")
         }
     }
 
