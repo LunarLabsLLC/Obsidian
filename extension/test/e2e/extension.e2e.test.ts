@@ -1262,6 +1262,30 @@ for (const name of browsers) {
       await again.close();
     });
 
+    test("#58: prompt labels fit, accept the pointer and close on Escape without moving focus", async () => {
+      const { page, prompt } = await submitLogin("new.example", "tips@new.example", "e2e-Tips-pw-21!not-real");
+      await page.resize(320, 620);
+      for (const label of ["More options", "Dismiss"]) {
+        await page.press("Tab");
+        await prompt.waitForSelector(`[aria-label="${label}"]:focus-visible`);
+        const visible = () =>
+          prompt.evaluate<boolean>(`(() => {
+            const tip = document.activeElement.closest("[data-tip]");
+            const style = getComputedStyle(tip, "::after");
+            const { right, bottom } = tip.getBoundingClientRect();
+            const left = right - parseFloat(style.width);
+            return style.opacity === "1" && left >= 0 && right <= innerWidth &&
+              document.elementFromPoint(right - 12, bottom + 2) === tip &&
+              document.elementFromPoint(left + 8, bottom + 16) === tip;
+          })()`);
+        expect(await until(visible, Boolean)).toBe(true);
+        await page.press("Escape");
+        await prompt.waitForSelector(`[aria-label="${label}"]:focus-visible`);
+        expect(await visible()).toBe(false);
+      }
+      await page.close();
+    });
+
     test("More options on a very long site name stays inside the prompt and shows the whole name", async () => {
       const { page, prompt } = await submitLogin(LONG_HOST, "lena@long.example", "e2e-Long-pw-18!");
       await prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
@@ -1296,7 +1320,9 @@ for (const name of browsers) {
       await first.prompt.evaluate("document.querySelector('[aria-label=\"More options\"]').click()");
       await first.prompt.waitForSelector(".menu__item");
       expect(
-        await first.prompt.evaluate<string>("getComputedStyle(document.querySelector('[aria-label=\"More options\"]'), '::after').display"),
+        await first.prompt.evaluate<string>(
+          "getComputedStyle(document.querySelector('[aria-label=\"More options\"]').closest('[data-tip]'), '::after').display",
+        ),
       ).toBe("none");
       expect(await first.prompt.evaluate<string>("document.querySelector('.menu__item').textContent")).toContain(
         "Never ask on bank-example.test",
