@@ -58,6 +58,7 @@ rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
 prepare "$phone_udid"
 run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" $units \
   -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+  -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
   -only-testing:ObsidianUITests/ObsidianUITests/testSearchAndEditKeepTheSavedPassword \
   -only-testing:ObsidianUITests/ObsidianUITests/testBiometricUnlockAfterLock \
   -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
@@ -74,6 +75,7 @@ run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" $uni
 tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet") && prepare "$tablet_udid" &&
 run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" $units \
   -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+  -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
   -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
   -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
   note tablet
