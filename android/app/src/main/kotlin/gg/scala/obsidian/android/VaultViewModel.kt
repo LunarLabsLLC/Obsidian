@@ -729,17 +729,23 @@ class VaultViewModel(
     }
 
     fun saveDraft() {
-        val (current, scope) = synchronized(gate) { state.value to scopeVersion }
-        if (current.draftSaving) return
-        val draft = current.draft ?: return
-        val vaultId = draft.vaultId ?: return
-        if (draft.title.isBlank()) {
-            state.update {
-                it.copy(error = "Give this item a title.", errorField = Field.TITLE)
+        val (current, scope, saveGeneration) = synchronized(gate) {
+            val current = state.value
+            if (current.draftSaving) return
+            val draft = current.draft ?: return
+            if (draft.vaultId == null) return
+            if (draft.title.isBlank()) {
+                state.update {
+                    it.copy(error = "Give this item a title.", errorField = Field.TITLE)
+                }
+                return
             }
-            return
+            Triple(current, scopeVersion, runCatching { session.unlockGeneration() })
         }
+        val draft = requireNotNull(current.draft)
+        val vaultId = requireNotNull(draft.vaultId)
         work(savingDraft = true, isRelevant = { scope == scopeVersion }) {
+            val nativeGeneration = saveGeneration.getOrThrow()
             val typed = draft.password.takeIf(String::isNotEmpty)?.toByteArray()
             val saved = try {
                 session.saveLogin(
@@ -752,6 +758,7 @@ class VaultViewModel(
                         website = draft.website.trim(),
                         note = draft.note,
                     ),
+                    generation = nativeGeneration,
                 )
             } finally {
                 typed?.fill(0)

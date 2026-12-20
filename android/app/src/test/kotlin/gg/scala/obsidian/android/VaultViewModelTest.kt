@@ -257,6 +257,22 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aDraftSaveKeepsTheUnlockGenerationFromBeforeDispatch() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Mail") }
+        model.saveDraft()
+
+        vault.lock()
+        vault.unlockWithPassword(PASSWORD.toByteArray())
+        advanceUntilIdle()
+
+        assertTrue(vault.items(null).isEmpty())
+        assertEquals("Mail", model.ui.value.draft?.title)
+    }
+
+    @Test
     fun loadsFromBeforeAScopeSwitchAreDroppedEvenAfterReturningToTheSameScope() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val work = VaultView("work", "Work", false)

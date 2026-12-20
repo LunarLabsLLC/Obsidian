@@ -33,7 +33,12 @@ class FakeVault(
     var enrolled = false
     var keyLost = false
     var keyOutdated = false
+    private var generation = 0uL
     var locked = true
+        set(value) {
+            if (field && !value) generation++
+            field = value
+        }
     var catalog = listOf(VaultView(VAULT, "Personal", true))
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
@@ -219,9 +224,15 @@ class FakeVault(
         return "revealed-$field".toByteArray().also { handed += it }
     }
 
-    override fun saveLogin(input: LoginInput): String {
+    override fun unlockGeneration(): ULong {
+        if (locked) throw ObsidianException.Locked()
+        return generation
+    }
+
+    override fun saveLogin(input: LoginInput, generation: ULong): String {
         input.password?.let { handed += it }
         interrupted()
+        if (generation != unlockGeneration()) throw ObsidianException.Locked()
         val id = input.itemId ?: "item-${next++}"
         val carried = input.password?.copyOf() ?: stored[id]?.first?.password
         stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L

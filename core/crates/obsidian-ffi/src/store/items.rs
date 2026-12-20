@@ -108,11 +108,32 @@ impl ObsidianStore {
     }
 
     pub fn save_login(&self, input: LoginInput) -> Result<String, ObsidianError> {
+        self.save_login_inner(input, None)
+    }
+
+    pub fn save_login_in_generation(
+        &self,
+        input: LoginInput,
+        generation: u64,
+    ) -> Result<String, ObsidianError> {
+        self.save_login_inner(input, Some(generation))
+    }
+}
+
+impl ObsidianStore {
+    fn save_login_inner(
+        &self,
+        input: LoginInput,
+        generation: Option<u64>,
+    ) -> Result<String, ObsidianError> {
         let title = input.title.trim();
         if title.is_empty() {
             return Err(ObsidianError::InvalidInput);
         }
         self.with(|session| {
+            if generation.is_some_and(|generation| session.generation != generation) {
+                return Err(ObsidianError::Locked);
+            }
             let target = vault(&input.vault_id)?;
             let existing = input.item_id.as_deref().map(item).transpose()?;
             let previous = existing

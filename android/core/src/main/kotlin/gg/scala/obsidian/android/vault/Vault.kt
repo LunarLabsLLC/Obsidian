@@ -90,7 +90,9 @@ interface Vault {
 
     fun reveal(vaultId: String, itemId: String, field: String): ByteArray
 
-    fun saveLogin(input: LoginInput): String
+    fun unlockGeneration(): ULong
+
+    fun saveLogin(input: LoginInput, generation: ULong): String
 
     fun syncStatus(): SyncStatus
 
