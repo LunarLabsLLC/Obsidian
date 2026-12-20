@@ -349,24 +349,35 @@ fn a_keyring_entry_that_changes_the_account_keys_is_refused_and_the_store_still_
         store.apply(vec![Change::Registry(entry)]).err(),
         Some(VaultError::Tampered)
     );
-    let junk = store
-        .registry
-        .clone()
-        .append(
-            EntryKind::Keyring {
-                keyring: crate::registry::SealedKeyring {
-                    nonce: obsidian_crypto::Nonce::from_bytes([7; obsidian_crypto::NONCE_LEN]),
-                    ciphertext: vec![0xcc; 64],
-                },
-            },
-            Signer::Device(store.device),
-            &[&store.signer],
-        )
-        .unwrap();
-    assert_eq!(
-        store.apply(vec![Change::Registry(junk)]).err(),
-        Some(VaultError::Tampered)
+    let junk = crate::registry::SealedKeyring {
+        nonce: obsidian_crypto::Nonce::from_bytes([7; obsidian_crypto::NONCE_LEN]),
+        ciphertext: vec![0xcc; 64],
+    };
+    let unsupported = account::tests::unsupported_keyring(
+        &store.user_key,
+        &WrapContext::AccountKeyring {
+            account: store.registry.account(),
+            epoch: store.epoch(),
+        },
     );
+    for (keyring, error) in [
+        (junk, VaultError::Tampered),
+        (unsupported, VaultError::UnsupportedVersion),
+    ] {
+        let entry = store
+            .registry
+            .clone()
+            .append(
+                EntryKind::Keyring { keyring },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+        assert_eq!(
+            store.apply(vec![Change::Registry(entry)]).err(),
+            Some(error)
+        );
+    }
     drop(store);
     assert!(VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).is_ok());
 }
