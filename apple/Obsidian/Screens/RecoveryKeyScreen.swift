@@ -120,10 +120,12 @@ private struct RecoveryKeyConfirmStep: View {
         }
         .safeAreaInset(edge: .bottom) {
             ActionBar {
-                Button("Confirm", action: confirm)
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(tail.count < 4 || model.busy)
-                    .accessibilityIdentifier("confirm-key")
+                Button(action: confirm) {
+                    BusyLabel(text: "Confirm", busyText: "Confirming", busy: model.busy)
+                }
+                .buttonStyle(PrimaryButtonStyle(busy: model.busy))
+                .disabled(tail.count < 4 || model.busy)
+                .accessibilityIdentifier("confirm-key")
 
                 Button("Show the key again", action: back)
                     .buttonStyle(TextButtonStyle())

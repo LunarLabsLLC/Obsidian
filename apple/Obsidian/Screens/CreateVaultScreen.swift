@@ -1,5 +1,8 @@
 import ObsidianVault
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct CreateVaultScreen: View {
     @EnvironmentObject private var model: AppModel
@@ -13,6 +16,25 @@ struct CreateVaultScreen: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            VStack(spacing: 0) {
+                form
+                actions.padding(.bottom, Space.x4)
+            }
+        } else {
+            insetForm
+        }
+        #else
+        insetForm
+        #endif
+    }
+
+    private var insetForm: some View {
+        form.safeAreaInset(edge: .bottom) { actions }
+    }
+
+    private var form: some View {
         FlowScroll(error: NewPasswordFields.mismatch(password, repeated)) {
             VStack(alignment: .leading, spacing: Space.x20) {
                 VStack(alignment: .leading, spacing: Space.x4) {
@@ -70,20 +92,21 @@ struct CreateVaultScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.surface)
         }
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                if let failure = model.failure {
-                    Banner(text: failure, failure: true) { model.failure = nil }
-                }
-                Button {
-                    create()
-                } label: {
-                    BusyLabel(text: "Create vault", busyText: "Creating", busy: model.busy)
-                }
-                .buttonStyle(PrimaryButtonStyle(busy: model.busy))
-                .disabled(!ready)
-                .accessibilityIdentifier("create")
+    }
+
+    private var actions: some View {
+        ActionBar {
+            if let failure = model.failure {
+                Banner(text: failure, failure: true) { model.failure = nil }
             }
+            Button {
+                create()
+            } label: {
+                BusyLabel(text: "Create vault", busyText: "Creating", busy: model.busy)
+            }
+            .buttonStyle(PrimaryButtonStyle(busy: model.busy))
+            .disabled(!ready)
+            .accessibilityIdentifier("create")
         }
     }
 
