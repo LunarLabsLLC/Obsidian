@@ -93,6 +93,18 @@ for (const name of browsers) {
       expect(await visibleFocus()).toBe("go");
       await page.press("Tab");
       await prompt.waitForSelector('[aria-label="More options"]:focus-visible');
+      await until(
+        () =>
+          prompt.evaluate<boolean>(`(() => {
+            const button = document.querySelector('[aria-label="More options"]');
+            const tip = getComputedStyle(button.closest("[data-tip]"), "::after");
+            return tip.display !== "none" && tip.visibility === "visible";
+          })()`),
+        (visible) => visible,
+      );
+      await page.press("Escape");
+      await prompt.waitForSelector('[data-tip][data-dismissed] [aria-label="More options"]:focus-visible');
+      expect(await frames(page)).toBe(1);
       await page.press("Escape");
       expect(await until(visibleFocus, (id) => id === "go")).toBe("go");
       expect(await frames(page)).toBe(0);

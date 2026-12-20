@@ -73,6 +73,37 @@ body:has(.popup) {
 #prompt .inpage__title > * {
   grid-area: 1 / 1;
 }
+#prompt [data-tip="end"] {
+  display: grid;
+}
+#prompt [data-tip="end"]:hover {
+  margin-left: calc(-1 * var(--space-8));
+  padding-left: var(--space-8);
+}
+#prompt [data-tip="end"]::after {
+  content: attr(data-label) / "";
+  top: 100%;
+  border-top: var(--space-4) solid transparent;
+  border-top-left-radius: var(--radius-sm) calc(var(--radius-sm) + var(--space-4));
+  border-top-right-radius: var(--radius-sm) calc(var(--radius-sm) + var(--space-4));
+  background-clip: padding-box;
+  pointer-events: auto;
+  visibility: hidden;
+  transition-property: opacity, visibility;
+}
+#prompt [data-tip="end"]:hover::after,
+#prompt [data-tip="end"]:has(:focus-visible)::after {
+  visibility: visible;
+  opacity: 1;
+}
+#prompt [data-tip="end"]:has(:focus-visible)::after {
+  transition-delay: 0s;
+}
+#prompt [data-tip="end"][data-dismissed]::after,
+#prompt [data-tip="end"]:has([aria-expanded="true"])::after,
+#prompt .inpage__head:has([data-tip]:hover) [data-tip]:not(:hover)::after {
+  display: none;
+}
 #prompt .inpage__refusal {
   visibility: hidden;
   font: var(--type-title-sm);
