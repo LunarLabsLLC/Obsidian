@@ -10,7 +10,7 @@ import {
   type SecurityReport,
   type Snapshot
 } from '../api';
-import { announce, openMenu } from '../kit/overlay';
+import { announce, openDialog } from '../kit/overlay';
 import { Icon, Status } from '../kit/visual';
 import { formatDate } from '../vault/model';
 import { ItemTile } from '../vault/Row';
@@ -73,7 +73,50 @@ function FindingRow({
   const [first, ...rest] = findings;
   const { subject } = first;
   const dismissible = findings.filter(finding => finding.editable);
-  const name = `${subject.title}, ${label(first).toLowerCase()}`;
+  const name = `More for ${subject.title}, ${label(first).toLowerCase()}`;
+  const more = () =>
+    openDialog({
+      title: name,
+      body: close => (
+        <div className="stack stack--8 sc-actions">
+          {subject.host && (
+            <button
+              type="button"
+              className="btn btn--start"
+              onClick={() => {
+                close();
+                onWebsite(subject.handle);
+              }}
+            >
+              <Icon name="action.open" />
+              Open website
+              <span className="c-secondary">{subject.host}</span>
+            </button>
+          )}
+          {dismissible.map(one => (
+            <button
+              key={one.check}
+              type="button"
+              className="btn btn--start"
+              aria-describedby="sc-dismiss-hint"
+              onClick={() => {
+                close();
+                onDismiss(one);
+              }}
+            >
+              <Icon name="action.mute" />
+              {findings.length > 1 ? `Dismiss “${label(one)}”` : 'Dismiss'}
+            </button>
+          ))}
+          {dismissible.length > 0 && (
+            <p id="sc-dismiss-hint" className="c-secondary t-body-sm">
+              Hide until this password changes
+            </p>
+          )}
+        </div>
+      )
+    });
+
   return (
     <li className="finding">
       <button type="button" className="finding__open" onClick={() => onOpen(subject.handle)}>
@@ -94,34 +137,7 @@ function FindingRow({
       </button>
       {(subject.host || dismissible.length > 0) && (
         <div className="finding__actions">
-          <button
-            type="button"
-            className="icon-btn"
-            aria-label={`More for ${name}`}
-            aria-haspopup="menu"
-            aria-expanded="false"
-            onClick={event =>
-              openMenu(
-                event.currentTarget,
-                [
-                  Boolean(subject.host) && {
-                    label: 'Open website',
-                    icon: 'action.open',
-                    hint: subject.host ?? undefined,
-                    onSelect: () => onWebsite(subject.handle)
-                  },
-                  Boolean(subject.host) && dismissible.length > 0 && { sep: true },
-                  ...dismissible.map(one => ({
-                    label: findings.length > 1 ? `Dismiss “${label(one)}”` : 'Dismiss',
-                    icon: 'action.mute',
-                    hint: 'Hide until this password changes',
-                    onSelect: () => onDismiss(one)
-                  }))
-                ],
-                { label: name, align: 'end' }
-              )
-            }
-          >
+          <button type="button" className="icon-btn" aria-label={name} onClick={more}>
             <Icon name="action.more" />
           </button>
         </div>
@@ -165,9 +181,10 @@ export function SecurityCenter({
   const proxy = proxyNotice(plan, run, disclose);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<{ handle: number; check: SecurityCheck } | null>(null);
+  const [feedback, setFeedback] = useState('');
+  const pane = useRef<HTMLElement>(null);
   const undoButton = useRef<HTMLButtonElement>(null);
   const focusedDismissal = useRef<typeof last>(null);
-  const root = useRef<HTMLDivElement>(null);
   const ran = useRef(false);
   const weeklyChange = useRef(0);
   const mounted = useRef(false);
@@ -224,7 +241,7 @@ export function SecurityCenter({
     return () => clearTimeout(timer);
   }, [hasProgress]);
 
-  const focusPane = () => root.current?.querySelector<HTMLElement>('#sc-pane-title')?.focus();
+  const focusPane = () => pane.current?.focus();
 
   const go = (next: Category) => {
     setCat(next);
@@ -408,8 +425,7 @@ export function SecurityCenter({
       setDisclose(false);
       setRun(null);
       await refreshReport();
-      announce('Breach check off.');
-      requestAnimationFrame(focusPane);
+      setFeedback('Breach check off.');
     } catch (error) {
       if (errorCode(error) === 'locked') return onLock();
       setFailure(errorText(error));
@@ -423,7 +439,6 @@ export function SecurityCenter({
       await api.dismissFinding(finding.subject.handle, finding.check);
       setLast({ handle: finding.subject.handle, check: finding.check });
       await refreshReport();
-      announce(`${finding.subject.title}: ${label(finding)} dismissed`);
     } catch (error) {
       if (errorCode(error) === 'locked') return onLock();
       setFailure(errorText(error));
@@ -436,12 +451,7 @@ export function SecurityCenter({
       await api.showFinding(subject.handle, check);
       setLast(null);
       await refreshReport();
-      announce(
-        check === 'breached' && !showBreaches
-          ? `${subject.title}: ${label(finding)} comes back when the breach check runs`
-          : `${subject.title}: ${label(finding)} is shown again`
-      );
-      requestAnimationFrame(focusPane);
+      setFeedback(`Dismissal removed: ${subject.title}, ${label(finding).toLowerCase()}.`);
     } catch (error) {
       if (errorCode(error) === 'locked') return onLock();
       setFailure(errorText(error));
@@ -487,6 +497,12 @@ export function SecurityCenter({
   const dismissed = all.dismissed;
   const undo =
     last && dismissed.find(finding => finding.subject.handle === last.handle && finding.check === last.check);
+
+  useLayoutEffect(() => {
+    if (!feedback) return;
+    if (visible) pane.current?.focus();
+    else setFeedback('');
+  }, [feedback, visible]);
 
   useLayoutEffect(() => {
     if (!undo?.editable || focusedDismissal.current === last) return;
@@ -625,7 +641,12 @@ export function SecurityCenter({
                 {finding.check === 'breached' && !report?.breached.includes(finding.subject.handle) ? (
                   <span className="c-secondary">Run the breach check to show this again.</span>
                 ) : (
-                  <button type="button" className="btn" onClick={() => void show(finding)}>
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-label={`Show again: ${finding.subject.title}, ${label(finding).toLowerCase()}`}
+                    onClick={() => void show(finding)}
+                  >
                     Show again
                   </button>
                 )}
@@ -704,7 +725,7 @@ export function SecurityCenter({
   };
 
   return (
-    <div className="sc" ref={root}>
+    <div className="sc">
       {createPortal(<div className="sr-only" role="status" aria-live="polite" ref={liveRegion} />, document.body)}
       <header className="sc__head">
         <h1 tabIndex={-1}>Security Center</h1>
@@ -769,10 +790,20 @@ export function SecurityCenter({
           ))}
         </ul>
       </nav>
-      <section className="sc__pane" aria-labelledby="sc-pane-title">
-        <h2 id="sc-pane-title" tabIndex={-1}>
-          {category.label}
-        </h2>
+      <section
+        ref={pane}
+        className="sc__pane"
+        tabIndex={-1}
+        aria-labelledby="sc-pane-title"
+        aria-describedby={feedback ? 'sc-feedback' : undefined}
+        onBlur={event => {
+          if (event.target === event.currentTarget) setFeedback('');
+        }}
+      >
+        <span id="sc-feedback" hidden>
+          {feedback}
+        </span>
+        <h2 id="sc-pane-title">{category.label}</h2>
         {category.why && <p className="sc__why">{category.why}</p>}
         {cat === 'attention' && showDisclosure && !loading && checked > 0 && notice}
         {cat === 'breached' &&
@@ -803,12 +834,20 @@ export function SecurityCenter({
               }}
             />
           ))}
-        {undo?.editable && (
+        {undo && (
           <div className="sc__undo" role="status">
-            <span>{`Dismissed: ${undo.subject.title}, ${label(undo).toLowerCase()}.`}</span>
-            <button ref={undoButton} type="button" className="btn" onClick={() => void show(undo)}>
-              Undo
-            </button>
+            <span id="sc-dismissed">{`Dismissed: ${undo.subject.title}, ${label(undo).toLowerCase()}.`}</span>
+            {undo.editable && (
+              <button
+                ref={undoButton}
+                type="button"
+                className="btn"
+                aria-describedby="sc-dismissed"
+                onClick={() => void show(undo)}
+              >
+                Undo
+              </button>
+            )}
           </div>
         )}
         {paneBody()}
