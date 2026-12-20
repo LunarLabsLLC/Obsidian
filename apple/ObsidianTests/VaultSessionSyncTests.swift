@@ -174,10 +174,9 @@ final class VaultSessionSyncTests: XCTestCase {
             directory: directory.appendingPathComponent("creator", isDirectory: true),
             service: "gg.scala.obsidian.test.\(UUID().uuidString)"
         )
-        let peer = try VaultSession(
-            directory: directory.appendingPathComponent("peer", isDirectory: true),
-            service: "gg.scala.obsidian.test.\(UUID().uuidString)"
-        )
+        let peerDirectory = directory.appendingPathComponent("peer", isDirectory: true)
+        let peerService = "gg.scala.obsidian.test.\(UUID().uuidString)"
+        let peer = try VaultSession(directory: peerDirectory, service: peerService)
         defer {
             peer.lock()
             creator.lock()
@@ -207,7 +206,29 @@ final class VaultSessionSyncTests: XCTestCase {
             password: password
         )
         XCTAssertEqual(try peer.accountId(), created.accountId)
-        _ = try peer.syncNow()
         XCTAssertEqual(try peer.items(query: "Live sync fixture").map(\.itemId), [itemId])
+
+        let secondTitle = "Created after peer bootstrap"
+        let secondItemId = try creator.saveLogin(
+            LoginInput(
+                vaultId: creator.personalVaultId(),
+                itemId: nil,
+                title: secondTitle,
+                username: "fixture",
+                password: nil,
+                website: "",
+                note: ""
+            )
+        )
+        _ = try creator.syncNow()
+        XCTAssertTrue(try peer.items(query: secondTitle).isEmpty)
+        _ = try peer.syncNow()
+        XCTAssertEqual(try peer.items(query: secondTitle).map(\.itemId), [secondItemId])
+
+        peer.lock()
+        let reopened = try VaultSession(directory: peerDirectory, service: peerService)
+        defer { reopened.lock() }
+        try reopened.unlock(secretKey: created.secretKey, password: password)
+        XCTAssertEqual(try reopened.items(query: secondTitle).map(\.itemId), [secondItemId])
     }
 }

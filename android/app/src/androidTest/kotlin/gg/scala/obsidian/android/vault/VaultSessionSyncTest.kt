@@ -2,8 +2,13 @@ package gg.scala.obsidian.android.vault
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import gg.scala.obsidian.ffi.AccountCreated
+import gg.scala.obsidian.ffi.AnchorPoint
+import gg.scala.obsidian.ffi.FreshnessAnchor
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
+import gg.scala.obsidian.ffi.ObsidianStore
+import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.SyncRequest
 import gg.scala.obsidian.ffi.SyncResponse
 import gg.scala.obsidian.ffi.SyncTransport
@@ -13,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -145,15 +151,37 @@ class VaultSessionSyncTest {
                     )
                     creator.syncNow()
 
-                    val peer = VaultSession(File(directory, "peer.sqlite").path, "gg.scala.obsidian.sync.live.peer")
-                    try {
+                    val peerPath = File(directory, "peer.sqlite").path
+                    val peerAlias = "gg.scala.obsidian.sync.live.peer"
+                    val peer = VaultSession(peerPath, peerAlias)
+                    val secondTitle = "Created after peer bootstrap"
+                    val secondItemId = try {
                         peer.signInServer(server, created.accountId, created.secretKey, password)
                         assertEquals(created.accountId, peer.accountId())
-                        peer.syncNow()
                         assertEquals(itemId, peer.items("Live sync fixture").single().itemId)
+
+                        val newItemId = creator.saveLogin(
+                            LoginInput(creator.personalVault(), null, secondTitle, "fixture", null, "", ""),
+                        )
+                        creator.syncNow()
+                        assertTrue(peer.items(secondTitle).isEmpty())
+                        peer.syncNow()
+                        assertEquals(newItemId, peer.items(secondTitle).single().itemId)
+                        newItemId
                     } finally {
                         peer.close()
                     }
+
+                    val reopened = VaultSession(peerPath, peerAlias)
+                    try {
+                        reopened.unlockWithAccount(created.secretKey, password)
+                        assertEquals(secondItemId, reopened.items(secondTitle).single().itemId)
+                    } finally {
+                        reopened.close()
+                    }
+
+                    val collisionDirectory = createTempDirectory(directory.toPath(), "collision-").toFile()
+                    assertPublicationPreservesExistingDestination(collisionDirectory, server, created, password)
                 } finally {
                     created.secretKey.fill(0)
                 }
@@ -163,6 +191,42 @@ class VaultSessionSyncTest {
         } finally {
             password.fill(0)
             directory.deleteRecursively()
+        }
+    }
+
+    private fun assertPublicationPreservesExistingDestination(
+        directory: File,
+        server: String,
+        created: AccountCreated,
+        password: ByteArray,
+    ) {
+        val destination = File(directory, "vault.sqlite")
+        val original = "Existing vault fixture"
+        val joining = ObsidianStore(destination.path)
+        try {
+            joining.bindAnchor(object : FreshnessAnchor {
+                override fun anchorRead(store: String): AnchorPoint? = null
+
+                override fun anchorWrite(store: String, generation: ULong, digest: ByteArray) {
+                    check(File(directory, ".obsidian-pairing-$store").isFile)
+                    check(destination.createNewFile())
+                    destination.writeText(original)
+                }
+            })
+            assertThrows(ObsidianException.AlreadyExists::class.java) {
+                joining.signInServer(
+                    server,
+                    created.accountId,
+                    created.secretKey,
+                    password,
+                    PasswordProfile.STANDARD,
+                    HttpSyncTransport(),
+                )
+            }
+            assertEquals(original, destination.readText())
+            assertEquals(setOf(destination.name), checkNotNull(directory.list()).toSet())
+        } finally {
+            joining.close()
         }
     }
 }
