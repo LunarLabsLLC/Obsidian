@@ -129,6 +129,7 @@ struct UnlockScreen: View {
                     FieldLabel(text: "Master password")
                 }
                 passwordField
+                    .fixedSize(horizontal: false, vertical: true)
                 if let inlineError {
                     FieldError(text: inlineError)
                         .fixedSize(horizontal: false, vertical: true)

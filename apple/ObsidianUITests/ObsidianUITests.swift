@@ -252,11 +252,16 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(wordmark.exists, "the unlock wordmark was missing with the keyboard open")
         let baseline = wordmark.frame
         XCTAssertFalse(baseline.isEmpty, "the unlock wordmark has no accessibility frame")
+        let fieldHeight = app.secureTextFields[label].firstMatch.frame.height
+        XCTAssertGreaterThan(fieldHeight, 0, "the password field has no accessibility frame")
+        XCTAssertLessThan(fieldHeight, 100, "the password field stretches vertically")
+        Tour(app: app, scheme: "native").screen("unlock-with-software-keyboard")
 
         func assertStageStayedStill(after button: String, field: XCUIElement) {
             XCTAssertTrue(field.waitForExistence(timeout: 5), "\(button) did not switch the password field")
             XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "\(button) lost password focus")
             XCTAssertTrue(keyboard.exists, "\(button) dismissed the software keyboard")
+            XCTAssertEqual(field.frame.height, fieldHeight, accuracy: 1, "\(button) resized the password field")
             XCTAssertTrue(wordmark.exists, "\(button) hid the unlock wordmark")
             let frame = wordmark.frame
             XCTAssertFalse(frame.isEmpty, "\(button) left the unlock wordmark without a frame")
