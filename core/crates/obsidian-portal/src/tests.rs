@@ -5,6 +5,16 @@ use tokio::task::JoinHandle;
 const ACTION: &str = "fixture";
 const DESCRIPTION: &str = "Synthetic test action";
 
+struct FixtureParent {
+    _release: oneshot::Sender<()>,
+}
+
+impl AsRef<str> for FixtureParent {
+    fn as_ref(&self) -> &str {
+        "wayland:fixture"
+    }
+}
+
 struct Fake {
     connection: Connection,
     calls: MessageStream,
@@ -91,13 +101,15 @@ impl Fake {
     async fn bind(
         &mut self,
         running: &Running,
-    ) -> (JoinHandle<Result<(), Error>>, OwnedObjectPath) {
+    ) -> (
+        JoinHandle<Result<(), Error>>,
+        OwnedObjectPath,
+        oneshot::Receiver<()>,
+    ) {
         let control = Arc::clone(&running.control);
-        let bind = tokio::spawn(async move {
-            control
-                .bind_after_user_request("wayland:fixture".into())
-                .await
-        });
+        let (release, mut released) = oneshot::channel();
+        let parent = FixtureParent { _release: release };
+        let bind = tokio::spawn(async move { control.bind_after_user_request(parent).await });
         let call = self.call(SHORTCUTS, "BindShortcuts").await;
         let (session, submitted, parent, options): (OwnedObjectPath, Shortcuts, String, Results) =
             call.body().deserialize().unwrap();
@@ -112,7 +124,11 @@ impl Fake {
             .reply(&call.header(), &request)
             .await
             .unwrap();
-        (bind, request)
+        assert_eq!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        (bind, request, released)
     }
 
     async fn respond(
@@ -128,9 +144,14 @@ impl Fake {
             .unwrap();
     }
 
-    async fn close(&mut self, interface: &str, path: &OwnedObjectPath) {
+    async fn close_call(&mut self, interface: &str, path: &OwnedObjectPath) -> Message {
         let call = self.call(interface, "Close").await;
         assert_eq!(call.header().path().unwrap().as_str(), path.as_str());
+        call
+    }
+
+    async fn close(&mut self, interface: &str, path: &OwnedObjectPath) {
+        let call = self.close_call(interface, path).await;
         self.connection.reply(&call.header(), &()).await.unwrap();
     }
 
@@ -285,7 +306,7 @@ fn explicit_bind_rejects_stale_and_invalid_activation() {
         let old_session = old.session.clone();
         old.stop(&mut fake).await;
         let mut running = fake.launch("saved fixture trigger").await;
-        let (bind, request) = fake.bind(&running).await;
+        let (bind, request, released) = fake.bind(&running).await;
 
         running
             .signal(&fake.connection, &running.session, ACTION, 1)
@@ -298,6 +319,7 @@ fn explicit_bind_rejects_stale_and_invalid_activation() {
         )
         .await;
         bind.await.unwrap().unwrap();
+        assert!(released.await.is_err());
         assert_eq!(running.trigger(), "bound fixture trigger");
         running.retry_rejected().await;
 
@@ -336,10 +358,11 @@ fn cancellation_preserves_saved_metadata_and_requires_a_new_session() {
     private_bus(async {
         let mut fake = Fake::start().await;
         let mut running = fake.launch("saved fixture trigger").await;
-        let (bind, request) = fake.bind(&running).await;
+        let (bind, request, released) = fake.bind(&running).await;
         fake.respond(&running.peer, &request, 1, shortcut_result("discard this"))
             .await;
         assert!(matches!(bind.await.unwrap(), Err(Error::Cancelled)));
+        assert!(released.await.is_err());
         running.retry_rejected().await;
         assert_eq!(running.trigger(), "saved fixture trigger");
         running
@@ -349,10 +372,16 @@ fn cancellation_preserves_saved_metadata_and_requires_a_new_session() {
         running.stop(&mut fake).await;
 
         let mut running = fake.launch("saved fixture trigger").await;
-        let (bind, request) = fake.bind(&running).await;
+        let (bind, request, mut released) = fake.bind(&running).await;
         bind.abort();
         assert!(bind.await.unwrap_err().is_cancelled());
-        fake.close(REQUEST, &request).await;
+        let close = fake.close_call(REQUEST, &request).await;
+        assert_eq!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        fake.connection.reply(&close.header(), &()).await.unwrap();
+        assert!(released.await.is_err());
         fake.respond(&running.peer, &request, 0, shortcut_result("late result"))
             .await;
         running
@@ -415,11 +444,16 @@ fn shutdown_closes_pending_request_then_releases_owner() {
     private_bus(async {
         let mut fake = Fake::start().await;
         let mut running = fake.launch("saved fixture trigger").await;
-        let (bind, request) = fake.bind(&running).await;
-        bind.abort();
-        assert!(bind.await.unwrap_err().is_cancelled());
+        let (bind, request, mut released) = fake.bind(&running).await;
         running.stop.end();
-        fake.close(REQUEST, &request).await;
+        let close = fake.close_call(REQUEST, &request).await;
+        assert_eq!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        fake.connection.reply(&close.header(), &()).await.unwrap();
+        assert!(released.await.is_err());
+        assert!(matches!(bind.await.unwrap(), Err(Error::Ended)));
         fake.close(SESSION, &running.session).await;
         running.task.await.unwrap().unwrap();
         assert!(running.events.try_recv().is_err());
@@ -427,5 +461,28 @@ fn shutdown_closes_pending_request_then_releases_owner() {
             .await
             .stop(&mut fake)
             .await;
+    });
+}
+
+#[test]
+#[ignore = "dbus-run-session -- env OBS87_PRIVATE_DBUS=1 cargo test -p obsidian-portal -- --ignored"]
+fn shutdown_during_request_close_retains_parent_until_cleanup() {
+    private_bus(async {
+        let mut fake = Fake::start().await;
+        let running = fake.launch("saved fixture trigger").await;
+        let (bind, request, mut released) = fake.bind(&running).await;
+        bind.abort();
+        assert!(bind.await.unwrap_err().is_cancelled());
+        let _interrupted_close = fake.close_call(REQUEST, &request).await;
+        running.stop.end();
+        let close = fake.close_call(REQUEST, &request).await;
+        assert_eq!(
+            released.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+        fake.connection.reply(&close.header(), &()).await.unwrap();
+        assert!(released.await.is_err());
+        fake.close(SESSION, &running.session).await;
+        running.task.await.unwrap().unwrap();
     });
 }

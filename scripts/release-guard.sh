@@ -31,6 +31,11 @@ if [ "$ref" != "refs/heads/main" ]; then
   exit 1
 fi
 
+if [ "${REF_PROTECTED:-}" != true ]; then
+  printf 'release refused: ref %s is not protected\n' "$ref" >&2
+  exit 1
+fi
+
 if [ "${#sha}" -ne 40 ]; then
   printf 'release refused: commit sha must be 40 hex characters\n' >&2
   exit 1
