@@ -1775,6 +1775,29 @@ where
 }
 
 #[test]
+fn signup_does_not_call_transport_before_the_recovery_key_is_confirmed() {
+    let dir = TempDir::new();
+    let store = dir.store("signup.sqlite");
+    let created = store
+        .create_account(master_password(), PasswordProfile::Constrained)
+        .unwrap();
+    let transport = Arc::new(SyncCallback(|_: obsidian_ffi::SyncRequest| {
+        panic!("signup called transport with an unconfirmed Recovery Key")
+    }));
+
+    assert_eq!(
+        store.sign_up_server(
+            SYNC_SERVER.to_owned(),
+            None,
+            created.secret_key,
+            master_password(),
+            transport,
+        ),
+        Err(ObsidianError::NotAllowed)
+    );
+}
+
+#[test]
 fn sync_pins_once_and_rejects_unsigned_registration() {
     use obsidian_ffi::{SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError};
     use obsidian_sync::{AccountCreateRequest, ServerInfo, ServerLimits, SignupMode};
