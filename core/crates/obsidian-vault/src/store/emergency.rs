@@ -468,7 +468,10 @@ fn open_retained(
             };
             Keyring::open_as(user_key, &context, &sealed)
                 .map(|keyring| (key.epoch, keyring))
-                .map_err(|_| VaultError::Tampered)
+                .map_err(|error| match error {
+                    VaultError::UnsupportedVersion => VaultError::UnsupportedVersion,
+                    _ => VaultError::Tampered,
+                })
         })
         .collect()
 }
@@ -1006,6 +1009,42 @@ mod tests {
         drop(contact.store);
         let mut reopened = VaultStore::unlock(&contact.path, Unlock::Device(&key)).unwrap();
         assert!(release(&reopened, &owner, &grant).is_ok());
+
+        let slot = db::slot(&reopened.connection, EMERGENCY_KEYS_SLOT)
+            .unwrap()
+            .unwrap();
+        let mut retained: WireRetained = decode_canonical(&slot, MAX_RETAINED_LEN).unwrap();
+        retained.keys[0].ct[0] ^= 1;
+        db::put_slot(
+            &reopened.connection,
+            EMERGENCY_KEYS_SLOT,
+            &encode(&retained),
+        )
+        .unwrap();
+        assert_eq!(
+            release(&reopened, &owner, &grant).err(),
+            Some(VaultError::Tampered)
+        );
+        let unsupported = crate::store::account::tests::unsupported_keyring(
+            &reopened.user_key,
+            &WrapContext::RetainedKeyring {
+                account: reopened.registry.account(),
+                epoch: retained.keys[0].epoch,
+            },
+        );
+        retained.keys[0].nonce = ByteArray::new(*unsupported.nonce.as_bytes());
+        retained.keys[0].ct = ByteBuf::from(unsupported.ciphertext);
+        db::put_slot(
+            &reopened.connection,
+            EMERGENCY_KEYS_SLOT,
+            &encode(&retained),
+        )
+        .unwrap();
+        assert_eq!(
+            release(&reopened, &owner, &grant).err(),
+            Some(VaultError::UnsupportedVersion)
+        );
+        db::put_slot(&reopened.connection, EMERGENCY_KEYS_SLOT, &slot).unwrap();
 
         assert!(reopened.forget_emergency_grant(grant.id()).unwrap());
         assert!(

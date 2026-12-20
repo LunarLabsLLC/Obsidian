@@ -1244,7 +1244,10 @@ impl VaultStore {
             registry.epoch(),
             registry.keyring().ok_or(VaultError::Tampered)?,
         )
-        .map_err(|_| VaultError::Tampered)?;
+        .map_err(|error| match error {
+            VaultError::UnsupportedVersion => VaultError::UnsupportedVersion,
+            _ => VaultError::Tampered,
+        })?;
         check_account_keys(&registry, &keyring)?;
         if self
             .vaults
