@@ -57,11 +57,11 @@ struct UnlockScreen: View {
                     error: inlineError,
                     compact: typing,
                     sideBySide: landscapePhone
-                ) { wide in
+                ) { wide, compactLandscape in
                     if deviceFirst {
                         deviceActions(wide: wide)
                     } else {
-                        passwordActions(row: typing && (!wide || landscapePhone))
+                        passwordActions(row: typing && (!wide || compactLandscape), compactLandscape: compactLandscape)
                     }
                 }
             }
@@ -135,7 +135,7 @@ struct UnlockScreen: View {
         return field
     }
 
-    private func passwordActions(row: Bool) -> some View {
+    private func passwordActions(row: Bool, compactLandscape: Bool) -> some View {
         VStack(spacing: Space.x16) {
             VStack(alignment: .leading, spacing: Space.x8) {
                 if typeSize.isAccessibilitySize {
@@ -150,7 +150,7 @@ struct UnlockScreen: View {
                 }
             }
 
-            if row && landscapePhone && model.recoveryUnlockReady {
+            if compactLandscape && model.recoveryUnlockReady {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: Space.x8) {
                         unlockAction

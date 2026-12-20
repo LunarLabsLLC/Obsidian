@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct Stage<Actions: View>: View {
     let tagline: String
@@ -9,8 +12,9 @@ struct Stage<Actions: View>: View {
     var error: String?
     var compact = false
     var sideBySide = false
-    @ViewBuilder var actions: (Bool) -> Actions
+    @ViewBuilder var actions: (Bool, Bool) -> Actions
     @Environment(\.palette) private var palette
+    @State private var landscapePadBottom: CGFloat = 0
 
     static func wide(_ width: CGFloat) -> Bool {
         #if os(macOS)
@@ -23,7 +27,10 @@ struct Stage<Actions: View>: View {
     var body: some View {
         GeometryReader { proxy in
             let wide = Self.wide(proxy.size.width)
-            let tight = compact && (!wide || sideBySide)
+            let raisedOnPad = landscapePadBottom > 0
+                && landscapePadBottom - proxy.frame(in: .global).maxY > Size.key
+            let compactLandscape = compact && (sideBySide || raisedOnPad)
+            let tight = compact && (!wide || compactLandscape)
             let layout = sideBySide
                 ? AnyLayout(HStackLayout(spacing: Space.x32))
                 : AnyLayout(VStackLayout(spacing: 0))
@@ -48,7 +55,7 @@ struct Stage<Actions: View>: View {
                     } else if !sideBySide {
                         Spacer(minLength: Space.x32)
                     }
-                    actions(wide)
+                    actions(wide, compactLandscape)
                         .frame(maxWidth: column)
                     if wide && !sideBySide {
                         Spacer(minLength: 0)
@@ -64,6 +71,13 @@ struct Stage<Actions: View>: View {
             .scrollBounceBehavior(.basedOnSize)
             .background(alignment: .topLeading) {
                 StageFolds(compact: tight, sideBySide: sideBySide)
+                    #if os(iOS)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+                        landscapePadBottom = frame.width > frame.height ? frame.maxY : 0
+                    }
+                    #endif
+                    .ignoresSafeArea()
             }
         }
         .background(palette.surface)
@@ -95,7 +109,6 @@ private struct StageFolds: View {
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
         }
-        .ignoresSafeArea()
         .allowsHitTesting(false)
     }
 }
