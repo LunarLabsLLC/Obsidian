@@ -45,6 +45,9 @@ esac
 command -v rustc >/dev/null
 command -v cargo >/dev/null
 command -v bun >/dev/null
+command -v rustup >/dev/null
+channel="$(tr -d '\r' < rust-toolchain.toml | sed -n 's/^channel = "\(.*\)"$/\1/p')"
+rustup toolchain install "${channel}-x86_64-pc-windows-msvc" --profile minimal --no-self-update --no-update
 rustc --version
 cargo --version
 
