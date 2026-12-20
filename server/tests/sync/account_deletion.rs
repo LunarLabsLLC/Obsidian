@@ -1,9 +1,17 @@
 use std::collections::BTreeMap;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
+use axum::Router;
 use obsidian_account::{AccountDeletion, AccountId};
-use obsidian_crypto::random_bytes;
+use obsidian_crypto::{Argon2Profile, RecoveryKey, random_bytes};
+use obsidian_ffi::{
+    AccountDeletionStatusView, Credential, ObsidianError, ObsidianStore, SecretBytes, SyncMethod,
+    SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
+};
 use obsidian_keys::OrgId;
 use obsidian_server::account::deletion::{erase_account, remove_pending_files};
+use obsidian_server::api::cbor::CBOR_MEDIA_TYPE;
 use obsidian_server::audit::Event;
 use obsidian_server::store::Dialect;
 use obsidian_server::store::blobs::BlobStore;
@@ -11,15 +19,21 @@ use obsidian_server::store::deletion::{self as store, Cancelled, DELETION_GRACE_
 use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
 use obsidian_sync::cbor::{decode_canonical, encode};
-use obsidian_sync::session::{HttpRequest, HttpResponse, Session};
+use obsidian_sync::session::{HttpRequest, HttpResponse, PROOF_HEADER, Session};
+use obsidian_vault::{Protection, VaultStore};
 use serde_bytes::ByteArray;
 use sqlx::{AnyPool, Row};
+use tokio::runtime::Handle;
 
-use super::common::{CLIENT_IP, PUBLIC_URL, log_in};
+use super::common::{CLIENT_IP, PUBLIC_URL, log_in, temp_dir};
 use super::emergency::{SmtpMode, both_with_smtp, owner_with_email};
-use super::{Device, Harness, Owner, Wire, first_device, registered_device, signed_proof, sync};
+use super::{
+    Device, Dir, Harness, Owner, Wire, credential, first_device, registered_device, send_over_http,
+    signed_proof, sync,
+};
 
 const PATH: &str = "/v1/account/deletion";
+const LOGIN_FINISH_PATH: &str = "/v1/auth/opaque/login/finish";
 
 struct Person {
     owner: Owner,
@@ -95,6 +109,244 @@ fn read_status(session: &mut Session<Wire<'_>>, person: &Person) -> AccountDelet
     let response = send(session, &person.device, HttpMethod::Get, Vec::new());
     assert_eq!(response.status, 200);
     status(&response)
+}
+
+struct FfiWire<F> {
+    rt: Handle,
+    app: Router,
+    after_response: F,
+}
+
+impl<F> SyncTransport for FfiWire<F>
+where
+    F: Fn(HttpMethod, &str, &mut HttpResponse) + Send + Sync,
+{
+    fn send(&self, request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+        assert!(request.mailbox_read_secret.is_none());
+        let method = match request.method {
+            SyncMethod::Get => HttpMethod::Get,
+            SyncMethod::Post => HttpMethod::Post,
+            SyncMethod::Delete => HttpMethod::Delete,
+        };
+        let mut headers = Vec::new();
+        if !request.body.is_empty() {
+            headers.push(("content-type", CBOR_MEDIA_TYPE.to_owned()));
+        }
+        if let Some(proof) = request.proof {
+            headers.push((PROOF_HEADER, proof));
+        }
+        let request = HttpRequest {
+            method,
+            url: request.url,
+            headers,
+            body: request.body,
+        };
+        let mut response = self
+            .rt
+            .block_on(send_over_http(&self.app, &request))
+            .map_err(|_| SyncTransportError::Failed)?;
+        let path = request.url.strip_prefix(PUBLIC_URL).unwrap();
+        (self.after_response)(method, path, &mut response);
+        Ok(SyncResponse {
+            status: response.status,
+            body: response.body,
+        })
+    }
+}
+
+fn ffi_transport(
+    h: &Harness,
+    after_response: impl Fn(HttpMethod, &str, &mut HttpResponse) + Send + Sync + 'static,
+) -> Arc<dyn SyncTransport> {
+    Arc::new(FfiWire {
+        rt: h.rt.handle().clone(),
+        app: h.server.app.clone(),
+        after_response,
+    })
+}
+
+struct FfiAccount {
+    store: Arc<ObsidianStore>,
+    id: AccountId,
+    _dir: Dir,
+}
+
+impl FfiAccount {
+    fn sign_up(transport: Arc<dyn SyncTransport>) -> Arc<Self> {
+        let dir = Dir(temp_dir());
+        let path = dir.0.join("vault.sqlite");
+        let mut vault = VaultStore::create(
+            &path,
+            Protection::Account(credential(), Argon2Profile::Constrained),
+        )
+        .unwrap();
+        vault
+            .install_recovery_key(&RecoveryKey::generate().unwrap(), true)
+            .unwrap();
+        drop(vault);
+
+        let account = Arc::new(Self {
+            store: ObsidianStore::new(path.to_str().unwrap().to_owned()),
+            id: VaultStore::account_id(&path).unwrap().unwrap(),
+            _dir: dir,
+        });
+        account.unlock();
+        let (secret_key, password) = account.credentials();
+        account
+            .store
+            .sign_up_server(PUBLIC_URL.to_owned(), None, secret_key, password, transport)
+            .unwrap();
+        assert!(account.store.sync_status().unwrap().registered);
+        account
+    }
+
+    fn credentials(&self) -> (SecretBytes, SecretBytes) {
+        let credential = credential();
+        (
+            credential
+                .secret_key
+                .encode(self.id)
+                .as_bytes()
+                .to_vec()
+                .into(),
+            credential.password.as_bytes().to_vec().into(),
+        )
+    }
+
+    fn unlock(&self) {
+        let (secret_key, password) = self.credentials();
+        self.store
+            .unlock(Credential::Account {
+                secret_key,
+                password,
+            })
+            .unwrap();
+    }
+
+    fn schedule(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<AccountDeletionStatusView, ObsidianError> {
+        let (secret_key, password) = self.credentials();
+        self.store
+            .schedule_account_deletion(secret_key, password, transport)
+    }
+}
+
+fn change_lock_state(change: impl FnOnce() + Send + 'static) {
+    let (completed, waiting) = mpsc::channel();
+    std::thread::spawn(move || {
+        change();
+        let _ = completed.send(());
+    });
+    waiting
+        .recv_timeout(Duration::from_secs(10))
+        .expect("changing the vault lock waited for the account deletion response");
+}
+
+#[test]
+fn ffi_account_deletion_suppresses_schedule_after_lock_and_reunlock_at_login_finish() {
+    let h = Harness::sqlite();
+    let transport = ffi_transport(&h, |_, _, _| {});
+    let account = FfiAccount::sign_up(transport.clone());
+    let (reunlocked, observed) = mpsc::channel();
+    let racing_transport = ffi_transport(&h, {
+        let account = account.clone();
+        move |method, path, response| match (method, path) {
+            (HttpMethod::Post, LOGIN_FINISH_PATH) => {
+                assert_eq!(response.status, 200);
+                let account = account.clone();
+                change_lock_state(move || {
+                    account.store.lock();
+                    account.unlock();
+                });
+                reunlocked.send(()).unwrap();
+            }
+            (HttpMethod::Post, PATH) => panic!("a stale unlock dispatched an account deletion"),
+            _ => {}
+        }
+    });
+
+    assert_eq!(
+        account.schedule(racing_transport),
+        Err(ObsidianError::Locked)
+    );
+    observed.try_recv().unwrap();
+    assert!(!account.store.is_locked());
+    let view = account.store.account_deletion_status(transport).unwrap();
+    assert_eq!(view.due_at_unix_seconds, None);
+}
+
+#[test]
+fn ffi_account_deletion_preserves_the_accepted_due_date_after_lock() {
+    let h = Harness::sqlite();
+    let transport = ffi_transport(&h, |_, _, _| {});
+    let account = FfiAccount::sign_up(transport.clone());
+    let (accepted, observed) = mpsc::channel();
+    let racing_transport = ffi_transport(&h, {
+        let account = account.clone();
+        move |method, path, response| {
+            if (method, path) == (HttpMethod::Post, PATH) {
+                assert_eq!(response.status, 200);
+                let due = status(response).due_at.unwrap();
+                let account = account.clone();
+                change_lock_state(move || account.store.lock());
+                accepted.send(due).unwrap();
+            }
+        }
+    });
+
+    let scheduled = account.schedule(racing_transport).unwrap();
+    assert_eq!(
+        scheduled.due_at_unix_seconds,
+        Some(observed.try_recv().unwrap())
+    );
+    assert!(account.store.is_locked());
+    account.unlock();
+    assert_eq!(
+        account
+            .store
+            .account_deletion_status(transport.clone())
+            .unwrap(),
+        scheduled,
+    );
+    account
+        .store
+        .cancel_account_deletion(transport.clone())
+        .unwrap();
+    let cancelled = account.store.account_deletion_status(transport).unwrap();
+    assert_eq!(cancelled.due_at_unix_seconds, None);
+}
+
+#[test]
+fn ffi_account_deletion_rejects_unexpected_schedule_success_responses() {
+    for (intercepted_status, with_blocker) in [(202, false), (200, true), (409, true), (409, false)]
+    {
+        let h = Harness::sqlite();
+        let account = FfiAccount::sign_up(ffi_transport(&h, |_, _, _| {}));
+        let (intercepted, observed) = mpsc::channel();
+        let transport = ffi_transport(&h, move |method, path, response| {
+            if (method, path) == (HttpMethod::Post, PATH) {
+                assert_eq!(response.status, 200);
+                let mut scheduled = status(response);
+                assert!(scheduled.due_at.is_some());
+                assert!(scheduled.blocking_orgs.is_empty());
+                response.status = intercepted_status;
+                if with_blocker {
+                    scheduled.blocking_orgs.push(ByteArray::new([0xab; 16]));
+                    response.body = encode(&scheduled);
+                }
+                intercepted.send(()).unwrap();
+            }
+        });
+
+        assert_eq!(
+            account.schedule(transport),
+            Err(ObsidianError::AccountDeletionOutcomeUnknown),
+            "intercepted HTTP {intercepted_status}",
+        );
+        observed.try_recv().unwrap();
+    }
 }
 
 fn now() -> u64 {

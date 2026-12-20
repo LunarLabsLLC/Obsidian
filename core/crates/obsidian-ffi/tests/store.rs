@@ -2931,6 +2931,75 @@ fn linked_store(
     (store, recovery_key)
 }
 
+fn account_deletion_transport_that_reunlocks(
+    store: &Arc<ObsidianStore>,
+    response: Result<(u16, Vec<u8>), obsidian_ffi::SyncTransportError>,
+) -> Arc<dyn obsidian_ffi::SyncTransport> {
+    use obsidian_ffi::{SyncRequest, SyncResponse};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let store = Arc::clone(store);
+    Arc::new(SyncCallback(move |_: SyncRequest| {
+        let store = Arc::clone(&store);
+        let (completed, waiting) = mpsc::channel();
+        std::thread::spawn(move || {
+            store.lock();
+            let result = store.unlock(password_credential());
+            let _ = completed.send(result);
+        });
+        waiting
+            .recv_timeout(Duration::from_secs(10))
+            .expect("re-unlocking waited for the account deletion response")
+            .unwrap();
+        response
+            .clone()
+            .map(|(status, body)| SyncResponse { status, body })
+    }))
+}
+
+#[test]
+fn account_deletion_cancel_preserves_success_after_reunlock() {
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let transport = account_deletion_transport_that_reunlocks(&store, Ok((204, Vec::new())));
+    assert_eq!(store.cancel_account_deletion(transport), Ok(()));
+    assert!(!store.is_locked());
+}
+
+#[test]
+fn account_deletion_cancel_reports_unknown_after_reunlock_and_transport_failure() {
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let transport = account_deletion_transport_that_reunlocks(
+        &store,
+        Err(obsidian_ffi::SyncTransportError::Failed),
+    );
+    assert_eq!(
+        store.cancel_account_deletion(transport),
+        Err(ObsidianError::AccountDeletionOutcomeUnknown)
+    );
+    assert!(!store.is_locked());
+}
+
+#[test]
+fn account_deletion_status_discards_the_response_after_reunlock() {
+    use obsidian_sync::{auth::AccountDeletionStatus, cbor::encode};
+
+    let directory = TempDir::new();
+    let (store, _) = linked_store(&directory, &Relay::new(), master_protection());
+    let body = encode(&AccountDeletionStatus {
+        due_at: Some(1_765_000_000),
+        blocking_orgs: Vec::new(),
+    });
+    let transport = account_deletion_transport_that_reunlocks(&store, Ok((200, body)));
+    assert_eq!(
+        store.account_deletion_status(transport),
+        Err(ObsidianError::Locked)
+    );
+    assert!(!store.is_locked());
+}
+
 #[test]
 fn a_linked_native_breach_check_distinguishes_a_refused_source() {
     let directory = TempDir::new();

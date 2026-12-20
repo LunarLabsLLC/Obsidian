@@ -35,6 +35,7 @@ android {
 dependencies {
     api(libs.jna) { artifact { type = "aar" } }
     implementation(libs.androidx.core.ktx)
+    implementation(libs.okhttp)
 }
 
 val buildRust = tasks.register<Exec>("buildRust") {
