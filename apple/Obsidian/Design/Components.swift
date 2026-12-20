@@ -332,6 +332,7 @@ struct SecretField: View {
     var prompt: String?
     var invalid = false
     var focus: FocusState<Bool>.Binding?
+    var nativeFocus: Binding<Bool>?
     var submit: (() -> Void)?
     @State private var revealed = false
     @FocusState private var ownFocus: Bool
@@ -343,30 +344,11 @@ struct SecretField: View {
     }
 
     var body: some View {
-        InputBox(invalid: invalid, focused: focus?.wrappedValue ?? ownFocus) {
-            Group {
-                if revealed {
-                    TextField("", text: $text, prompt: placeholder)
-                } else {
-                    SecureField("", text: $text, prompt: placeholder)
+        InputBox(invalid: invalid, focused: nativeFocus?.wrappedValue ?? focus?.wrappedValue ?? ownFocus) {
+            input
+                .onChange(of: scenePhase) { _, phase in
+                    if phase != .active { revealed = false }
                 }
-            }
-            .textStyle(.secret)
-            .textFieldStyle(.plain)
-            .labelsHidden()
-            .accessibilityLabel(label)
-            .focused(focus ?? $ownFocus)
-            .onSubmit { submit?() }
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .keyboardType(.asciiCapable)
-            .textContentType(nil)
-            #endif
-            .autocorrectionDisabled()
-            .writingToolsBehavior(.disabled)
-            .onChange(of: scenePhase) { _, phase in
-                if phase != .active { revealed = false }
-            }
 
             Button {
                 revealed.toggle()
@@ -377,6 +359,49 @@ struct SecretField: View {
             .buttonStyle(IconButtonStyle())
             .accessibilityLabel(revealed ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
         }
+    }
+
+    @ViewBuilder
+    private var input: some View {
+        #if os(iOS)
+        if let nativeFocus {
+            FocusedSecretTextField(
+                text: $text,
+                focused: nativeFocus,
+                label: label,
+                prompt: prompt,
+                revealed: revealed,
+                submit: submit
+            )
+        } else {
+            swiftUIInput
+        }
+        #else
+        swiftUIInput
+        #endif
+    }
+
+    private var swiftUIInput: some View {
+        Group {
+            if revealed {
+                TextField("", text: $text, prompt: placeholder)
+            } else {
+                SecureField("", text: $text, prompt: placeholder)
+            }
+        }
+        .textStyle(.secret)
+        .textFieldStyle(.plain)
+        .labelsHidden()
+        .accessibilityLabel(label)
+        .focused(focus ?? $ownFocus)
+        .onSubmit { submit?() }
+        #if os(iOS)
+        .textInputAutocapitalization(.never)
+        .keyboardType(.asciiCapable)
+        .textContentType(nil)
+        #endif
+        .autocorrectionDisabled()
+        .writingToolsBehavior(.disabled)
     }
 }
 

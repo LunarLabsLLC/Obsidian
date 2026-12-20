@@ -8,7 +8,11 @@ struct UnlockScreen: View {
     @State private var password = ""
     @State private var recoveryKey = ""
     @State private var keyFocused = false
+    #if os(iOS)
+    @State private var passwordFocused = false
+    #else
     @FocusState private var passwordFocused: Bool
+    #endif
     @State private var usePassword = false
 
     private var inlineError: String? {
@@ -102,21 +106,29 @@ struct UnlockScreen: View {
         }
     }
 
+    private var passwordField: SecretField {
+        var field = SecretField(
+            label: "Master password",
+            text: $password,
+            prompt: "Master password",
+            invalid: model.fieldFailure != nil,
+            submit: unlock
+        )
+        #if os(iOS)
+        field.nativeFocus = $passwordFocused
+        #else
+        field.focus = $passwordFocused
+        #endif
+        return field
+    }
+
     private func passwordActions(row: Bool) -> some View {
         VStack(spacing: Space.x16) {
             VStack(alignment: .leading, spacing: Space.x8) {
                 if typeSize.isAccessibilitySize {
                     FieldLabel(text: "Master password")
                 }
-                SecretField(
-                    label: "Master password",
-                    text: $password,
-                    prompt: "Master password",
-                    invalid: model.fieldFailure != nil,
-                    focus: $passwordFocused
-                ) {
-                    unlock()
-                }
+                passwordField
                 if let inlineError {
                     FieldError(text: inlineError)
                         .fixedSize(horizontal: false, vertical: true)
