@@ -19,6 +19,15 @@ body {
   flex: 1;
   min-height: 0;
 }
+.vault__page:has(> div:not([hidden]) > .sc):focus-visible {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: -2px;
+}
+.sc-actions .btn {
+  height: auto;
+  min-height: var(--density-control-height);
+  white-space: normal;
+}
 .sc__schedule {
   flex: 1 0 100%;
   min-width: 0;
@@ -40,6 +49,8 @@ body {
 .detail__col > .banner,
 .sc__note,
 .sc__hold,
+.sc__undo,
+.dialog:has(.sc-actions),
 .ssh-request,
 .settings-security kbd,
 .setup-qr__account {

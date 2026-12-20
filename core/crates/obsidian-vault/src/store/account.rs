@@ -472,7 +472,7 @@ struct WireKeyring {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use obsidian_crypto::{Purpose, RecoveryKey};
     #[cfg(target_arch = "wasm32")]
@@ -740,10 +740,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_keyring_with_an_unknown_field_reports_unsupported_version() {
-        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
-        let account = AccountId([0x0a; ID_LEN]);
+    pub(in crate::store) fn unsupported_keyring(
+        user_key: &SymmetricKey,
+        context: &WrapContext,
+    ) -> SealedKeyring {
         let map = ciborium::Value::Map(vec![
             (
                 ciborium::Value::Text("ask".to_owned()),
@@ -764,11 +764,21 @@ mod tests {
         let ciphertext = obsidian_crypto::encrypt(
             &user_key.derive(Purpose::AccountKeyring),
             &nonce,
-            &WrapContext::AccountKeyring { account, epoch: 0 }.aad(),
+            &context.aad(),
             &plaintext,
         )
         .unwrap();
-        let sealed = SealedKeyring { nonce, ciphertext };
+        SealedKeyring { nonce, ciphertext }
+    }
+
+    #[test]
+    fn a_keyring_with_an_unknown_field_reports_unsupported_version() {
+        let user_key = SymmetricKey::from_bytes([0x55; KEY_LEN]);
+        let account = AccountId([0x0a; ID_LEN]);
+        let sealed = unsupported_keyring(
+            &user_key,
+            &WrapContext::AccountKeyring { account, epoch: 0 },
+        );
         assert_eq!(
             Keyring::open(&user_key, account, 0, &sealed).err(),
             Some(VaultError::UnsupportedVersion)

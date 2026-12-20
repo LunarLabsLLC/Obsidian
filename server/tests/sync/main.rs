@@ -84,6 +84,17 @@ fn over_http(request: &HttpRequest, body: Body) -> Result<Request<Body>, Session
     builder.body(body).map_err(|_| SessionError::Unreachable)
 }
 
+async fn send_over_http(app: &Router, request: &HttpRequest) -> Result<HttpResponse, SessionError> {
+    let http = over_http(request, Body::from(request.body.clone()))?;
+    let response = app.clone().oneshot(http).await.unwrap();
+    let status = response.status().as_u16();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    Ok(HttpResponse {
+        status,
+        body: body.to_vec(),
+    })
+}
+
 impl Transport for Wire<'_> {
     fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
         let path = request
@@ -98,17 +109,7 @@ impl Transport for Wire<'_> {
         {
             return Ok(answer);
         }
-        let http = over_http(&request, Body::from(request.body.clone()))?;
-        let app = self.app.clone();
-        let response = self.rt.block_on(async move {
-            let response = app.oneshot(http).await.unwrap();
-            let status = response.status().as_u16();
-            let body = response.into_body().collect().await.unwrap().to_bytes();
-            HttpResponse {
-                status,
-                body: body.to_vec(),
-            }
-        });
+        let response = self.rt.block_on(send_over_http(&self.app, &request))?;
         self.log.push((
             format!("{} {path}", request.method.as_str()),
             response.status,
