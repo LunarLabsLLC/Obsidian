@@ -77,7 +77,7 @@ async function dismiss(page: Page, title: string, label: string) {
   await centre(page)
     .getByRole('button', { name: new RegExp(`^More for ${title}, `) })
     .click();
-  await page.getByRole('menuitem', { name: label }).click();
+  await page.getByRole('dialog').getByRole('button', { name: label }).click();
 }
 
 test('vault markers are item scoped, ordered by priority, and read locally', async ({ page }) => {
@@ -265,8 +265,9 @@ test('a read-only report removes undo, dismiss and restore while keeping website
   await centre(page).getByRole('button', { name: 'Start checking' }).click();
   const more = row(page, 'Shop Example').getByRole('button', { name: /^More for/ });
   await more.press('Enter');
-  await expect(page.getByRole('menuitem', { name: /Open website/ })).toBeFocused();
-  await expect(page.getByRole('menuitem')).toHaveCount(1);
+  const actions = page.getByRole('dialog', { name: /More for Shop Example/ });
+  await expect(actions.getByRole('button', { name: /Open website.*shop.example.net/ })).toBeFocused();
+  await expect(actions.getByRole('button', { name: /Dismiss/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(more).toBeFocused();
 
@@ -344,21 +345,58 @@ test('keyboard dismissal focuses Undo as soon as the refreshed finding renders',
   await unlock(page, { items: [login('Router', 'admin', WEAK), login('Television', 'admin', WEAK)] });
   await openCentre(page);
   const router = row(page, 'Router');
-  await router.getByRole('button', { name: /^More for/ }).press('Enter');
-  await page.keyboard.press('End');
-  await expect(page.getByRole('menuitem', { name: /Dismiss “Weak”/ })).toBeFocused();
+  await router.getByRole('button').first().press('Tab');
+  const more = router.getByRole('button', { name: /^More for/ });
+  await expect(more).toBeFocused();
+  await page.keyboard.press('Enter');
+  const actions = page.getByRole('dialog', { name: /More for Router/ });
+  await expect(actions.getByRole('button', { name: 'Dismiss “Reused”' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(more).toBeFocused();
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Tab');
+  const weak = actions.getByRole('button', { name: 'Dismiss “Weak”' });
+  await expect(weak).toBeFocused();
+  await expect(weak).toHaveAccessibleDescription('Hide until this password changes');
 
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));
   await page.keyboard.press('Enter');
-  await expect(centre(page).getByRole('button', { name: 'Undo' })).toBeFocused();
+  const undo = centre(page).getByRole('button', { name: 'Undo' });
+  await expect(undo).toBeFocused();
+  await expect(undo).toHaveAccessibleDescription('Dismissed: Router, weak.');
   await expect(router).toContainText('Reused');
   await expect(router).not.toContainText('Weak');
 
   await page.clock.resume();
   await page.keyboard.press('Enter');
-  await expect(centre(page).getByRole('heading', { name: 'Needs attention' })).toBeFocused();
+  const pane = centre(page).getByRole('region', { name: 'Needs attention' });
+  await expect(pane).toBeFocused();
+  await expect(pane).toHaveAccessibleDescription('Dismissal removed: Router, weak.');
   await expect(router).toContainText('Weak');
+  await page.keyboard.press('Tab');
+  await expect(pane).not.toHaveAttribute('aria-describedby');
+});
+
+test('restore buttons distinguish two dismissals and report the item restored', async ({ page }) => {
+  await unlock(page, { items: [login('Atlas', 'admin', WEAK), login('Beacon', 'admin', WEAK)] });
+  await openCentre(page);
+  await nav(page).getByRole('button', { name: 'Weak passwords' }).click();
+  await dismiss(page, 'Atlas', 'Dismiss');
+  await dismiss(page, 'Beacon', 'Dismiss');
+  await centre(page).getByRole('button', { name: '2 dismissed' }).press('Enter');
+  const pane = centre(page).getByRole('region', { name: 'Dismissed' });
+  await expect(pane).toBeFocused();
+  await expect(pane).toHaveCSS('outline-style', 'solid');
+  await page.keyboard.press('Tab');
+  await expect(pane.getByRole('button', { name: 'Show again: Atlas, weak' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(pane.getByRole('button', { name: 'Show again: Beacon, weak' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(pane).toBeFocused();
+  await expect(pane).toHaveAccessibleDescription('Dismissal removed: Beacon, weak.');
+  await expect(row(page, 'Beacon')).toHaveCount(0);
+  await expect(row(page, 'Atlas')).toBeVisible();
 });
 
 test('a finding is dismissed, undone, shown again, and comes back when the password changes', async ({ page }) => {
@@ -431,6 +469,9 @@ test('the breach check runs only when started and sends one padded prefix per pa
     .click();
   await centre(page).getByRole('button', { name: 'Turn off' }).click();
   await expect(note(page).getByText('Breach check off', { exact: true })).toBeVisible();
+  const pane = centre(page).getByRole('region', { name: 'Found in a breach' });
+  await expect(pane).toBeFocused();
+  await expect(pane).toHaveAccessibleDescription('Breach check off.');
   await expect(row(page, 'Shop Example')).toHaveCount(0);
 });
 
@@ -1124,8 +1165,9 @@ test('a proxy refusal after a clear plan keeps saved findings and weekly consent
   await row(page, 'Shop Example')
     .getByRole('button', { name: /^More for/ })
     .click();
-  await expect(page.getByRole('menuitem')).toHaveCount(1);
-  await expect(page.getByRole('menuitem', { name: /Open website/ })).toBeVisible();
+  const actions = page.getByRole('dialog', { name: /More for Shop Example/ });
+  await expect(actions.getByRole('button', { name: /Open website/ })).toBeVisible();
+  await expect(actions.getByRole('button', { name: /Dismiss/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
 
   await setProxy(page, 'plan');
