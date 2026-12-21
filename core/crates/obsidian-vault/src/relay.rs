@@ -196,6 +196,10 @@ impl RelayRegistry {
         self.registry.recovery().map(|info| (info.id, info.sign))
     }
 
+    pub fn recovery_setter(&self) -> Option<DeviceId> {
+        self.registry.recovery_setter()
+    }
+
     pub fn recovered_devices(entries: &[Vec<u8>]) -> Result<Vec<DeviceId>, RelayError> {
         let mut devices = Vec::new();
         for entry in entries {

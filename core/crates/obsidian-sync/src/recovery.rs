@@ -3,18 +3,19 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
 
-use obsidian_vault::VaultStore;
+use obsidian_vault::{Hash, RecoverySetter, VaultStore};
 
 use crate::api::WIRE_VERSION;
 use crate::cbor::{SecretArray, decode_canonical, encode, encode_secret};
 use crate::client::Operation;
-use crate::{Client, ClientRequest, RequestStamp, SyncError};
+use crate::{Client, ClientRequest, HttpMethod, RequestProof, RequestStamp, SyncError};
 
 pub const RECOVERY_HOLD_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const CLAIM_ID_LEN: usize = 16;
 pub const MAX_RECOVERY_CLAIMS: usize = 8;
 const MAX_RECOVERY_BODY_LEN: usize = 32 * 1024;
 const MAX_RECOVERY_BLOB_LEN: usize = 8 * 1024;
+const CONFIRMATION_PATH: &str = "/account/recovery-confirmation";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecoveryClaim {
@@ -187,6 +188,111 @@ impl RecoveryRelease {
         }
         Ok(())
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireConfirm {
+    v: u64,
+    recovery: ByteArray<32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecoveryConfirmRequest {
+    pub recovery: Hash,
+}
+
+impl RecoveryConfirmRequest {
+    pub fn to_cbor(&self) -> Vec<u8> {
+        encode(&WireConfirm {
+            v: WIRE_VERSION,
+            recovery: ByteArray::new(self.recovery),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireConfirm = decode_canonical(bytes, MAX_RECOVERY_BODY_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        Ok(Self {
+            recovery: wire.recovery.into_array(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireConfirmation {
+    v: u64,
+    proof: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryConfirmationResponse {
+    pub proof: String,
+}
+
+impl RecoveryConfirmationResponse {
+    pub fn to_cbor(&self) -> Vec<u8> {
+        encode(&WireConfirmation {
+            v: WIRE_VERSION,
+            proof: self.proof.clone(),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireConfirmation = decode_canonical(bytes, MAX_RECOVERY_BODY_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        Ok(Self { proof: wire.proof })
+    }
+
+    pub fn verify(&self, client: &Client, setter: &RecoverySetter) -> Result<(), SyncError> {
+        let proof = RequestProof::from_header(&self.proof)?;
+        proof.verify(
+            &setter.key,
+            HttpMethod::Put,
+            &client.url(CONFIRMATION_PATH)?,
+            &RecoveryConfirmRequest {
+                recovery: setter.recovery,
+            }
+            .to_cbor(),
+            client.state().account(),
+            setter.device,
+            proof.iat(),
+        )
+    }
+}
+
+pub fn confirm_request(
+    client: &Client,
+    store: &VaultStore,
+    recovery: Hash,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ConfirmRecovery,
+        CONFIRMATION_PATH,
+        stamp,
+        RecoveryConfirmRequest { recovery }.to_cbor(),
+    )
+}
+
+pub fn confirmation_request(
+    client: &Client,
+    store: &VaultStore,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::RecoveryConfirmation,
+        CONFIRMATION_PATH,
+        stamp,
+        Vec::new(),
+    )
 }
 
 pub fn claims_request(
