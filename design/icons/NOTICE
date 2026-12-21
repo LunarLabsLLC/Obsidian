@@ -1,9 +1,8 @@
 Icons by Iconsax: https://iconsax.io
 
-The icon drawings embedded in design/icons/iconsax-free.js, and in the files
-generated from it (design/prototypes/shared/icons.js), are from Iconsax
-(https://iconsax.io). They are used under the Iconsax Free License, which is a
-proprietary license: https://docs.iconsax.io/license-and-terms/license
+The Iconsax drawings in design/icons/iconsax-free.js and in the generated
+glyphs for the web prototypes and Apple app use the proprietary Iconsax Free
+License: https://docs.iconsax.io/license-and-terms/license
 
 These icons are not covered by the license of this repository.
 

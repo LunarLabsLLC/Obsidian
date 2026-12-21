@@ -167,6 +167,7 @@ class ObsidianActivity : FragmentActivity() {
             KeyPrompt.ask(KeyPrompt.UNLOCK_TITLE, KeyPrompt.UNLOCK_SUBTITLE)
             model.unlockWithDeviceKey()
         },
+        selectVault = model::selectVault,
         search = model::search,
         open = model::open,
         openSecurity = model::openSecurity,

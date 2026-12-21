@@ -10,6 +10,7 @@ import gg.scala.obsidian.ffi.RestoreItemView
 import gg.scala.obsidian.ffi.RestoreOutcome
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
+import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -209,7 +210,25 @@ class RestoreBackupTest {
 
     @Test
     fun theReviewHoldsCountsAndNothingIsAddedUntilAddIsPressedOnce() = runTest(dispatcher) {
-        val model = reviewing()
+        val model = model()
+        model.start()
+        runCurrent()
+        unlock(model)
+        val selected = vault.catalog.first().id
+        model.selectVault(selected)
+        model.search("old search")
+        runCurrent()
+        assertEquals(selected, model.ui.value.selectedVaultId)
+        assertEquals("old search", model.ui.value.query)
+        model.openSettings()
+        runCurrent()
+        model.openRestore()
+        choose(model)
+        model.restoreFileChosen { picked }
+        runCurrent()
+        model.recoveryKey(typedKey)
+        model.openRestoreFile()
+        runCurrent()
         val review = model.ui.value.restore?.review
         assertEquals("", model.ui.value.recoveryKey)
         assertNull(model.ui.value.restore?.file)
@@ -217,7 +236,7 @@ class RestoreBackupTest {
         assertFalse(model.ui.value.toString().contains(TITLE))
         assertEquals(listOf("preview"), vault.restoreCalls)
 
-        model.search("old search")
+        vault.catalog = vault.catalog + VaultView("restored", "Restored", false)
         model.addRestored()
         model.addRestored()
         model.leaveRestore()
@@ -231,6 +250,8 @@ class RestoreBackupTest {
         runCurrent()
         assertEquals(Route.LIST, model.ui.value.route)
         assertEquals("", model.ui.value.query)
+        assertNull(model.ui.value.selectedVaultId)
+        assertEquals(vault.catalog, model.ui.value.vaults)
         assertNull(vault.queries.last())
     }
 

@@ -1,5 +1,6 @@
 use super::*;
 use obsidian_sync::EpochRotation;
+use obsidian_sync::recovery::{RecoveryConfirmRequest, RecoveryConfirmationResponse};
 use obsidian_vault::{DeviceId, Rotation, RotationPassword, RotationRecovery};
 
 pub fn rotation() -> Rotation<'static> {
@@ -267,6 +268,287 @@ fn a_revocation_holds_the_new_recovery_key_until_it_is_confirmed() {
         a.store.reauthenticate(Unlock::RecoveryKey(&replacement)),
         Ok(())
     );
+}
+
+const CONFIRMATION: &str = "/v1/account/recovery-confirmation";
+
+fn backup(device: &Device) -> Result<(), VaultError> {
+    device
+        .store
+        .create_backup(obsidian_vault::BackupProtection::RecoveryKey, None)
+        .map(drop)
+}
+
+fn confirm(device: &mut Device) {
+    device
+        .store
+        .confirm_recovery_key_with(Unlock::Account(credential()))
+        .unwrap();
+}
+
+fn stored_confirmation(h: &Harness, device: &Device) -> Option<String> {
+    h.rt.block_on(obsidian_server::store::sync::recovery_confirmation(
+        &h.server.state.db,
+        device.client.state().account().0,
+    ))
+    .unwrap()
+}
+
+fn confirmation_sent(session: &mut Session<Wire<'_>>, device: &Device, body: Vec<u8>) -> u16 {
+    let proof = signed_proof(device, HttpMethod::Put, CONFIRMATION, &body);
+    session
+        .send(HttpRequest {
+            method: HttpMethod::Put,
+            url: format!("{PUBLIC_URL}{CONFIRMATION}"),
+            headers: vec![
+                ("content-type", "application/cbor".to_owned()),
+                ("obsidian-proof", proof.to_header()),
+            ],
+            body,
+        })
+        .unwrap()
+        .status
+}
+
+fn confirming(device: &Device) -> Vec<u8> {
+    let recovery = device
+        .store
+        .unsettled_recovery_setter()
+        .unwrap()
+        .unwrap()
+        .recovery;
+    RecoveryConfirmRequest { recovery }.to_cbor()
+}
+
+const ELSEWHERE: Result<(), VaultError> = Err(VaultError::RecoveryKeyUnconfirmedElsewhere);
+
+fn confirmation_reaches_every_device(h: &Harness) {
+    let (mut session, mut a, mut b, c) = three_devices(h);
+    assert_eq!(backup(&a), Ok(()));
+    assert_eq!(backup(&b), Ok(()));
+    assert!(
+        !session
+            .transport
+            .log
+            .iter()
+            .any(|(line, _)| line.ends_with(CONFIRMATION))
+    );
+
+    revoke(&mut session, &mut a, c.store.device_id());
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&a), Err(VaultError::RecoveryKeyPending));
+    assert_eq!(backup(&b), ELSEWHERE);
+    assert_eq!(stored_confirmation(h, &a), None);
+
+    confirm(&mut a);
+    assert_eq!(backup(&a), Ok(()));
+    reopen(&mut a);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), ELSEWHERE);
+
+    let registry = a.client.state().registry_head();
+    sync(&mut session, &mut a).unwrap();
+    assert!(stored_confirmation(h, &a).is_some());
+    assert_eq!(backup(&b), ELSEWHERE);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), Ok(()));
+    reopen(&mut b);
+    assert_eq!(backup(&b), Ok(()));
+    assert_eq!(b.client.state().registry_head(), registry);
+
+    let sent = session.transport.log.len();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert!(
+        !session.transport.log[sent..]
+            .iter()
+            .any(|(line, _)| line.ends_with(CONFIRMATION))
+    );
+}
+
+#[test]
+fn a_recovery_key_confirmation_reaches_every_device_on_sqlite() {
+    confirmation_reaches_every_device(&Harness::sqlite());
+}
+
+#[test]
+fn a_recovery_key_confirmation_reaches_every_device_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        confirmation_reaches_every_device(&h);
+    }
+}
+
+#[test]
+fn a_server_cannot_forge_replay_or_roll_back_a_recovery_key_confirmation() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    let d = pair(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    revoke(&mut session, &mut a, c.store.device_id());
+    confirm(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), Ok(()));
+    let old_key = stored_confirmation(&h, &a).unwrap();
+
+    revoke(&mut session, &mut a, d.store.device_id());
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(stored_confirmation(&h, &a).as_ref(), Some(&old_key));
+    assert_eq!(backup(&b), ELSEWHERE);
+
+    let body = confirming(&b);
+    let account = a.client.state().account();
+    let setter = a.store.device_id();
+    let url = format!("{PUBLIC_URL}{CONFIRMATION}");
+    let server_made = RequestProof::sign(
+        &h.receipt_key(),
+        HttpMethod::Put,
+        &url,
+        common::now_secs(),
+        stamp().jti,
+        &body,
+        account,
+        setter,
+    )
+    .unwrap();
+    let genuine = signed_proof(&a, HttpMethod::Put, CONFIRMATION, &body).to_header();
+    let answers = [
+        old_key,
+        server_made.to_header(),
+        signed_proof(&b, HttpMethod::Put, CONFIRMATION, &body).to_header(),
+        signed_proof(&a, HttpMethod::Get, CONFIRMATION, &body).to_header(),
+        signed_proof(&a, HttpMethod::Put, "/v1/account/email", &body).to_header(),
+        signed_proof(&a, HttpMethod::Put, CONFIRMATION, b"").to_header(),
+        "not a proof".to_owned(),
+        genuine.clone(),
+    ];
+    for proof in answers {
+        let expected = if proof == genuine { Ok(()) } else { ELSEWHERE };
+        let answer = RecoveryConfirmationResponse { proof }.to_cbor();
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            match is(request, HttpMethod::Get, CONFIRMATION) {
+                true => HttpResponse {
+                    status: 200,
+                    body: answer.clone(),
+                },
+                false => response,
+            }
+        }));
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(backup(&b), expected);
+    }
+    session.transport.tamper = None;
+
+    confirm(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    h.rt.block_on(
+        sqlx::query("UPDATE sync_accounts SET recovery_confirmation = NULL")
+            .execute(&h.server.state.db),
+    )
+    .unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), Ok(()));
+    let mut late = pair(&mut session, &mut a);
+    sync(&mut session, &mut late).unwrap();
+    assert_eq!(backup(&late), ELSEWHERE);
+}
+
+#[test]
+fn the_server_takes_a_confirmation_only_from_the_setter_for_the_current_key() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    sync(&mut session, &mut b).unwrap();
+    let body = confirming(&b);
+    let older = RecoveryConfirmRequest { recovery: [7; 32] }.to_cbor();
+    assert_eq!(confirmation_sent(&mut session, &b, body.clone()), 403);
+    assert_eq!(confirmation_sent(&mut session, &a, older), 409);
+    assert_eq!(confirmation_sent(&mut session, &a, b"\xa0".to_vec()), 400);
+    assert_eq!(confirmation_sent(&mut session, &c, body), 401);
+    assert_eq!(stored_confirmation(&h, &a), None);
+}
+
+#[test]
+fn sync_survives_a_server_without_confirmations_and_publishes_after_its_update() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    session.transport.intercept = Some(Box::new(|request| {
+        request.url.ends_with(CONFIRMATION).then(|| HttpResponse {
+            status: 404,
+            body: Vec::new(),
+        })
+    }));
+    revoke(&mut session, &mut a, c.store.device_id());
+    confirm(&mut a);
+    add_entry(&mut a, "old-server@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(titles(&b), titles(&a));
+    assert_eq!(backup(&a), Ok(()));
+    assert_eq!(backup(&b), ELSEWHERE);
+
+    session.transport.intercept = None;
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), ELSEWHERE);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), Ok(()));
+}
+
+#[test]
+fn revoking_the_confirming_device_asks_for_a_new_confirmation() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, mut c) = three_devices(&h);
+    let d = pair(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    revoke(&mut session, &mut a, d.store.device_id());
+    confirm(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut c).unwrap();
+    assert_eq!(backup(&c), Ok(()));
+
+    revoke(&mut session, &mut b, a.store.device_id());
+    sync(&mut session, &mut c).unwrap();
+    assert_eq!(backup(&b), Err(VaultError::RecoveryKeyPending));
+    assert_eq!(backup(&c), ELSEWHERE);
+    confirm(&mut b);
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut c).unwrap();
+    assert_eq!(backup(&b), Ok(()));
+    assert_eq!(backup(&c), Ok(()));
+}
+
+#[test]
+fn a_confirmation_outlives_key_rotations_that_keep_the_recovery_key() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, c) = three_devices(&h);
+    revoke(&mut session, &mut a, c.store.device_id());
+    let key = a.store.pending_recovery_key().unwrap().unwrap();
+    confirm(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let before = stored_confirmation(&h, &a);
+    session
+        .rotate_keys(
+            &mut a.client,
+            &mut a.store,
+            Rotation {
+                recovery: RotationRecovery::Entered(&key),
+                ..rotation()
+            },
+            None,
+            None,
+        )
+        .unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(backup(&b), Ok(()));
+    sync(&mut session, &mut a).unwrap();
+    assert_ne!(stored_confirmation(&h, &a), before);
+    let mut late = pair(&mut session, &mut a);
+    sync(&mut session, &mut late).unwrap();
+    assert_eq!(backup(&late), Ok(()));
 }
 
 #[test]

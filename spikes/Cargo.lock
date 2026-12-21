@@ -1426,6 +1426,7 @@ dependencies = [
  "obsidian-model",
  "obsidian-otp",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_bytes",
  "subtle",

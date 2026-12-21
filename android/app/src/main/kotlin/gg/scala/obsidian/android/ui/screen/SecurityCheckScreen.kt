@@ -68,7 +68,7 @@ internal fun SecurityCheckScreen(
     modifier: Modifier,
     listState: LazyListState,
 ) = Column(modifier.fillMaxSize().background(colors.bgSurface)) {
-    TopBar(title = "Security check", back = "All items", onBack = onBack, titleBelowActions = true) {
+    TopBar(title = "Security check", back = state.itemsBackLabel, onBack = onBack, titleBelowActions = true) {
         GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
     }
     val report = state.report

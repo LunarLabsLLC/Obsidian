@@ -54,6 +54,7 @@ fun TopBar(
     back: String? = null,
     onBack: (() -> Unit)? = null,
     titleBelowActions: Boolean = false,
+    titleContent: (@Composable () -> Unit)? = null,
     actions: @Composable () -> Unit = {},
 ) = Column(modifier.fillMaxWidth().padding(horizontal = Space.tiny)) {
     Row(
@@ -62,8 +63,10 @@ fun TopBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (back != null && onBack != null) BackButton(back, onBack)
-        if (title.isEmpty() || titleBelowActions) {
+        if (titleBelowActions || (title.isEmpty() && titleContent == null)) {
             Spacer(modifier = Modifier.weight(1f))
+        } else if (titleContent != null) {
+            Box(Modifier.weight(1f)) { titleContent() }
         } else {
             Heading(
                 value = title,
@@ -74,7 +77,9 @@ fun TopBar(
         }
         actions()
     }
-    if (titleBelowActions && title.isNotEmpty()) {
+    if (titleBelowActions && titleContent != null) {
+        titleContent()
+    } else if (titleBelowActions && title.isNotEmpty()) {
         Heading(
             value = title,
             modifier = Modifier.padding(horizontal = Space.snug),

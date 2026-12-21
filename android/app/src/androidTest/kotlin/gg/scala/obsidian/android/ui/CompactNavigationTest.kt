@@ -16,6 +16,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
@@ -48,6 +49,7 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.VaultView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -388,6 +390,96 @@ class CompactNavigationTest {
         compose.onNodeWithText("Dismiss").assertDoesNotExist()
         compose.onNodeWithContentDescription("Edit").assertDoesNotExist()
     }
+
+    @Test
+    fun thePickerIncludesEmptyVaultsAndClosesOnLock() {
+        val catalog = listOf(VaultView("vault", "Personal", true), VaultView("work", "Work", false))
+        val initial = VaultUiState(route = Route.LIST, vaults = catalog, items = listOf(first))
+        val state = mutableStateOf(initial)
+        val actions = inertActions(
+            selectVault = { id ->
+                state.value = initial.copy(
+                    selectedVaultId = id,
+                    items = initial.items.filter { id == null || it.vaultId == id },
+                )
+            },
+        )
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
+                ObsidianTheme(dark = true) {
+                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                }
+            }
+        }
+
+        compose.onNodeWithText("All items").performClick()
+        choice("All items").assertIsSelected()
+        choice("Personal").assertIsNotSelected()
+        choice("Work").assertIsNotSelected().performClick()
+        compose.onNodeWithText("This vault is empty").assertIsDisplayed()
+        compose.onNodeWithText("Work").performClick()
+        choice("Work").assertIsSelected()
+        choice("All items").assertIsNotSelected().performClick()
+        compose.onNodeWithText(first.title).assertIsDisplayed()
+        compose.onNodeWithText("All items").performClick()
+        choice("Work").performClick()
+        compose.onNodeWithText("Work").performClick()
+        compose.runOnIdle { state.value = VaultUiState(route = Route.UNLOCK) }
+        compose.onNodeWithText("Show items from").assertDoesNotExist()
+        compose.onNodeWithText("Work").assertDoesNotExist()
+        compose.runOnIdle { state.value = initial }
+        compose.onNodeWithText("All items").assertIsDisplayed()
+        compose.onNodeWithText("Show items from").assertDoesNotExist()
+    }
+
+    @Test
+    fun changingVaultsOnTabletRequiresDiscardingADirtyDraft() {
+        val state = mutableStateOf(
+            VaultUiState(
+                route = Route.EDIT,
+                vaults = listOf(VaultView("work", "Work", false)),
+                draft = LoginDraft(title = "Tablet draft"),
+                draftDirty = true,
+            ),
+        )
+        val actions = inertActions(
+            cancelDraft = { state.value = state.value.copy(route = Route.LIST, draft = null, draftDirty = false) },
+            selectVault = { id ->
+                assertEquals(Route.LIST, state.value.route)
+                state.value = state.value.copy(selectedVaultId = id)
+            },
+        )
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(800.dp, 800.dp))) {
+                ObsidianTheme(dark = false) {
+                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                }
+            }
+        }
+
+        compose.runOnIdle { state.value = state.value.copy(draftSaving = true) }
+        compose.onNodeWithText("All items").assertIsNotEnabled()
+        compose.runOnIdle { state.value = state.value.copy(draftSaving = false) }
+        compose.onNodeWithText("All items").performClick()
+        compose.onNodeWithContentDescription("Close").performClick()
+        compose.onNodeWithText("Tablet draft").assertIsDisplayed()
+        compose.onNodeWithText("All items").performClick()
+        choice("All items").performClick()
+        compose.onNodeWithText("Keep editing").assertDoesNotExist()
+        compose.onNodeWithText("All items").performClick()
+        choice("Work").performClick()
+        compose.onNodeWithText("Keep editing").performClick()
+        compose.onNodeWithText("Tablet draft").assertIsDisplayed()
+        compose.onNodeWithText("All items").performClick()
+        choice("Work").performClick()
+        compose.onNodeWithText("Discard").performClick()
+        compose.onNodeWithText("Work").assertIsDisplayed()
+        compose.onNodeWithText("Tablet draft").assertDoesNotExist()
+    }
+
+    private fun choice(name: String) = compose.onNode(
+        SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and hasText(name),
+    )
 
     private fun destination(label: String) = compose.onNode(tab and hasText(label))
 }

@@ -327,6 +327,10 @@ impl ObsidianStore {
         !self.unlocked.load(Ordering::SeqCst) || self.state.is_poisoned()
     }
 
+    pub fn unlock_generation(&self) -> Result<u64, ObsidianError> {
+        self.with(|session| Ok(session.generation))
+    }
+
     pub fn needs_device_enrolment(&self) -> Result<bool, ObsidianError> {
         self.with(|session| Ok(session.store.needs_device_enrolment()))
     }

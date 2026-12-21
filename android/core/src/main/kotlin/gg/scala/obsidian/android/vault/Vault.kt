@@ -17,6 +17,7 @@ import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultView
 
 /**
  * @author Luna
@@ -71,6 +72,8 @@ interface Vault {
 
     fun personalVault(): String
 
+    fun vaults(): List<VaultView>
+
     fun items(query: String?): List<ItemSummary>
 
     fun item(vaultId: String, itemId: String): ItemView
@@ -89,7 +92,9 @@ interface Vault {
 
     fun reveal(vaultId: String, itemId: String, field: String): ByteArray
 
-    fun saveLogin(input: LoginInput): String
+    fun unlockGeneration(): ULong
+
+    fun saveLogin(input: LoginInput, generation: ULong): String
 
     fun syncStatus(): SyncStatus
 

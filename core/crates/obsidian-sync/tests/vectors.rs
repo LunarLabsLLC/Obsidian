@@ -1865,6 +1865,31 @@ fn render_api() -> Value {
             ),
         }),
         json!({
+            "name": "recovery confirm request",
+            "type": "recovery_confirm_request",
+            "fields": {
+                "v": 1,
+                "recovery_hex": hex::encode([0xc7u8; 32]),
+            },
+            "cbor_hex": hex::encode(
+                obsidian_sync::recovery::RecoveryConfirmRequest { recovery: [0xc7; 32] }.to_cbor()
+            ),
+        }),
+        json!({
+            "name": "recovery confirmation response",
+            "type": "recovery_confirmation_response",
+            "fields": {
+                "v": 1,
+                "proof": "body.signature",
+            },
+            "cbor_hex": hex::encode(
+                obsidian_sync::recovery::RecoveryConfirmationResponse {
+                    proof: "body.signature".to_owned(),
+                }
+                .to_cbor()
+            ),
+        }),
+        json!({
             "name": "recovery release",
             "type": "recovery_release",
             "fields": {
@@ -2463,6 +2488,12 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
             Ok(obsidian_sync::recovery::RecoveryStartRequest::from_cbor(bytes)?.to_cbor())
         }
         "recovery_claims" => obsidian_sync::recovery::RecoveryClaims::from_cbor(bytes)?.to_cbor(),
+        "recovery_confirm_request" => {
+            Ok(obsidian_sync::recovery::RecoveryConfirmRequest::from_cbor(bytes)?.to_cbor())
+        }
+        "recovery_confirmation_response" => {
+            Ok(obsidian_sync::recovery::RecoveryConfirmationResponse::from_cbor(bytes)?.to_cbor())
+        }
         "recovery_release" => obsidian_sync::recovery::RecoveryRelease::from_cbor(bytes)?
             .to_cbor()
             .map(|bytes| bytes.to_vec()),

@@ -39,6 +39,8 @@ pub(crate) enum Operation {
     PairingReveal,
     SignInIdentity,
     AccountEmail,
+    ConfirmRecovery,
+    RecoveryConfirmation,
     AccountDeletion,
     ScheduleAccountDeletion,
     CancelAccountDeletion,
@@ -608,6 +610,11 @@ impl Client {
         })
     }
 
+    pub(crate) fn url(&self, path: &str) -> Result<String, SyncError> {
+        let server = self.state.server_pin().ok_or(SyncError::InvalidField)?.0;
+        Ok(format!("{}/v1{path}", server.trim_end_matches('/')))
+    }
+
     pub(crate) fn request(
         &self,
         signer: Option<&SyncSigner<'_>>,
@@ -617,7 +624,7 @@ impl Client {
         body: Vec<u8>,
     ) -> Result<ClientRequest, SyncError> {
         let server = self.state.server_pin().ok_or(SyncError::InvalidField)?.0;
-        let url = format!("{}/v1{path}", server.trim_end_matches('/'));
+        let url = self.url(path)?;
         let method = match operation {
             Operation::Register
             | Operation::StartUpload(_)
@@ -645,6 +652,7 @@ impl Client {
             | Operation::StoreVaultGrants
             | Operation::ScheduleAccountDeletion => HttpMethod::Post,
             Operation::AccountEmail
+            | Operation::ConfirmRecovery
             | Operation::WriteOrgPolicy
             | Operation::AddOrgGroupMember
             | Operation::BindOrgGroupVault => HttpMethod::Put,

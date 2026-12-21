@@ -18,6 +18,15 @@ same code without pulling in the app.
 | `ObsidianTests/`, `ObsidianUITests/` | unit tests and the XCUITest flows |
 | `Generated/` | bindings, XCFramework and licence list, all generated |
 
+## Typography and icons
+
+The app uses scalable Apple system fonts and system monospace for secrets.
+The Return key and biometric buttons keep their SF Symbols. Shared controls use
+[semantic icons](../design/icons/manifest.json) from [Iconsax Free Linear, Lucide and Obsidian](../design/icons/NOTICE).
+
+Run `python3 design/tools/icons_build.py` from the repository root to regenerate the Swift
+glyphs and web bundles. Pass `--check` to verify them without writing files.
+
 ## Build and test
 
 Requires macOS with Xcode, `xcodegen`, and rustup with the `aarch64-apple-ios`,
@@ -116,12 +125,15 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
   shared Mac runner would run them under the same account as every other job.
 - macOS builds here are unsigned, so Touch ID unlock on the Mac and the macOS UI tests cannot
   run yet (#436); macOS unit tests and the macOS build do run.
-- `ObsidianVault` wires `HttpSyncTransport` (ephemeral `URLSession`, platform TLS trust store, no redirects, bounded response size) and `VaultSession` sync calls (`syncStatus`, `syncNow`, `turnOnSync`, `serverInfo`), and `obsidian-ffi` exposes recovery kit QR and Secret Key helpers; OPAQUE account creation/login FFI calls and sign-in/maintenance UI screens remain in progress (`#718`, `#73`, `#696`).
+- `ObsidianVault` wires `HttpSyncTransport` (ephemeral `URLSession`, platform TLS trust store, no redirects, bounded response size) and `VaultSession` sync calls (`syncStatus`, `syncNow`, `turnOnSync`, `serverInfo`), and `obsidian-ffi` exposes recovery kit QR and Secret Key helpers; Native sessions expose account signup and sign-in. The sign-in and maintenance screens remain open under `#696` and `#73`.
 - No AutoFill credential provider, no passkeys, no TOTP, no generator, no trash, and no favourites yet. Those are later PRs.
 - A single local vault only; the iPad and Mac layout is a two-column split view (#439).
-- SF Symbols and the system font stand in for the prototypes' Iconsax icons and Inter (#438).
 - UI tests launch with `-obsidian-ui-test`. The app then turns view animations off and writes
   automatic keyboard minimization off, again if UIKit turns that switch back on. That minimization
   is the animation XCTest was waiting out on iPad after the editor sheet opened (#437). An open
   sheet and a hardware-keyboard availability change are not activity, and neither re-arms it. The
   Shipyard apple job runs unit tests only, so it does not execute this launch path.
+
+## Live sync acceptance
+
+Run `apple/scripts/test.sh --ci` with `OBSIDIAN_TEST_SERVER` set to the HTTPS base URL of a disposable Obsidian instance with open signup and a certificate trusted by the simulator. The two-session test creates a synthetic account on the server. The case skips when the variable is absent.

@@ -24,6 +24,7 @@ import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultView
 import gg.scala.obsidian.ffi.SyncTransport
 import gg.scala.obsidian.ffi.generatePassword
 import gg.scala.obsidian.ffi.passwordStrength
@@ -132,7 +133,9 @@ class VaultSession(
 
     override fun close() = store.close()
 
-    override fun personalVault(): String = store.vaults().first { it.personal }.id
+    override fun personalVault(): String = vaults().first { it.personal }.id
+
+    override fun vaults(): List<VaultView> = store.vaults()
 
     override fun items(query: String?): List<ItemSummary> = store.items(query?.takeIf(String::isNotBlank))
 
@@ -158,7 +161,12 @@ class VaultSession(
     override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
         store.revealField(vaultId, itemId, field)
 
-    override fun saveLogin(input: LoginInput): String = store.saveLogin(input)
+    override fun unlockGeneration(): ULong = store.unlockGeneration()
+
+    override fun saveLogin(input: LoginInput, generation: ULong): String =
+        store.saveLoginInGeneration(input, generation)
+
+    fun saveLogin(input: LoginInput): String = saveLogin(input, unlockGeneration())
 
     override fun syncStatus(): SyncStatus = store.syncStatus()
 

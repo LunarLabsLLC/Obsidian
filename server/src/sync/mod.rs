@@ -76,6 +76,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/account/email", put(crate::account::set_email))
         .route(
+            "/v1/account/recovery-confirmation",
+            put(crate::account::recovery_confirmation::store),
+        )
+        .route(
             "/v1/account/deletion",
             post(crate::account::deletion::schedule).delete(crate::account::deletion::cancel),
         )
@@ -145,6 +149,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/account/deletion",
             get(crate::account::deletion::status),
+        )
+        .route(
+            "/v1/account/recovery-confirmation",
+            get(crate::account::recovery_confirmation::read),
         )
         .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
         .merge(signed_writes)

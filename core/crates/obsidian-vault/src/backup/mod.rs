@@ -527,6 +527,9 @@ impl VaultStore {
             if !self.recovery_key_displayed() {
                 return Err(VaultError::RecoveryKeyUnconfirmed);
             }
+            if !self.recovery_key_confirmed()? {
+                return Err(VaultError::RecoveryKeyUnconfirmedElsewhere);
+            }
         }
         let password = match protection {
             BackupProtection::RecoveryKey => None,

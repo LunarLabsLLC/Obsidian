@@ -14,8 +14,13 @@ struct NewPasswordScreen: View {
         typeSize.isAccessibilitySize ? model.failure : nil
     }
 
+    private let fieldsAnchor = "new-password-fields"
+
     var body: some View {
-        FlowScroll(error: NewPasswordFields.mismatch(password, repeated) ?? inlineFailure) {
+        FlowScroll(
+            error: NewPasswordFields.mismatch(password, repeated) ?? inlineFailure,
+            phoneKeyboardAnchor: fieldsAnchor
+        ) {
             VStack(spacing: Space.x20) {
                 FlowHeading(
                     title: "Set a new master password",
@@ -24,9 +29,12 @@ struct NewPasswordScreen: View {
                     It replaces the old one.
                     """
                 )
-                NewPasswordFields(label: "New master password", password: $password, repeated: $repeated) {
-                    save()
+                VStack(spacing: Space.x20) {
+                    NewPasswordFields(label: "New master password", password: $password, repeated: $repeated) {
+                        save()
+                    }
                 }
+                .id(fieldsAnchor)
                 .disabled(model.busy)
                 Banner(
                     text: """

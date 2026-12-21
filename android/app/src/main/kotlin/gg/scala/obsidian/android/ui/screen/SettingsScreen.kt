@@ -40,7 +40,7 @@ fun SettingsScreen(
     onRestore: () -> Unit,
     returnedFrom: Route? = null,
 ) = Column(modifier = Modifier.fillMaxSize()) {
-    TopBar(title = "Settings", back = "All items", onBack = onBack)
+    TopBar(title = "Settings", back = state.itemsBackLabel, onBack = onBack)
     Column(
         modifier = Modifier
             .fillMaxSize()

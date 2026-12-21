@@ -13,6 +13,7 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -174,6 +175,164 @@ class VaultViewModelTest {
         assertEquals("Changes saved", model.ui.value.notice)
         assertEquals("luna@mail.example", model.ui.value.detail!!.summary.subtitle)
         assertTrue(model.ui.value.detail!!.fields.any { it.name == "password" })
+    }
+
+    @Test
+    fun anEmptyCatalogVaultCanBeSelectedAndUsedForNewLogins() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val work = VaultView("work", "Work", false)
+        vault.catalog = listOf(work) + vault.catalog
+        val model = unlocked(vault)
+        assertEquals(vault.catalog, model.ui.value.vaults)
+        assertNull(model.ui.value.selectedVaultId)
+
+        model.newLogin()
+        assertEquals(vault.personalVault(), model.ui.value.draft?.vaultId)
+        model.draft { it.copy(title = "Personal mail", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+        model.search("mail")
+        model.reveal("password")
+        model.copy("password", "Password")
+        runCurrent()
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+        assertEquals("password", model.ui.value.copied)
+
+        model.selectVault(work.id)
+        assertEquals("", model.ui.value.query)
+        assertNull(model.ui.value.detail)
+        assertNull(model.ui.value.revealedValue)
+        assertNull(model.ui.value.copied)
+        advanceUntilIdle()
+        assertEquals(work.id, model.ui.value.selectedVaultId)
+        assertTrue(model.ui.value.items.isEmpty())
+
+        model.selectVault("missing")
+        model.newLogin()
+        assertEquals(work.id, model.ui.value.draft?.vaultId)
+        model.draft { it.copy(title = "Work mail") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(listOf(work.id), model.ui.value.items.map { it.vaultId })
+        model.search("mail")
+        advanceUntilIdle()
+        assertEquals(listOf("Work mail"), model.ui.value.items.map { it.title })
+
+        model.selectVault(null)
+        advanceUntilIdle()
+        assertNull(model.ui.value.selectedVaultId)
+        assertEquals(setOf("Personal mail", "Work mail"), model.ui.value.items.map { it.title }.toSet())
+    }
+
+    @Test
+    fun anEditFromAllItemsSavesBackToTheOriginalVault() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val work = VaultView("work", "Work", false)
+        vault.catalog += work
+        val model = unlocked(vault)
+        model.selectVault(work.id)
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Work login", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val original = model.ui.value.items.single()
+
+        model.selectVault(null)
+        advanceUntilIdle()
+        model.open(original)
+        advanceUntilIdle()
+        model.editDetail()
+        assertEquals(work.id, model.ui.value.draft?.vaultId)
+        model.draft { it.copy(title = "Updated login", vaultId = vault.personalVault()) }
+        model.saveDraft()
+        advanceUntilIdle()
+
+        val edited = model.ui.value.items.single()
+        assertEquals(original.itemId, edited.itemId)
+        assertEquals(work.id, edited.vaultId)
+        assertEquals("Updated login", edited.title)
+        assertEquals(edited, model.ui.value.detail?.summary)
+        assertTrue(model.ui.value.detail!!.fields.any { it.name == "password" })
+    }
+
+    @Test
+    fun aDraftSaveKeepsTheUnlockGenerationFromBeforeDispatch() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Mail") }
+        model.saveDraft()
+
+        vault.lock()
+        vault.unlockWithPassword(PASSWORD.toByteArray())
+        advanceUntilIdle()
+
+        assertTrue(vault.items(null).isEmpty())
+        assertEquals("Mail", model.ui.value.draft?.title)
+    }
+
+    @Test
+    fun loadsFromBeforeAScopeSwitchAreDroppedEvenAfterReturningToTheSameScope() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val work = VaultView("work", "Work", false)
+        vault.catalog += work
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Personal login") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val personal = model.ui.value.items.single()
+
+        vault.duringItems = {
+            model.selectVault(work.id)
+            model.selectVault(null)
+            testScheduler.runCurrent()
+        }
+        model.search("missing")
+        advanceUntilIdle()
+        assertEquals("", model.ui.value.query)
+        assertEquals(listOf(personal), model.ui.value.items)
+
+        vault.duringItem = {
+            model.selectVault(work.id)
+            model.selectVault(null)
+            testScheduler.runCurrent()
+        }
+        model.open(personal)
+        advanceUntilIdle()
+        assertNull(model.ui.value.detail)
+        assertEquals(listOf(personal), model.ui.value.items)
+        assertTrue(!model.ui.value.busy)
+    }
+
+    @Test
+    fun lockingClearsTheCatalogAndScopeAndDropsALateSearch() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.selectVault(vault.personalVault())
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Personal login") }
+        model.saveDraft()
+        advanceUntilIdle()
+
+        vault.duringItems = { model.lock() }
+        model.search("login")
+        advanceUntilIdle()
+        assertStaysLocked(vault, model)
+        assertTrue(model.ui.value.vaults.isEmpty())
+        assertNull(model.ui.value.selectedVaultId)
+        assertEquals("", model.ui.value.query)
+        assertTrue(model.ui.value.items.isEmpty())
+        assertNull(model.ui.value.detail)
+
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(vault.catalog, model.ui.value.vaults)
+        assertNull(model.ui.value.selectedVaultId)
+        assertEquals(listOf("Personal login"), model.ui.value.items.map { it.title })
     }
 
     @Test
