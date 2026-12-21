@@ -95,6 +95,30 @@ pub async fn recovery<'e>(
     Ok(Some((array(&id)?, key)))
 }
 
+pub async fn set_recovery_confirmation<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+    proof: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("UPDATE sync_accounts SET recovery_confirmation = $1 WHERE id = $2")
+        .bind(proof)
+        .bind(account.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+pub async fn recovery_confirmation<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+) -> Result<Option<String>, sqlx::Error> {
+    sqlx::query_scalar("SELECT recovery_confirmation FROM sync_accounts WHERE id = $1")
+        .bind(account.to_vec())
+        .fetch_optional(db)
+        .await
+        .map(Option::flatten)
+}
+
 pub async fn accounts_without_cached_recovery<'e>(
     db: impl Executor<'e, Database = Any>,
 ) -> Result<Vec<SyncAccountId>, sqlx::Error> {

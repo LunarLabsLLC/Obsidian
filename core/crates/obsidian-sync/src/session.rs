@@ -14,6 +14,8 @@ use crate::{
     ensure_snapshot_capacity,
 };
 
+use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
+
 pub const PROOF_HEADER: &str = "obsidian-proof";
 pub const MAX_SYNC_ATTEMPTS: usize = 5;
 const CBOR_MEDIA_TYPE: &str = "application/cbor";
@@ -378,6 +380,7 @@ impl<T: Transport> Session<T> {
         client: &mut Client,
         store: &mut VaultStore,
     ) -> Result<bool, SessionError> {
+        self.settle_recovery_confirmation(client, store)?;
         let local = store.sync_state()?;
         let pending: Vec<VaultId> = local
             .vault_ids()
@@ -389,6 +392,31 @@ impl<T: Transport> Session<T> {
             }
         }
         Ok(false)
+    }
+
+    pub fn settle_recovery_confirmation(
+        &mut self,
+        client: &Client,
+        store: &mut VaultStore,
+    ) -> Result<(), SessionError> {
+        let Some(setter) = store.unsettled_recovery_setter()? else {
+            return Ok(());
+        };
+        let confirmed = if setter.device == store.device_id() {
+            let request = confirm_request(client, store, setter.recovery, stamp()?)?;
+            self.send(HttpRequest::from_client(&request))?.status == 204
+        } else {
+            let request = confirmation_request(client, store, stamp()?)?;
+            let response = self.send(HttpRequest::from_client(&request))?;
+            response.status == 200
+                && RecoveryConfirmationResponse::from_cbor(&response.body)
+                    .and_then(|stored| stored.verify(client, &setter))
+                    .is_ok()
+        };
+        if confirmed {
+            store.record_recovery_confirmation(&setter)?;
+        }
+        Ok(())
     }
 
     fn push_vault(

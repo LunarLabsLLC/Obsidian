@@ -1,4 +1,5 @@
 pub mod deletion;
+pub mod recovery_confirmation;
 
 use axum::Extension;
 use axum::body::Bytes;

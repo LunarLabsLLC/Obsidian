@@ -10,6 +10,7 @@ mod linked;
 mod platform;
 mod recent;
 mod recovery;
+mod recovery_confirmation;
 mod reseal;
 mod rotation;
 mod security;
@@ -65,6 +66,7 @@ use crate::registry::{
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
+pub use crate::store::recovery_confirmation::RecoverySetter;
 pub use crate::store::reseal::{MAX_RESEAL_ATTEMPTS, ResealPlan, ResealSwap};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
@@ -84,6 +86,7 @@ const RECOVERY_PUBLIC_SLOT: &str = "recovery-public";
 const BACKUP_AUTH_SLOT: &str = "backup-auth";
 const RECOVERY_DISPLAYED_SLOT: &str = "recovery-displayed";
 const RECOVERY_PENDING_SLOT: &str = "recovery-pending";
+const RECOVERY_CONFIRMED_SLOT: &str = "recovery-confirmed";
 const PASSWORD_IDENTITY_SLOT: &str = "password-identity";
 const PENDING_EPOCH_SLOT: &str = "pending-epoch";
 const PENDING_REVOKE_SLOT: &str = "pending-revoke";
@@ -97,7 +100,7 @@ const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
 const RESEAL_SLOT: &str = "attachment-reseal";
 const EMERGENCY_PINS_SLOT: &str = "emergency-pins";
 const EMERGENCY_KEYS_SLOT: &str = "emergency-keys";
-const BOUND_SLOTS: [&str; 21] = [
+const BOUND_SLOTS: [&str; 22] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -107,6 +110,7 @@ const BOUND_SLOTS: [&str; 21] = [
     BACKUP_AUTH_SLOT,
     RECOVERY_DISPLAYED_SLOT,
     RECOVERY_PENDING_SLOT,
+    RECOVERY_CONFIRMED_SLOT,
     IDENTITY_SLOT,
     PENDING_EPOCH_SLOT,
     PENDING_REVOKE_SLOT,

@@ -494,6 +494,7 @@ pub(crate) struct Registry {
     hashes: Vec<Hash>,
     devices: BTreeMap<DeviceId, DeviceRecord>,
     recovery: Option<RecoveryInfo>,
+    recovery_setter: Option<DeviceId>,
     vaults: BTreeMap<VaultId, VaultKind>,
     retired: BTreeSet<VaultId>,
     keyring: Option<SealedKeyring>,
@@ -599,6 +600,7 @@ impl Registry {
                 },
             )]),
             recovery: recovery.as_deref().copied(),
+            recovery_setter: recovery.as_ref().map(|_| *device),
             vaults: BTreeMap::from([(*personal, VaultKind::Personal)]),
             retired: BTreeSet::new(),
             keyring: None,
@@ -857,9 +859,16 @@ impl Registry {
                 if let Some(record) = self.devices.get_mut(old) {
                     record.successor = Some(*new);
                 }
+                if self.recovery_setter == Some(*old) {
+                    self.recovery_setter = Some(*new);
+                }
             }
             EntryKind::SetRecovery { recovery } => {
+                let Signer::Device(setter) = entry.signer else {
+                    return Err(VaultError::UnknownSigner);
+                };
                 self.recovery = Some(*recovery.as_deref().ok_or(VaultError::InvalidField)?);
+                self.recovery_setter = Some(setter);
             }
             EntryKind::Keyring { keyring } => self.keyring = Some(keyring.clone()),
             EntryKind::Epoch {
@@ -917,6 +926,9 @@ impl Registry {
                 server_url(url)?;
                 self.server = url.clone();
                 self.receipt_key = Some(*receipt_key);
+                if self.epoch == 0 {
+                    self.recovery_setter = None;
+                }
             }
         }
         Ok(())
@@ -985,6 +997,10 @@ impl Registry {
 
     pub(crate) fn recovery(&self) -> Option<RecoveryInfo> {
         self.recovery
+    }
+
+    pub(crate) fn recovery_setter(&self) -> Option<DeviceId> {
+        self.recovery_setter
     }
 
     pub(crate) fn keyring(&self) -> Option<&SealedKeyring> {
@@ -4065,5 +4081,57 @@ mod tests {
             listed,
             vec![(FIRST, None, None), (SECOND, Some(Via::Recovery), None)]
         );
+    }
+
+    #[test]
+    fn the_recovery_setter_follows_the_key_and_sign_up_settles_the_first_one() {
+        let keys = keys();
+        let server = || EntryKind::Server {
+            url: "https://vault.example".to_owned(),
+            receipt_key: keys.third.verifying_key(),
+        };
+        let link = |registry: &mut Registry, device, key: &SigningKey| {
+            registry
+                .append(server(), Signer::Device(device), &[key])
+                .unwrap();
+        };
+        assert_eq!(genesis(&keys, LOCAL_SERVER).0.recovery_setter(), None);
+        let mut registry = genesis_with_recovery(&keys, LOCAL_SERVER);
+        assert_eq!(registry.recovery_setter(), Some(FIRST));
+        let mut signed_up = registry.clone();
+        link(&mut signed_up, FIRST, &keys.first);
+        assert_eq!(signed_up.recovery_setter(), None);
+
+        registry
+            .append(
+                EntryKind::SetRecovery {
+                    recovery: Some(Box::new(next_recovery_info(&keys))),
+                },
+                Signer::Device(FIRST),
+                &[&keys.first, &keys.next_recovery],
+            )
+            .unwrap();
+        paired(&mut registry, &keys);
+        registry
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: FIRST,
+                    new: SECOND,
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(SECOND),
+                &[&keys.second, &keys.first],
+            )
+            .unwrap();
+        assert_eq!(registry.recovery_setter(), Some(SECOND));
+        registry
+            .append(
+                epoch_kind(&[], Some([0xbc; KEY_LEN])),
+                Signer::Device(SECOND),
+                &[&keys.second],
+            )
+            .unwrap();
+        link(&mut registry, SECOND, &keys.second);
+        assert_eq!(registry.recovery_setter(), Some(SECOND));
     }
 }

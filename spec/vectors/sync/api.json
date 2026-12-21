@@ -484,6 +484,24 @@
       "type": "recovery_claims"
     },
     {
+      "cbor_hex": "a2617601687265636f766572795820c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+      "fields": {
+        "recovery_hex": "c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7",
+        "v": 1
+      },
+      "name": "recovery confirm request",
+      "type": "recovery_confirm_request"
+    },
+    {
+      "cbor_hex": "a26176016570726f6f666e626f64792e7369676e6174757265",
+      "fields": {
+        "proof": "body.signature",
+        "v": 1
+      },
+      "name": "recovery confirmation response",
+      "type": "recovery_confirmation_response"
+    },
+    {
       "cbor_hex": "a6617601656c6f67696e50d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d16773657373696f6e5840d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2686964656e746974795818d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d36d7265636f766572795f626c6f625818d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d46d7265636f766572795f736c6f745818d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
       "fields": {
         "identity_hex": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",

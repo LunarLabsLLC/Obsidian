@@ -941,6 +941,9 @@ impl ObsidianStore {
         }
         for _ in 0..2 {
             self.pull_sync(store, client, transport)?;
+            if let Err(error) = session.settle_recovery_confirmation(client, store) {
+                return Err(session.transport.failure.unwrap_or_else(|| error.into()));
+            }
             let local = store.sync_state()?;
             let mut needs_pull = false;
             for vault in local.vault_ids() {

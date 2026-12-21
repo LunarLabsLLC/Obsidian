@@ -2609,6 +2609,7 @@ impl Relay {
         let pins = Self::pins(state);
         let pins: Vec<&[u8]> = pins.iter().map(Vec::as_slice).collect();
         match (post, route) {
+            (_, "/v1/account/recovery-confirmation") => relay_response(404, Vec::new()),
             (false, "/v1/heads") => {
                 let (seq, hash) = registry.head();
                 let body = HeadsResponse {

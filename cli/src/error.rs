@@ -80,6 +80,10 @@ impl From<VaultError> for CliError {
                 "save the new recovery kit first: run `obsidian account recovery-kit` to see it, then `obsidian account recovery-kit --confirm`; no backup was written"
                     .to_owned(),
             ),
+            VaultError::RecoveryKeyUnconfirmedElsewhere => Self::Invalid(
+                "the Recovery Key was replaced on another device and is not confirmed as saved: confirm it there, sync both devices and try again, or run `obsidian account replace-recovery-key` for a new one; no backup was written"
+                    .to_owned(),
+            ),
             other => Self::Vault(other),
         }
     }

@@ -26,7 +26,7 @@ All vault cryptography, key hierarchy logic, storage, sync protocol encoding, pa
 
 ## Encrypted backups
 
-`VaultStore::create_backup` writes one file that opens with the Recovery Key from when it was saved, or with a backup password if one was chosen. Once the Recovery Key is replaced, for example by a device revocation, backups saved before open only with the old key.
+`VaultStore::create_backup` writes one file that opens with the Recovery Key from when it was saved, or with a backup password if one was chosen. Once the Recovery Key is replaced, for example by a device revocation, backups saved before open only with the old key. On a synced account, every device refuses a Recovery-Key backup until the device that set the current Recovery Key has confirmed it was saved and that confirmation, signed by that device, has synced.
 
 What a backup holds:
 
