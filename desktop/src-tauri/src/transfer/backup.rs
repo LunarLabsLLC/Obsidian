@@ -1,16 +1,34 @@
-use obsidian_vault::BackupProtection;
+use obsidian_vault::{BackupProtection, VaultError};
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::vault::Session;
 
 impl Session {
-    pub fn backup(&self) -> AppResult<Vec<u8>> {
+    pub fn backup(&self) -> AppResult<(Vec<u8>, Option<String>)> {
         self.with(|open| {
-            open.store.require_confirmed_recovery_key()?;
-            Ok(open
+            open.store
+                .require_confirmed_recovery_key()
+                .map_err(refusal)?;
+            let bytes = open
                 .store
-                .create_backup(BackupProtection::RecoveryKey, None)?)
+                .create_backup(BackupProtection::RecoveryKey, None)
+                .map_err(refusal)?;
+            let kit_id = open
+                .store
+                .recovery_target()
+                .map(|(_, id)| data_encoding::HEXLOWER.encode(id.as_bytes()));
+            Ok((bytes, kit_id))
         })
+    }
+}
+
+fn refusal(error: VaultError) -> AppError {
+    match error {
+        VaultError::RecoveryKeyUnconfirmed | VaultError::RecoveryKeyPending => {
+            AppError::RecoveryKeyUnconfirmed
+        }
+        VaultError::NoRecoveryKey => AppError::NoRecoveryKey,
+        other => other.into(),
     }
 }
 
@@ -102,7 +120,9 @@ fn utc_date_at(unix: u64) -> (i32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use obsidian_crypto::RecoveryKey;
+    use obsidian_vault::VaultError;
 
+    use crate::error::AppError;
     use crate::vault::items::tests::add_login;
     use crate::vault::testing::{PASSWORD, Scratch};
 
@@ -114,12 +134,39 @@ mod tests {
             .create_account(PASSWORD, None, None)
             .unwrap();
         add_login(&scratch.session, "Example Travel");
-        assert!(scratch.session.backup().is_err());
+        assert_eq!(
+            scratch.session.backup(),
+            Err(AppError::RecoveryKeyUnconfirmed)
+        );
         scratch.session.confirm_kit(false).unwrap();
-        let bytes = scratch.session.backup().unwrap();
+        let (bytes, _) = scratch.session.backup().unwrap();
         let recovery_key = RecoveryKey::parse(&kit.recovery_key).unwrap();
         let (contents, _) = obsidian_vault::open_backup(&bytes, &recovery_key).unwrap();
         assert_eq!(contents.vaults().len(), 1);
+    }
+
+    #[test]
+    fn a_locked_vault_makes_no_backup() {
+        let scratch = Scratch::new("backup-locked");
+        scratch
+            .session
+            .create_account(PASSWORD, None, None)
+            .unwrap();
+        scratch.session.confirm_kit(false).unwrap();
+        scratch.session.lock();
+        assert_eq!(scratch.session.backup(), Err(AppError::Locked));
+    }
+
+    #[test]
+    fn recovery_key_refusals_keep_their_own_codes() {
+        for (error, code) in [
+            (VaultError::RecoveryKeyPending, "recovery-key-unconfirmed"),
+            (VaultError::NoRecoveryKey, "no-recovery-key"),
+            (VaultError::Storage, "failed"),
+        ] {
+            let sent = serde_json::to_value(super::refusal(error)).unwrap();
+            assert_eq!(sent["code"], code);
+        }
     }
 
     #[test]

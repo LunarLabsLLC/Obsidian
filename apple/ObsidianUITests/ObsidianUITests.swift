@@ -601,6 +601,172 @@ final class ObsidianUITests: XCTestCase {
         #endif
     }
 
+    func testABackupInFilesOpensWithItsOriginalKeyAndAddsOnce() throws {
+        #if !os(iOS)
+        throw XCTSkip("the Files picker is driven by the iOS Simulator only")
+        #else
+        let key = createVault(biometrics: false)
+        addLogin(
+            title: "Example Mail",
+            username: "mara@example.com",
+            secret: "a long mail password",
+            website: "https://mail.example.com"
+        )
+        backToList()
+        tap("vault-settings")
+        tap("encrypted-backup")
+        tap("save-backup")
+        cancelFiles()
+        XCTAssertTrue(app.buttons["save-backup"].waitForExistence(timeout: 10), "cancelling left the backup screen")
+        XCTAssertFalse(app.staticTexts["backup-name"].exists, "a cancelled save was reported as saved")
+        XCTAssertFalse(app.staticTexts["backup-error"].exists, "a cancelled save was reported as a failure")
+        let name = saveBackupToFiles()
+        XCTAssertTrue(name.hasPrefix("obsidian-backup-") && name.hasSuffix(".obsidian"), "wrong file name: \(name)")
+        tap("backup-done")
+
+        let otherKey = createVault(biometrics: false)
+        tap("vault-settings")
+        tap("open-encrypted-backup")
+        tap("choose-backup-file")
+        cancelFiles()
+        XCTAssertTrue(app.buttons["choose-backup-file"].waitForExistence(timeout: 10), "cancelling left the restore screen")
+        XCTAssertFalse(app.staticTexts["restore-error"].exists, "a cancelled choice was reported as a failure")
+
+        chooseBackupInFiles(name)
+        write(symbols(otherKey), into: keyField, named: "Recovery Key")
+        tap("open-backup")
+        assertReadable("does not open the backup", above: "open-backup")
+        XCTAssertFalse(app.buttons["add-backup"].exists, "another vault's key reached the review")
+        eraseKey()
+        keyField.typeText(symbols(key))
+        tap("open-backup")
+        assertOneItemToAdd()
+        XCTAssertFalse(keyField.exists, "the key stayed on screen after the backup opened")
+        for detail in ["Example Mail", "mara@example.com", "a long mail password", "mail.example.com"] {
+            XCTAssertFalse(text(containing: detail).exists, "the review shows more than counts")
+        }
+        tap("cancel-restore")
+
+        openBackupInFiles(name, key: key)
+        assertOneItemToAdd()
+        tap("add-backup")
+        XCTAssertTrue(app.staticTexts["1 item added"].waitForExistence(timeout: 60), "Add did not finish")
+        tap("restore-done")
+
+        openBackupInFiles(name, key: key)
+        XCTAssertTrue(
+            app.staticTexts["Nothing new in this backup"].waitForExistence(timeout: 60),
+            "the added item was not recognised"
+        )
+        XCTAssertTrue(app.staticTexts["1 item is already here."].exists)
+        XCTAssertFalse(app.buttons["add-backup"].exists, "a backup with nothing new still offers Add")
+        tap("restore-done")
+
+        let done = app.navigationBars.buttons["Done"].firstMatch
+        if done.waitForExistence(timeout: 3) { done.tap() }
+        backToList()
+        let items = app.buttons.matching(identifier: "item-Example Mail")
+        XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 20), "the added item is not in the list")
+        XCTAssertEqual(items.count, 1, "the item was added twice")
+        #endif
+    }
+
+    #if os(iOS)
+    private var files: XCUIElement {
+        app.navigationBars["FullDocumentManagerViewControllerNavigationBar"].firstMatch
+    }
+
+    private func poll(_ timeout: TimeInterval, until done: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, !done() {
+            usleep(200_000)
+        }
+    }
+
+    private func text(containing part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    private func cancelFiles() {
+        XCTAssertTrue(files.waitForExistence(timeout: 30), "Files did not open")
+        let close = app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@", ["Cancel", "Close"])).firstMatch
+        if close.waitForExistence(timeout: 5), close.isHittable {
+            close.tap()
+        } else {
+            files.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(
+                forDuration: 0.1,
+                thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95))
+            )
+        }
+        XCTAssertTrue(files.waitForNonExistence(timeout: 20), "Files stayed open after cancelling")
+    }
+
+    private func openDeviceStorage() {
+        XCTAssertTrue(files.waitForExistence(timeout: 30), "Files did not open")
+        let root = app.otherElements.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@",
+            "DOC.browsingRoot Source: com.apple.FileProvider.LocalStorage, Title: On My "
+        )).firstMatch
+        let steps = [
+            app.cells.matching(NSPredicate(
+                format: "identifier BEGINSWITH 'DOC.sidebar.item.On My ' OR label BEGINSWITH 'On My '"
+            )).firstMatch,
+            app.tabBars.buttons["Browse"].firstMatch,
+            app.buttons["DOC.navBarButton.backInHistory"].firstMatch,
+            files.buttons["BackButton"].firstMatch,
+        ]
+        for _ in 0..<8 where !root.waitForExistence(timeout: 3) {
+            steps.first { $0.exists && $0.isEnabled && $0.isHittable && !$0.isSelected }?.tap()
+        }
+        XCTAssertTrue(root.waitForExistence(timeout: 10), "Files did not open the storage on this device")
+    }
+
+    private func saveBackupToFiles() -> String {
+        tap("save-backup")
+        openDeviceStorage()
+        tap("Save")
+        let saved = app.staticTexts["backup-name"].firstMatch
+        let keepBoth = app.buttons["Keep Both"].firstMatch
+        poll(30) { saved.exists || keepBoth.exists }
+        if !saved.exists, keepBoth.exists { keepBoth.tap() }
+        XCTAssertTrue(saved.waitForExistence(timeout: 30), "the app did not report the saved backup")
+        return saved.label
+    }
+
+    private func chooseBackupInFiles(_ name: String) {
+        tap("choose-backup-file")
+        openDeviceStorage()
+        let stem = (name as NSString).deletingPathExtension
+        let file = app.cells.matching(NSPredicate(
+            format: "label IN %@ OR label BEGINSWITH %@ OR label BEGINSWITH %@ OR identifier BEGINSWITH %@",
+            [name, stem], "\(name),", "\(stem),", "\(stem),"
+        )).firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 30), "Files does not list the saved backup")
+        file.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        let chosen = app.staticTexts["backup-name"].firstMatch
+        let open = app.navigationBars.buttons["Open"].firstMatch
+        poll(20) { chosen.exists || (open.exists && open.isEnabled) }
+        if !chosen.exists, open.exists { open.tap() }
+        XCTAssertTrue(chosen.waitForExistence(timeout: 30), "the app did not read the chosen backup")
+        XCTAssertEqual(chosen.label, name)
+    }
+
+    private func openBackupInFiles(_ name: String, key: String) {
+        tap("open-encrypted-backup")
+        chooseBackupInFiles(name)
+        write(symbols(key), into: keyField, named: "Recovery Key")
+        tap("open-backup")
+    }
+
+    private func assertOneItemToAdd() {
+        let add = app.buttons["add-backup"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 60), "the backup did not open with its own key")
+        XCTAssertEqual(add.label, "Add 1 item")
+        XCTAssertTrue(app.staticTexts["Review the backup"].exists)
+        XCTAssertTrue(text(containing: "1 to add · 0 already here").exists, "the vault changed before Add")
+    }
+    #endif
+
     private func keyboardShot(_ tour: Tour, _ name: String, into label: String, keeping button: String) {
         let field = app.secureTextFields[label].firstMatch.exists
             ? app.secureTextFields[label].firstMatch

@@ -64,6 +64,9 @@ final class AppModel: ObservableObject {
     private let currentBiometry: () -> Biometry?
     var biometry: Biometry? { currentBiometry() }
     @Published private(set) var changingBiometricUnlock = false
+    @Published private(set) var restoring = false
+    private(set) var restoreWork: Task<Void, Never>?
+    private var restoreUnseen = false
 
     @Published private(set) var generation = 0
     private(set) var recoveryKey: SymmetricKey?
@@ -122,8 +125,7 @@ final class AppModel: ObservableObject {
             try session.confirmRecoveryKey()
         } then: { [weak self] _ in
             guard let self, era == generation else { return }
-            phase = .open
-            await refresh()
+            await enter()
         }
     }
 
@@ -221,9 +223,13 @@ final class AppModel: ObservableObject {
                 try session.setMasterPassword(password, recoveryKey: Data($0), deviceKey: deviceKey)
             }
         } then: { [weak self] _ in
+            let notice = self?.restoreNotice()
             await self?.leaveNewPassword()
             guard let self, era == generation else { return }
-            show([Messages.passwordChanged, off].compactMap { $0 }.joined(separator: " "), stays: off != nil)
+            show(
+                [Messages.passwordChanged, off, notice].compactMap { $0 }.joined(separator: " "),
+                stays: off != nil || notice != nil
+            )
         } failed: { [weak self] error in
             self?.failure = [Messages.passwordNotChanged(error, biometry: self?.biometry), off]
                 .compactMap { $0 }
@@ -240,8 +246,7 @@ final class AppModel: ObservableObject {
         recoveryKey = nil
         biometricsOff = nil
         clearFailures()
-        phase = .open
-        await refresh()
+        await enter()
     }
 
     private func clearFailures() {
@@ -292,13 +297,28 @@ final class AppModel: ObservableObject {
             phase = .recoveryKey(pending)
             return
         }
+        await enter()
+    }
+
+    private func enter() async {
         phase = .open
+        if let notice = restoreNotice() { show(notice, stays: true) }
         await refresh()
+    }
+
+    private func restoreNotice() -> String? {
+        defer { restoreUnseen = false }
+        return restoreUnseen ? Messages.restoreUnseen : nil
     }
 
     func lock() {
         session.lock()
         generation += 1
+        if restoring {
+            restoring = false
+            restoreUnseen = true
+        }
+        dropRestore()
         holder = -1
         offered = false
         items = []
@@ -471,6 +491,122 @@ final class AppModel: ObservableObject {
         return enabled
             ? "Obsidian could not turn on biometric unlock. Try again."
             : "Obsidian could not turn off biometric unlock. Try again."
+    }
+
+    func makeBackup() async -> Result<SealedBackup, BackupRefusal>? {
+        guard phase == .open else { return nil }
+        let era = generation
+        let result = await Task.detached { [session] in
+            Result { try session.createBackup() }
+        }.value
+        guard era == generation else {
+            release()
+            return nil
+        }
+        switch result {
+        case .success(let bytes):
+            return .success(SealedBackup(bytes: bytes, generation: era))
+        case .failure(ObsidianError.NoRecoveryKey):
+            return .failure(.noRecoveryKey)
+        case .failure(ObsidianError.NotAllowed):
+            let pending = try? session.pendingRecoveryKey()
+            return .failure(pending == nil ? .notMade : .unconfirmedRecoveryKey)
+        case .failure:
+            return .failure(.notMade)
+        }
+    }
+
+    func canOpenBackup() async -> Bool? {
+        await Task.detached { [session] () -> Bool? in
+            do {
+                try session.refuseLinkedRestore()
+                return true
+            } catch RestoreRefusal.linked {
+                return false
+            } catch {
+                return nil
+            }
+        }.value
+    }
+
+    func readBackup(_ url: URL, era: Int) async -> Result<PickedBackup, RestoreRefusal>? {
+        guard phase == .open, era == generation else { return nil }
+        let result = await Task.detached {
+            Result { try PickedBackup.read(url) }
+        }.value
+        guard era == generation else { return nil }
+        return result.mapError { _ in RestoreRefusal.unreadable }
+    }
+
+    func openBackup(_ file: Data, recoveryKey typed: String) async -> Result<RestoreReview, RestoreRefusal>? {
+        let key = SymmetricKey(data: Data(typed.utf8))
+        let result = await restoreStep { session -> RestoreReview in
+            try session.refuseLinkedRestore()
+            let preview = try key.withUnsafeBytes {
+                try session.previewRestore(file: file, recoveryKey: Data($0))
+            }
+            return RestoreReview(preview)
+        }
+        return result?.mapError { RestoreRefusal.of($0, otherwise: .notOpened) }
+    }
+
+    func addBackup(ticket: String) async -> Result<BackupAddition, RestoreRefusal>? {
+        guard phase == .open, !restoring else { return nil }
+        restoring = true
+        let era = generation
+        let result = await restoreStep { session -> BackupAddition in
+            try session.refuseLinkedRestore()
+            do {
+                return .added(RestoreCounts(try session.applyRestore(ticket: ticket)))
+            } catch ObsidianError.RestoreOutdated {
+                return .outdated(RestoreReview(try session.recountRestore(ticket: ticket)))
+            }
+        }
+        guard let result, era == generation else { return nil }
+        if case .success(.added) = result { query = "" }
+        await refresh()
+        guard era == generation else { return nil }
+        restoring = false
+        if let notice = restoreNotice() {
+            show(notice, stays: true)
+            dropRestore()
+        } else if case .failure = result {
+            dropRestore()
+        }
+        return result.mapError { RestoreRefusal.of($0, otherwise: .notAdded) }
+    }
+
+    func dropRestore() {
+        guard !restoring else {
+            restoreUnseen = true
+            return
+        }
+        guard let running = restoreWork else { return }
+        restoreWork = Task.detached { [session] in
+            try? session.cancelRestore()
+            await running.value
+            try? session.cancelRestore()
+        }
+    }
+
+    private func restoreStep<Value: Sendable>(
+        _ run: @escaping @Sendable (any Vault) throws -> Value
+    ) async -> Result<Value, Error>? {
+        guard phase == .open else { return nil }
+        let era = generation
+        let previous = restoreWork
+        let step = Task.detached { [session] () async -> Result<Value, Error> in
+            _ = await previous?.value
+            return Result { try run(session) }
+        }
+        restoreWork = Task.detached { _ = await step.value }
+        let result = await step.value
+        guard era == generation else { return nil }
+        if session.isLocked {
+            lock()
+            return nil
+        }
+        return result
     }
 
     func strength(of password: String) -> PasswordStrength {

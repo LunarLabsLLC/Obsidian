@@ -5,8 +5,10 @@ use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, SyncOutcome, Transport, stamp,
 };
-use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup};
-use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultStore};
+use obsidian_sync::{
+    Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup, SyncError,
+};
+use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultError, VaultStore};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -207,6 +209,7 @@ fn session_error(server: &str, error: SessionError) -> AppError {
     match error {
         SessionError::Unreachable => AppError::Unreachable(server.to_owned()),
         SessionError::Refused { status: 503, .. } => AppError::SyncUnavailable,
+        SessionError::Sync(SyncError::Vault(VaultError::VaultLimit)) => AppError::VaultLimit,
         other => sync_error(other),
     }
 }
@@ -744,6 +747,15 @@ pub mod tests {
             "cannot reach the server".to_owned(),
         ));
         assert!(matches!(error, crate::error::AppError::Unreachable(_)));
+    }
+
+    #[test]
+    fn a_vault_limit_found_over_sync_keeps_its_own_error_code() {
+        let error = SessionError::from(obsidian_vault::VaultError::VaultLimit);
+        assert_eq!(
+            super::session_error("https://example.com", error),
+            AppError::VaultLimit
+        );
     }
 
     #[test]

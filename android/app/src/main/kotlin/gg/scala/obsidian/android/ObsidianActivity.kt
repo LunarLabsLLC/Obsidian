@@ -5,8 +5,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,12 +26,17 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import gg.scala.obsidian.android.backup.BackupStep
+import gg.scala.obsidian.android.backup.PickedBackupDocument
+import gg.scala.obsidian.android.backup.backupFileName
+import gg.scala.obsidian.android.backup.readBackup
 import gg.scala.obsidian.android.ui.ObsidianApp
 import gg.scala.obsidian.android.ui.VaultActions
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.VaultSession
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 
 private const val STRONG = BiometricManager.Authenticators.BIOMETRIC_STRONG
@@ -60,10 +67,12 @@ class ObsidianActivity : FragmentActivity() {
             LaunchedEffect(Unit) { model.start() }
             LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.leftForeground() }
             LockOnScreenOff(model)
+            PickBackupLocation(model, state.backup?.step)
+            val chooseRestoreFile = restoreFilePicker(model)
             ObsidianTheme {
                 ObsidianApp(
                     state = state,
-                    actions = actions(model, clipboard),
+                    actions = actions(model, clipboard, chooseRestoreFile),
                     now = Instant.now(),
                     zone = ZoneId.systemDefault(),
                     modifier = Modifier.fillMaxSize(),
@@ -97,11 +106,39 @@ class ObsidianActivity : FragmentActivity() {
         onDispose { unregisterReceiver(receiver) }
     }
 
+    @Composable
+    private fun PickBackupLocation(model: VaultViewModel, step: BackupStep?) {
+        val picker = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/octet-stream"),
+        ) { uri ->
+            model.backupLocationChosen(uri?.let { PickedBackupDocument(applicationContext.contentResolver, it) })
+        }
+        LaunchedEffect(step) {
+            if (step == BackupStep.SEALED) {
+                model.chooseBackupLocation { picker.launch(backupFileName(LocalDate.now())) }
+            }
+        }
+    }
+
+    @Composable
+    private fun restoreFilePicker(model: VaultViewModel): () -> Unit {
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            model.restoreFileChosen(
+                uri?.let { picked -> { readBackup(applicationContext.contentResolver, picked) } },
+            )
+        }
+        return { model.chooseRestoreFile { picker.launch(arrayOf("*/*")) } }
+    }
+
     private fun canAuthenticate(authenticators: Int = AUTHENTICATORS): Boolean =
         BiometricManager.from(this).canAuthenticate(authenticators) ==
             BiometricManager.BIOMETRIC_SUCCESS
 
-    private fun actions(model: VaultViewModel, clipboard: SensitiveClipboard) = VaultActions(
+    private fun actions(
+        model: VaultViewModel,
+        clipboard: SensitiveClipboard,
+        chooseRestoreFile: () -> Unit,
+    ) = VaultActions(
         password = model::password,
         repeat = model::repeat,
         toggleReveal = model::toggleReveal,
@@ -165,6 +202,16 @@ class ObsidianActivity : FragmentActivity() {
             model.turnOnDeviceUnlock()
         },
         turnOffDeviceUnlock = model::turnOffDeviceUnlock,
+        openBackup = model::openBackup,
+        leaveBackup = model::leaveBackup,
+        makeBackup = model::makeBackup,
+        showBackupKit = model::showBackupKit,
+        openRestore = model::openRestore,
+        leaveRestore = model::leaveRestore,
+        chooseRestoreFile = chooseRestoreFile,
+        openRestoreFile = model::openRestoreFile,
+        addRestored = model::addRestored,
+        finishRestore = model::finishRestore,
         lock = model::lock,
     )
 

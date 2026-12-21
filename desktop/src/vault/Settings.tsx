@@ -16,6 +16,7 @@ import { Icon, Status } from '../kit/visual';
 import { DeviceUnlock } from './DeviceUnlock';
 import { onWindows } from './model';
 import { OpenObsidianShortcut } from './OpenObsidianShortcut';
+import { saveBackup } from './SaveBackup';
 
 export type SettingsTab = 'security' | 'appearance';
 
@@ -110,6 +111,7 @@ export function Settings({
   onAutoLock,
   onSync,
   onImport,
+  onOpenBackup,
   onConnect,
   onSignOut
 }: {
@@ -123,6 +125,7 @@ export function Settings({
   onAutoLock: (minutes: number) => void;
   onSync: () => void;
   onImport: () => void;
+  onOpenBackup: () => void;
   onConnect: () => void;
   onSignOut: () => void;
 }) {
@@ -286,6 +289,39 @@ export function Settings({
             </div>
             <button type="button" className="btn" onClick={onImport}>
               Import
+            </button>
+          </div>
+          <div className="setting">
+            <Icon name="nav.backup" size={20} />
+            <div className="setting__body">
+              <span className="setting__title">Encrypted backup</span>
+              <span className="setting__desc">Save a copy of your own vaults, including Trash.</span>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              aria-label="Save an encrypted backup"
+              onClick={() => saveBackup(status.account, onLock)}
+            >
+              Save
+            </button>
+          </div>
+          <div className="setting">
+            <Icon name="nav.backup" size={20} />
+            <div className="setting__body">
+              <span className="setting__title">Open an encrypted backup</span>
+              <span className="setting__desc">
+                Review what this backup would add. Your existing items stay as they are.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn"
+              id="open-backup"
+              aria-label="Open an encrypted backup"
+              onClick={onOpenBackup}
+            >
+              Open
             </button>
           </div>
           <div className="setting">

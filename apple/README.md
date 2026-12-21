@@ -62,6 +62,25 @@ A sensor that is only unavailable for the moment does not change it, and a refus
 password or other failure is shown. This is still a Keychain wrapping key, not a
 Secure Enclave or hardware-backed claim.
 
+## Backup
+
+Settings, then Encrypted backup, asks the core for a file sealed to the current Recovery Key and
+hands only those bytes to the system save dialog. The suggested name carries the local date and
+nothing else. The screen says "Backup saved" only when the system reports the export succeeded,
+returns silently on cancel, and drops the file when the vault locks.
+
+Open an encrypted backup picks one file, reads at most one byte more than the largest backup the
+core accepts, and opens it with the Recovery Key that was current when it was saved. The key field
+is emptied when the backup opens, when another file is chosen, on cancel and on lock. The bindings
+still make copies the app cannot wipe. The review keeps counts per vault and drops item titles.
+Nothing is written before Add, and a vault that changed in between is counted again and needs Add
+again. Leaving the screen or locking cancels the opened backup. If Add was cut off, the app asks to
+check the vault once it is open again.
+
+This works only for a vault on this device. A vault linked to a server is refused before the file is
+opened and again before Add, until the compatibility decision in #758. `VaultSession.applyRestore`
+already passes the sync transport for that case, and `Vault.refuseLinkedRestore` is the gate.
+
 ## Recovery Key
 
 A new vault shows its Recovery Key on one screen and asks for the last four characters on the next,

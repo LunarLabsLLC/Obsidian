@@ -21,10 +21,12 @@ use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
 use crate::transfer::import::PendingImport;
+use crate::transfer::restore::PendingRestore;
 
 pub struct Open {
     pub store: VaultStore,
     pub handles: Handles,
+    pub restore: Option<PendingRestore>,
     generation: u64,
 }
 
@@ -33,6 +35,7 @@ impl Open {
         Self {
             store,
             handles: Handles::default(),
+            restore: None,
             generation: 0,
         }
     }

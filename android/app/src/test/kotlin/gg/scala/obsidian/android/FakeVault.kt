@@ -15,6 +15,8 @@ import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.RestorePreview
+import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
@@ -322,6 +324,35 @@ class FakeVault(
 
     override fun cancelAccountDeletion() {
         deletionStatus = deletionStatus.copy(dueAtUnixSeconds = null)
+    }
+
+    var backup: () -> ByteArray = { error("Unexpected backup") }
+
+    override fun createBackup(): ByteArray = backup()
+
+    var restorePreview: () -> RestorePreview = { error("Unexpected restore preview") }
+    var restoreRecount: () -> RestorePreview = { error("Unexpected restore recount") }
+    var restoreApply: () -> RestoreSummary = { error("Unexpected restore") }
+    val restoreCalls = mutableListOf<String>()
+
+    override fun previewRestore(file: ByteArray, recoveryKey: ByteArray): RestorePreview {
+        handed += recoveryKey
+        restoreCalls += "preview"
+        return restorePreview()
+    }
+
+    override fun recountRestore(ticket: String): RestorePreview {
+        restoreCalls += "recount $ticket"
+        return restoreRecount()
+    }
+
+    override fun cancelRestore() {
+        restoreCalls += "cancel"
+    }
+
+    override fun applyRestore(ticket: String): RestoreSummary {
+        restoreCalls += "apply $ticket"
+        return restoreApply()
     }
 
     override fun close() {

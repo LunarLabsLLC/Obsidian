@@ -1,5 +1,7 @@
 package gg.scala.obsidian.android
 
+import gg.scala.obsidian.android.backup.BackupState
+import gg.scala.obsidian.android.backup.RestoreState
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
@@ -33,6 +35,8 @@ enum class Route {
     GENERATOR,
     SETTINGS,
     DEVICE_UNLOCK,
+    BACKUP,
+    RESTORE,
 }
 
 /**
@@ -97,6 +101,10 @@ data class VaultUiState(
     val draft: LoginDraft? = null,
     val draftDirty: Boolean = false,
     val draftSaving: Boolean = false,
+    val backup: BackupState? = null,
+    val restoreOffered: Boolean? = null,
+    val restore: RestoreState? = null,
+    val resuming: Boolean = false,
 ) {
     val canEditDetail: Boolean
         get() = !securityOpen || (securityEntry?.editable == true && detail?.summary?.kind == "login")

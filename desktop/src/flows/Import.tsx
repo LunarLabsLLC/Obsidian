@@ -8,11 +8,14 @@ import { VaultTile } from '../vault/VaultTile';
 
 type Phase = 'sources' | 'password' | 'preview';
 
+const BACKUP = 'Obsidian backup';
+
 const SOURCES: [string, string, string][] = [
   ['Bitwarden', 'JSON, or password-protected encrypted JSON', 'blue'],
   ['Proton Pass', 'Export file from Proton Pass', 'violet'],
   ['CSV file', 'Any manager that exports comma-separated values', 'green'],
-  ['Obsidian export', 'An encrypted file exported from Obsidian', 'teal']
+  ['Obsidian export', 'An encrypted file exported from Obsidian', 'teal'],
+  [BACKUP, 'Open with the Recovery Key you saved with it', 'violet']
 ];
 
 const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
@@ -34,11 +37,13 @@ export function ignoredColumnsLine(columns: string[]): string | null {
   return `${plural(columns.length, 'column')} in this file ${columns.length === 1 ? 'is' : 'are'} not imported: ${columns.join(', ')}.`;
 }
 
-function Head({ page, title, children }: { page: boolean; title: string; children: React.ReactNode }) {
+export function Head({ page, title, children }: { page: boolean; title: string; children: React.ReactNode }) {
   if (!page) {
     return (
       <div className="flow__head">
-        <h1 className="t-display">{title}</h1>
+        <h1 className="t-display" tabIndex={-1}>
+          {title}
+        </h1>
         {children}
       </div>
     );
@@ -56,10 +61,12 @@ function Head({ page, title, children }: { page: boolean; title: string; childre
 
 export function ImportFlow({
   onDone,
+  onBackup,
   skip,
   page = false
 }: {
   onDone: (imported: number) => void;
+  onBackup: () => void;
   skip: { label: string };
   page?: boolean;
 }) {
@@ -285,8 +292,14 @@ export function ImportFlow({
       </Head>
       <div className="source-list">
         {SOURCES.map(([name, hint, color]) => (
-          <button key={name} type="button" className="source" onClick={pick}>
-            <Tile glyph="action.import" color={color} />
+          <button
+            key={name}
+            id={name === BACKUP ? 'open-backup' : undefined}
+            type="button"
+            className="source"
+            onClick={name === BACKUP ? onBackup : pick}
+          >
+            <Tile glyph={name === BACKUP ? 'nav.backup' : 'action.import'} color={color} />
             <span className="source__text">
               <span>{name}</span>
               <span>{hint}</span>

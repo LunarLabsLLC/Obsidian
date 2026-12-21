@@ -12,9 +12,18 @@ export type ErrorCode =
   | 'device-unlock-unavailable'
   | 'device-unlock-unsupported'
   | 'file-not-written'
+  | 'recovery-key-unconfirmed'
+  | 'no-recovery-key'
   | 'unreachable'
   | 'sync-unavailable'
   | 'invalid'
+  | 'recovery-key-mistyped'
+  | 'backup-unopened'
+  | 'backup-newer'
+  | 'vault-limit'
+  | 'restore-outdated'
+  | 'restore-ended'
+  | 'linked-restore-unavailable'
   | 'failed';
 
 export interface AppError {
@@ -302,6 +311,27 @@ export interface ImportPreview {
   warnings: number;
 }
 
+export interface PickedBackup {
+  ticket: string;
+  file: string;
+  size: number;
+}
+
+export interface RestoreSummary {
+  vaultsCreated: number;
+  foldersCreated: number;
+  added: number;
+  addedInTrash: number;
+  duplicates: number;
+  destinations: { vault: string; name: string; added: number; duplicates: number }[];
+}
+
+export interface RestoreReview {
+  created: number;
+  addsVaultsToServer: boolean;
+  summary: RestoreSummary;
+}
+
 export function isAppError(value: unknown): value is AppError {
   return typeof value === 'object' && value !== null && 'code' in value;
 }
@@ -379,9 +409,16 @@ export const api = {
   signIn: (server: string, account: string, password: string, secretKey: string) =>
     invoke<void>('sign_in', { server, account, password, secretKey }),
   syncNow: () => invoke<SyncResult | null>('sync_now'),
+  restorePick: () => invoke<PickedBackup | null>('restore_pick'),
+  restorePreview: (ticket: string, recoveryKey: string) =>
+    invoke<RestoreReview>('restore_preview', { ticket, recoveryKey }),
+  restoreRecount: (ticket: string) => invoke<RestoreReview>('restore_recount', { ticket }),
+  restoreCancel: (ticket: string) => invoke<void>('restore_cancel', { ticket }),
+  restoreApply: (ticket: string) => invoke<RestoreSummary>('restore_apply', { ticket }),
   importPick: (password: string | null = null) => invoke<ImportPreview | null>('import_pick', { password }),
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),
   exportVault: (password: string) => invoke<number | null>('export_vault', { password }),
+  saveBackup: () => invoke<string | null>('save_backup'),
   setAutoLock: (minutes: number) => invoke<void>('set_auto_lock', { minutes }),
   onSshApproval: (handler: (request: SshApprovalSummary) => void) =>
     listen<SshApprovalSummary>('ssh-approval-requested', event => handler(event.payload)),

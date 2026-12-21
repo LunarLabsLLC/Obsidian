@@ -230,6 +230,95 @@ test('an export that cannot be written says where to go next instead of the syst
   );
 });
 
+async function openBackup(page: Page, options: Pick<FakeOptions, 'backupResults' | 'holdBackup'> = {}) {
+  await start(page, { unlocked: true, ...options });
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Save an encrypted backup' }).click();
+  return page.getByRole('dialog', { name: 'Save an encrypted backup' });
+}
+
+const BACKUP = 'obsidian-backup-2026-12-20.obsidian';
+
+test('a cancelled backup stays quiet and a written one names its file', async ({ page }) => {
+  const dialog = await openBackup(page, { backupResults: [{ saved: null }, { saved: BACKUP }] });
+  await expect(dialog).toContainText('Not in it: shared vaults and files attached to items.');
+  expect(await calls(page, 'save_backup')).toHaveLength(0);
+  const save = dialog.getByRole('button', { name: 'Save backup' });
+  await save.click();
+  await expect.poll(async () => (await calls(page, 'save_backup')).length).toBe(1);
+  await expect(save).toHaveAttribute('aria-busy', 'false');
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  const saved = page.getByRole('dialog', { name: 'Backup saved' });
+  await expect(saved).toHaveCount(0);
+
+  await save.click();
+  await expect(saved).toContainText(BACKUP);
+  await expect(saved).toContainText('Not in it: shared vaults and files attached to items.');
+  await expect(dialog).toHaveCount(0);
+  await saved.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('button', { name: 'Save an encrypted backup' })).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Export', exact: true })).toBeVisible();
+});
+
+for (const [error, sentence, retry] of [
+  ['file-not-written', 'Couldn’t save the file here.', 'Choose another location'],
+  ['invalid', 'Choose a name that doesn’t identify this account.', 'Save backup'],
+  ['failed', 'Couldn’t make the backup. Try again.', 'Save backup']
+] as const) {
+  test(`a backup refused with ${error} explains itself and can be tried again`, async ({ page }) => {
+    const dialog = await openBackup(page, { backupResults: [{ error }, { saved: BACKUP }] });
+    await dialog.getByRole('button', { name: 'Save backup' }).click();
+    await expect(dialog.getByRole('alert')).toHaveText(sentence);
+    await dialog.getByRole('button', { name: retry }).click();
+    await expect(page.getByRole('dialog', { name: 'Backup saved' })).toContainText(BACKUP);
+  });
+}
+
+test('a backup waits for a checked Recovery Key', async ({ page }) => {
+  const dialog = await openBackup(page, { backupResults: [{ error: 'recovery-key-unconfirmed' }] });
+  const save = dialog.getByRole('button', { name: 'Save backup' });
+  await save.click();
+  await expect(dialog.getByRole('alert')).toHaveText('Save and check your Recovery Key first.');
+  await expect(save).toBeDisabled();
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+});
+
+test('a vault without a Recovery Key offers no backup', async ({ page }) => {
+  const dialog = await openBackup(page, { backupResults: [{ error: 'no-recovery-key' }] });
+  await dialog.getByRole('button', { name: 'Save backup' }).click();
+  await expect(dialog.getByRole('alert')).toContainText('This vault has no Recovery Key.');
+  await expect(dialog.getByRole('button', { name: 'Save backup' })).toHaveCount(0);
+});
+
+test('a backup refused because the vault locked goes to the lock screen', async ({ page }) => {
+  const dialog = await openBackup(page, { backupResults: [{ error: 'locked' }] });
+  await dialog.getByRole('button', { name: 'Save backup' }).click();
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+for (const [result, title, text] of [
+  [{ saved: BACKUP }, 'Backup saved', BACKUP],
+  [{ error: 'file-not-written' }, 'Save an encrypted backup', 'Couldn’t save the file here.']
+] as const) {
+  test(`a backup that ends while locked shows "${text}" only after unlocking`, async ({ page }) => {
+    const dialog = await openBackup(page, { holdBackup: true, backupResults: [result] });
+    await dialog.getByRole('button', { name: 'Save backup' }).click();
+    await expect(dialog.getByRole('button', { name: 'Making backup…' })).toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(() =>
+      (
+        window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string) => Promise<unknown> } }
+      ).__TAURI_INTERNALS__.invoke('lock')
+    );
+    await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+    await page.evaluate(() => (window as unknown as { __finishBackup: () => void }).__finishBackup());
+    await expect(page.getByText(text)).toHaveCount(0);
+    await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+    await page.getByRole('button', { name: 'Unlock', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: title })).toContainText(text);
+  });
+}
+
 for (const [system, userAgent, sentence] of [
   [
     'Windows',

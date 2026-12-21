@@ -53,8 +53,12 @@ body {
 .dialog:has(.sc-actions),
 .ssh-request,
 .settings-security kbd,
-.setup-qr__account {
+.setup-qr__account,
+.backup-name {
   overflow-wrap: anywhere;
+}
+.def-list > .status--warning > .icon {
+  color: var(--st-fg);
 }
 .dialog:has(.ssh-request) {
   width: min(480px, calc(100vw - 32px));

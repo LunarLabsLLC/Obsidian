@@ -192,6 +192,26 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try store.saveLogin(input: input)
     }
 
+    public func createBackup() throws -> Data {
+        try store.createBackup()
+    }
+
+    public func previewRestore(file: Data, recoveryKey: Data) throws -> RestorePreview {
+        try store.previewRestore(file: file, recoveryKey: recoveryKey)
+    }
+
+    public func recountRestore(ticket: String) throws -> RestorePreview {
+        try store.recountRestore(ticket: ticket)
+    }
+
+    public func cancelRestore() throws {
+        try store.cancelRestore()
+    }
+
+    public func applyRestore(ticket: String) throws -> RestoreSummary {
+        try store.applyRestore(ticket: ticket, transport: transport)
+    }
+
     public func strength(of password: String) -> PasswordStrength {
         passwordStrength(password: Data(password.utf8))
     }
