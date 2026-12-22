@@ -111,7 +111,7 @@ async function render(): Promise<void> {
               "aria-label": `Fill ${item.title}, ${item.username ?? ""}`,
               onclick: () => settled() && ask({ kind: "menu:pick", token, id: item.id }),
             },
-            tile(item.title),
+            tile(item.title, view.host),
             h(
               "span",
               { class: "row__body" },

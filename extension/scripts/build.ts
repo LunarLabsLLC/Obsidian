@@ -24,6 +24,17 @@ const iconSizes = [16, 19, 32, 38, 48, 128];
 const icons = (art: string, sizes: number[]) => Object.fromEntries(sizes.map((size) => [size, `icons/${art}-${size}.png`]));
 const extensionPages = "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'";
 
+const amethyst = readFileSync(join(repo, "desktop/src/theme.css"), "utf8");
+const palette = (name: string) => {
+  const rules = amethyst.match(new RegExp(`\\[data-theme="${name}"\\] (\\{[^}]*\\})`))?.[1];
+  if (!rules) throw new Error(`desktop/src/theme.css has no ${name} palette`);
+  return `:root:not([data-theme]) ${rules}`;
+};
+const theme = `${amethyst.slice(0, amethyst.indexOf("[data-theme="))}
+@media (not (prefers-color-scheme: light)) and (not (prefers-contrast: more)) { ${palette("obsidian")} }
+@media (prefers-color-scheme: light) and (not (prefers-contrast: more)) { ${palette("snow")} }
+`;
+
 function manifest(browser: "chromium" | "firefox") {
   return {
     manifest_version: 3,
@@ -88,6 +99,10 @@ for (const browser of ["chromium", "firefox"] as const) {
   for (const page of pages) cpSync(join(here, "src/pages", `${page}.html`), join(dir, `${page}.html`));
   cpSync(join(here, "src/pages/app.css"), join(dir, "styles/app.css"));
   cpSync(join(repo, "design/tokens/tokens.css"), join(dir, "styles/tokens.css"));
+  writeFileSync(join(dir, "styles/theme.css"), theme);
+  for (const art of ["mark", "mark-on-dark", "lockup-horizontal-small", "lockup-horizontal-small-on-dark", "folds"])
+    cpSync(join(repo, `assets/brand/${art}.svg`), join(dir, `styles/brand/${art}.svg`));
+  cpSync(join(here, "src/pages/key.svg"), join(dir, "styles/key.svg"));
   cpSync(join(repo, "design/prototypes/shared/base.css"), join(dir, "styles/base.css"));
   cpSync(join(repo, "design/prototypes/shared/extension.css"), join(dir, "styles/extension.css"));
   cpSync(join(repo, "design/prototypes/shared/fonts"), join(dir, "styles/fonts"), { recursive: true });
