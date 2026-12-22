@@ -3,6 +3,7 @@ import SwiftUI
 enum IconGlyph: String {
     case chevronLeft = "chevron.left"
     case chevronRight = "chevron.right"
+    case chevronDown = "chevron.down"
     case actionReveal = "action.reveal"
     case actionConceal = "action.conceal"
     case actionCopy = "action.copy"
@@ -10,11 +11,25 @@ enum IconGlyph: String {
     case actionLock = "action.lock"
     case actionClose = "action.close"
     case actionSettings = "action.settings"
+    case actionSearch = "action.search"
+    case actionSort = "action.sort"
+    case actionFilter = "action.filter"
+    case actionOpen = "action.open"
+    case actionConfirm = "action.confirm"
+    case actionRestore = "action.restore"
+    case keyEnter = "key.enter"
+    case stateBiometric = "state.biometric"
+    case stateSynced = "state.synced"
+    case navAllItems = "nav.all-items"
+    case navBackup = "nav.backup"
+    case navVault = "nav.vault"
+    case vaultHome = "vault.home"
     case statusInfo = "status.info"
     case statusWarning = "status.warning"
     case statusDanger = "status.danger"
     case fieldEmail = "field.email"
     case fieldPassword = "field.password"
+    case fieldUsername = "field.username"
     case itemApiCredential = "item.api-credential"
     case itemCard = "item.card"
     case itemCertificate = "item.certificate"
@@ -50,6 +65,14 @@ enum IconGlyph: String {
                     path.move(to: CGPoint(x: 9, y: 18))
                     path.addLine(to: CGPoint(x: 15, y: 12))
                     path.addLine(to: CGPoint(x: 9, y: 6))
+                })
+            }
+        case .chevronDown:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 6, y: 9))
+                    path.addLine(to: CGPoint(x: 12, y: 15))
+                    path.addLine(to: CGPoint(x: 18, y: 9))
                 })
             }
         case .actionReveal:
@@ -156,6 +179,231 @@ enum IconGlyph: String {
                     path.addEllipse(in: CGRect(x: 9, y: 9, width: 6, height: 6))
                 })
             }
+        case .actionSearch:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 21, y: 21))
+                    path.addLine(to: CGPoint(x: 16.66, y: 16.66))
+                    path.addEllipse(in: CGRect(x: 3, y: 3, width: 16, height: 16))
+                })
+            }
+        case .actionSort:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 21, y: 16))
+                    path.addLine(to: CGPoint(x: 17, y: 20))
+                    path.addLine(to: CGPoint(x: 13, y: 16))
+                    path.move(to: CGPoint(x: 17, y: 20))
+                    path.addLine(to: CGPoint(x: 17, y: 4))
+                    path.move(to: CGPoint(x: 3, y: 8))
+                    path.addLine(to: CGPoint(x: 7, y: 4))
+                    path.addLine(to: CGPoint(x: 11, y: 8))
+                    path.move(to: CGPoint(x: 7, y: 4))
+                    path.addLine(to: CGPoint(x: 7, y: 20))
+                })
+            }
+        case .actionFilter:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 2, y: 5))
+                    path.addLine(to: CGPoint(x: 22, y: 5))
+                    path.move(to: CGPoint(x: 6, y: 12))
+                    path.addLine(to: CGPoint(x: 18, y: 12))
+                    path.move(to: CGPoint(x: 9, y: 19))
+                    path.addLine(to: CGPoint(x: 15, y: 19))
+                })
+            }
+        case .actionOpen:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 15, y: 3))
+                    path.addLine(to: CGPoint(x: 21, y: 3))
+                    path.addLine(to: CGPoint(x: 21, y: 9))
+                    path.move(to: CGPoint(x: 10, y: 14))
+                    path.addLine(to: CGPoint(x: 21, y: 3))
+                    path.move(to: CGPoint(x: 18, y: 13))
+                    path.addLine(to: CGPoint(x: 18, y: 19))
+                    path.addCurve(to: CGPoint(x: 16, y: 21), control1: CGPoint(x: 18, y: 20.1046), control2: CGPoint(x: 17.1046, y: 21))
+                    path.addLine(to: CGPoint(x: 5, y: 21))
+                    path.addCurve(to: CGPoint(x: 3, y: 19), control1: CGPoint(x: 3.89543, y: 21), control2: CGPoint(x: 3, y: 20.1046))
+                    path.addLine(to: CGPoint(x: 3, y: 8))
+                    path.addCurve(to: CGPoint(x: 5, y: 6), control1: CGPoint(x: 3, y: 6.89543), control2: CGPoint(x: 3.89543, y: 6))
+                    path.addLine(to: CGPoint(x: 11, y: 6))
+                })
+            }
+        case .actionConfirm:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 20, y: 6))
+                    path.addLine(to: CGPoint(x: 9, y: 17))
+                    path.addLine(to: CGPoint(x: 4, y: 12))
+                })
+            }
+        case .actionRestore:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.addRoundedRect(in: CGRect(x: 2, y: 3, width: 20, height: 5), cornerSize: CGSize(width: 1, height: 1), style: .circular)
+                    path.move(to: CGPoint(x: 4, y: 8))
+                    path.addLine(to: CGPoint(x: 4, y: 19))
+                    path.addCurve(to: CGPoint(x: 6, y: 21), control1: CGPoint(x: 4, y: 20.1046), control2: CGPoint(x: 4.89543, y: 21))
+                    path.addLine(to: CGPoint(x: 8, y: 21))
+                    path.move(to: CGPoint(x: 20, y: 8))
+                    path.addLine(to: CGPoint(x: 20, y: 19))
+                    path.addCurve(to: CGPoint(x: 18, y: 21), control1: CGPoint(x: 20, y: 20.1046), control2: CGPoint(x: 19.1046, y: 21))
+                    path.addLine(to: CGPoint(x: 16, y: 21))
+                    path.move(to: CGPoint(x: 9, y: 15))
+                    path.addLine(to: CGPoint(x: 12, y: 12))
+                    path.addLine(to: CGPoint(x: 15, y: 15))
+                    path.move(to: CGPoint(x: 12, y: 12))
+                    path.addLine(to: CGPoint(x: 12, y: 21))
+                })
+            }
+        case .keyEnter:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 20, y: 4))
+                    path.addLine(to: CGPoint(x: 20, y: 11))
+                    path.addCurve(to: CGPoint(x: 16, y: 15), control1: CGPoint(x: 20, y: 13.2091), control2: CGPoint(x: 18.2091, y: 15))
+                    path.addLine(to: CGPoint(x: 4, y: 15))
+                    path.move(to: CGPoint(x: 9, y: 10))
+                    path.addLine(to: CGPoint(x: 4, y: 15))
+                    path.addLine(to: CGPoint(x: 9, y: 20))
+                })
+            }
+        case .stateBiometric:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 12, y: 10))
+                    path.addCurve(to: CGPoint(x: 10, y: 12), control1: CGPoint(x: 10.8954, y: 10), control2: CGPoint(x: 10, y: 10.8954))
+                    path.addCurve(to: CGPoint(x: 9.74, y: 16), control1: CGPoint(x: 10, y: 13.02), control2: CGPoint(x: 9.9, y: 14.51))
+                    path.move(to: CGPoint(x: 14, y: 13.12))
+                    path.addCurve(to: CGPoint(x: 13, y: 22), control1: CGPoint(x: 14, y: 15.5), control2: CGPoint(x: 14, y: 19.5))
+                    path.move(to: CGPoint(x: 17.29, y: 21.02))
+                    path.addCurve(to: CGPoint(x: 17.79, y: 18), control1: CGPoint(x: 17.41, y: 20.42), control2: CGPoint(x: 17.72, y: 18.72))
+                    path.move(to: CGPoint(x: 2, y: 12))
+                    path.addCurve(to: CGPoint(x: 8.83772, y: 2.51317), control1: CGPoint(x: 2, y: 7.6957), control2: CGPoint(x: 4.7543, y: 3.87431))
+                    path.addCurve(to: CGPoint(x: 20, y: 6), control1: CGPoint(x: 12.9211, y: 1.15203), control2: CGPoint(x: 17.4174, y: 2.55656))
+                    path.move(to: CGPoint(x: 2, y: 16))
+                    path.addLine(to: CGPoint(x: 2.01, y: 16))
+                    path.move(to: CGPoint(x: 21.8, y: 16))
+                    path.addCurve(to: CGPoint(x: 21.8, y: 10), control1: CGPoint(x: 22, y: 14), control2: CGPoint(x: 21.931, y: 10.646))
+                    path.move(to: CGPoint(x: 5, y: 19.5))
+                    path.addCurve(to: CGPoint(x: 6, y: 12), control1: CGPoint(x: 5.5, y: 18), control2: CGPoint(x: 6, y: 15))
+                    path.addCurve(to: CGPoint(x: 6.34, y: 10), control1: CGPoint(x: 5.99899, y: 11.3189), control2: CGPoint(x: 6.11397, y: 10.6425))
+                    path.move(to: CGPoint(x: 8.65, y: 22))
+                    path.addCurve(to: CGPoint(x: 9.22, y: 20), control1: CGPoint(x: 8.86, y: 21.34), control2: CGPoint(x: 9.1, y: 20.68))
+                    path.move(to: CGPoint(x: 9, y: 6.8))
+                    path.addCurve(to: CGPoint(x: 15.0017, y: 6.80096), control1: CGPoint(x: 10.857, y: 5.72786), control2: CGPoint(x: 13.145, y: 5.72823))
+                    path.addCurve(to: CGPoint(x: 18, y: 12), control1: CGPoint(x: 16.8583, y: 7.8737), control2: CGPoint(x: 18.0014, y: 9.85572))
+                    path.addLine(to: CGPoint(x: 18, y: 14))
+                })
+            }
+        case .stateSynced:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 17, y: 15))
+                    path.addLine(to: CGPoint(x: 11.5, y: 20.5))
+                    path.addLine(to: CGPoint(x: 9, y: 18))
+                    path.move(to: CGPoint(x: 5.516, y: 16.07))
+                    path.addCurve(to: CGPoint(x: 2.22089, y: 8.26145), control1: CGPoint(x: 2.78768, y: 14.5034), control2: CGPoint(x: 1.4397, y: 11.309))
+                    path.addCurve(to: CGPoint(x: 8.86602, y: 3.00088), control1: CGPoint(x: 3.00208, y: 5.21386), control2: CGPoint(x: 5.72049, y: 3.06185))
+                    path.addCurve(to: CGPoint(x: 15.71, y: 8), control1: CGPoint(x: 12.0115, y: 2.93992), control2: CGPoint(x: 14.8113, y: 4.98497))
+                    path.addLine(to: CGPoint(x: 17.5, y: 8))
+                    path.addCurve(to: CGPoint(x: 21.5601, y: 10.5599), control1: CGPoint(x: 19.2335, y: 8.00006), control2: CGPoint(x: 20.8128, y: 8.99581))
+                    path.addCurve(to: CGPoint(x: 21.001, y: 15.327), control1: CGPoint(x: 22.3075, y: 12.124), control2: CGPoint(x: 22.09, y: 13.9783))
+                })
+            }
+        case .navAllItems:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 12.83, y: 2.18))
+                    path.addCurve(to: CGPoint(x: 11.17, y: 2.18), control1: CGPoint(x: 12.3028, y: 1.93952), control2: CGPoint(x: 11.6972, y: 1.93952))
+                    path.addLine(to: CGPoint(x: 2.6, y: 6.08))
+                    path.addCurve(to: CGPoint(x: 2.00345, y: 6.995), control1: CGPoint(x: 2.23743, y: 6.23987), control2: CGPoint(x: 2.00345, y: 6.59875))
+                    path.addCurve(to: CGPoint(x: 2.6, y: 7.91), control1: CGPoint(x: 2.00345, y: 7.39125), control2: CGPoint(x: 2.23743, y: 7.75013))
+                    path.addLine(to: CGPoint(x: 11.18, y: 11.82))
+                    path.addCurve(to: CGPoint(x: 12.84, y: 11.82), control1: CGPoint(x: 11.7072, y: 12.0605), control2: CGPoint(x: 12.3128, y: 12.0605))
+                    path.addLine(to: CGPoint(x: 21.42, y: 7.92))
+                    path.addCurve(to: CGPoint(x: 22.0165, y: 7.005), control1: CGPoint(x: 21.7826, y: 7.76013), control2: CGPoint(x: 22.0165, y: 7.40125))
+                    path.addCurve(to: CGPoint(x: 21.42, y: 6.09), control1: CGPoint(x: 22.0165, y: 6.60875), control2: CGPoint(x: 21.7826, y: 6.24987))
+                    path.closeSubpath()
+                    path.move(to: CGPoint(x: 2, y: 12))
+                    path.addCurve(to: CGPoint(x: 2.58, y: 12.91), control1: CGPoint(x: 1.99903, y: 12.3906), control2: CGPoint(x: 2.22555, y: 12.746))
+                    path.addLine(to: CGPoint(x: 11.18, y: 16.82))
+                    path.addCurve(to: CGPoint(x: 12.83, y: 16.82), control1: CGPoint(x: 11.7044, y: 17.0574), control2: CGPoint(x: 12.3056, y: 17.0574))
+                    path.addLine(to: CGPoint(x: 21.41, y: 12.92))
+                    path.addCurve(to: CGPoint(x: 22, y: 12), control1: CGPoint(x: 21.7717, y: 12.7574), control2: CGPoint(x: 22.0031, y: 12.3965))
+                    path.move(to: CGPoint(x: 2, y: 17))
+                    path.addCurve(to: CGPoint(x: 2.58, y: 17.91), control1: CGPoint(x: 1.99903, y: 17.3906), control2: CGPoint(x: 2.22555, y: 17.746))
+                    path.addLine(to: CGPoint(x: 11.18, y: 21.82))
+                    path.addCurve(to: CGPoint(x: 12.83, y: 21.82), control1: CGPoint(x: 11.7044, y: 22.0574), control2: CGPoint(x: 12.3056, y: 22.0574))
+                    path.addLine(to: CGPoint(x: 21.41, y: 17.92))
+                    path.addCurve(to: CGPoint(x: 22, y: 17), control1: CGPoint(x: 21.7717, y: 17.7574), control2: CGPoint(x: 22.0031, y: 17.3965))
+                })
+            }
+        case .navBackup:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.addEllipse(in: CGRect(x: 3, y: 2, width: 18, height: 6))
+                    path.move(to: CGPoint(x: 3, y: 12))
+                    path.addCurve(to: CGPoint(x: 8, y: 14.69), control1: CGPoint(x: 2.99706, y: 13.1406), control2: CGPoint(x: 4.93475, y: 14.1831))
+                    path.move(to: CGPoint(x: 21, y: 9.3))
+                    path.addLine(to: CGPoint(x: 21, y: 5))
+                    path.move(to: CGPoint(x: 3, y: 5))
+                    path.addLine(to: CGPoint(x: 3, y: 19))
+                    path.addCurve(to: CGPoint(x: 9.47, y: 21.88), control1: CGPoint(x: 2.9987, y: 20.3324), control2: CGPoint(x: 5.63396, y: 21.5054))
+                    path.move(to: CGPoint(x: 12, y: 12))
+                    path.addLine(to: CGPoint(x: 12, y: 16))
+                    path.addLine(to: CGPoint(x: 16, y: 16))
+                    path.move(to: CGPoint(x: 13, y: 20))
+                    path.addCurve(to: CGPoint(x: 18.5811, y: 21.7434), control1: CGPoint(x: 14.2913, y: 21.7217), control2: CGPoint(x: 16.5394, y: 22.424))
+                    path.addCurve(to: CGPoint(x: 22, y: 17), control1: CGPoint(x: 20.6228, y: 21.0628), control2: CGPoint(x: 22, y: 19.1522))
+                    path.addCurve(to: CGPoint(x: 17.5, y: 12.5), control1: CGPoint(x: 22, y: 14.5147), control2: CGPoint(x: 19.9853, y: 12.5))
+                    path.addCurve(to: CGPoint(x: 14.09, y: 13.91), control1: CGPoint(x: 16.17, y: 12.5), control2: CGPoint(x: 14.96, y: 13.04))
+                    path.addLine(to: CGPoint(x: 12, y: 16))
+                })
+            }
+        case .navVault:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.addRoundedRect(in: CGRect(x: 3, y: 3, width: 18, height: 18), cornerSize: CGSize(width: 2, height: 2), style: .circular)
+                    path.addEllipse(in: CGRect(x: 7, y: 7, width: 1, height: 1))
+                    path.move(to: CGPoint(x: 7.9, y: 7.9))
+                    path.addLine(to: CGPoint(x: 10.6, y: 10.6))
+                    path.addEllipse(in: CGRect(x: 16, y: 7, width: 1, height: 1))
+                    path.move(to: CGPoint(x: 13.4, y: 10.6))
+                    path.addLine(to: CGPoint(x: 16.1, y: 7.9))
+                    path.addEllipse(in: CGRect(x: 7, y: 16, width: 1, height: 1))
+                    path.move(to: CGPoint(x: 7.9, y: 16.1))
+                    path.addLine(to: CGPoint(x: 10.6, y: 13.4))
+                    path.addEllipse(in: CGRect(x: 16, y: 16, width: 1, height: 1))
+                    path.move(to: CGPoint(x: 13.4, y: 13.4))
+                    path.addLine(to: CGPoint(x: 16.1, y: 16.1))
+                    path.addEllipse(in: CGRect(x: 10, y: 10, width: 4, height: 4))
+                })
+            }
+        case .vaultHome:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 15, y: 21))
+                    path.addLine(to: CGPoint(x: 15, y: 13))
+                    path.addCurve(to: CGPoint(x: 14, y: 12), control1: CGPoint(x: 15, y: 12.4477), control2: CGPoint(x: 14.5523, y: 12))
+                    path.addLine(to: CGPoint(x: 10, y: 12))
+                    path.addCurve(to: CGPoint(x: 9, y: 13), control1: CGPoint(x: 9.44772, y: 12), control2: CGPoint(x: 9, y: 12.4477))
+                    path.addLine(to: CGPoint(x: 9, y: 21))
+                    path.move(to: CGPoint(x: 3, y: 10))
+                    path.addCurve(to: CGPoint(x: 3.709, y: 8.472), control1: CGPoint(x: 2.99986, y: 9.41113), control2: CGPoint(x: 3.25924, y: 8.85212))
+                    path.addLine(to: CGPoint(x: 10.709, y: 2.472))
+                    path.addCurve(to: CGPoint(x: 13.291, y: 2.472), control1: CGPoint(x: 11.4544, y: 1.84203), control2: CGPoint(x: 12.5456, y: 1.84203))
+                    path.addLine(to: CGPoint(x: 20.291, y: 8.472))
+                    path.addCurve(to: CGPoint(x: 21, y: 10), control1: CGPoint(x: 20.7408, y: 8.85212), control2: CGPoint(x: 21.0001, y: 9.41113))
+                    path.addLine(to: CGPoint(x: 21, y: 19))
+                    path.addCurve(to: CGPoint(x: 19, y: 21), control1: CGPoint(x: 21, y: 20.1046), control2: CGPoint(x: 20.1046, y: 21))
+                    path.addLine(to: CGPoint(x: 5, y: 21))
+                    path.addCurve(to: CGPoint(x: 3, y: 19), control1: CGPoint(x: 3.89543, y: 21), control2: CGPoint(x: 3, y: 20.1046))
+                    path.closeSubpath()
+                })
+            }
         case .statusInfo:
             return Path { outline in
                 outline.addPath(Self.stroke(width: 1.75) { path in
@@ -236,6 +484,18 @@ enum IconGlyph: String {
                     path.addLine(to: CGPoint(x: 15.5, y: 10))
                     path.move(to: CGPoint(x: 8.5, y: 10))
                     path.addLine(to: CGPoint(x: 15.5, y: 14))
+                })
+            }
+        case .fieldUsername:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 19, y: 21))
+                    path.addLine(to: CGPoint(x: 19, y: 19))
+                    path.addCurve(to: CGPoint(x: 15, y: 15), control1: CGPoint(x: 19, y: 16.7909), control2: CGPoint(x: 17.2091, y: 15))
+                    path.addLine(to: CGPoint(x: 9, y: 15))
+                    path.addCurve(to: CGPoint(x: 5, y: 19), control1: CGPoint(x: 6.79086, y: 15), control2: CGPoint(x: 5, y: 16.7909))
+                    path.addLine(to: CGPoint(x: 5, y: 21))
+                    path.addEllipse(in: CGRect(x: 8, y: 3, width: 8, height: 8))
                 })
             }
         case .itemApiCredential:

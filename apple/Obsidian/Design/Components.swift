@@ -23,26 +23,25 @@ struct Icon: View {
     }
 }
 
-enum KeyCap {
-    case system(String)
-    case glyph(IconGlyph)
-}
-
 struct PrimaryButtonStyle: ButtonStyle {
-    var icon: KeyCap = .system("return")
+    var icon = IconGlyph.keyEnter
     var busy = false
     var done = false
+    var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
-        PrimaryKey(configuration: configuration, icon: done ? .system("checkmark") : icon, busy: busy, done: done)
+        PrimaryKey(
+            configuration: configuration, icon: done ? .actionConfirm : icon, busy: busy, done: done, compact: compact
+        )
     }
 }
 
 private struct PrimaryKey: View {
     let configuration: ButtonStyleConfiguration
-    let icon: KeyCap
+    let icon: IconGlyph
     let busy: Bool
     let done: Bool
+    let compact: Bool
     @State private var hovering = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -61,22 +60,29 @@ private struct PrimaryKey: View {
 
     private var ink: Color {
         guard active else { return palette.textSecondary }
-        return done ? palette.surface : palette.textOnAccent
+        return done ? palette.textOnSuccess : palette.textOnAccent
     }
+
+    private var capWidth: CGFloat { compact ? Size.compactCap : Size.cap }
+    private var inset: CGFloat { compact ? Space.x16 : Space.x20 }
 
     var body: some View {
         configuration.label
-            .textStyle(.action)
+            .textStyle(compact ? .rowTitle : .action)
             .multilineTextAlignment(.leading)
             .padding(.vertical, Space.x8)
-            .padding(.leading, Space.x20)
-            .padding(.trailing, active ? Size.cap + Space.x12 : Space.x20)
-            .frame(maxWidth: .infinity, minHeight: Size.key, alignment: .leading)
+            .padding(.leading, inset)
+            .padding(.trailing, active ? capWidth + (compact ? Space.x16 : Space.x12) : inset)
+            .frame(
+                maxWidth: compact ? nil : .infinity,
+                minHeight: compact ? Size.compactKey : Size.key,
+                alignment: .leading
+            )
             .background(alignment: .trailing) {
                 if active { cap }
             }
             .background(fill)
-            .clipShape(.rect(cornerRadius: Radius.key))
+            .clipShape(.rect(cornerRadius: compact ? Radius.xl : Radius.key))
             .foregroundStyle(ink)
             .contentShape(.rect)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
@@ -95,29 +101,25 @@ private struct PrimaryKey: View {
                 ProgressView()
                     .tint(palette.textOnAccent)
             } else {
-                switch icon {
-                case .system(let name):
-                    Image(systemName: name)
-                        .font(.system(size: Size.icon, weight: .medium))
-                case .glyph(let glyph):
-                    Icon(glyph)
-                }
+                Icon(icon)
+                    .offset(x: Space.x2)
             }
         }
-        .frame(width: Size.cap)
+        .frame(width: capWidth)
         .accessibilityHidden(true)
     }
 }
 
 struct TextButtonStyle: ButtonStyle {
     var inset = Space.x16
+    var style = TypeStyle.quietAction
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .textStyle(.quietAction)
+            .textStyle(style)
             .multilineTextAlignment(.center)
             .padding(.horizontal, inset)
             .padding(.vertical, Space.x8)
@@ -131,13 +133,29 @@ struct TextButtonStyle: ButtonStyle {
 
 struct IconButtonStyle: ButtonStyle {
     var size: CGFloat = Size.touch
+    var strong = false
     @Environment(\.palette) private var palette
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .frame(width: size, height: size)
             .background(configuration.isPressed ? palette.selected : .clear, in: .rect(cornerRadius: Radius.md))
-            .foregroundStyle(palette.textSecondary)
+            .foregroundStyle(strong ? palette.textPrimary : palette.textSecondary)
+            .contentShape(.rect)
+    }
+}
+
+struct QuietKeyStyle: ButtonStyle {
+    @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .textStyle(.rowTitle)
+            .padding(.horizontal, Space.x16)
+            .frame(minHeight: 37)
+            .foregroundStyle(isEnabled ? palette.textPrimary : palette.textSecondary)
+            .background(configuration.isPressed ? palette.selected : palette.canvas, in: .rect(cornerRadius: Radius.window))
             .contentShape(.rect)
     }
 }
@@ -376,25 +394,30 @@ func postAnnouncement(_ text: String, politely: Bool = false) {
 struct InputBox<Content: View>: View {
     var invalid = false
     var focused = false
+    var filled = false
     @ViewBuilder var content: Content
     @Environment(\.palette) private var palette
+
+    private var radius: CGFloat { filled ? Radius.search : Radius.field }
 
     var body: some View {
         HStack(spacing: Space.x4) {
             content
         }
-        .padding(.leading, Space.x16)
+        .padding(.leading, filled ? Space.x12 : Space.x16)
         .padding(.trailing, Space.x4)
         .padding(.vertical, Space.x8)
-        .frame(minHeight: Size.field)
-        .background(palette.surface, in: .rect(cornerRadius: Radius.field))
+        .frame(minHeight: filled ? Size.searchBar : Size.field)
+        .background(filled ? palette.inset : palette.surface, in: .rect(cornerRadius: radius))
         .overlay {
-            RoundedRectangle(cornerRadius: Radius.field)
-                .strokeBorder(invalid ? palette.danger : palette.borderStrong, lineWidth: 1)
+            if !filled {
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(invalid ? palette.danger : palette.borderStrong, lineWidth: 1)
+            }
         }
         .overlay {
             if focused {
-                RoundedRectangle(cornerRadius: Radius.field + Size.focusOutset)
+                RoundedRectangle(cornerRadius: radius + Size.focusOutset)
                     .strokeBorder(palette.borderFocus, lineWidth: Size.focusRing)
                     .padding(-Size.focusOutset)
             }
@@ -508,49 +531,68 @@ struct PlainField: View {
     }
 }
 
+struct Hairline: View {
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Rectangle()
+            .fill(palette.borderDefault)
+            .frame(height: 1)
+            .accessibilityHidden(true)
+    }
+}
+
 struct ItemRow: View {
     let item: ItemSummary
+    var selected = false
     @Environment(\.palette) private var palette
+
+    #if os(macOS)
+    private let gap = Space.x4
+    #else
+    private let gap = Space.x4 + Space.x2
+    #endif
 
     var body: some View {
         HStack(spacing: Space.x12) {
             ItemTile(item: item, size: Size.tileRow)
-            VStack(alignment: .leading, spacing: Space.x2) {
+            VStack(alignment: .leading, spacing: gap) {
                 Text(item.title)
-                    .textStyle(.body)
-                    .fontWeight(.medium)
+                    .textStyle(.rowTitle)
+                    .fontWeight(selected ? .bold : nil)
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
-                        .textStyle(.label)
-                        .fontWeight(.regular)
+                        .textStyle(.rowDetail)
                         .foregroundStyle(palette.textSecondary)
                         .lineLimit(1)
                 }
             }
             Spacer(minLength: Space.x8)
-            if item.kind != "login" {
-                Icon(.chevronRight, size: Size.iconSm)
-                    .foregroundStyle(palette.textTertiary)
-            }
         }
-        .padding(.leading, Space.x16)
-        .padding(.trailing, item.kind == "login" ? 0 : Space.x16)
-        .frame(minHeight: Size.row)
+        .padding(.leading, Size.rowInset)
+        .frame(minHeight: Size.itemRow)
         .contentShape(.rect)
     }
 }
 
-struct ValueRow: View {
+struct ValueRow<Buttons: View>: View {
     let label: String
-    let value: String
+    let value: Text
+    var style = TypeStyle.value
     var concealed = false
     var revealed: String?
-    var onReveal: (() -> Void)?
-    var onCopy: (() -> Void)?
+    var last = false
+    @ViewBuilder var buttons: Buttons
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    #if os(macOS)
+    private let spacing = (value: Space.x4, buttons: Space.x4)
+    #else
+    private let spacing = (value: Space.x8, buttons: CGFloat(0))
+    #endif
 
     private var layout: AnyLayout {
         typeSize.isAccessibilitySize
@@ -559,56 +601,41 @@ struct ValueRow: View {
     }
 
     var body: some View {
-        layout {
-            VStack(alignment: .leading, spacing: Space.x2) {
-                FieldLabel(text: label)
-                if concealed, let revealed {
-                    Text(revealed)
-                        .textStyle(.secret)
-                        .foregroundStyle(palette.textPrimary)
-                        .privacySensitive()
-                } else if concealed {
-                    Text("••••••••••••")
-                        .textStyle(.secret)
+        VStack(spacing: 0) {
+            layout {
+                VStack(alignment: .leading, spacing: spacing.value) {
+                    Text(label)
+                        .textStyle(.valueLabel)
                         .foregroundStyle(palette.textSecondary)
-                        .accessibilityLabel("Hidden")
-                } else {
-                    Text(value)
-                        .textStyle(.bodyLarge)
-                        .foregroundStyle(palette.textPrimary)
+                    content
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: spacing.buttons) {
+                    buttons
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: Space.x12) {
-                buttons
-            }
-        }
-        .padding(.vertical, Space.x8)
-        .frame(minHeight: Size.fieldRow)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.borderDefault)
-                .frame(height: 1)
+            .padding(.vertical, Space.x8)
+            .frame(minHeight: Size.fieldRow - 1)
+            if !last { Hairline() }
         }
     }
 
     @ViewBuilder
-    private var buttons: some View {
-        if concealed, let onReveal {
-            Button(action: onReveal) {
-                Icon(revealed == nil ? .actionReveal : .actionConceal)
-            }
-            .buttonStyle(IconButtonStyle())
-            .accessibilityLabel(revealed == nil ? "Show \(label.lowercased())" : "Hide \(label.lowercased())")
-            .accessibilityIdentifier("reveal-\(label.lowercased())")
-        }
-        if let onCopy {
-            Button(action: onCopy) {
-                Icon(.actionCopy)
-            }
-            .buttonStyle(IconButtonStyle())
-            .accessibilityLabel("Copy \(label.lowercased())")
-            .accessibilityIdentifier("copy-\(label.lowercased())")
+    private var content: some View {
+        if concealed, let revealed {
+            Text(revealed)
+                .textStyle(.secret)
+                .foregroundStyle(palette.textPrimary)
+                .privacySensitive()
+        } else if concealed {
+            Text("••••••••••••")
+                .textStyle(.dots)
+                .foregroundStyle(palette.textPrimary)
+                .accessibilityLabel("Hidden")
+        } else {
+            value
+                .textStyle(style)
+                .foregroundStyle(palette.textPrimary)
         }
     }
 }
@@ -674,6 +701,29 @@ struct Banner: View {
             guard failure else { return }
             await announce(text)
         }
+    }
+}
+
+struct CopiedBar: View {
+    let text: String
+    var dismiss: () -> Void
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        HStack(spacing: Space.x8) {
+            Icon(.actionConfirm, size: Size.iconRow)
+            Text(text)
+                .textStyle(.titleSmall)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .foregroundStyle(palette.surface)
+        .padding(.horizontal, Space.x16)
+        .padding(.vertical, Space.x12)
+        .background(palette.textPrimary, in: .rect(cornerRadius: Radius.xl))
+        .onTapGesture(perform: dismiss)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("toast")
+        .task { await announce(text) }
     }
 }
 

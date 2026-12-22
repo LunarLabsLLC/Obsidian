@@ -4,37 +4,26 @@ import XCTest
 @testable import Obsidian
 
 final class VaultNavigationTests: XCTestCase {
-    private func mode(
-        _ width: CGFloat, _ height: CGFloat, tablet: Bool = false,
-        compact: Bool = false, collapsed: Bool = false, vaultCount: Int = 2
-    ) -> VaultSidebarMode {
-        VaultSidebarMode.resolve(
-            size: CGSize(width: width, height: height), tablet: tablet,
-            compact: compact, collapsed: collapsed, vaultCount: vaultCount
-        )
+    func testTheSidebarFollowsTheWindowWidthAndTheManualCollapse() {
+        XCTAssertEqual(VaultSidebarMode.resolve(width: 799, collapsed: false), .drawer)
+        XCTAssertEqual(VaultSidebarMode.resolve(width: 799, collapsed: true), .drawer)
+        XCTAssertEqual(VaultSidebarMode.resolve(width: 800, collapsed: false), .rail)
+        XCTAssertEqual(VaultSidebarMode.resolve(width: 1099, collapsed: false), .rail)
+        XCTAssertEqual(VaultSidebarMode.resolve(width: 1100, collapsed: false), .expanded)
+        XCTAssertEqual(VaultSidebarMode.resolve(width: 1100, collapsed: true), .rail)
     }
 
-    func testSingleVaultKeepsTheExistingNavigation() {
-        XCTAssertEqual(mode(1440, 900, vaultCount: 0), .hidden)
-        XCTAssertEqual(mode(1440, 900, vaultCount: 1), .hidden)
-        XCTAssertEqual(mode(820, 1180, tablet: true, vaultCount: 1), .hidden)
-    }
-
-    func testMacRailAtTheDefaultWindowSizeAndManualCollapse() {
-        XCTAssertEqual(mode(799, 680), .drawer)
-        XCTAssertEqual(mode(800, 680), .rail)
-        XCTAssertEqual(mode(980, 680), .rail)
-        XCTAssertEqual(mode(1100, 680), .expanded)
-        XCTAssertEqual(mode(1100, 680, collapsed: true), .rail)
-        XCTAssertEqual(Size.sidebarRail, 56)
-    }
-
-    func testTabletDrawerTakesPriorityOverCollapse() {
-        XCTAssertEqual(mode(1180, 820, tablet: true), .expanded)
-        XCTAssertEqual(mode(1180, 820, tablet: true, collapsed: true), .rail)
-        XCTAssertEqual(mode(820, 1180, tablet: true, collapsed: true), .drawer)
-        XCTAssertEqual(mode(1024, 768, tablet: true), .drawer)
-        XCTAssertEqual(mode(1180, 820, tablet: true, compact: true), .drawer)
+    func testTheListColumnMatchesTheDesignAndStaysInRange() {
+        #if os(macOS)
+        XCTAssertEqual(Size.listColumn(in: 1440), 416)
+        XCTAssertEqual(Size.listColumn(in: 700), 300)
+        XCTAssertEqual(Size.listColumn(in: 1440, dragged: 100), 300)
+        XCTAssertEqual(Size.listColumn(in: 1440, dragged: 900), 420)
+        #else
+        XCTAssertEqual(Size.listColumn(in: 1180), 399)
+        XCTAssertEqual(Size.listColumn(in: 820), 369)
+        XCTAssertEqual(Size.listColumn(in: 600), 320)
+        #endif
     }
 
     @MainActor
@@ -50,5 +39,16 @@ final class VaultNavigationTests: XCTestCase {
         XCTAssertTrue(model.items.isEmpty)
         XCTAssertEqual(model.scope(for: model.selectedVaultId).name, "Work")
         XCTAssertEqual(model.query, "missing")
+    }
+
+    @MainActor
+    func testOnlyThePersonalVaultShowsTheHouse() async {
+        let fake = FakeVault(created: true)
+        fake.catalog.append(VaultView(id: "work", name: "Work", personal: false))
+        let model = AppModel(session: fake, watchDeviceLock: false, biometry: nil)
+        await model.unlock(password: "long master password")
+        let personal = model.vaults.first { $0.personal }
+        XCTAssertEqual(personal.map { model.glyph(for: $0.id) }, .vaultHome)
+        XCTAssertEqual(model.glyph(for: "work"), .navVault)
     }
 }
