@@ -9,6 +9,7 @@ struct ToastMessage: Equatable, Identifiable {
     let text: String
     var failure = false
     var stays = false
+    var copied = false
 }
 
 struct LoginDraft: Equatable, Identifiable {
@@ -66,7 +67,7 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private struct SyncLink: Equatable {
+    struct SyncLink: Equatable {
         let account: String
         let server: String
 
@@ -75,6 +76,17 @@ final class AppModel: ObservableObject {
                   !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
             account = status.accountId
             self.server = server
+        }
+
+        var host: String {
+            guard let url = URL(string: server), let name = url.host() else { return server }
+            return url.port.map { "\(name):\($0)" } ?? name
+        }
+
+        var groupedAccount: String {
+            stride(from: 0, to: account.count, by: 4)
+                .map { String(account.dropFirst($0).prefix(4)) }
+                .joined(separator: " ")
         }
     }
 
@@ -110,7 +122,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var syncState: SyncState?
     @Published private(set) var syncing = false
 
-    private var syncLink: SyncLink?
+    private(set) var syncLink: SyncLink?
     private var syncWork: Task<Bool, Never>?
     private var syncRequest = 0
     private var maintenanceAnnouncementPending = false
@@ -593,7 +605,13 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func copy(field: String, of item: ItemSummary, label: String) async {
+    func copyAccount() {
+        guard phase == .open, let syncLink else { return }
+        Clipboard.copy(syncLink.account)
+        showCopied(Messages.copied("Account ID"))
+    }
+
+    func copy(field: String, of item: ItemSummary, label: String, quietly: Bool = false) async {
         guard phase == .open, item.matchesDestination(of: detail?.summary) else { return }
         let request = detailRequest
         await work(generation) { [session] in
@@ -602,7 +620,12 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             Clipboard.copy(value)
             copied = field
-            show(Messages.copied(label))
+            if quietly {
+                toast = nil
+                postAnnouncement(Messages.copied(label))
+            } else {
+                showCopied(Messages.copied(label))
+            }
         } whileCurrent: {
             self.detailRequest == request
         }
@@ -622,7 +645,7 @@ final class AppModel: ObservableObject {
                 return
             }
             Clipboard.copy(value)
-            show(Messages.copied("\(item.title) password"))
+            showCopied(Messages.copied("\(item.title) password"))
         } whileCurrent: {
             self.rowCopyRequest == request && self.editing == nil && self.items.contains(item)
         }
@@ -891,6 +914,10 @@ final class AppModel: ObservableObject {
 
     func show(_ text: String, failure: Bool = false, stays: Bool = false) {
         toast = ToastMessage(text: text, failure: failure, stays: stays)
+    }
+
+    private func showCopied(_ text: String) {
+        toast = ToastMessage(text: text, copied: true)
     }
 
     private func claim(_ era: Int) {

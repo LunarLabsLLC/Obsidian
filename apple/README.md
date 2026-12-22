@@ -19,8 +19,7 @@ same code without pulling in the app.
 
 ## Typography and icons
 
-The app uses scalable Apple system fonts and system monospace for secrets.
-The Return key and biometric buttons keep their SF Symbols. Shared controls use
+The app uses scalable Apple system fonts and system monospace for secrets. Shared controls use
 [semantic icons](../design/icons/manifest.json) from [Iconsax Free Linear, Lucide and Obsidian](../design/icons/NOTICE).
 
 Run `python3 design/tools/icons_build.py` from the repository root to regenerate the Swift
@@ -53,7 +52,7 @@ key in the Keychain under `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` with a
 then wraps the vault key with it through the `DeviceKey` foreign trait. The key never leaves the
 device and the protection level is reported as `keychain`, not Secure Enclave.
 
-Settings, opened from the vault list, can turn that biometric unlock on or off later.
+Settings, opened from the vault name above the list or from the Mac sidebar, can turn that biometric unlock on or off later.
 Both directions ask for the master password again and pass it to the existing core
 calls. Turning it on enrols a device key. Turning it off removes that key before
 deleting the Keychain item. The switch keeps the saved value until the call succeeds.

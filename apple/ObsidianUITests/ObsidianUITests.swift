@@ -115,10 +115,26 @@ final class ObsidianUITests: XCTestCase {
     }
 
     private func backToList() {
-        if app.buttons["lock"].firstMatch.exists { return }
-        let back = app.navigationBars.buttons.element(boundBy: 0)
-        if back.exists, back.isHittable { back.tap() }
-        XCTAssertTrue(app.buttons["lock"].firstMatch.waitForExistence(timeout: 10), "did not return to the vault list")
+        let lock = app.buttons["lock"].firstMatch
+        for _ in 0..<3 where !lock.exists {
+            let own = app.buttons["back"].firstMatch
+            let back = own.exists ? own : app.navigationBars.buttons.element(boundBy: 0)
+            if back.exists, back.isHittable { back.tap() }
+            _ = lock.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(lock.exists, "did not return to the vault list")
+    }
+
+    private func openSettings() {
+        #if os(iOS)
+        tap("vault-menu")
+        let settings = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), "the vault menu has no Settings")
+        settings.tap()
+        XCTAssertTrue(app.buttons["lock-vault"].firstMatch.waitForExistence(timeout: 10), "Settings did not open")
+        #else
+        tap("vault-settings")
+        #endif
     }
 
     @discardableResult
@@ -232,11 +248,9 @@ final class ObsidianUITests: XCTestCase {
 
         backToList()
         XCTAssertFalse(app.buttons["new-login-empty"].exists)
-        XCTAssertLessThan(
-            app.buttons["lock"].firstMatch.frame.maxX + 44,
-            app.buttons["new-login"].firstMatch.frame.minX,
-            "Lock sits beside New login"
-        )
+        let lock = app.buttons["lock"].firstMatch.frame
+        let newLogin = app.buttons["new-login"].firstMatch.frame
+        XCTAssertFalse(lock.insetBy(dx: -44, dy: -44).intersects(newLogin), "Lock sits beside New login")
         app.buttons["lock"].firstMatch.tap()
         XCTAssertTrue(app.buttons["unlock"].waitForExistence(timeout: 10), "lock did not show the unlock screen")
         XCTAssertFalse(app.buttons["item-Example Mail"].exists)
@@ -509,11 +523,13 @@ final class ObsidianUITests: XCTestCase {
             app.buttons["item-Example Mail"].firstMatch.tap()
         }
         XCTAssertTrue(app.buttons["copy-password"].waitForExistence(timeout: 20))
-        let dismiss = app.buttons["dismiss-toast"].firstMatch
+        let notice = app.staticTexts[
+            "Password copied. iOS clears it after 30 seconds and keeps it off your other devices."
+        ].firstMatch
         for _ in 0..<3 {
             tap("copy-password")
             app.buttons["edit-login"].firstMatch.tap()
-            if dismiss.exists, dismiss.isHittable, app.buttons["save-login"].exists { return }
+            if notice.exists, notice.isHittable, app.buttons["save-login"].exists { return }
             tap("cancel-login")
         }
         XCTFail("the toast sat behind the editor: \(app.debugDescription)")
@@ -620,7 +636,7 @@ final class ObsidianUITests: XCTestCase {
             website: "https://mail.example.com"
         )
         backToList()
-        tap("vault-settings")
+        openSettings()
         tap("encrypted-backup")
         tap("save-backup")
         cancelFiles()
@@ -632,7 +648,7 @@ final class ObsidianUITests: XCTestCase {
         tap("backup-done")
 
         let otherKey = createVault(biometrics: false)
-        tap("vault-settings")
+        openSettings()
         tap("open-encrypted-backup")
         tap("choose-backup-file")
         cancelFiles()
@@ -670,8 +686,6 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertFalse(app.buttons["add-backup"].exists, "a backup with nothing new still offers Add")
         tap("restore-done")
 
-        let done = app.navigationBars.buttons["Done"].firstMatch
-        if done.waitForExistence(timeout: 3) { done.tap() }
         backToList()
         let items = app.buttons.matching(identifier: "item-Example Mail")
         XCTAssertTrue(items.firstMatch.waitForExistence(timeout: 20), "the added item is not in the list")
@@ -953,6 +967,11 @@ final class ObsidianUITests: XCTestCase {
         tap("set-password")
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60))
         tour.shot("23-password-changed")
+        openSettings()
+        tour.shot("24-settings")
+        #if os(iOS)
+        backToList()
+        #endif
 
         app.terminate()
         launch()

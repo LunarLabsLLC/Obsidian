@@ -1,17 +1,25 @@
 import SwiftUI
 
 struct VaultSettingsScreen: View {
-    var sheet = false
+    #if os(iOS)
+    let back: () -> Void
+    #endif
     @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.palette) private var palette
     @Environment(\.scenePhase) private var scenePhase
     @State private var requested: Bool?
     @State private var password = ""
     @State private var failure: String?
     @State private var submitting = false
-    @State private var detent = PresentationDetent.medium
     @State private var opensBackups: Bool?
+    #if os(macOS)
+    @State private var backup: Backup?
+
+    private enum Backup: String, Identifiable {
+        case save, open
+        var id: String { rawValue }
+    }
+    #endif
 
     private var unlockLabel: String {
         if let biometry = model.biometry {
@@ -20,86 +28,73 @@ struct VaultSettingsScreen: View {
         return "Biometric unlock"
     }
 
-    var body: some View {
-        if sheet {
-            NavigationStack {
-                content
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Done", action: { dismiss() })
-                                .disabled(submitting || model.restoring)
-                        }
-                    }
-            }
-            #if os(macOS)
-            .frame(minWidth: Size.flowColumnWide, minHeight: Size.flowColumn)
-            #else
-            .presentationDetents([.medium, .large], selection: $detent)
-            #endif
-            .interactiveDismissDisabled(submitting || model.restoring)
-        } else {
-            content
-        }
+    private var unlockDetail: String {
+        let fallback = "Your master password still unlocks the vault."
+        return model.biometry == nil ? "\(fallback) Biometrics are currently unavailable on this device." : fallback
     }
 
-    private var content: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: Space.x16) {
-                if let state = model.syncState {
-                    syncRow(state)
-                        .accessibilityHidden(PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase))
-                    Divider()
-                }
+    private var covered: Bool {
+        PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase)
+    }
 
-                Toggle(isOn: Binding(
-                    get: { model.biometricUnlockConfigured },
-                    set: { enabled in
-                        requested = enabled
-                        failure = nil
-                    }
-                )) {
-                    Text(unlockLabel)
-                        .textStyle(.body)
-                        .foregroundStyle(palette.textPrimary)
-                }
-                .tint(palette.accent)
-                .disabled(requested != nil || model.changingBiometricUnlock
-                    || (!model.biometricUnlockConfigured && model.biometry == nil))
-                .accessibilityIdentifier("biometric-unlock")
-
-                Text("Your master password still unlocks the vault.")
-                    .textStyle(.bodySmall)
-                    .foregroundStyle(palette.textSecondary)
-
-                if model.biometry == nil {
-                    Text("Biometrics are currently unavailable on this device.")
-                        .textStyle(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                }
-
-                if let requested {
-                    confirmation(enabled: requested)
-                }
-
-                if let failure {
-                    FieldError(text: failure)
-                }
-
-                Divider()
-
-                backup
+    var body: some View {
+        VStack(spacing: 0) {
+            #if os(iOS)
+            HStack {
+                BackLink(title: model.scope(for: model.selectedVaultId).name, action: back)
+                    .disabled(submitting || model.restoring)
+                Spacer(minLength: 0)
             }
-            .padding(Space.x24)
-            .frame(maxWidth: Size.flowColumnWide)
-            .frame(maxWidth: .infinity)
+            .padding(.leading, Space.x20)
+            .padding(.top, Space.x4)
+            #endif
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Settings")
+                        .textStyle(.pageTitle)
+                        .foregroundStyle(palette.textPrimary)
+                        .accessibilityAddTraits(.isHeader)
+                    rows
+                }
+                #if os(iOS)
+                .frame(maxWidth: Size.detailColumn, alignment: .leading)
+                .padding(.top, Space.x24)
+                #else
+                .frame(maxWidth: Size.settingsColumn, alignment: .leading)
+                .padding(.top, Space.x48)
+                #endif
+                .padding(.horizontal, Space.x24)
+                .padding(.bottom, Space.x32)
+                .frame(maxWidth: .infinity)
+            }
         }
         .background(palette.surface)
-        .navigationTitle("Settings")
         #if os(iOS)
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("Settings")
+        .toolbar(.hidden, for: .navigationBar)
+        .navigationBarBackButtonHidden(submitting || model.restoring)
+        #else
+        .sheet(item: $backup) { backup in
+            NavigationStack {
+                Group {
+                    switch backup {
+                    case .save: BackupScreen()
+                    case .open: BackupOpenScreen()
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { self.backup = nil }
+                            .disabled(model.restoring)
+                    }
+                }
+            }
+            .frame(minWidth: Size.flowColumnWide, minHeight: 520)
+            .interactiveDismissDisabled(model.restoring)
+        }
         #endif
         .overlay {
-            if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
+            if covered {
                 PrivacyCover()
             }
         }
@@ -111,21 +106,141 @@ struct VaultSettingsScreen: View {
         }
     }
 
-    private func syncRow(_ state: AppModel.SyncState) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Space.x16) {
-                syncStatus(state)
-                Spacer(minLength: 0)
-                syncButton.fixedSize(horizontal: true, vertical: false)
+    #if os(iOS)
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let state = model.syncState {
+                syncRow(state, title: "Sync")
+                Hairline()
             }
-            VStack(alignment: .leading, spacing: Space.x4) {
-                syncStatus(state)
-                syncButton.fixedSize(horizontal: false, vertical: true)
+            biometrics
+            Hairline()
+            NavigationLink {
+                BackupScreen()
+            } label: {
+                SettingRow(glyph: .navBackup, title: "Encrypted backup", detail: Messages.backupScope) { forward }
             }
+            .buttonStyle(.plain)
+            .disabled(submitting)
+            .accessibilityIdentifier("encrypted-backup")
+            Hairline()
+            NavigationLink {
+                BackupOpenScreen()
+            } label: {
+                SettingRow(glyph: .actionRestore, title: "Open an encrypted backup", detail: restoreDetail) { forward }
+            }
+            .buttonStyle(.plain)
+            .disabled(submitting || opensBackups != true)
+            .accessibilityIdentifier("open-encrypted-backup")
+            Hairline()
+            Button {
+                model.lock()
+            } label: {
+                SettingRow(glyph: .actionLock, title: "Lock vault") { EmptyView() }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("lock-vault")
+        }
+        .padding(.top, Space.x24)
+    }
+
+    private var forward: some View {
+        Icon(.chevronRight, size: Size.iconRow)
+            .foregroundStyle(palette.textSecondary)
+    }
+    #else
+    private var rows: some View {
+        VStack(alignment: .leading, spacing: Space.x24 + Space.x4) {
+            section("This device") {
+                biometrics
+                Hairline()
+            }
+            if let state = model.syncState, let link = model.syncLink {
+                section("Account") {
+                    syncRow(state, title: link.host)
+                    Hairline()
+                    SettingRow(
+                        glyph: .fieldUsername,
+                        title: "Account ID",
+                        detail: "\(link.groupedAccount)\nNeeded with your master password and your Secret Key to sign in on another device."
+                    ) {
+                        Button("Copy") { model.copyAccount() }
+                            .buttonStyle(QuietKeyStyle())
+                            .accessibilityLabel("Copy Account ID")
+                            .accessibilityIdentifier("copy-account-id")
+                    }
+                    .accessibilityHidden(covered)
+                    Hairline()
+                }
+            }
+            section("Backup") {
+                SettingRow(glyph: .navBackup, title: "Encrypted backup", detail: Messages.backupScope) {
+                    Button("Save…") { backup = .save }
+                        .buttonStyle(QuietKeyStyle())
+                        .disabled(submitting)
+                        .accessibilityLabel("Encrypted backup")
+                        .accessibilityIdentifier("encrypted-backup")
+                }
+                Hairline()
+                SettingRow(glyph: .actionRestore, title: "Open an encrypted backup", detail: restoreDetail) {
+                    Button("Open…") { backup = .open }
+                        .buttonStyle(QuietKeyStyle())
+                        .disabled(submitting || opensBackups != true)
+                        .accessibilityLabel("Open an encrypted backup")
+                        .accessibilityIdentifier("open-encrypted-backup")
+                }
+            }
+        }
+        .padding(.top, Space.x32)
+    }
+
+    private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .textStyle(.sectionTitle)
+                .foregroundStyle(palette.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+    #endif
+
+    private var restoreDetail: String {
+        opensBackups == false ? Messages.restoreLinked : Messages.restoreScope
+    }
+
+    @ViewBuilder
+    private var biometrics: some View {
+        SettingRow(glyph: .stateBiometric, title: unlockLabel, detail: unlockDetail) {
+            Toggle(unlockLabel, isOn: Binding(
+                get: { model.biometricUnlockConfigured },
+                set: { enabled in
+                    requested = enabled
+                    failure = nil
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .tint(palette.accent)
+            .disabled(requested != nil || model.changingBiometricUnlock
+                || (!model.biometricUnlockConfigured && model.biometry == nil))
+            .accessibilityIdentifier("biometric-unlock")
+        }
+
+        if requested != nil || failure != nil {
+            VStack(alignment: .leading, spacing: Space.x16) {
+                if let requested {
+                    confirmation(enabled: requested)
+                }
+                if let failure {
+                    FieldError(text: failure)
+                }
+            }
+            .padding(.vertical, Space.x16)
         }
     }
 
-    private func syncStatus(_ state: AppModel.SyncState) -> some View {
+    private func syncRow(_ state: AppModel.SyncState, title: String) -> some View {
         let label: String
         switch state {
         case .ready, .failed: label = "Not synced"
@@ -133,24 +248,19 @@ struct VaultSettingsScreen: View {
         case .maintenance: label = "Maintenance"
         }
 
-        return VStack(alignment: .leading, spacing: Space.x4) {
-            Text("Sync")
-                .textStyle(.body)
-                .foregroundStyle(palette.textPrimary)
-            Text(label)
-                .textStyle(.bodySmall)
-                .foregroundStyle(palette.textSecondary)
+        return SettingRow(glyph: .stateSynced, title: title, detail: label) {
+            Button(model.syncing ? "Syncing…" : "Sync now") {
+                Task { await model.syncNow() }
+            }
+            #if os(macOS)
+            .buttonStyle(QuietKeyStyle())
+            #else
+            .buttonStyle(TextButtonStyle(inset: Space.x8))
+            .fixedSize()
+            #endif
+            .disabled(model.syncing)
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .accessibilityElement(children: .combine)
-    }
-
-    private var syncButton: some View {
-        Button(model.syncing ? "Syncing…" : "Sync now") {
-            Task { await model.syncNow() }
-        }
-        .buttonStyle(TextButtonStyle(inset: Space.x8))
-        .disabled(model.syncing)
+        .accessibilityHidden(covered)
     }
 
     private func confirmation(enabled: Bool) -> some View {
@@ -206,63 +316,69 @@ struct VaultSettingsScreen: View {
         }
     }
 
-    private var backup: some View {
-        VStack(alignment: .leading, spacing: Space.x4) {
-            Text("Backup")
-                .textStyle(.titleSmall)
-                .foregroundStyle(palette.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            backupRow("Encrypted backup", text: Messages.backupScope, identifier: "encrypted-backup") {
-                BackupScreen()
-            }
-            backupRow(
-                "Open an encrypted backup",
-                text: opensBackups == false ? Messages.restoreLinked : Messages.restoreScope,
-                identifier: "open-encrypted-backup"
-            ) {
-                BackupOpenScreen()
-            }
-            .disabled(opensBackups != true)
-        }
-    }
-
-    private func backupRow(
-        _ title: String,
-        text: String,
-        identifier: String,
-        @ViewBuilder destination: () -> some View
-    ) -> some View {
-        NavigationLink {
-            destination()
-                .onAppear { detent = .large }
-        } label: {
-            HStack(spacing: Space.x12) {
-                VStack(alignment: .leading, spacing: Space.x2) {
-                    Text(title)
-                        .textStyle(.body)
-                        .foregroundStyle(palette.textPrimary)
-                    Text(text)
-                        .textStyle(.bodySmall)
-                        .foregroundStyle(palette.textSecondary)
-                }
-                .multilineTextAlignment(.leading)
-                Spacer(minLength: Space.x8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: Size.iconSm))
-                    .foregroundStyle(palette.textTertiary)
-                    .accessibilityHidden(true)
-            }
-            .frame(minHeight: Size.row)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .disabled(submitting)
-        .accessibilityIdentifier(identifier)
-    }
-
     private func clear() {
         requested = nil
         password = ""
         failure = nil
+    }
+}
+
+private struct SettingRow<Control: View>: View {
+    let glyph: IconGlyph
+    let title: String
+    var detail = ""
+    @ViewBuilder var control: Control
+    @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var layout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: Space.x8))
+            : AnyLayout(HStackLayout(spacing: Space.x12))
+    }
+
+    var body: some View {
+        #if os(macOS)
+        row(gap: Space.x16, titleStyle: .rowTitle, detailStyle: .rowDetail) {
+            Icon(glyph)
+                .foregroundStyle(palette.textPrimary)
+        }
+        .padding(.top, Space.x32 + Space.x4)
+        .padding(.bottom, Space.x16)
+        #else
+        row(gap: Space.x12, titleStyle: .settingTitle, detailStyle: .support) {
+            Icon(glyph, size: Size.iconRow)
+                .foregroundStyle(palette.textSecondary)
+                .padding(.leading, Space.x4)
+        }
+        .padding(.vertical, Space.x8)
+        .frame(minHeight: Size.settingsRow - 1)
+        #endif
+    }
+
+    private func row(
+        gap: CGFloat, titleStyle: TypeStyle, detailStyle: TypeStyle, @ViewBuilder icon: () -> some View
+    ) -> some View {
+        layout {
+            HStack(spacing: gap) {
+                icon()
+                VStack(alignment: .leading, spacing: Space.x4) {
+                    Text(title)
+                        .textStyle(titleStyle)
+                        .foregroundStyle(palette.textPrimary)
+                    if !detail.isEmpty {
+                        Text(detail)
+                            .textStyle(detailStyle)
+                            .foregroundStyle(palette.textSecondary)
+                    }
+                }
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            control
+        }
+        .contentShape(.rect)
     }
 }

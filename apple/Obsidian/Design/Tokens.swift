@@ -18,6 +18,7 @@ struct Palette {
     let textTertiary: Color
     let textDisabled: Color
     let textOnAccent: Color
+    let textOnSuccess: Color
     let link: Color
     let borderSubtle: Color
     let borderDefault: Color
@@ -50,6 +51,7 @@ struct Palette {
         textTertiary: .hex(0xC1BBD1),
         textDisabled: .hex(0xC1BBD1),
         textOnAccent: .hex(0xFFFFFF),
+        textOnSuccess: .hex(0x211B30),
         link: .hex(0xD2B9FF),
         borderSubtle: .hex(0x463D59),
         borderDefault: .hex(0x463D59),
@@ -83,6 +85,7 @@ struct Palette {
         textTertiary: .hex(0x63606E),
         textDisabled: .hex(0x63606E),
         textOnAccent: .hex(0xFFFFFF),
+        textOnSuccess: .hex(0xFFFFFF),
         link: .hex(0x5520A6),
         borderSubtle: .hex(0xE9E7ED),
         borderDefault: .hex(0xE9E7ED),
@@ -99,8 +102,8 @@ struct Palette {
         neutralSurface: .hex(0xEFEDF4),
         neutralBorder: .hex(0xE9E7ED),
         neutralText: .hex(0x4F4B5C),
-        databaseTile: .hex(0x1E3456),
-        databaseTileText: .hex(0xADCCFF)
+        databaseTile: .hex(0xDCE9FF),
+        databaseTileText: .hex(0x244787)
     )
 
     static func of(_ scheme: ColorScheme) -> Palette {
@@ -151,43 +154,85 @@ enum Radius {
     static let xl: CGFloat = 12
     static let field: CGFloat = 14
     static let key: CGFloat = 16
+    static let window: CGFloat = 10
+    #if os(macOS)
+    static let search: CGFloat = 12
+    #else
+    static let search: CGFloat = 16
+    #endif
 }
 
 enum Size {
     static let touch: CGFloat = 44
-    static let control: CGFloat = 40
     static let row: CGFloat = 60
-    static let fieldRow: CGFloat = 60
     static let key: CGFloat = 52
     static let field: CGFloat = 52
     static let cap: CGFloat = 60
-    #if os(macOS)
-    static let stageTop: CGFloat = 16
-    #else
-    static let stageTop: CGFloat = 100
-    #endif
     static let focusRing: CGFloat = 3
     static let focusOutset: CGFloat = 5
     static let meterBar: CGFloat = 6
     static let iconSm: CGFloat = 14
     static let iconError: CGFloat = 16
+    static let iconRow: CGFloat = 18
     static let icon: CGFloat = 20
+    static let iconCopy: CGFloat = 22
     static let iconLg: CGFloat = 24
-    static let tile: CGFloat = 28
-    static let tileRow: CGFloat = 40
-    static let tileHead: CGFloat = 56
-    static let actionBar: CGFloat = 76
+    static let compactKey: CGFloat = 44
+    static let compactCap: CGFloat = 48
     static let flowColumn: CGFloat = 360
     static let flowColumnWide: CGFloat = 440
-    static let detailColumn: CGFloat = 720
+    static let detailColumn: CGFloat = 608
+    static let settingsColumn: CGFloat = 656
+    static let settingsRow: CGFloat = 56
     static let sidebarRail: CGFloat = 56
+    static let sidebarColumn: CGFloat = 248
+    static let windowBar: CGFloat = 38
     #if os(macOS)
-    static let sidebarColumn: CGFloat = 240
-    static let listColumn: CGFloat = 360
+    static let stageTop: CGFloat = 16
+    static let listButton: CGFloat = 36
+    static let itemRow: CGFloat = 60
+    static let fieldRow: CGFloat = 88
+    static let tileRow: CGFloat = 40
+    static let tileHead: CGFloat = 76
+    static let rowInset: CGFloat = 32
+    static let searchBar: CGFloat = 44
+    static let searchCap: CGFloat = 56
     #else
-    static let sidebarColumn: CGFloat = 280
-    static let listColumn: CGFloat = 380
+    static let stageTop: CGFloat = 100
+    static let listButton: CGFloat = 44
+    static let itemRow: CGFloat = 71
+    static let fieldRow: CGFloat = 80
+    static let tileRow: CGFloat = 44
+    static let tileHead: CGFloat = 64
+    static let rowInset: CGFloat = 20
+    static let searchBar: CGFloat = 48
+    static let searchCap: CGFloat = 60
     #endif
+
+    #if os(iOS)
+    @MainActor
+    static var barBottom: CGFloat {
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let indicator = window?.safeAreaInsets.bottom ?? 0
+        if indicator >= 30 { return Space.x2 }
+        return indicator > 0 ? Space.x8 : Space.x12
+    }
+
+    @MainActor
+    static var actionBar: CGFloat { 1 + Space.x16 + key + barBottom }
+    #endif
+
+    static func listColumn(in width: CGFloat, dragged: CGFloat? = nil) -> CGFloat {
+        #if os(macOS)
+        min(420, max(300, dragged ?? min(416, width * 0.35)))
+        #else
+        min(399, max(320, width * 0.45))
+        #endif
+    }
+
+    static func detailGutter(in width: CGFloat) -> CGFloat {
+        min(72, max(Space.x24, width * 0.093))
+    }
 }
 
 enum Motion {
@@ -201,6 +246,8 @@ enum Motion {
 enum TypeStyle {
     case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret
     case stepTitle, flowBody, action, quietAction, fieldLabel, support, receiptTitle, keyText, lastFour
+    case tagline, linkAction, listTitle, listOrder, rowTitle, rowDetail, itemTitle, itemPlace, valueLabel, value
+    case dots, note, pageTitle, sectionTitle, backLink, windowTitle, settingTitle
 
     var spec: (size: CGFloat, weight: Font.Weight, tracking: CGFloat, mono: Bool, relative: Font.TextStyle) {
         switch self {
@@ -223,15 +270,43 @@ enum TypeStyle {
         case .receiptTitle: return (17, .bold, -0.2, false, .body)
         case .keyText: return (15, .medium, 0, true, .subheadline)
         case .lastFour: return (28, .semibold, 11, true, .title)
+        case .tagline: return (18, .regular, 0, false, .body)
+        case .linkAction: return (16, .semibold, 0, false, .body)
+        case .listOrder: return (16, .semibold, 0, false, .body)
+        case .value: return (17, .medium, 0, false, .body)
+        case .dots: return (17.6, .medium, 2, false, .body)
+        case .pageTitle: return (26, .bold, -1.17, false, .title)
+        case .sectionTitle: return (20, .bold, -0.8, false, .title3)
+        case .backLink: return (17, .medium, 0, false, .body)
+        case .settingTitle: return (16, .medium, 0, false, .body)
+        case .windowTitle: return (13, .medium, 0, false, .footnote)
+        #if os(macOS)
+        case .listTitle: return (26, .semibold, -0.78, false, .title)
+        case .rowTitle: return (15, .semibold, 0, false, .subheadline)
+        case .rowDetail: return (14, .regular, 0, false, .subheadline)
+        case .itemTitle: return (36, .semibold, -1.44, false, .largeTitle)
+        case .itemPlace: return (15, .medium, 0, false, .subheadline)
+        case .valueLabel: return (14, .regular, 0, false, .subheadline)
+        case .note: return (16, .medium, 0, false, .body)
+        #else
+        case .listTitle: return (32, .bold, -1.6, false, .largeTitle)
+        case .rowTitle: return (17, .semibold, 0, false, .body)
+        case .rowDetail: return (15, .regular, 0, false, .subheadline)
+        case .itemTitle: return (28, .bold, -1.4, false, .title)
+        case .itemPlace: return (14, .medium, 0, false, .subheadline)
+        case .valueLabel: return (14, .medium, 0, false, .subheadline)
+        case .note: return (16, .regular, 0, false, .body)
+        #endif
         }
     }
 
     var line: CGFloat? {
         switch self {
         case .stepTitle: return 34
-        case .flowBody, .action, .receiptTitle, .keyText: return 24
+        case .flowBody, .action, .receiptTitle, .keyText, .note: return 24
         case .quietAction, .fieldLabel, .support: return 20
         case .lastFour: return 36
+        case .tagline: return 27
         default: return nil
         }
     }

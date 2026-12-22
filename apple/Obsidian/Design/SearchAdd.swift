@@ -1,30 +1,18 @@
-#if os(iOS)
 import SwiftUI
 
 struct SearchAdd: View {
     @Binding var query: String
     let focus: FocusState<Bool>.Binding
+    let prompt: String
     let add: () -> Void
     @Environment(\.palette) private var palette
 
     var body: some View {
-        InputBox(focused: focus.wrappedValue) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: Size.icon))
-                .foregroundStyle(palette.textTertiary)
-                .accessibilityHidden(true)
-            TextField("", text: $query, prompt: Text("Search").foregroundStyle(palette.textTertiary))
-                .textStyle(.bodyLarge)
-                .textFieldStyle(.plain)
-                .autocorrectionDisabled()
-                .textInputAutocapitalization(.never)
-                .submitLabel(.search)
-                .focused(focus)
-                .onSubmit { focus.wrappedValue = false }
-                .padding(.leading, Space.x4)
-                .accessibilityLabel("Search")
-                .accessibilityAddTraits(.isSearchField)
-                .accessibilityIdentifier("vault-search")
+        InputBox(focused: focus.wrappedValue, filled: true) {
+            Icon(.actionSearch)
+                .foregroundStyle(palette.textSecondary)
+            field
+                .padding(.leading, Space.x8)
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -32,11 +20,14 @@ struct SearchAdd: View {
                     Icon(.actionClose)
                 }
                 .buttonStyle(IconButtonStyle())
-                .padding(.vertical, -Space.x4)
+                .padding(.vertical, -Space.x8)
                 .accessibilityLabel("Clear search")
                 .accessibilityIdentifier("clear-search")
             }
-            Color.clear.frame(width: Size.cap - Space.x4, height: 0)
+            #if os(macOS)
+            if query.isEmpty, !focus.wrappedValue { shortcutHint }
+            #endif
+            Color.clear.frame(width: Size.searchCap - Space.x4, height: 0)
         }
         .overlay(alignment: .trailing) {
             Button(action: add) {
@@ -44,24 +35,51 @@ struct SearchAdd: View {
                     Seam().fill(palette.textPrimary)
                     Icon(.actionAdd)
                         .foregroundStyle(palette.surface)
+                        .offset(x: Space.x2)
                 }
-                .frame(width: Size.cap)
+                .frame(width: Size.searchCap)
                 .frame(maxHeight: .infinity)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
-            .clipShape(.rect(bottomTrailingRadius: Radius.field, topTrailingRadius: Radius.field))
+            .clipShape(.rect(bottomTrailingRadius: Radius.search, topTrailingRadius: Radius.search))
             .accessibilityLabel("New login")
             .accessibilityIdentifier("new-login")
         }
-        .padding(.horizontal, Space.x16)
-        .padding(.vertical, Space.x12)
-        .background(palette.surface)
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(palette.borderDefault)
-                .frame(height: 1)
-        }
     }
+
+    private var field: some View {
+        TextField("", text: $query, prompt: Text(prompt).foregroundStyle(palette.textSecondary))
+            #if os(iOS)
+            .textStyle(.bodyLarge)
+            .textInputAutocapitalization(.never)
+            .submitLabel(.search)
+            #else
+            .textStyle(.quietAction)
+            .fontWeight(.regular)
+            #endif
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled()
+            .focused(focus)
+            .onSubmit { focus.wrappedValue = false }
+            .accessibilityLabel("Search")
+            .accessibilityAddTraits(.isSearchField)
+            .accessibilityIdentifier("vault-search")
+    }
+
+    #if os(macOS)
+    private var shortcutHint: some View {
+        Text("/")
+            .textStyle(.windowTitle)
+            .foregroundStyle(palette.textSecondary)
+            .frame(width: Space.x24, height: Space.x24)
+            .background(palette.surface, in: .rect(cornerRadius: Radius.md))
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.md)
+                    .strokeBorder(palette.borderDefault, lineWidth: 1)
+            }
+            .padding(.trailing, Space.x8)
+            .accessibilityHidden(true)
+    }
+    #endif
 }
-#endif

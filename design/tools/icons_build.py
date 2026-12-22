@@ -11,10 +11,11 @@ MODULE_HEAD = "export default "
 OUTPUTS = {"free": "icons.js", "open": "icons-open.js"}
 SWIFT = os.path.join(HERE, "..", "..", "apple", "Obsidian", "Design", "IconGlyph.generated.swift")
 APPLE_ICONS = (
-    "chevron.left", "chevron.right",
+    "chevron.left", "chevron.right", "chevron.down",
     "action.reveal", "action.conceal", "action.copy", "action.add", "action.lock", "action.close",
-    "action.settings", "status.info", "status.warning", "status.danger",
-    "field.email", "field.password", "item.api-credential", "item.card", "item.certificate",
+    "action.settings", "action.search", "action.sort", "action.filter", "action.open", "action.confirm",
+    "action.restore", "key.enter", "state.biometric", "state.synced", "nav.all-items", "nav.backup", "nav.vault", "vault.home",
+    "status.info", "status.warning", "status.danger", "field.email", "field.password", "field.username", "item.api-credential", "item.card", "item.certificate",
     "item.crypto-phrase", "item.custom", "item.database", "item.document", "item.env",
     "item.identity", "item.licence", "item.note", "item.passkey", "item.recovery-codes",
     "item.server", "item.ssh-key", "item.wifi",
