@@ -651,6 +651,7 @@ final class ObsidianUITests: XCTestCase {
         assertOneItemToAdd()
         tap("add-backup")
         XCTAssertTrue(app.staticTexts["1 item added"].waitForExistence(timeout: 60), "Add did not finish")
+        XCTAssertTrue(app.staticTexts["Shares, organizations and emergency access of the old account did not come back."].exists)
         tap("restore-done")
 
         openBackupInFiles(name, key: key)

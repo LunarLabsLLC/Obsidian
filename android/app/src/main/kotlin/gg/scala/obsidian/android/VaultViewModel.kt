@@ -519,12 +519,16 @@ class VaultViewModel(
     fun makeBackup() {
         val request = synchronized(gate) {
             if (state.value.route != Route.BACKUP || backup?.step != BackupStep.READY) return
+            if (backup?.failure == BackupFailure.KEY_UNCONFIRMED_ELSEWHERE) return
             show(BackupState(BackupStep.MAKING))
             ++backupRequest
         }
         work {
             val sealed = try {
                 session.createBackup()
+            } catch (_: ObsidianException.RecoveryKeyUnconfirmedElsewhere) {
+                settle(request, BackupState(failure = BackupFailure.KEY_UNCONFIRMED_ELSEWHERE))
+                return@work
             } catch (_: ObsidianException) {
                 null
             }

@@ -129,6 +129,12 @@ final class BackupSaveTests: XCTestCase {
         let notAllowed = await model.makeBackup()
         XCTAssertEqual(refusal(notAllowed), .notMade)
 
+        fake.failure = .RecoveryKeyUnconfirmedElsewhere
+        let replacedOnPeer = await exporting(model)
+        XCTAssertEqual(replacedOnPeer.refusal, .recoveryKeyUnconfirmedElsewhere)
+        XCTAssertFalse(replacedOnPeer.ready)
+        XCTAssertFalse(replacedOnPeer.exporting)
+
         fake.failure = nil
         fake.pending = FakeVault.recoveryKey
         let save = await exporting(model)

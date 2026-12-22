@@ -6,7 +6,7 @@ use obsidian_crypto::RecoveryKey;
 use obsidian_vault::chunked::MAX_CHUNKED_LEN;
 use obsidian_vault::{
     BackupContents, BackupOpenError, RestoreOutcome, RestorePreview, RestoreReport, VaultError,
-    open_backup,
+    VaultStore, open_backup,
 };
 use serde::Serialize;
 
@@ -68,12 +68,7 @@ pub struct RestoreDestination {
 
 impl Session {
     pub fn check_local_restore(&self) -> AppResult<()> {
-        self.with(|open| {
-            if open.store.syncs_registry()? {
-                return Err(AppError::LinkedRestoreUnavailable);
-            }
-            Ok(())
-        })
+        self.with(|open| require_local_restore(&open.store))
     }
 
     pub fn restore_read(&self, picking: Live<'_>, path: &Path) -> AppResult<PickedBackup> {
@@ -102,10 +97,20 @@ impl Session {
         })
     }
 
-    pub fn restore_preview(&self, ticket: &str, recovery_key: &str) -> AppResult<RestoreReview> {
-        let file = self.with(|open| match stage(&mut open.restore, ticket)? {
-            Stage::Picked(file) => Ok(Arc::clone(file)),
-            Stage::Opened(_) => Err(AppError::RestoreEnded),
+    pub fn restore_preview(
+        &self,
+        ticket: &str,
+        recovery_key: &str,
+        allow_linked: bool,
+    ) -> AppResult<RestoreReview> {
+        let file = self.with(|open| {
+            if !allow_linked {
+                require_local_restore(&open.store)?;
+            }
+            match stage(&mut open.restore, ticket)? {
+                Stage::Picked(file) => Ok(Arc::clone(file)),
+                Stage::Opened(_) => Err(AppError::RestoreEnded),
+            }
         })?;
         let recovery_key =
             RecoveryKey::parse(recovery_key.trim()).map_err(|_| AppError::RecoveryKeyMistyped)?;
@@ -117,6 +122,9 @@ impl Session {
                 }
             })?;
         self.with(|open| {
+            if !allow_linked {
+                require_local_restore(&open.store)?;
+            }
             *stage(&mut open.restore, ticket)? = Stage::Opened(OpenedBackup {
                 created,
                 contents,
@@ -143,13 +151,13 @@ impl Session {
 
     pub fn restore_apply(&self, ticket: &str, allow_linked: bool) -> AppResult<RestoreSummary> {
         self.with(|open| {
+            if !allow_linked {
+                require_local_restore(&open.store)?;
+            }
             let live = self.live(open);
             let backup = opened(&mut open.restore, ticket)?;
             let store = &mut open.store;
             let report = if store.syncs_registry()? {
-                if !allow_linked {
-                    return Err(AppError::LinkedRestoreUnavailable);
-                }
                 match &backup.preview {
                     Ok(preview) if !preview.outdated(store) => {}
                     Ok(_) => return Err(AppError::RestoreOutdated),
@@ -167,6 +175,13 @@ impl Session {
             Ok(summary(&report))
         })
     }
+}
+
+fn require_local_restore(store: &VaultStore) -> AppResult<()> {
+    if store.linked_server().is_some() {
+        return Err(AppError::LinkedRestoreUnavailable);
+    }
+    Ok(())
 }
 
 fn stage<'a>(restore: &'a mut Option<PendingRestore>, ticket: &str) -> AppResult<&'a mut Stage> {
@@ -301,16 +316,18 @@ mod tests {
             Err(AppError::RestoreEnded)
         );
         assert_eq!(
-            session.restore_preview(&picked.ticket, "ABCD").err(),
+            session.restore_preview(&picked.ticket, "ABCD", false).err(),
             Some(AppError::RecoveryKeyMistyped)
         );
         assert_eq!(
-            session.restore_preview(&picked.ticket, &own_key).err(),
+            session
+                .restore_preview(&picked.ticket, &own_key, false)
+                .err(),
             Some(AppError::BackupUnopened)
         );
 
         let review = session
-            .restore_preview(&picked.ticket, &backup.recovery_key)
+            .restore_preview(&picked.ticket, &backup.recovery_key, false)
             .unwrap();
         assert!(!review.adds_vaults_to_server);
         assert!(review.created > 0);
@@ -335,7 +352,7 @@ mod tests {
 
         let again = pick(session, &backup);
         let review = session
-            .restore_preview(&again.ticket, &backup.recovery_key)
+            .restore_preview(&again.ticket, &backup.recovery_key, false)
             .unwrap();
         assert_eq!(
             (review.summary.vaults_created, review.summary.added),
@@ -351,7 +368,7 @@ mod tests {
         let session = &target.session;
         let ticket = pick(session, &backup).ticket;
         let review = session
-            .restore_preview(&ticket, &backup.recovery_key)
+            .restore_preview(&ticket, &backup.recovery_key, false)
             .unwrap();
         add_login(session, "Example Forge");
         for _ in 0..2 {
@@ -375,11 +392,13 @@ mod tests {
         let second = pick(session, &backup).ticket;
         session.restore_cancel(&first).unwrap();
         assert_eq!(
-            session.restore_preview(&first, &backup.recovery_key).err(),
+            session
+                .restore_preview(&first, &backup.recovery_key, false)
+                .err(),
             Some(AppError::RestoreEnded)
         );
         session
-            .restore_preview(&second, &backup.recovery_key)
+            .restore_preview(&second, &backup.recovery_key, false)
             .unwrap();
         session.restore_cancel(&second).unwrap();
         assert_eq!(
@@ -395,7 +414,7 @@ mod tests {
         let session = &target.session;
         let ticket = pick(session, &backup).ticket;
         session
-            .restore_preview(&ticket, &backup.recovery_key)
+            .restore_preview(&ticket, &backup.recovery_key, false)
             .unwrap();
         let picking = session.opening();
         session.lock();
@@ -416,6 +435,52 @@ mod tests {
     }
 
     #[test]
+    fn a_server_pin_blocks_local_restore_before_the_first_registry_sync() {
+        let (source, recovery_key) = account("restore-unsynced-source", None);
+        add_login(&source.session, "Example Travel");
+        let file = source.session.dir.join("items-only.backup");
+        write_backup(&source.session, &file);
+
+        let (target, _) = account("restore-unsynced-target", None);
+        let session = &target.session;
+        let picked = session.restore_read(session.opening(), &file).unwrap();
+        let review = session
+            .restore_preview(&picked.ticket, &recovery_key, false)
+            .unwrap();
+        assert_eq!(
+            (review.summary.vaults_created, review.summary.added),
+            (0, 1)
+        );
+
+        session
+            .with(|open| {
+                let receipt_key = obsidian_crypto::SigningKey::generate()
+                    .unwrap()
+                    .verifying_key();
+                open.store.pin_server("https://sync.example", receipt_key)?;
+                assert!(open.store.linked_server().is_some());
+                assert!(!open.store.syncs_registry()?);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            session.check_local_restore(),
+            Err(AppError::LinkedRestoreUnavailable)
+        );
+        assert_eq!(
+            session
+                .restore_preview(&picked.ticket, &recovery_key, false)
+                .err(),
+            Some(AppError::LinkedRestoreUnavailable)
+        );
+        assert_eq!(
+            session.restore_apply(&picked.ticket, false),
+            Err(AppError::LinkedRestoreUnavailable)
+        );
+        assert!(session.snapshot().unwrap().items.is_empty());
+    }
+
+    #[test]
     fn a_linked_restore_syncs_and_keeps_its_ticket_when_the_server_is_gone() {
         let Some(server) = server_with(&[]) else {
             return;
@@ -425,7 +490,7 @@ mod tests {
         let session = &target.session;
         let ticket = pick(session, &backup).ticket;
         let review = session
-            .restore_preview(&ticket, &backup.recovery_key)
+            .restore_preview(&ticket, &backup.recovery_key, true)
             .unwrap();
         assert!(review.adds_vaults_to_server);
         assert_eq!(
@@ -452,7 +517,7 @@ mod tests {
         write_backup(&backup.source.session, &backup.file);
         let ticket = pick(session, &backup).ticket;
         session
-            .restore_preview(&ticket, &backup.recovery_key)
+            .restore_preview(&ticket, &backup.recovery_key, true)
             .unwrap();
         drop(server);
         assert!(matches!(

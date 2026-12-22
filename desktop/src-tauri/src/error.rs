@@ -16,6 +16,7 @@ pub enum AppError {
     DeviceUnlockUnsupported,
     FileNotWritten,
     RecoveryKeyUnconfirmed,
+    RecoveryKeyUnconfirmedElsewhere,
     NoRecoveryKey,
     Unreachable(String),
     SyncUnavailable,

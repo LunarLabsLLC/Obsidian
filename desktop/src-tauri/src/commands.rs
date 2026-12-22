@@ -537,6 +537,7 @@ pub async fn restore_pick(app: AppHandle) -> AppResult<Option<PickedBackup>> {
         else {
             return Ok(None);
         };
+        session.check_local_restore()?;
         session.restore_read(picking, &path).map(Some)
     })
     .await
@@ -549,7 +550,7 @@ pub async fn restore_preview(
     recovery_key: Zeroizing<String>,
 ) -> AppResult<RestoreReview> {
     run(app, move |_, session| {
-        session.restore_preview(&ticket, &recovery_key)
+        session.restore_preview(&ticket, &recovery_key, false)
     })
     .await
 }

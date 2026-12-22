@@ -152,6 +152,7 @@ struct BackupOpenScreen: View {
             )
         }
         BackupDetail("Items may still list attached files. The files aren’t in this backup.")
+        BackupDetail("Shares, organizations and emergency access of the old account did not come back.")
         BackupExclusions()
     }
 

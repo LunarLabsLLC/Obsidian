@@ -1,6 +1,9 @@
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 use obsidian_crypto::RecoveryKey;
+use obsidian_vault::chunked::MAX_CHUNKED_LEN;
 use obsidian_vault::{BackupProtection, VaultStore, open_backup};
 use serde_json::json;
 
@@ -39,7 +42,17 @@ pub fn restore(
     let typed = secrets.pop_front().ok_or(CliError::NoPassword)?;
     let recovery_key = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
-    let bytes = std::fs::read(file)?;
+    let file = File::open(file)?;
+    let limit = MAX_CHUNKED_LEN as u64;
+    let too_large = || CliError::Invalid("this backup exceeds the supported file size".to_owned());
+    if file.metadata()?.len() > limit {
+        return Err(too_large());
+    }
+    let mut bytes = Vec::new();
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_CHUNKED_LEN {
+        return Err(too_large());
+    }
     let (contents, _) =
         open_backup(&bytes, &recovery_key).map_err(|error| CliError::Invalid(error.to_string()))?;
     let synced = store.syncs_registry()?;

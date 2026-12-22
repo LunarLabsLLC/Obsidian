@@ -27,6 +27,7 @@ fn refusal(error: VaultError) -> AppError {
         VaultError::RecoveryKeyUnconfirmed | VaultError::RecoveryKeyPending => {
             AppError::RecoveryKeyUnconfirmed
         }
+        VaultError::RecoveryKeyUnconfirmedElsewhere => AppError::RecoveryKeyUnconfirmedElsewhere,
         VaultError::NoRecoveryKey => AppError::NoRecoveryKey,
         other => other.into(),
     }
@@ -161,6 +162,10 @@ mod tests {
     fn recovery_key_refusals_keep_their_own_codes() {
         for (error, code) in [
             (VaultError::RecoveryKeyPending, "recovery-key-unconfirmed"),
+            (
+                VaultError::RecoveryKeyUnconfirmedElsewhere,
+                "recovery-key-unconfirmed-elsewhere",
+            ),
             (VaultError::NoRecoveryKey, "no-recovery-key"),
             (VaultError::Storage, "failed"),
         ] {

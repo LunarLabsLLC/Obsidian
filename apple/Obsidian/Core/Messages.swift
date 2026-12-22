@@ -107,6 +107,8 @@ enum Messages {
         switch refusal {
         case .noRecoveryKey: return "This vault has no Recovery Key. It can’t make an encrypted backup."
         case .unconfirmedRecoveryKey: return "Save and check your Recovery Key first."
+        case .recoveryKeyUnconfirmedElsewhere:
+            return "Confirm the new Recovery Key on the device that replaced it, then sync both devices before saving a backup."
         case .notMade: return "Couldn’t make the backup. Try again."
         case .notSaved: return "Couldn’t save the file here."
         }

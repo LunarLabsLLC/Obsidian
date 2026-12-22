@@ -93,6 +93,7 @@ class RestoreBackupScreenTest {
 
         show(RestoreState(RestoreStep.DONE, added = counts))
         compose.onNodeWithText("42 items added").assertIsFocused()
+        compose.onNodeWithText("Shares, organizations and emergency access of the old account did not come back.").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("7 items were already here.").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Done").performScrollTo().performClick()
         compose.runOnIdle { assertEquals(listOf("choose", "open", "add", "finish"), calls) }

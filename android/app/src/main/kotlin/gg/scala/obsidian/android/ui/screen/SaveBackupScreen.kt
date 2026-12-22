@@ -130,7 +130,8 @@ private fun Offer(
                 ?: if (state.failure == BackupFailure.NOT_WRITTEN) "Choose another location" else "Save backup",
             onClick = onSave,
             modifier = Modifier.fillMaxWidth(),
-            enabled = state.step == BackupStep.READY,
+            enabled = state.step == BackupStep.READY &&
+                state.failure != BackupFailure.KEY_UNCONFIRMED_ELSEWHERE,
             busy = progress != null,
         )
         if (state.step == BackupStep.KEY_PENDING) {

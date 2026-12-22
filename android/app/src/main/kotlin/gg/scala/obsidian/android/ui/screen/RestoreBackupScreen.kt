@@ -257,6 +257,7 @@ private fun Added(counts: RestoreCounts, heading: FocusRequester, onDone: () -> 
         Label("${grouped(counts.trashed)} of the added items $are in Trash. This app doesn’t show Trash yet.")
     }
     Secondary("Items may still list attached files. The files aren’t in this backup.")
+    Secondary("Shares, organizations and emergency access of the old account did not come back.")
     Excluded()
     PrimaryButton(value = "Done", onClick = onDone, modifier = Modifier.fillMaxWidth())
 }

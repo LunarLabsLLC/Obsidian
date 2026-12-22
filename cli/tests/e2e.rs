@@ -3210,7 +3210,7 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
     let new = Home::new();
     let own = new.init();
     let path = file.to_str().unwrap();
-    let refused = |key: &str| {
+    let refused = |path: &str, key: &str| {
         let output = new.run(
             &["--password-stdin", "backup", "restore", path],
             &format!("{PASSWORD}\n{key}\n"),
@@ -3218,9 +3218,9 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
         assert!(!output.status.success());
         String::from_utf8_lossy(&output.stderr).into_owned()
     };
-    assert!(refused("not a key").contains("not a Recovery Key"));
+    assert!(refused(path, "not a key").contains("not a Recovery Key"));
     let unopened = "this Recovery Key does not open the backup, or the file was changed";
-    assert!(refused(own["recovery_key"].as_str().unwrap()).contains(unopened));
+    assert!(refused(path, own["recovery_key"].as_str().unwrap()).contains(unopened));
     let mut flipped = bytes.clone();
     flipped[bytes.len() / 2] ^= 1;
     let truncated = &bytes[..bytes.len() / 2];
@@ -3230,23 +3230,22 @@ fn a_backup_restores_into_a_new_account_with_only_the_recovery_key() {
     ] {
         let changed_path = new.root.join(name);
         std::fs::write(&changed_path, changed).unwrap();
-        let output = new.run(
-            &[
-                "--password-stdin",
-                "backup",
-                "restore",
-                changed_path.to_str().unwrap(),
-            ],
-            &format!("{PASSWORD}\n{recovery_key}\n"),
-        );
-        assert!(!output.status.success(), "{name} was restored");
         assert_eq!(
-            String::from_utf8_lossy(&output.stderr).trim(),
+            refused(changed_path.to_str().unwrap(), &recovery_key).trim(),
             format!("obsidian: {unopened}"),
             "{name}"
         );
         assert!(titles(&new).is_empty(), "{name}");
     }
+    let oversized = new.root.join("oversized.backup");
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(obsidian_vault::chunked::MAX_CHUNKED_LEN as u64 + 1)
+        .unwrap();
+    assert_eq!(
+        refused(oversized.to_str().unwrap(), &recovery_key).trim(),
+        "obsidian: this backup exceeds the supported file size"
+    );
     assert!(titles(&new).is_empty());
 
     let restored = new.json(

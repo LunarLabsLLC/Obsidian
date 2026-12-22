@@ -13,6 +13,7 @@ export type ErrorCode =
   | 'device-unlock-unsupported'
   | 'file-not-written'
   | 'recovery-key-unconfirmed'
+  | 'recovery-key-unconfirmed-elsewhere'
   | 'no-recovery-key'
   | 'unreachable'
   | 'sync-unavailable'

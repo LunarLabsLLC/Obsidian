@@ -24,8 +24,12 @@ const FAILURES: Partial<Record<ErrorCode, string>> = {
   invalid: 'Choose a name that doesn’t identify this account.',
   'file-not-written': 'Couldn’t save the file here.',
   'recovery-key-unconfirmed': 'Save and check your Recovery Key first.',
+  'recovery-key-unconfirmed-elsewhere':
+    'Confirm the new Recovery Key on the device that replaced it, then sync both devices before saving a backup.',
   'no-recovery-key': 'This vault has no Recovery Key. It can’t make an encrypted backup.'
 };
+
+const UNCONFIRMED = new Set<ErrorCode>(['recovery-key-unconfirmed', 'recovery-key-unconfirmed-elsewhere']);
 
 let outcome: { account: Account; show: () => void } | null = null;
 let viewer: { account: Account } | null = null;
@@ -105,7 +109,7 @@ function SaveBackup({
   const slow = useSlow(busy);
   const [failure, setFailure] = useState(failed);
   const cancel = useRef<HTMLButtonElement>(null);
-  const unconfirmed = failure === 'recovery-key-unconfirmed';
+  const unconfirmed = failure !== null && UNCONFIRMED.has(failure);
   const keyless = failure === 'no-recovery-key';
 
   const save = async () => {
@@ -124,7 +128,7 @@ function SaveBackup({
         return;
       }
       if (code === 'locked') return onLock();
-      if (code === 'recovery-key-unconfirmed' || code === 'no-recovery-key') cancel.current?.focus();
+      if (UNCONFIRMED.has(code) || code === 'no-recovery-key') cancel.current?.focus();
       setFailure(code);
     } finally {
       setBusy(false);

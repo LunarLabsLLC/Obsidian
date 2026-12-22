@@ -136,6 +136,7 @@ function Result({ summary }: { summary: RestoreSummary }) {
         </p>
       )}
       <p>Items may still list attached files. The files aren’t in this backup.</p>
+      <p>Shares, organizations and emergency access of the old account did not come back.</p>
       <Excluded />
     </>
   );
