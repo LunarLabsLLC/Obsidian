@@ -19,6 +19,7 @@ pub enum AppError {
     NoRecoveryKey,
     Unreachable(String),
     SyncUnavailable,
+    AccountGone,
     Invalid(String),
     RecoveryKeyMistyped,
     BackupUnopened,

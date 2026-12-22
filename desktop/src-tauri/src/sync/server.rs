@@ -220,6 +220,10 @@ fn sync_linked(
 fn session_error(server: &str, error: SessionError) -> AppError {
     match error {
         SessionError::Unreachable => AppError::Unreachable(server.to_owned()),
+        SessionError::Refused {
+            status: 410,
+            code: Some(obsidian_sync::SyncErrorCode::AccountGone),
+        } => AppError::AccountGone,
         SessionError::Refused { status: 503, .. } => AppError::SyncUnavailable,
         SessionError::Sync(SyncError::Vault(VaultError::VaultLimit)) => AppError::VaultLimit,
         other => sync_error(other),
@@ -387,6 +391,32 @@ impl Session {
             sync(&mut open.store, live).map(Some)
         })
     }
+}
+
+#[test]
+fn desktop_sync_preserves_the_account_gone_code() {
+    let typed = session_error(
+        "https://example.test",
+        SessionError::Refused {
+            status: 410,
+            code: Some(obsidian_sync::SyncErrorCode::AccountGone),
+        },
+    );
+    assert_eq!(typed, AppError::AccountGone);
+    assert_eq!(
+        serde_json::to_value(typed).unwrap(),
+        serde_json::json!({"code": "account-gone"})
+    );
+    assert_ne!(
+        session_error(
+            "https://example.test",
+            SessionError::Refused {
+                status: 410,
+                code: None,
+            },
+        ),
+        AppError::AccountGone,
+    );
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@ export type ErrorCode =
   | 'no-recovery-key'
   | 'unreachable'
   | 'sync-unavailable'
+  | 'account-gone'
   | 'invalid'
   | 'recovery-key-mistyped'
   | 'backup-unopened'

@@ -83,6 +83,12 @@ impl SyncResponse {
             return Err(ObsidianError::InvalidData);
         }
         if !statuses.contains(&self.status) {
+            if self.status == 410
+                && SyncErrorBody::from_cbor(&self.body)
+                    .is_ok_and(|body| body.error == SyncErrorCode::AccountGone)
+            {
+                return Err(ObsidianError::AccountGone);
+            }
             return Err(ObsidianError::SyncHttp {
                 status: self.status,
             });
