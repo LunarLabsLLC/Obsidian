@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { PASSWORD, vaultBytes } from "./fixture.ts";
 
 const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("chromium" | "firefox")[];
@@ -11,10 +11,26 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch: () =>
-    new Response(`<!doctype html><html><head><meta charset="utf-8"><title>Passkey</title></head><body><h1>Passkey</h1></body></html>`, {
+  fetch(request) {
+    const url = new URL(request.url);
+    const local = `http://localhost:${url.port}`;
+    const cross = `http://127.0.0.1:${url.port}`;
+    const body =
+      url.pathname === "/policy"
+        ? `<iframe src="${local}/same-origin"></iframe>
+           <iframe src="${cross}/cross-without-policy"></iframe>
+           <iframe src="${cross}/cross-with-policy" allow="publickey-credentials-create *"></iframe>`
+        : `<h1>Passkey</h1><button id="activate">Activate frame</button>
+           <script>
+             window.initialActivation = navigator.userActivation?.isActive === true;
+             document.querySelector("#activate").addEventListener("click", (event) => {
+               window.clickActivation = event.isTrusted && navigator.userActivation?.isActive === true;
+             });
+           </script>`;
+    return new Response(`<!doctype html><html><head><meta charset="utf-8"><title>Passkey</title></head><body>${body}</body></html>`, {
       headers: { "content-type": "text/html; charset=utf-8" },
-    }),
+    });
+  },
 });
 
 afterAll(() => {
@@ -72,6 +88,37 @@ for (const name of browsers) {
       expect(await outcome(page)).toBe("TypeError: The publicKey creation options are not valid.");
       expect(await page.evaluate<string[]>("Object.keys(window).filter((key) => /obsidian|passkey/i.test(key))")).toEqual([]);
       await page.close();
+    });
+
+    test("reports native passkey creation policy and activation in embedded frames", async () => {
+      const page = await driver.open(`http://localhost:${server.port}/policy`);
+      try {
+        const same = await page.frame("/same-origin");
+        const cross = await page.frame("/cross-without-policy");
+        const allowed = await page.frame("/cross-with-policy");
+        const policy = (frame: Frame) =>
+          frame.evaluate<boolean | null>(`(() => {
+            const policy = document.permissionsPolicy ?? document.featurePolicy;
+            const feature = "publickey-credentials-create";
+            if (!policy?.allowsFeature || (policy.features && !policy.features().includes(feature))) return null;
+            return policy.allowsFeature(feature);
+          })()`);
+
+        if (name === "chromium") {
+          expect(await policy(same)).toBe(true);
+          expect(await policy(cross)).toBe(false);
+          expect(await policy(allowed)).toBe(true);
+        } else {
+          expect(await policy(cross)).toBeNull();
+          expect(await policy(allowed)).toBeNull();
+        }
+        await allowed.waitForSelector("#activate");
+        expect(await allowed.evaluate<boolean>("window.initialActivation")).toBe(false);
+        await allowed.click("#activate");
+        expect(await allowed.evaluate<boolean>("window.clickActivation")).toBe(true);
+      } finally {
+        await page.close();
+      }
     });
 
     test("a creation reaches the background ceremony and locking the vault aborts it in the page", async () => {
