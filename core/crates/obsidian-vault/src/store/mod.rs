@@ -1200,11 +1200,7 @@ impl VaultStore {
     ) -> Result<crate::merge::Rebased, VaultError> {
         let outbox = self.outbox.get(&vault);
         let current = match self.vaults.get(&vault) {
-            Some(state) => VaultMeta {
-                name: state.vault.name().to_owned(),
-                order: state.vault.order(),
-                hlc: state.head.header().hlc,
-            },
+            Some(state) => VaultMeta::of(&state.vault, state.head.header().hlc),
             None => outbox
                 .and_then(|outbox| outbox.meta.as_ref().map(|delta| delta.local.clone()))
                 .ok_or(VaultError::NotFound)?,
@@ -2723,16 +2719,14 @@ impl VaultStore {
     ) -> Result<Commit, VaultError> {
         let changes = staged.changes.remove(&vault).unwrap_or_default();
         let state = self.vaults.get(&vault);
-        let (name, order, kind) = {
-            let meta = staged
-                .metas
-                .get(&vault)
-                .or(state.map(|state| &state.vault))
-                .ok_or(VaultError::NotFound)?;
-            (meta.name().to_owned(), meta.order(), meta.kind())
-        };
+        let meta = staged
+            .metas
+            .get(&vault)
+            .or(state.map(|state| &state.vault))
+            .ok_or(VaultError::NotFound)?
+            .clone();
         let previous = state.map(|state| &state.head);
-        let mut header = CommitHeader::after(previous, vault, kind, self.device)?;
+        let mut header = CommitHeader::after(previous, vault, meta.kind(), self.device)?;
         header.registry = registry.head();
         header.epoch = registry.epoch();
         header.min_suite = header.min_suite.max(registry.suite_floor());
@@ -2748,8 +2742,7 @@ impl VaultStore {
             );
         }
         header.changes = changes.into_values().collect();
-        let unchanged =
-            state.is_some_and(|state| state.vault.name() == name && state.vault.order() == order);
+        let unchanged = state.is_some_and(|state| state.vault == meta);
         header.hlc = if unchanged {
             previous.ok_or(VaultError::NotFound)?.header().hlc
         } else {
@@ -2757,38 +2750,23 @@ impl VaultStore {
         };
         if !unchanged {
             let hlc = header.hlc;
-            let carried = state.map(|state| VaultMeta {
-                name: state.vault.name().to_owned(),
-                order: state.vault.order(),
-                hlc: state.head.header().hlc,
-            });
+            let local = VaultMeta::of(&meta, hlc);
+            let carried = state.map(|state| VaultMeta::of(&state.vault, state.head.header().hlc));
             let outbox = self.staged_outbox(staged, vault);
             let base = outbox
                 .meta
                 .as_ref()
                 .map(|delta| delta.base.clone())
                 .or(carried)
-                .unwrap_or_else(|| VaultMeta {
-                    name: name.clone(),
-                    order,
-                    hlc,
-                });
-            outbox.meta = Some(MetaDelta {
-                base,
-                local: VaultMeta { name, order, hlc },
-            });
+                .unwrap_or_else(|| local.clone());
+            outbox.meta = Some(MetaDelta { base, local });
         }
-        let meta = staged
-            .metas
-            .get(&vault)
-            .or(state.map(|state| &state.vault))
-            .ok_or(VaultError::NotFound)?;
         let leaves = db::leaves(connection, vault)?;
         header.records = (
             leaves.len() as u64,
             record_set_digest(vault, header.epoch, &leaves),
         );
-        let commit = Commit::seal(&self.signer, header, self.vault_key(staged, vault)?, meta)?;
+        let commit = Commit::seal(&self.signer, header, self.vault_key(staged, vault)?, &meta)?;
         match previous {
             Some(previous) => commit.check_follows(previous)?,
             None => commit.check_genesis()?,
@@ -3843,6 +3821,8 @@ mod receiver_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod rebase_folder_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod vault_unknown_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod strength_tests;
@@ -4135,6 +4115,7 @@ mod tests {
         let remote = VaultMeta {
             name: "Remote".to_owned(),
             order: 4,
+            unknown: obsidian_model::UnknownFields::default(),
             hlc: Hlc::new(
                 authenticated + 25 * 60 * 60 * 1000,
                 0,
@@ -4278,6 +4259,7 @@ mod tests {
         let remote = VaultMeta {
             name: "Calder".to_owned(),
             order: 1,
+            unknown: obsidian_model::UnknownFields::default(),
             hlc: Hlc::at(50, store.device),
         };
         let rebased = store
@@ -4316,11 +4298,7 @@ mod tests {
 
     fn vault_meta(store: &VaultStore, vault: VaultId) -> VaultMeta {
         let state = &store.vaults[&vault];
-        VaultMeta {
-            name: state.vault.name().to_owned(),
-            order: state.vault.order(),
-            hlc: state.head.header().hlc,
-        }
+        VaultMeta::of(&state.vault, state.head.header().hlc)
     }
 
     fn put_hlc(store: &VaultStore, vault: VaultId, item: ItemId) -> Hlc {

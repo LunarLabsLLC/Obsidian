@@ -73,6 +73,13 @@ pub mod fuzzing {
         }
     }
 
+    pub fn vault_meta_round_trips(bytes: &[u8]) -> bool {
+        match crate::Vault::from_meta_cbor(crate::VaultKind::Personal, bytes) {
+            Ok(vault) => vault.meta_to_cbor().as_slice() == bytes,
+            Err(_) => true,
+        }
+    }
+
     pub fn decode_registry_entry(bytes: &[u8]) -> bool {
         crate::registry::Entry::from_cbor(bytes).is_ok_and(|entry| {
             assert_eq!(entry.to_cbor(), bytes);

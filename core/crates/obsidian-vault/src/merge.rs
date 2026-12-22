@@ -8,7 +8,8 @@ use crate::cbor::{SecretBytes, decode_prefix, encode_secret};
 use crate::hlc::Hlc;
 use crate::model::attachment::{Attachment, WireAttachment};
 use crate::model::record::{MAX_HISTORY, Record, Revision};
-use crate::{ID_LEN, ItemId, VaultError};
+use crate::{ID_LEN, ItemId, Vault, VaultError};
+use obsidian_model::UnknownFields;
 use obsidian_security::{Check, Dismissal, FINGERPRINT_LEN};
 
 pub(crate) const REMOTE_HLC_LIMIT_MS: u64 = 24 * 60 * 60 * 1000;
@@ -99,7 +100,19 @@ pub(crate) enum Presence {
 pub(crate) struct VaultMeta {
     pub(crate) name: String,
     pub(crate) order: u64,
+    pub(crate) unknown: UnknownFields,
     pub(crate) hlc: Hlc,
+}
+
+impl VaultMeta {
+    pub(crate) fn of(vault: &Vault, hlc: Hlc) -> Self {
+        Self {
+            name: vault.name().to_owned(),
+            order: vault.order(),
+            unknown: vault.unknown().clone(),
+            hlc,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -214,7 +227,7 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
         remote,
     } = metas;
     let unchanged = |meta: &VaultMeta| (&meta.name, meta.order) == (&base.name, base.order);
-    if !unchanged(local) && unchanged(remote) {
+    let mut merged = if !unchanged(local) && unchanged(remote) {
         local.clone()
     } else if remote_hlc_accepted(remote.hlc, authenticated_ms)
         && (remote.hlc > local.hlc || (unchanged(local) && !unchanged(remote)))
@@ -224,7 +237,13 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
         local.clone()
     } else {
         base.clone()
-    }
+    };
+    let take_remote = remote_hlc_accepted(remote.hlc, authenticated_ms)
+        && remote.unknown != base.unknown
+        && (local.unknown == base.unknown || remote.hlc > local.hlc);
+    let side = if take_remote { remote } else { local };
+    merged.unknown = side.unknown.clone();
+    merged
 }
 
 fn merge_presence(
@@ -664,11 +683,26 @@ struct WireMetaDelta {
     base_ms: u64,
     base_name: String,
     base_order: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base_unknown: Option<SecretBytes>,
     local_device: ByteArray<ID_LEN>,
     local_logical: u32,
     local_ms: u64,
     local_name: String,
     local_order: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_unknown: Option<SecretBytes>,
+}
+
+fn unknown_to_wire(unknown: &UnknownFields) -> Option<SecretBytes> {
+    (!unknown.is_empty()).then(|| SecretBytes(unknown.to_cbor()))
+}
+
+fn unknown_from_wire(wire: Option<SecretBytes>) -> Result<UnknownFields, VaultError> {
+    Ok(match wire {
+        Some(bytes) => UnknownFields::from_cbor(&bytes.0)?,
+        None => UnknownFields::default(),
+    })
 }
 
 impl WireStamp {
@@ -859,11 +893,13 @@ impl WireMetaDelta {
             base_ms: base.ms,
             base_name: delta.base.name.clone(),
             base_order: delta.base.order,
+            base_unknown: unknown_to_wire(&delta.base.unknown),
             local_device: local.device,
             local_logical: local.logical,
             local_ms: local.ms,
             local_name: delta.local.name.clone(),
             local_order: delta.local.order,
+            local_unknown: unknown_to_wire(&delta.local.unknown),
         }
     }
 
@@ -872,6 +908,7 @@ impl WireMetaDelta {
             base: VaultMeta {
                 name: self.base_name,
                 order: self.base_order,
+                unknown: unknown_from_wire(self.base_unknown)?,
                 hlc: WireStamp {
                     device: self.base_device,
                     logical: self.base_logical,
@@ -882,6 +919,7 @@ impl WireMetaDelta {
             local: VaultMeta {
                 name: self.local_name,
                 order: self.local_order,
+                unknown: unknown_from_wire(self.local_unknown)?,
                 hlc: WireStamp {
                     device: self.local_device,
                     logical: self.local_logical,
@@ -948,8 +986,65 @@ mod tests {
         VaultMeta {
             name: name.to_owned(),
             order,
+            unknown: UnknownFields::default(),
             hlc: stamp,
         }
+    }
+
+    fn icon(value: u8) -> UnknownFields {
+        UnknownFields::from_cbor(&[b"\xa1\x64icon".as_slice(), &[value]].concat()).unwrap()
+    }
+
+    fn with_icon(meta: VaultMeta, value: u8) -> VaultMeta {
+        VaultMeta {
+            unknown: icon(value),
+            ..meta
+        }
+    }
+
+    #[test]
+    fn unknown_vault_fields_merge_apart_from_the_name() {
+        let base = with_icon(meta("Work", 1, hlc(10, 1)), 1);
+        let merge = |local: &VaultMeta, remote: &VaultMeta, auth| {
+            let sides = MetaSides {
+                base: &base,
+                local,
+                remote,
+            };
+            let merged = merge_meta(sides, auth);
+            (merged.name, merged.unknown)
+        };
+        let renamed = with_icon(meta("Local", 1, hlc(30, 1)), 1);
+        let recolored = with_icon(meta("Work", 1, hlc(20, 2)), 2);
+        let both = ("Local".to_owned(), icon(2));
+        assert_eq!(merge(&renamed, &recolored, None), both);
+        assert_eq!(merge(&recolored, &renamed, None), both);
+        let later = with_icon(meta("Work", 1, hlc(40, 2)), 3);
+        assert_eq!(merge(&renamed, &later, None).1, icon(3));
+        assert_eq!(merge(&recolored, &later, None).1, icon(3));
+        assert_eq!(merge(&later, &recolored, None).1, icon(3));
+        let cleared = meta("Work", 1, hlc(50, 2));
+        assert!(merge(&renamed, &cleared, None).1.is_empty());
+        let future = with_icon(meta("Work", 1, hlc(REMOTE_HLC_LIMIT_MS + 2, 2)), 4);
+        assert_eq!(merge(&renamed, &future, Some(1)).1, icon(1));
+    }
+
+    #[test]
+    fn unknown_vault_fields_survive_the_outbox_and_add_no_bytes_when_absent() {
+        let outbox = |base: VaultMeta, local: VaultMeta| VaultOutbox {
+            meta: Some(MetaDelta { base, local }),
+            ..VaultOutbox::default()
+        };
+        let plain = outbox(meta("Work", 1, hlc(10, 1)), meta("Local", 1, hlc(20, 1)));
+        let bytes = vault_outbox_to_cbor(&plain).unwrap();
+        assert!(!bytes.windows(7).any(|window| window == b"unknown"));
+        assert!(vault_outbox_from_cbor(&bytes).unwrap() == plain);
+        let extended = outbox(
+            with_icon(meta("Work", 1, hlc(10, 1)), 1),
+            with_icon(meta("Local", 1, hlc(20, 1)), 2),
+        );
+        let bytes = vault_outbox_to_cbor(&extended).unwrap();
+        assert!(vault_outbox_from_cbor(&bytes).unwrap() == extended);
     }
 
     fn merge_one(
