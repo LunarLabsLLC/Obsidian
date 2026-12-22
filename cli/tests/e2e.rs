@@ -908,12 +908,12 @@ impl Server {
         Self::launch_on(&free.to_string(), database_url, traced, env)
     }
 
-    fn behind(public_url: &str) -> Self {
+    fn behind(public_url: &str, database_url: Option<String>) -> Self {
         let listen = TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
-        Self::open(&listen.to_string(), public_url, None, false, &[])
+        Self::open(&listen.to_string(), public_url, database_url, false, &[])
     }
 
     fn launch_on(
@@ -3445,7 +3445,7 @@ struct CommitDrop {
 }
 
 impl CommitDrop {
-    fn start() -> Self {
+    fn start(path_suffix: &'static str) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let local = listener.local_addr().unwrap();
         listener.set_nonblocking(true).unwrap();
@@ -3465,7 +3465,13 @@ impl CommitDrop {
                         let Some(backend) = backend else {
                             continue;
                         };
-                        forward_commit(stream, backend, &shared_drop, &shared_seen);
+                        forward_proxy_request(
+                            stream,
+                            backend,
+                            path_suffix,
+                            &shared_drop,
+                            &shared_seen,
+                        );
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -3507,9 +3513,10 @@ impl Drop for CommitDrop {
     }
 }
 
-fn forward_commit(
+fn forward_proxy_request(
     mut client: TcpStream,
     backend: std::net::SocketAddr,
+    path_suffix: &str,
     drop_at: &AtomicUsize,
     seen: &AtomicUsize,
 ) {
@@ -3522,7 +3529,7 @@ fn forward_commit(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
-    let swallow = method == "POST" && path.ends_with("/commits") && {
+    let swallow = method == "POST" && path.ends_with(path_suffix) && {
         let nth = drop_at.load(Ordering::SeqCst);
         nth != 0 && seen.fetch_add(1, Ordering::SeqCst) + 1 == nth
     };
@@ -3613,8 +3620,8 @@ fn an_interrupted_restore_reruns_without_syncing_first() {
     let recovery_key = kit["recovery_key"].as_str().unwrap();
     let path = file.to_str().unwrap();
 
-    let proxy = CommitDrop::start();
-    let server = Server::behind(&proxy.url);
+    let proxy = CommitDrop::start("/commits");
+    let server = Server::behind(&proxy.url, None);
     proxy.front(&server);
     let linked = Home::new();
     linked.init();
@@ -4142,6 +4149,54 @@ fn replace_recovery_key(home: &Home) -> String {
     );
     assert!(reply["secret_key"].is_null() && reply["recovery_key"].is_null());
     read_kit(&file)["recovery_key"].as_str().unwrap().to_owned()
+}
+
+fn retry_signup_after_lost_registration(database_url: Option<String>) {
+    let proxy = CommitDrop::start("/v1/auth/opaque/register/finish");
+    let server = Server::behind(&proxy.url, database_url);
+    proxy.front(&server);
+    for replace_key in [false, true] {
+        let home = Home::new();
+        let kit = home.init();
+        let signup = ["--password-stdin", "server", "signup", &server.url];
+        let input = format!("{PASSWORD}\n");
+        proxy.drop_nth_commit(1);
+        assert!(!home.run(&signup, &input).status.success());
+        assert_eq!(proxy.seen.load(Ordering::SeqCst), 1);
+        proxy.pass();
+
+        if replace_key {
+            replace_recovery_key(&home);
+            for _ in 0..2 {
+                let refused = home.run(&signup, &input);
+                assert!(!refused.status.success());
+                let error = String::from_utf8_lossy(&refused.stderr);
+                assert!(error.contains("unfinished sign-up"), "{error}");
+            }
+            let status = home.run(&["--password-stdin", "server", "status"], &input);
+            assert!(!status.status.success());
+        } else {
+            home.with_password(&["server", "signup", &server.url], "");
+            signed_in(
+                &server,
+                kit["account"].as_str().unwrap(),
+                PASSWORD,
+                kit["secret_key"].as_str().unwrap(),
+            );
+        }
+    }
+}
+
+#[test]
+fn retry_signup_after_lost_registration_on_sqlite() {
+    retry_signup_after_lost_registration(None);
+}
+
+#[test]
+fn retry_signup_after_lost_registration_on_postgres() {
+    if let Some(database_url) = postgres_url() {
+        retry_signup_after_lost_registration(Some(database_url));
+    }
 }
 
 fn refused_rotation(home: &Home, recovery_key: &str) {

@@ -26,17 +26,22 @@ use super::*;
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
 const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
 
+enum WireSession<'a> {
+    Auth(&'a ObsidianStore, u64),
+    Deletion(&'a ObsidianStore, u64),
+}
+
 struct PlainWire<'a> {
     transport: &'a dyn SyncTransport,
-    deletion_session: Option<(&'a ObsidianStore, u64)>,
+    session: WireSession<'a>,
     failure: Option<ObsidianError>,
 }
 
 impl<'a> PlainWire<'a> {
-    fn new(transport: &'a dyn SyncTransport) -> Self {
+    fn for_auth(transport: &'a dyn SyncTransport, store: &'a ObsidianStore, ticket: u64) -> Self {
         Self {
             transport,
-            deletion_session: None,
+            session: WireSession::Auth(store, ticket),
             failure: None,
         }
     }
@@ -47,16 +52,26 @@ impl<'a> PlainWire<'a> {
         generation: u64,
     ) -> Self {
         Self {
-            deletion_session: Some((store, generation)),
-            ..Self::new(transport)
+            transport,
+            session: WireSession::Deletion(store, generation),
+            failure: None,
         }
     }
 
     fn check_generation(&self) -> Result<(), ObsidianError> {
-        if let Some((store, generation)) = self.deletion_session {
-            with_deletion_generation(store, generation, |_| Ok(()))?;
+        match self.session {
+            WireSession::Auth(store, ticket) => match *store.state() {
+                super::State::Busy(current, _) | super::State::Opening(current)
+                    if current == ticket =>
+                {
+                    Ok(())
+                }
+                _ => Err(ObsidianError::Locked),
+            },
+            WireSession::Deletion(store, generation) => {
+                with_deletion_generation(store, generation, |_| Ok(()))
+            }
         }
-        Ok(())
     }
 
     fn post_cbor<Req, Res>(
@@ -82,9 +97,11 @@ impl<'a> PlainWire<'a> {
 
     fn send_raw(&self, request: SyncRequest) -> Result<SyncResponse, ObsidianError> {
         self.check_generation()?;
-        self.transport
-            .send(request)
-            .map_err(|_| ObsidianError::SyncTransport)
+        let response = self.transport.send(request);
+        if matches!(self.session, WireSession::Auth(..)) {
+            self.check_generation()?;
+        }
+        response.map_err(|_| ObsidianError::SyncTransport)
     }
 
     fn send_deletion_mutation(&self, request: SyncRequest) -> Result<SyncResponse, ObsidianError> {
@@ -325,7 +342,7 @@ pub(super) fn sign_up_server(
         password: password_text,
     };
 
-    obsidian.with_released_write(|session| {
+    obsidian.release(true, |session, ticket| {
         let store = &mut session.store;
         let pinned = store.linked_server().map(str::to_owned);
         if let Some(pinned) = pinned.as_deref()
@@ -335,7 +352,7 @@ pub(super) fn sign_up_server(
         }
 
         store.require_confirmed_recovery_key()?;
-        let mut wire = PlainWire::new(transport.as_ref());
+        let mut wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
         if pinned.is_none() {
             let (root_key, epoch) = store.account_root_key(credential)?;
             let recovery = store
@@ -363,17 +380,26 @@ pub(super) fn sign_up_server(
             credential.secret_key,
             credential.password,
         )?;
-        let mut client = match pinned {
-            Some(_) => Client::open(store)?,
+        let existing = pinned.as_ref().map(|_| Client::open(store)).transpose()?;
+        if login.finished.identity.is_none()
+            || existing
+                .as_ref()
+                .is_none_or(|client| client.state().registry_receipt().is_none())
+        {
+            store.require_matching_signup_key(&login.root_key()?)?;
+        }
+        let mut client = match existing {
+            Some(client) => client,
             None => {
                 let info = fetch_server_info(&server, |req| wire.send_raw(req))?;
                 Client::turn_on_sync(store, &server, info.receipt_key)?
             }
         };
 
-        let mut sync_session = SyncSession::new(PlainWire::new(transport.as_ref()));
+        let mut sync_session =
+            SyncSession::new(PlainWire::for_auth(transport.as_ref(), obsidian, ticket));
         if client.state().registry_receipt().is_none() {
-            let mut enrol_wire = PlainWire::new(transport.as_ref());
+            let mut enrol_wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
             let (owner_key, owner_device) = enrol_device(&mut enrol_wire, &server, &login)?;
             sync_session
                 .register(&mut client, store, |request| {
@@ -458,11 +484,11 @@ pub(super) fn sign_in_server(
         .map_err(|_| ObsidianError::WrongCredential)?;
     let password_text = password.text()?;
 
-    obsidian.open_with(true, || {
+    obsidian.open_with(true, |ticket| {
         if obsidian.exists() {
             return Err(VaultError::AlreadyExists.into());
         }
-        let mut wire = PlainWire::new(transport.as_ref());
+        let mut wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
         let login = login_opaque(&mut wire, &server, account, &secret_key, password_text)?;
         let root_key = login.root_key()?;
         let identity = login
@@ -478,7 +504,8 @@ pub(super) fn sign_in_server(
             login.finished.recovery.clone().map(ByteBuf::into_vec),
             now_ms()?,
         )?;
-        let mut sync_session = SyncSession::new(PlainWire::new(transport.as_ref()));
+        let mut sync_session =
+            SyncSession::new(PlainWire::for_auth(transport.as_ref(), obsidian, ticket));
         let registry_response = check_http_ok(
             sync_session
                 .send(HttpRequest::from_proof(
@@ -673,6 +700,70 @@ mod tests {
         fn send(&self, _request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
             Err(SyncTransportError::Failed)
         }
+    }
+
+    struct LockingTransport {
+        store: Arc<ObsidianStore>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SyncTransport for LockingTransport {
+        fn send(&self, _request: SyncRequest) -> Result<SyncResponse, SyncTransportError> {
+            use std::sync::atomic::Ordering;
+            assert_eq!(self.calls.fetch_add(1, Ordering::Relaxed), 0);
+            self.store.lock();
+            Err(SyncTransportError::Failed)
+        }
+    }
+
+    #[test]
+    fn signup_and_signin_stop_when_locked_during_a_request() {
+        use std::sync::atomic::Ordering;
+        let (directory, path) = temp_store_path("auth-lock");
+        let store = ObsidianStore::new(path.to_str().unwrap().to_owned());
+        let password = b"correct horse battery staple";
+        let created = store
+            .create_account(password.to_vec().into(), PasswordProfile::Constrained)
+            .unwrap();
+        store.finish_new_recovery_key(true).unwrap();
+
+        let signup = Arc::new(LockingTransport {
+            store: Arc::clone(&store),
+            calls: 0.into(),
+        });
+        assert_eq!(
+            store.sign_up_server(
+                "https://vault.example".to_owned(),
+                None,
+                created.secret_key.bytes().to_vec().into(),
+                password.to_vec().into(),
+                signup.clone(),
+            ),
+            Err(ObsidianError::Locked)
+        );
+        assert_eq!(signup.calls.load(Ordering::Relaxed), 1);
+        assert!(store.is_locked());
+
+        let destination =
+            ObsidianStore::new(directory.join("peer.sqlite").to_str().unwrap().to_owned());
+        let signin = Arc::new(LockingTransport {
+            store: Arc::clone(&destination),
+            calls: 0.into(),
+        });
+        assert_eq!(
+            destination.sign_in_server(
+                "https://vault.example".to_owned(),
+                created.account_id,
+                created.secret_key,
+                password.to_vec().into(),
+                PasswordProfile::Constrained,
+                signin.clone(),
+            ),
+            Err(ObsidianError::Locked)
+        );
+        assert_eq!(signin.calls.load(Ordering::Relaxed), 1);
+        assert!(!destination.exists());
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     fn temp_store_path(label: &str) -> (PathBuf, PathBuf) {

@@ -141,7 +141,7 @@ impl ObsidianStore {
         profile: PasswordProfile,
     ) -> Result<AccountCreated, ObsidianError> {
         let mut created_account: Option<AccountCreated> = None;
-        self.open_with(true, || {
+        self.open_with(true, |_| {
             let password_text = password.text()?;
             let secret_key = SecretKey::generate().map_err(|_| ObsidianError::Internal)?;
             let store = self.new_store(Protection::Account(
@@ -312,7 +312,7 @@ impl ObsidianStore {
     }
 
     pub fn unlock(&self, credential: Credential) -> Result<(), ObsidianError> {
-        self.open_with(false, || {
+        self.open_with(false, |_| {
             let (store, protection) =
                 with_credential(&self.path, credential, |unlock| self.open_store(unlock))?;
             Ok(Session::new(store, protection))
@@ -1027,20 +1027,20 @@ impl ObsidianStore {
         &self,
         run: impl FnOnce(&mut Session) -> Result<T, ObsidianError>,
     ) -> Result<T, ObsidianError> {
-        self.release(false, run)
+        self.release(false, |session, _| run(session))
     }
 
     fn with_released_write<T>(
         &self,
         run: impl FnOnce(&mut Session) -> Result<T, ObsidianError>,
     ) -> Result<T, ObsidianError> {
-        self.release(true, run)
+        self.release(true, |session, _| run(session))
     }
 
     fn release<T>(
         &self,
         committed: bool,
-        run: impl FnOnce(&mut Session) -> Result<T, ObsidianError>,
+        run: impl FnOnce(&mut Session, u64) -> Result<T, ObsidianError>,
     ) -> Result<T, ObsidianError> {
         let ticket = self.ticket();
         let _release = Release {
@@ -1065,7 +1065,7 @@ impl ObsidianStore {
                 }
             }
         };
-        let result = run(&mut session);
+        let result = run(&mut session, ticket);
         let mut state = self.state();
         if !matches!(*state, State::Busy(current, _) if current == ticket) {
             drop(session);
@@ -1086,7 +1086,7 @@ impl ObsidianStore {
     fn open_with(
         &self,
         discard_on_cancel: bool,
-        open: impl FnOnce() -> Result<Session, ObsidianError>,
+        open: impl FnOnce(u64) -> Result<Session, ObsidianError>,
     ) -> Result<(), ObsidianError> {
         let ticket = self.ticket();
         let _release = Release {
@@ -1101,7 +1101,7 @@ impl ObsidianStore {
                 State::Open(_) | State::Busy(..) => return Err(ObsidianError::AlreadyUnlocked),
             }
         }
-        let result = open();
+        let result = open(ticket);
         let mut state = self.state();
         if !matches!(*state, State::Opening(current) if current == ticket) {
             return match result {
@@ -1134,7 +1134,7 @@ impl ObsidianStore {
         show_once: bool,
         install: impl FnOnce(&mut VaultStore, &RecoveryKey) -> Result<(), VaultError>,
     ) -> Result<(), ObsidianError> {
-        self.open_with(true, || {
+        self.open_with(true, |_| {
             let (store, protection) = match protection {
                 NewProtection::Device { key } => {
                     let platform = PlatformKey::new(&key);

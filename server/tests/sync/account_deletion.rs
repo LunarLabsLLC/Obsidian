@@ -6,8 +6,8 @@ use axum::Router;
 use obsidian_account::{AccountDeletion, AccountId};
 use obsidian_crypto::{Argon2Profile, RecoveryKey, random_bytes};
 use obsidian_ffi::{
-    AccountDeletionStatusView, Credential, ObsidianError, ObsidianStore, SecretBytes, SyncMethod,
-    SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
+    AccountDeletionStatusView, Credential, ObsidianError, ObsidianStore, PasswordProfile,
+    SecretBytes, SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
 };
 use obsidian_keys::OrgId;
 use obsidian_server::account::deletion::{erase_account, remove_pending_files};
@@ -20,7 +20,9 @@ use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{HttpRequest, HttpResponse, PROOF_HEADER, Session};
-use obsidian_vault::{Protection, VaultStore};
+use obsidian_vault::{
+    Protection, Rotation, RotationPassword, RotationRecovery, Unlock, VaultStore,
+};
 use serde_bytes::ByteArray;
 use sqlx::{AnyPool, Row};
 use tokio::runtime::Handle;
@@ -168,11 +170,11 @@ fn ffi_transport(
 struct FfiAccount {
     store: Arc<ObsidianStore>,
     id: AccountId,
-    _dir: Dir,
+    dir: Dir,
 }
 
 impl FfiAccount {
-    fn sign_up(transport: Arc<dyn SyncTransport>) -> Arc<Self> {
+    fn new() -> Arc<Self> {
         let dir = Dir(temp_dir());
         let path = dir.0.join("vault.sqlite");
         let mut vault = VaultStore::create(
@@ -188,9 +190,14 @@ impl FfiAccount {
         let account = Arc::new(Self {
             store: ObsidianStore::new(path.to_str().unwrap().to_owned()),
             id: VaultStore::account_id(&path).unwrap().unwrap(),
-            _dir: dir,
+            dir,
         });
         account.unlock();
+        account
+    }
+
+    fn sign_up(transport: Arc<dyn SyncTransport>) -> Arc<Self> {
+        let account = Self::new();
         let (secret_key, password) = account.credentials();
         account
             .store
@@ -233,6 +240,76 @@ impl FfiAccount {
     }
 }
 
+fn ffi_signup_refuses_stale_recovery_registration(h: Harness) {
+    let account = FfiAccount::new();
+    let interrupted = ffi_transport(&h, |method, path, response| {
+        if (method, path) == (HttpMethod::Post, "/v1/auth/opaque/register/finish") {
+            assert_eq!(response.status, 201);
+            response.status = 503;
+            response.body.clear();
+        }
+    });
+    let (secret_key, password) = account.credentials();
+    assert!(
+        account
+            .store
+            .sign_up_server(
+                PUBLIC_URL.to_owned(),
+                None,
+                secret_key,
+                password,
+                interrupted
+            )
+            .is_err()
+    );
+
+    account.store.lock();
+    {
+        let credential = credential();
+        let mut vault = VaultStore::unlock(
+            &account.dir.0.join("vault.sqlite"),
+            Unlock::Account(credential),
+        )
+        .unwrap();
+        let key = RecoveryKey::generate().unwrap();
+        vault
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::Replace(&key),
+                device_key: None,
+                password: Some(RotationPassword::Account(credential)),
+            })
+            .unwrap();
+        vault.require_confirmed_recovery_key().unwrap();
+    }
+    account.unlock();
+    let retry = ffi_transport(&h, |_, path, _| {
+        assert!(
+            path.starts_with("/v1/auth/opaque/"),
+            "request after refusal: {path}"
+        );
+    });
+    let (secret_key, password) = account.credentials();
+    assert!(matches!(
+        account
+            .store
+            .sign_up_server(PUBLIC_URL.to_owned(), None, secret_key, password, retry),
+        Err(ObsidianError::SignupKeyMismatch)
+    ));
+    assert!(!account.store.sync_status().unwrap().registered);
+}
+
+#[test]
+fn ffi_signup_refuses_stale_recovery_registration_on_sqlite() {
+    ffi_signup_refuses_stale_recovery_registration(Harness::sqlite());
+}
+
+#[test]
+fn ffi_signup_refuses_stale_recovery_registration_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        ffi_signup_refuses_stale_recovery_registration(h);
+    }
+}
+
 fn change_lock_state(change: impl FnOnce() + Send + 'static) {
     let (completed, waiting) = mpsc::channel();
     std::thread::spawn(move || {
@@ -242,6 +319,107 @@ fn change_lock_state(change: impl FnOnce() + Send + 'static) {
     waiting
         .recv_timeout(Duration::from_secs(10))
         .expect("changing the vault lock waited for the account deletion response");
+}
+
+fn ffi_auth_stops_after_lock_before_a_successful_reply_is_delivered(h: Harness) {
+    let account = FfiAccount::new();
+    let (secret_key, password) = account.credentials();
+    let transport = ffi_transport(&h, {
+        let store = account.store.clone();
+        move |method, path, response| {
+            assert_eq!(method, HttpMethod::Post);
+            assert_eq!(path, "/v1/auth/opaque/register/start");
+            assert_eq!(response.status, 200);
+            let store = store.clone();
+            change_lock_state(move || store.lock());
+        }
+    });
+    assert_eq!(
+        account
+            .store
+            .sign_up_server(PUBLIC_URL.to_owned(), None, secret_key, password, transport),
+        Err(ObsidianError::Locked)
+    );
+    assert!(account.store.is_locked());
+
+    let account = FfiAccount::sign_up(ffi_transport(&h, |_, _, _| {}));
+    let dir = Dir(temp_dir());
+    let path = dir.0.join("peer.sqlite");
+    let peer = ObsidianStore::new(path.to_str().unwrap().to_owned());
+    let (secret_key, password) = account.credentials();
+    let transport = ffi_transport(&h, {
+        let peer = peer.clone();
+        move |method, path, response| {
+            assert_eq!(method, HttpMethod::Post);
+            assert_eq!(path, "/v1/auth/opaque/login/start");
+            assert_eq!(response.status, 200);
+            let peer = peer.clone();
+            change_lock_state(move || peer.lock());
+        }
+    });
+    assert_eq!(
+        peer.sign_in_server(
+            PUBLIC_URL.to_owned(),
+            data_encoding::HEXLOWER.encode(&account.id.0),
+            secret_key,
+            password,
+            PasswordProfile::Constrained,
+            transport,
+        ),
+        Err(ObsidianError::Locked)
+    );
+    assert!(!path.exists());
+
+    let registry_count = || {
+        h.rt.block_on(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT CAST(COUNT(*) AS BIGINT) FROM sync_registry_entries",
+            )
+            .fetch_one(&h.server.state.db),
+        )
+        .unwrap()
+    };
+    let before = registry_count();
+    let (secret_key, password) = account.credentials();
+    let transport = ffi_transport(&h, {
+        let peer = peer.clone();
+        let appended = std::sync::atomic::AtomicBool::new(false);
+        move |method, path, response| {
+            use std::sync::atomic::Ordering;
+            assert!(!appended.load(Ordering::Relaxed), "request after lock");
+            if method == HttpMethod::Post && path == "/v1/registry" {
+                assert_eq!(response.status, 200);
+                appended.store(true, Ordering::Relaxed);
+                let peer = peer.clone();
+                change_lock_state(move || peer.lock());
+            }
+        }
+    });
+    assert_eq!(
+        peer.sign_in_server(
+            PUBLIC_URL.to_owned(),
+            data_encoding::HEXLOWER.encode(&account.id.0),
+            secret_key,
+            password,
+            PasswordProfile::Constrained,
+            transport,
+        ),
+        Err(ObsidianError::Locked)
+    );
+    assert!(!path.exists());
+    assert_eq!(registry_count(), before + 1);
+}
+
+#[test]
+fn ffi_auth_stops_after_lock_on_sqlite() {
+    ffi_auth_stops_after_lock_before_a_successful_reply_is_delivered(Harness::sqlite());
+}
+
+#[test]
+fn ffi_auth_stops_after_lock_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        ffi_auth_stops_after_lock_before_a_successful_reply_is_delivered(h);
+    }
 }
 
 #[test]
