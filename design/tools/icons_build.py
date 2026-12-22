@@ -1,4 +1,4 @@
-import json, os, re, shutil, sys
+import json, math, os, re, shutil, sys
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -14,11 +14,16 @@ APPLE_ICONS = (
     "chevron.left", "chevron.right",
     "action.reveal", "action.conceal", "action.copy", "action.add", "action.lock", "action.close",
     "action.settings", "status.info", "status.warning", "status.danger",
+    "field.email", "field.password", "item.api-credential", "item.card", "item.certificate",
+    "item.crypto-phrase", "item.custom", "item.database", "item.document", "item.env",
+    "item.identity", "item.licence", "item.note", "item.passkey", "item.recovery-codes",
+    "item.server", "item.ssh-key", "item.wifi",
 )
 SET = "open"
 MARKS = {"standard": "mark-mono.svg", "micro": "mark-micro.svg"}
 SVG_NS = "{http://www.w3.org/2000/svg}"
 GRID = 24
+SWIFT_STROKE = 1.75
 SVG_STROKE = {"stroke-width": "1", "stroke-linecap": "butt", "stroke-linejoin": "miter"}
 RENDERED_STROKE = {"stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round"}
 
@@ -118,8 +123,43 @@ def build(manifest, set_id, icons):
             + "window.OBSIDIAN_MARKS = " + json.dumps(marks, separators=(",", ":")) + ";\n")
 
 
+def swift_curve(x1, y1, x2, y2, x, y):
+    return (f"path.addCurve(to: CGPoint(x: {x:.6g}, y: {y:.6g}), "
+            f"control1: CGPoint(x: {x1:.6g}, y: {y1:.6g}), "
+            f"control2: CGPoint(x: {x2:.6g}, y: {y2:.6g}))")
+
+
+def arc_curves(x1, y1, rx, ry, turn, large, sweep, x2, y2):
+    cos_t, sin_t = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    half_x, half_y = (x1 - x2) / 2, (y1 - y2) / 2
+    px, py = cos_t * half_x + sin_t * half_y, cos_t * half_y - sin_t * half_x
+    if not (px or py):
+        return
+    grow = max(1, math.hypot(px / rx, py / ry))
+    rx, ry = rx * grow, ry * grow
+    spread = (rx * py) ** 2 + (ry * px) ** 2
+    scale = math.sqrt(max(0, (rx * ry) ** 2 / spread - 1)) * (-1 if large == sweep else 1)
+    cx, cy = scale * rx * py / ry, -scale * ry * px / rx
+    begin = math.atan2((py - cy) / ry, (px - cx) / rx)
+    span = math.atan2((-py - cy) / ry, (-px - cx) / rx) - begin
+    span += 2 * math.pi * ((sweep and span < 0) - (not sweep and span > 0))
+    count = math.ceil(abs(span) / (math.pi / 2) - 1e-9)
+    step = span / count
+    pull = 4 / 3 * math.tan(step / 4)
+
+    def place(u, v):
+        u, v = rx * u + cx, ry * v + cy
+        return cos_t * u - sin_t * v + (x1 + x2) / 2, sin_t * u + cos_t * v + (y1 + y2) / 2
+
+    for index in range(count):
+        a, b = begin + index * step, begin + (index + 1) * step
+        yield (*place(math.cos(a) - pull * math.sin(a), math.sin(a) + pull * math.cos(a)),
+               *place(math.cos(b) + pull * math.sin(b), math.sin(b) - pull * math.cos(b)),
+               *place(math.cos(b), math.sin(b)))
+
+
 def swift_path(data):
-    tokens = iter(re.findall(r"[A-Za-z]|[-+]?(?:\d*\.\d+|\d+\.?\d*)|[^\s,]", data))
+    tokens = iter(re.findall(r"[A-Za-z]|[-+]?(?:\d*\.\d+|\d+\.?\d*)|[^\s,]", split_flags(data)))
     command = None
     x, y = start_x, start_y = 0, 0
     for token in tokens:
@@ -148,13 +188,27 @@ def swift_path(data):
                 else:
                     y = (y if command == "v" else 0) + float(token)
                 yield f"path.addLine(to: CGPoint(x: {x:.12g}, y: {y:.12g}))"
-            case "C":
-                x1, y1, x2, y2, x, y = (float(value) for value in [token, *(next(tokens) for _ in range(5))])
-                yield (f"path.addCurve(to: CGPoint(x: {x:.12g}, y: {y:.12g}), "
-                       f"control1: CGPoint(x: {x1:.12g}, y: {y1:.12g}), "
-                       f"control2: CGPoint(x: {x2:.12g}, y: {y2:.12g}))")
+            case "C" | "c":
+                values = [float(value) for value in [token, *(next(tokens) for _ in range(5))]]
+                if command == "c":
+                    values = [value + (y if index % 2 else x) for index, value in enumerate(values)]
+                yield swift_curve(*values)
+                x, y = values[4:]
+            case "A" | "a":
+                rx, ry, turn, large, sweep, end_x, end_y = (float(value) for value in [token, *(next(tokens) for _ in range(6))])
+                if command == "a":
+                    end_x, end_y = x + end_x, y + end_y
+                yield from (swift_curve(*curve) for curve in arc_curves(x, y, rx, ry, turn, large, sweep, end_x, end_y))
+                x, y = end_x, end_y
             case _:
                 raise ValueError(f"unsupported Swift glyph path command: {command!r}")
+
+
+def split_flags(data):
+    number = r"[-+]?(?:\d*\.\d+|\d+)"
+    gap = r"[\s,]*"
+    arc = re.compile(f"({number}){gap}({number}){gap}({number}){gap}([01]){gap}([01]){gap}({number}){gap}({number})")
+    return re.sub(r"([Aa])([^A-Za-z]*)", lambda part: part[1] + arc.sub(r"\1 \2 \3 \4 \5 \6 \7 ", part[2]), data)
 
 
 def swift_glyph(name, glyph_nodes, stroke_width):
@@ -162,7 +216,16 @@ def swift_glyph(name, glyph_nodes, stroke_width):
     for tag, attrs in glyph_nodes:
         if tag == "path" and attrs.keys() <= {"d", "stroke-width"}:
             commands = swift_path(attrs["d"])
-        elif tag == "rect" and attrs.keys() <= {"x", "y", "width", "height", "rx", "stroke-width"}:
+        elif tag == "circle" and attrs.keys() <= {"cx", "cy", "r", "fill"}:
+            x, y, radius = (float(attrs[key]) for key in ("cx", "cy", "r"))
+            commands = [f"path.addEllipse(in: CGRect(x: {x - radius:g}, y: {y - radius:g}, "
+                        f"width: {2 * radius:g}, height: {2 * radius:g}))"]
+        elif tag == "ellipse" and attrs.keys() <= {"cx", "cy", "rx", "ry"}:
+            x, y, rx, ry = (float(attrs[key]) for key in ("cx", "cy", "rx", "ry"))
+            commands = [f"path.addEllipse(in: CGRect(x: {x - rx:g}, y: {y - ry:g}, width: {2 * rx:g}, height: {2 * ry:g}))"]
+        elif tag == "line" and attrs.keys() <= {"x1", "x2", "y1", "y2"}:
+            commands = swift_path("M{x1} {y1}L{x2} {y2}".format(**attrs))
+        elif tag == "rect" and attrs.keys() <= {"x", "y", "width", "height", "rx", "ry", "stroke-width"}:
             x, y, width, height, radius = (float(attrs[key]) for key in ("x", "y", "width", "height", "rx"))
             commands = [f"path.addRoundedRect(in: CGRect(x: {x:g}, y: {y:g}, width: {width:g}, height: {height:g}), "
                         f"cornerSize: CGSize(width: {radius:g}, height: {radius:g}), style: .circular)"]
@@ -173,7 +236,7 @@ def swift_glyph(name, glyph_nodes, stroke_width):
 
 
 def build_swift(icons, stroke_width):
-    glyphs = {f"{group}.{role}": group + role.capitalize()
+    glyphs = {f"{group}.{role}": group + "".join(part.capitalize() for part in role.split("-"))
               for group, role in (name.split(".") for name in APPLE_ICONS)}
     lines = ["import SwiftUI", "", "enum IconGlyph: String {"]
     lines.extend(f'    case {case} = "{name}"' for name, case in glyphs.items())
@@ -226,8 +289,8 @@ def main():
     for set_id, filename in OUTPUTS.items():
         icons = resolve_icons(manifest, set_id)
         write_output(os.path.join(SHARED, filename), build(manifest, set_id, icons))
-        if set_id == "free":
-            write_output(SWIFT, build_swift(icons, manifest["sets"][set_id]["strokeWidth"]))
+        if set_id == SET:
+            write_output(SWIFT, build_swift(icons, SWIFT_STROKE))
 
 
 if __name__ == "__main__":

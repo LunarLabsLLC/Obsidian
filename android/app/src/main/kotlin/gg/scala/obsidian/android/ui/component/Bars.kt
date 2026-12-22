@@ -139,7 +139,7 @@ fun ItemRow(
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (kind == "login") LoginTile(title, host) else Tile(title)
+        ItemTile(title, kind, host)
         Column(modifier = Modifier.weight(1f)) {
             Label(
                 value = title,

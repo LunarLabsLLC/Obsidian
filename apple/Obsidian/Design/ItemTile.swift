@@ -16,6 +16,30 @@ enum LoginTone {
     }
 }
 
+enum LoginPicture: String, CaseIterable {
+    case mail, code, shop, bank, works, video
+
+    private var words: String {
+        switch self {
+        case .mail: "(e?mail|webmail|gmail|outlook|hotmail|proton|protonmail|fastmail|yahoo|inbox)"
+        case .code: "(git|github|gitlab|gitea|forgejo|codeberg|bitbucket|forge|sourcehut)"
+        case .shop: "(shop|store|market|amazon|ebay|etsy|shopify|aliexpress)"
+        case .bank: "(.*bank|banking|bankof.*|paypal|revolut|monzo|wise|chase|hsbc|barclays)"
+        case .works: "(works?|workspace|workday)"
+        case .video: "(tv|video|streaming|stream|netflix|youtube|twitch|hulu|disneyplus|vimeo)"
+        }
+    }
+
+    var asset: String { "Tile" + rawValue.capitalized }
+
+    static func matching(host: String?) -> LoginPicture? {
+        let words = (host ?? "").lowercased().split { $0 == "." || $0 == "-" }
+        return allCases.first { kind in
+            words.contains { $0.range(of: "^\\(kind.words)$", options: .regularExpression) != nil }
+        }
+    }
+}
+
 struct TileFold: Shape {
     func path(in rect: CGRect) -> Path {
         Path { path in
@@ -57,12 +81,47 @@ struct ToneTile: View {
 struct ItemTile: View {
     let item: ItemSummary
     let size: CGFloat
+    @Environment(\.palette) private var palette
+
+    private var glyph: IconGlyph {
+        switch item.kind {
+        case "password": .fieldPassword
+        case "note": .itemNote
+        case "card": .itemCard
+        case "identity": .itemIdentity
+        case "wifi": .itemWifi
+        case "alias": .fieldEmail
+        case "passkey": .itemPasskey
+        case "document": .itemDocument
+        case "ssh-key": .itemSshKey
+        case "api-credential": .itemApiCredential
+        case "database": .itemDatabase
+        case "server": .itemServer
+        case "env-file": .itemEnv
+        case "certificate": .itemCertificate
+        case "license": .itemLicence
+        case "recovery-codes": .itemRecoveryCodes
+        case "crypto-wallet": .itemCryptoPhrase
+        default: .itemCustom
+        }
+    }
 
     var body: some View {
-        if item.kind == "login" {
-            ToneTile(title: item.title, key: item.host, size: size)
+        if item.kind != "login" {
+            let database = item.kind == "database"
+            Icon(glyph, size: size / 2)
+                .foregroundStyle(database ? palette.databaseTileText : palette.neutralText)
+                .frame(width: size, height: size)
+                .background(database ? palette.databaseTile : palette.neutralSurface, in: .rect(cornerRadius: size * 0.28))
+                .accessibilityHidden(true)
+        } else if let picture = LoginPicture.matching(host: item.host) {
+            Image(picture.asset)
+                .resizable()
+                .frame(width: size, height: size)
+                .clipShape(.rect(cornerRadius: size * 0.28))
+                .accessibilityHidden(true)
         } else {
-            Tile(text: String(item.title.prefix(1)), size: size)
+            ToneTile(title: item.title, key: item.host, size: size)
         }
     }
 }
