@@ -65,6 +65,20 @@ private val glyphs = mapOf(
     "custom" to R.drawable.ic_item_custom,
 )
 
+private val kindNames = mapOf(
+    "wifi" to "Wi-Fi",
+    "ssh-key" to "SSH key",
+    "api-credential" to "API credential",
+    "env-file" to "Environment file",
+)
+
+internal fun kindName(kind: String): String =
+    kindNames[kind] ?: kind.replace('-', ' ').replaceFirstChar { it.uppercase(Locale.ROOT) }
+
+@DrawableRes
+internal fun kindGlyph(kind: String): Int =
+    if (kind == "login") R.drawable.ic_item_login else glyphs[kind] ?: R.drawable.ic_item_custom
+
 @DrawableRes
 internal fun loginPicture(host: String?): Int? {
     val words = host.orEmpty().lowercase(Locale.ROOT).split('.', '-')
@@ -83,7 +97,7 @@ fun ItemTile(title: String, kind: String, host: String?, size: Dp = Sizes.tile) 
                 contentAlignment = Alignment.Center,
             ) {
                 Glyph(
-                    icon = glyphs[kind] ?: R.drawable.ic_item_custom,
+                    icon = kindGlyph(kind),
                     description = null,
                     size = size * GLYPH_SCALE,
                     tint = if (database) colors.databaseTileFg else colors.statusNeutralFg,

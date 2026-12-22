@@ -27,9 +27,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -45,9 +47,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -125,8 +130,9 @@ fun GlyphButton(
     description: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = colors.textSecondary,
+    tint: Color = colors.textPrimary,
     enabled: Boolean = true,
+    size: Dp = Sizes.icon,
 ) = Box(
     modifier = modifier
         .size(Sizes.touchTarget)
@@ -134,7 +140,7 @@ fun GlyphButton(
         .clickable(enabled = enabled, onClickLabel = description, role = Role.Button) { onClick() },
     contentAlignment = Alignment.Center,
 ) {
-    Glyph(icon, description, tint = if (enabled) tint else colors.textDisabled)
+    Glyph(icon, description, size = size, tint = if (enabled) tint else colors.textDisabled)
 }
 
 @Composable
@@ -280,6 +286,7 @@ fun QuietButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     emphasized: Boolean = false,
+    strong: Boolean = false,
 ) = Box(
     modifier = modifier
         .sizeIn(minWidth = if (emphasized) Sizes.touchTarget else Space.none, minHeight = Sizes.touchTarget)
@@ -290,7 +297,7 @@ fun QuietButton(
 ) {
     Label(
         value = value,
-        style = if (emphasized) text.title else text.quietAction,
+        style = if (emphasized || strong) text.title else text.quietAction,
         color = when {
             !enabled -> colors.textDisabled
             emphasized -> colors.textPrimary
@@ -319,6 +326,7 @@ fun Banner(
         .background(colors.bgInset)
         .padding(horizontal = Space.medium, vertical = Space.snug),
     horizontalArrangement = Arrangement.spacedBy(Space.snug),
+    verticalAlignment = if (title == null && message == null) Alignment.CenterVertically else Alignment.Top,
 ) {
     Glyph(
         icon,
@@ -338,7 +346,7 @@ fun Banner(
             verticalArrangement = Arrangement.spacedBy(Space.tiny),
         ) {
             if (title != null) Label(title, style = text.label)
-            Label(value, style = text.support, color = if (error) colors.statusDangerFg else colors.textPrimary)
+            Label(value, style = text.fieldLabel, color = if (error) colors.statusDangerFg else colors.textPrimary)
         }
         if (!message.isNullOrBlank()) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
@@ -354,14 +362,14 @@ fun Banner(
 }
 
 @Composable
-fun GroupHead(value: String, modifier: Modifier = Modifier) = Heading(
+fun GroupHead(value: String, modifier: Modifier = Modifier, top: Dp = Space.roomy) = Heading(
     value = value,
     modifier = modifier
         .fillMaxWidth()
         .background(colors.bgSurface)
-        .padding(start = Space.medium, end = Space.medium, top = Space.snug, bottom = Space.tiny),
-    style = text.caption,
-    color = colors.textTertiary,
+        .padding(start = Space.roomy, end = Space.roomy, top = top, bottom = Space.small),
+    style = text.group,
+    color = colors.textSecondary,
 )
 
 @Composable
@@ -472,8 +480,14 @@ fun Divider(modifier: Modifier = Modifier) = Box(
 )
 
 @Composable
+fun Modifier.throughNavigationBar(color: Color): Modifier {
+    val bar = WindowInsets.navigationBars.getBottom(LocalDensity.current)
+    return drawBehind { drawRect(color, size = Size(size.width, size.height + bar)) }
+}
+
+@Composable
 fun VerticalRule(modifier: Modifier = Modifier) = Box(
     modifier = modifier
         .width(1.dp)
-        .background(colors.borderDefault),
+        .throughNavigationBar(colors.borderDefault),
 )

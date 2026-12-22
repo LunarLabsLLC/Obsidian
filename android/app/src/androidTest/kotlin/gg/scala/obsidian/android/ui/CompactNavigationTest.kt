@@ -28,6 +28,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -112,7 +113,7 @@ class CompactNavigationTest {
         compose.onNodeWithText("Login 21").assertIsDisplayed()
         destination("Generator").performClick().assertIsSelected()
         destination("Settings").performClick().assertIsSelected()
-        compose.onNodeWithText("All items").assertDoesNotExist()
+        compose.onNodeWithText("All items").assertIsDisplayed()
         destination("Items").performClick().assertIsSelected()
         compose.onNodeWithText("Login").assertIsDisplayed()
         compose.onNodeWithText("Login 21").assertIsDisplayed()
@@ -130,7 +131,7 @@ class CompactNavigationTest {
     }
 
     @Test
-    fun tabletRequestsItsInitialDetailDuringSyncAndKeepsThePendingSelection() {
+    fun tabletOpensNoItemUntilOneIsChosen() {
         val state = mutableStateOf(
             VaultUiState(route = Route.EDIT, draft = LoginDraft(), items = listOf(first), syncing = true),
         )
@@ -147,14 +148,9 @@ class CompactNavigationTest {
             }
         }
 
-        compose.runOnIdle {
-            assertTrue(openedItems.isEmpty())
-            state.value = state.value.copy(route = Route.LIST, draft = null)
-        }
-        compose.runOnIdle {
-            assertEquals(listOf(first), openedItems)
-            state.value = state.value.copy(items = listOf(first.copy(itemId = "2"), first))
-        }
+        compose.runOnIdle { state.value = state.value.copy(route = Route.LIST, draft = null) }
+        compose.runOnIdle { assertTrue(openedItems.isEmpty()) }
+        compose.onNodeWithText(first.title).performClick()
         compose.runOnIdle { assertEquals(listOf(first), openedItems) }
     }
 
@@ -241,6 +237,8 @@ class CompactNavigationTest {
             openFinding = { state.value = state.value.copy(detail = opened, editableVaultId = opened.summary.vaultId) },
             toggleFinding = { toggled = it },
             closeSecurity = { state.value = VaultUiState(route = Route.LIST) },
+            openSettings = { state.value = state.value.copy(route = Route.SETTINGS) },
+            closeSettings = { state.value = state.value.copy(route = Route.LIST) },
         )
         lateinit var input: InputModeManager
         compose.setContent {
@@ -252,7 +250,8 @@ class CompactNavigationTest {
             }
         }
         val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
-        compose.onNodeWithContentDescription("Security check").assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Security check").assertIsDisplayed().performClick()
         destination("Items").assertDoesNotExist()
         compose.onNodeWithText("Fair").assertIsDisplayed()
         compose.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
@@ -287,7 +286,7 @@ class CompactNavigationTest {
         compose.onNodeWithText("Dismiss").assertDoesNotExist()
         compose.onNodeWithContentDescription("Edit").assertDoesNotExist()
         compose.onNodeWithText("All items").performClick()
-        compose.onNodeWithContentDescription("Security check").assertIsDisplayed()
+        compose.onNodeWithText("Security check").assertDoesNotExist()
     }
 
     @Test
@@ -319,7 +318,8 @@ class CompactNavigationTest {
         }
         compose.onNodeWithText("No weak or reused passwords found", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Dismissed").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Weak").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Weak"))
+        compose.onNodeWithText("Weak").assertIsDisplayed()
         compose.runOnIdle {
             state.value = state.value.copy(breachPlan = pending.copy(passwords = 1u, lookups = 1u))
         }

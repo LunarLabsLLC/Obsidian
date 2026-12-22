@@ -6,7 +6,10 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.AndroidComposeTestRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -51,4 +54,11 @@ fun obsidianComposeRule() = AndroidComposeTestRule(
     var activity: ObsidianActivity? = null
     rule.scenario.onActivity { activity = it }
     checkNotNull(activity)
+}
+
+fun SemanticsNodeInteractionsProvider.pressCreateVault() {
+    val button = onNodeWithText("Create vault")
+    val scrolls = onAllNodes(hasText("Create vault") and hasAnyAncestor(hasScrollAction()))
+    if (scrolls.fetchSemanticsNodes().isNotEmpty()) button.performScrollTo()
+    button.performClick()
 }

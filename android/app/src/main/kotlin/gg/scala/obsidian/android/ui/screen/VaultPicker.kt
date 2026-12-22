@@ -1,9 +1,11 @@
 package gg.scala.obsidian.android.ui.screen
 
+import androidx.annotation.DrawableRes
 import android.view.Gravity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -39,6 +42,7 @@ import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.LoginTile
+import gg.scala.obsidian.android.ui.component.NavRow
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -53,7 +57,14 @@ internal fun VaultPicker(
     current: VaultView?,
     enabled: Boolean,
     onSelect: (String?) -> Unit,
+    onSecurity: (() -> Unit)? = null,
+    onSettings: (() -> Unit)? = null,
 ) {
+    val name = current?.name ?: "All items"
+    if (vaults.size < 2 && onSecurity == null && onSettings == null) {
+        Heading(name, Modifier.padding(start = Space.tiny), style = text.scope, maxLines = 1)
+        return
+    }
     var open by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val selectedId = current?.id
@@ -65,18 +76,17 @@ internal fun VaultPicker(
                 focus.clearFocus()
                 open = true
             }
-            .padding(start = Space.snug, end = Space.tiny),
-        horizontalArrangement = Arrangement.spacedBy(Space.tiny),
+            .padding(horizontal = Space.tiny),
+        horizontalArrangement = Arrangement.spacedBy(Space.small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (current != null) VaultTile(current)
         Heading(
-            value = current?.name ?: "All items",
+            value = name,
             modifier = Modifier.weight(1f, fill = false),
-            style = text.heading,
+            style = text.scope,
             maxLines = 1,
         )
-        Glyph(R.drawable.ic_chevron_down, null, tint = colors.textLink)
+        Glyph(R.drawable.ic_chevron_down, null)
     }
     if (!open) return
     val dismiss = { open = false }
@@ -84,8 +94,33 @@ internal fun VaultPicker(
         dismiss()
         if (id != selectedId) onSelect(id)
     }
+    ChoiceSheet("Show items from", dismiss) {
+        item { Choice("All items", R.drawable.ic_nav_all_items, selectedId == null) { choose(null) } }
+        items(vaults, key = { it.id }) { vault ->
+            Choice(vault.name, null, selectedId == vault.id, { VaultTile(vault) }) { choose(vault.id) }
+        }
+        for ((label, icon, action) in listOf(
+            Triple("Security check", R.drawable.ic_nav_security, onSecurity),
+            Triple("Settings", R.drawable.ic_action_settings, onSettings),
+        )) {
+            if (action != null) {
+                item {
+                    Box(Modifier.padding(horizontal = Space.snug)) {
+                        NavRow(icon, label, onClick = {
+                            dismiss()
+                            action()
+                        })
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ChoiceSheet(title: String, onDismiss: () -> Unit, choices: LazyListScope.() -> Unit) {
     val wide = wideWindow()
-    Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = wide)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = wide)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect { window?.setGravity(if (wide) Gravity.CENTER else Gravity.BOTTOM) }
         val shape = if (wide) {
@@ -93,7 +128,6 @@ internal fun VaultPicker(
         } else {
             RoundedCornerShape(topStart = Radius.key, topEnd = Radius.key)
         }
-        val title = "Show items from"
         Column(
             modifier = Modifier
                 .then(if (wide) Modifier.widthIn(max = Sizes.formPane) else Modifier)
@@ -103,38 +137,35 @@ internal fun VaultPicker(
                 .padding(vertical = Space.small)
                 .semantics { paneTitle = title },
         ) {
-            TopBar(titleContent = {
-                Heading(title, Modifier.padding(start = Space.snug), style = text.title)
-            }) {
-                GlyphButton(R.drawable.ic_action_close, "Close", dismiss)
+            TopBar(titleContent = { Heading(title, style = text.title) }) {
+                GlyphButton(R.drawable.ic_action_close, "Close", onDismiss)
             }
-            LazyColumn(Modifier.selectableGroup()) {
-                item { VaultChoice(null, selectedId == null, choose) }
-                items(vaults, key = { it.id }) { vault ->
-                    VaultChoice(vault, selectedId == vault.id, choose)
-                }
-            }
+            LazyColumn(Modifier.selectableGroup(), content = choices)
         }
     }
 }
 
 @Composable
-private fun VaultChoice(vault: VaultView?, selected: Boolean, onSelect: (String?) -> Unit) = Row(
+internal fun Choice(
+    label: String,
+    @DrawableRes icon: Int?,
+    selected: Boolean,
+    leading: @Composable () -> Unit = {
+        if (icon != null) Glyph(icon, null, size = Sizes.iconLarge, tint = colors.textSecondary)
+    },
+    onSelect: () -> Unit,
+) = Row(
     modifier = Modifier
         .fillMaxWidth()
         .heightIn(min = Sizes.touchTarget)
         .then(if (selected) Modifier.background(colors.bgSelected) else Modifier)
-        .selectable(selected = selected, role = Role.RadioButton) { onSelect(vault?.id) }
+        .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
         .padding(horizontal = Space.medium, vertical = Space.snug),
     horizontalArrangement = Arrangement.spacedBy(Space.snug),
     verticalAlignment = Alignment.CenterVertically,
 ) {
-    if (vault == null) {
-        Glyph(R.drawable.ic_nav_all_items, null, size = Sizes.iconLarge, tint = colors.textSecondary)
-    } else {
-        VaultTile(vault)
-    }
-    Label(vault?.name ?: "All items", Modifier.weight(1f), style = if (selected) text.title else text.bodyLarge)
+    leading()
+    Label(label, Modifier.weight(1f), style = if (selected) text.title else text.bodyLarge)
     if (selected) Glyph(R.drawable.ic_action_confirm, null, tint = colors.textLink)
 }
 

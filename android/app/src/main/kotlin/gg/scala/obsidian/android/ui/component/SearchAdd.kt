@@ -23,6 +23,7 @@ fun SearchAdd(
     query: String,
     onSearch: (String) -> Unit,
     onAdd: () -> Unit,
+    placeholder: String,
     modifier: Modifier = Modifier,
     readOnly: Boolean = false,
 ) = Box(modifier) {
@@ -31,7 +32,8 @@ fun SearchAdd(
         onValue = onSearch,
         label = "Search",
         readOnly = readOnly,
-        placeholder = "Search",
+        placeholder = placeholder,
+        filled = true,
         imeAction = ImeAction.Search,
         leading = { Glyph(R.drawable.ic_action_search, null, tint = colors.textTertiary) },
         trailing = { Spacer(Modifier.width(Sizes.keyCap)) },
@@ -41,12 +43,12 @@ fun SearchAdd(
             modifier = Modifier
                 .width(Sizes.keyCap)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(topEnd = Radius.field, bottomEnd = Radius.field))
+                .clip(RoundedCornerShape(topEnd = Radius.key, bottomEnd = Radius.key))
                 .clickable(onClickLabel = "New login", role = Role.Button) { onAdd() },
             contentAlignment = Alignment.Center,
         ) {
             Seam(colors.textPrimary, Modifier.matchParentSize())
-            Glyph(R.drawable.ic_action_add, "New login", tint = colors.bgSurface)
+            Glyph(R.drawable.ic_action_add, "New login", size = Sizes.iconLarge, tint = colors.bgSurface)
         }
     }
 }

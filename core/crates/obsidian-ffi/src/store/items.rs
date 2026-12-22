@@ -1,4 +1,5 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_otp::{OtpKind, OtpUri};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultId};
 
 use super::{ObsidianStore, hex, item, vault};
@@ -26,6 +27,8 @@ pub struct ItemFieldView {
     pub kind: String,
     pub concealed: bool,
     pub value: Option<String>,
+    #[uniffi(default = None)]
+    pub code_period: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -83,6 +86,7 @@ impl ObsidianStore {
                             kind: field.kind().name().to_owned(),
                             concealed,
                             value: if concealed { None } else { visible(field) },
+                            code_period: code_period(field),
                         }
                     })
                     .collect(),
@@ -115,6 +119,32 @@ impl ObsidianStore {
         generation: u64,
     ) -> Result<SecretBytes, ObsidianError> {
         self.reveal_field_inner(&vault_id, &item_id, &field_name, Some(generation))
+    }
+
+    pub fn one_time_code(
+        &self,
+        vault_id: String,
+        item_id: String,
+        field_name: String,
+        generation: u64,
+    ) -> Result<SecretBytes, ObsidianError> {
+        self.with(|session| {
+            if session.generation != generation {
+                return Err(ObsidianError::Locked);
+            }
+            let record = session.store.item(vault(&vault_id)?, item(&item_id)?)?;
+            let otp = record
+                .display_fields()
+                .find(|field| field.name() == field_name)
+                .and_then(otp)
+                .ok_or(ObsidianError::NotFound)?;
+            let OtpKind::Totp { period } = otp.kind() else {
+                return Err(ObsidianError::NotFound);
+            };
+            let now = super::sync::now_ms()? / 1000;
+            let code = obsidian_otp::totp(otp.secret(), now, period, otp.algorithm(), otp.digits());
+            Ok(SecretBytes::from(code.into_bytes()))
+        })
     }
 
     pub fn save_login(&self, input: LoginInput) -> Result<String, ObsidianError> {
@@ -191,6 +221,20 @@ impl ObsidianStore {
                 None => Ok(hex(&session.store.add_item(target, built)?.0)),
             }
         })
+    }
+}
+
+fn otp(field: &Field) -> Option<OtpUri> {
+    (*field.kind() == FieldKind::Totp)
+        .then(|| field.as_text())
+        .flatten()
+        .and_then(|uri| OtpUri::parse(uri).ok())
+}
+
+fn code_period(field: &Field) -> Option<u32> {
+    match otp(field)?.kind() {
+        OtpKind::Totp { period } => Some(period.seconds()),
+        OtpKind::Hotp { .. } => None,
     }
 }
 

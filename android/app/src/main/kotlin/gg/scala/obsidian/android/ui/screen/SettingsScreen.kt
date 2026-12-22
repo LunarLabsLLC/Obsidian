@@ -1,5 +1,6 @@
 package gg.scala.obsidian.android.ui.screen
 
+import gg.scala.obsidian.android.R
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -27,7 +29,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RESTORE_LINKED
+import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
+import gg.scala.obsidian.android.ui.component.NavRow
 import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.SectionHead
 import gg.scala.obsidian.android.ui.component.TopBar
@@ -41,7 +45,9 @@ import gg.scala.obsidian.ffi.SyncNowOutcome
 @Composable
 fun SettingsScreen(
     state: VaultUiState,
-    onBack: (() -> Unit)?,
+    onBack: () -> Unit,
+    onSecurity: () -> Unit,
+    onLock: () -> Unit,
     onChangeDeviceUnlock: () -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit,
@@ -50,13 +56,26 @@ fun SettingsScreen(
     maintenanceToAnnounce: Long?,
     onMaintenanceShown: (Long) -> Unit,
 ) = Column(modifier = Modifier.fillMaxSize()) {
-    TopBar(title = "Settings", back = state.itemsBackLabel, onBack = onBack)
+    TopBar(back = state.itemsBackLabel, onBack = onBack)
     Column(
         modifier = Modifier
+            .align(Alignment.CenterHorizontally)
+            .widthIn(max = Sizes.detailPane + Space.large * 2)
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = Space.medium),
+            .padding(horizontal = Space.large, vertical = Space.roomy),
     ) {
+        Heading("Settings", style = text.pageTitle)
+        if (state.restoreOffered == true) {
+            Label(
+                value = "This vault is on this device only.",
+                modifier = Modifier.padding(top = Space.hair),
+                style = text.support,
+                color = colors.textSecondary,
+            )
+        }
+        NavRow(R.drawable.ic_nav_security, "Security check", onSecurity)
+        NavRow(R.drawable.ic_action_lock, "Lock vault", onLock, divided = true)
         if (state.syncLinked) {
             val entry = state.maintenanceEntry
             val announce = remember(entry) { entry != null && entry == maintenanceToAnnounce }

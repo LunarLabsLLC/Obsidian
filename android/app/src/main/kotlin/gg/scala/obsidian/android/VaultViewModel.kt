@@ -23,6 +23,7 @@ import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ItemSummary
+import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
@@ -1377,7 +1378,7 @@ class VaultViewModel(
         state.update { it.copy(error = null, errorField = null) }
         read(wanted) {
             val value = readAfterBusy(wanted) {
-                session.reveal(view.summary.vaultId, view.summary.itemId, name)
+                readField(view, name)
             } ?: return@read
             value.consumed { bytes ->
                 synchronized(gate) {
@@ -1390,11 +1391,38 @@ class VaultViewModel(
                         )
                     }
                     revealExpiry = viewModelScope.launch {
-                        delay(REVEAL_MILLIS)
+                        val turnover = view.fields.firstOrNull { it.name == name }?.codePeriod
+                            ?.let { codeMillisLeft(it, System.currentTimeMillis()) }
+                            ?.takeIf { it < REVEAL_MILLIS }
+                        if (turnover != null) {
+                            delay(turnover)
+                            refreshCode(view, name, wanted)
+                        }
+                        delay(REVEAL_MILLIS - (turnover ?: 0))
                         synchronized(gate) {
                             if (isCurrent(wanted)) concealReveal(expiredField = name)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private fun readField(view: ItemView, name: String): ByteArray {
+        val item = view.summary
+        return if (view.fields.any { it.name == name && it.codePeriod != null }) {
+            session.oneTimeCode(item.vaultId, item.itemId, name, session.unlockGeneration())
+        } else {
+            session.reveal(item.vaultId, item.itemId, name)
+        }
+    }
+
+    private fun refreshCode(view: ItemView, name: String, wanted: (VaultUiState) -> Boolean) = read(wanted) {
+        val value = readAfterBusy(wanted) { readField(view, name) } ?: return@read
+        value.consumed { bytes ->
+            synchronized(gate) {
+                if (isCurrent(wanted)) {
+                    update { if (it.revealedField == name) it.copy(revealedValue = bytes.decodeToString()) else it }
                 }
             }
         }
@@ -1412,7 +1440,8 @@ class VaultViewModel(
             request == revealRequest && presentation == detailPresentation && it.detail === view && it.isShowing(item)
         }
         read(wanted) {
-            copySecret(item, name, label, nativeGeneration, wanted) { it.copy(copied = name) }
+            val code = view?.fields?.any { it.name == name && it.codePeriod != null } == true
+            copySecret(item, name, label, nativeGeneration, wanted, code) { it.copy(copied = name) }
         }
     }
 
@@ -1443,10 +1472,17 @@ class VaultViewModel(
         label: String,
         nativeGeneration: ULong,
         wanted: (VaultUiState) -> Boolean,
+        code: Boolean = false,
         copied: (VaultUiState) -> VaultUiState,
     ) {
         val value = try {
-            readAfterBusy(wanted) { session.reveal(item.vaultId, item.itemId, name, nativeGeneration) }
+            readAfterBusy(wanted) {
+                if (code) {
+                    session.oneTimeCode(item.vaultId, item.itemId, name, nativeGeneration)
+                } else {
+                    session.reveal(item.vaultId, item.itemId, name, nativeGeneration)
+                }
+            }
         } catch (_: ObsidianException.Locked) {
             null
         } ?: return
@@ -1455,7 +1491,7 @@ class VaultViewModel(
                 synchronized(gate) {
                     if (isCurrent(wanted) && unlockedGeneration() == nativeGeneration) {
                         copyToClipboard(label, bytes)
-                        update(copied)
+                        update { copied(it).copy(notice = "$label copied. $CLIPBOARD_NOTE") }
                     }
                 }
             }

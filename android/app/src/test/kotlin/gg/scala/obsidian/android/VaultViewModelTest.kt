@@ -601,9 +601,34 @@ class VaultViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("Password" to "revealed-password"), copied)
         assertEquals("password", model.ui.value.copied)
-        assertEquals("Login saved", model.ui.value.notice, "the copy raised a notice of its own")
+        assertEquals("Password copied. $CLIPBOARD_NOTE", model.ui.value.notice)
         model.clearCopied()
         assertNull(model.ui.value.copied)
+    }
+
+    @Test
+    fun aOneTimeCodeIsShownAndCopiedWithoutItsSecret() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        vault.seedLogin("Forge")
+        vault.codeFields += "totp"
+        val model = unlocked(vault)
+        model.open(model.ui.value.items.single())
+        advanceUntilIdle()
+
+        model.reveal("totp")
+        runCurrent()
+        assertEquals("revealed-code-totp", model.ui.value.revealedValue)
+        model.copy("totp", "One-time code")
+        advanceUntilIdle()
+        assertEquals(listOf("One-time code" to "revealed-code-totp"), copied)
+        assertTrue(vault.revealReads.isEmpty())
+        assertNull(model.ui.value.revealedField)
+    }
+
+    @Test
+    fun aCodeTurnsOverOnItsPeriod() {
+        assertEquals(30_000L, codeMillisLeft(30u, 60_000L))
+        assertEquals(1L, codeMillisLeft(30u, 89_999L))
     }
 
     @Test

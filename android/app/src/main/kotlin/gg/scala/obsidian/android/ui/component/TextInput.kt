@@ -88,6 +88,7 @@ fun TextInput(
     keyboard: KeyboardType = KeyboardType.Text,
     imeAction: ImeAction = ImeAction.Next,
     onSubmit: (() -> Unit)? = null,
+    filled: Boolean = false,
     leading: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
@@ -95,21 +96,26 @@ fun TextInput(
     val message = error
     var focused by remember { mutableStateOf(false) }
     val ring = colors.borderFocus
-    val shape = RoundedCornerShape(Radius.field)
+    val corner = if (filled) Radius.key else Radius.field
+    val shape = RoundedCornerShape(corner)
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Sizes.field)
-            .focusRing(focused, ring, Radius.field)
+            .heightIn(min = if (filled) Sizes.search else Sizes.field)
+            .focusRing(focused, ring, corner)
             .clip(shape)
-            .background(colors.bgSurface)
+            .background(if (filled) colors.bgInset else colors.bgSurface)
             .border(
                 width = 1.dp,
-                color = if (message != null) colors.statusDangerFg else colors.borderStrong,
+                color = when {
+                    message != null -> colors.statusDangerFg
+                    filled -> Color.Transparent
+                    else -> colors.borderStrong
+                },
                 shape = shape,
             )
-            .padding(start = Space.medium, end = Space.tiny),
-        horizontalArrangement = Arrangement.spacedBy(Space.small),
+            .padding(start = if (filled) Space.snug else Space.medium, end = Space.tiny),
+        horizontalArrangement = Arrangement.spacedBy(if (filled) Space.snug else Space.small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading?.invoke()

@@ -1,16 +1,19 @@
 package gg.scala.obsidian.android.ui.component
 
+import gg.scala.obsidian.android.CLIPBOARD_NOTE
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -26,6 +29,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
@@ -35,6 +39,9 @@ import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
+private val ROW_COPY_INSET = 13.dp
+private const val TOAST_WIDTH = 0.9f
+
 @Composable
 fun BackButton(value: String, onBack: () -> Unit, modifier: Modifier = Modifier) = Row(
     modifier = modifier
@@ -42,11 +49,11 @@ fun BackButton(value: String, onBack: () -> Unit, modifier: Modifier = Modifier)
         .clip(RoundedCornerShape(Radius.medium))
         .clickable(onClickLabel = value, role = Role.Button) { onBack() }
         .padding(start = Space.tiny, end = Space.snug),
-    horizontalArrangement = Arrangement.spacedBy(Space.hair),
+    horizontalArrangement = Arrangement.spacedBy(Space.tiny),
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Glyph(R.drawable.ic_chevron_left, null, size = Sizes.icon, tint = colors.textLink)
-    Label(value, style = text.quietAction, color = colors.textLink, maxLines = 1)
+    Label(value, style = text.back, color = colors.textLink, maxLines = 1)
 }
 
 @Composable
@@ -57,10 +64,11 @@ fun TopBar(
     onBack: (() -> Unit)? = null,
     titleBelowActions: Boolean = false,
     titleContent: (@Composable () -> Unit)? = null,
+    height: Dp = Sizes.bar,
     actions: @Composable () -> Unit = {},
-) = Column(modifier.fillMaxWidth().padding(horizontal = Space.tiny)) {
+) = Column(modifier.fillMaxWidth().padding(horizontal = Space.medium)) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = Sizes.bar),
+        modifier = Modifier.fillMaxWidth().heightIn(min = height),
         horizontalArrangement = Arrangement.spacedBy(Space.tiny),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -72,7 +80,7 @@ fun TopBar(
         } else {
             Heading(
                 value = title,
-                modifier = Modifier.weight(1f).padding(horizontal = Space.snug),
+                modifier = Modifier.weight(1f).padding(horizontal = Space.tiny),
                 style = text.heading,
                 maxLines = 1,
             )
@@ -84,7 +92,7 @@ fun TopBar(
     } else if (titleBelowActions && title.isNotEmpty()) {
         Heading(
             value = title,
-            modifier = Modifier.padding(horizontal = Space.snug),
+            modifier = Modifier.padding(horizontal = Space.tiny),
             style = text.heading,
         )
     }
@@ -102,55 +110,55 @@ fun ItemRow(
     host: String? = null,
     onCopyPassword: (() -> Unit)? = null,
     copied: Boolean = false,
+    divided: Boolean = false,
     status: (@Composable () -> Unit)? = null,
 ) {
-    val marker = colors.borderSelected
     val fill = colors.bgSelected
+    val line = colors.borderDefault
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = Sizes.row)
             .background(colors.bgSurface)
             .drawBehind {
-                if (!selected) return@drawBehind
-                val inset = Space.small.toPx()
-                val bar = Size(Space.tiny.toPx(), Space.large.toPx())
-                drawRoundRect(
-                    color = fill,
-                    topLeft = Offset(inset, 0f),
-                    size = Size(size.width - 2 * inset, size.height),
-                    cornerRadius = CornerRadius(Radius.xlarge.toPx()),
-                )
-                drawRoundRect(
-                    color = marker,
-                    topLeft = Offset(0f, (size.height - bar.height) / 2),
-                    size = bar,
-                    cornerRadius = CornerRadius(bar.width / 2),
-                )
+                if (selected) {
+                    val inset = Space.small.toPx()
+                    drawRoundRect(
+                        color = fill,
+                        topLeft = Offset(inset, 0f),
+                        size = Size(size.width - 2 * inset, size.height),
+                        cornerRadius = CornerRadius(Radius.field.toPx()),
+                    )
+                }
+                if (divided) {
+                    val start = (Space.roomy + Sizes.tile + Space.snug).toPx()
+                    drawRect(
+                        color = line,
+                        topLeft = Offset(start, 0f),
+                        size = Size(size.width - start - Space.roomy.toPx(), 1.dp.toPx()),
+                    )
+                }
             }
             .semantics { if (selected) this.selected = true }
             .clickable(enabled = enabled, onClickLabel = "Open", role = Role.Button) { onClick() }
             .padding(
-                start = Space.medium,
-                end = if (onCopyPassword == null) Space.medium else Space.tiny,
-                top = Space.small,
-                bottom = Space.small,
+                start = Space.roomy,
+                end = if (onCopyPassword == null) Space.roomy else ROW_COPY_INSET,
+                top = Space.snug,
+                bottom = Space.snug,
             ),
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ItemTile(title, kind, host)
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.hair)) {
             Label(
                 value = title,
-                style = text.body.copy(
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                ),
-                maxLines = 1,
+                style = if (selected) text.rowTitle.copy(fontWeight = FontWeight.Bold) else text.rowTitle,
+                maxLines = 2,
             )
             status?.invoke()
             if (subtitle.isNotEmpty()) {
-                Label(subtitle, style = text.label, color = colors.textSecondary, maxLines = 1)
+                Label(subtitle, style = text.rowDetail, color = colors.textSecondary, maxLines = 1)
             }
         }
         if (onCopyPassword != null) {
@@ -159,9 +167,12 @@ fun ItemRow(
                 icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
                 description = if (copied) "Copied password for $account" else "Copy password for $account",
                 onClick = onCopyPassword,
-                modifier = if (copied) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                modifier = Modifier
+                    .size(Sizes.tile)
+                    .semantics { if (copied) liveRegion = LiveRegionMode.Polite },
                 tint = if (copied) colors.statusSuccessFg else colors.textSecondary,
                 enabled = enabled,
+                size = Sizes.iconRow,
             )
         }
     }
@@ -172,54 +183,71 @@ fun FieldRow(
     label: String,
     modifier: Modifier = Modifier,
     height: Dp = Sizes.fieldRow,
+    divided: Boolean = true,
     actions: @Composable () -> Unit = {},
     value: @Composable () -> Unit,
-) = Column(modifier = modifier.fillMaxWidth()) {
+) = Box(modifier = modifier.fillMaxWidth()) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = height)
-            .padding(vertical = Space.small),
-        horizontalArrangement = Arrangement.spacedBy(Space.snug),
+            .padding(vertical = Space.snug),
+        horizontalArrangement = Arrangement.spacedBy(Space.small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
             modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {},
             verticalArrangement = Arrangement.spacedBy(Space.hair),
         ) {
-            Label(label, style = text.label, color = colors.textSecondary)
+            Label(label, style = text.fieldLabel, color = colors.textSecondary)
             value()
         }
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(Space.tiny),
-            verticalAlignment = Alignment.CenterVertically,
-            content = { actions() },
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, content = { actions() })
     }
-    Divider()
+    if (divided) Divider(Modifier.align(Alignment.BottomStart))
 }
 
 @Composable
-fun Toast(message: String?, modifier: Modifier = Modifier) {
-    if (message == null) return
-    Box(
-        modifier = modifier
+fun NavRow(@DrawableRes icon: Int, label: String, onClick: () -> Unit, divided: Boolean = false) = Box {
+    Row(
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Space.medium, vertical = Space.small),
-        contentAlignment = Alignment.Center,
+            .heightIn(min = Sizes.bar)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = Space.tiny),
+        horizontalArrangement = Arrangement.spacedBy(Space.snug),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
+        Glyph(icon, null, size = Sizes.iconNav, tint = colors.textSecondary)
+        Label(label, style = text.navRow)
+    }
+    if (divided) Divider()
+}
+
+@Composable
+fun Toast(message: String?, modifier: Modifier = Modifier) = BoxWithConstraints(
+    modifier = modifier.fillMaxWidth().padding(bottom = Space.medium),
+    contentAlignment = Alignment.Center,
+) {
+    if (message == null) return@BoxWithConstraints
+    val copied = message.endsWith(CLIPBOARD_NOTE)
+    Row(
+        modifier = Modifier
+            .widthIn(max = maxWidth * TOAST_WIDTH)
+            .clip(RoundedCornerShape(Radius.xlarge))
+            .background(colors.textPrimary)
+            .padding(horizontal = Space.medium, vertical = Space.snug),
+        horizontalArrangement = Arrangement.spacedBy(Space.small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (copied) Glyph(R.drawable.ic_action_confirm, null, size = Sizes.iconNav, tint = colors.bgSurface)
         Label(
             value = message,
             modifier = Modifier
-                .widthIn(max = Sizes.keyPane)
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(Radius.medium))
-                .background(colors.bgOverlay)
-                .border(1.dp, colors.borderStrong, RoundedCornerShape(Radius.medium))
-                .padding(horizontal = Space.snug, vertical = Space.small)
-                .semantics { liveRegion = LiveRegionMode.Polite },
-            style = text.bodySmall,
-            color = colors.textPrimary,
+                .weight(1f, fill = false)
+                .semantics { if (!copied) liveRegion = LiveRegionMode.Polite },
+            style = text.toast,
+            color = colors.bgSurface,
         )
     }
 }

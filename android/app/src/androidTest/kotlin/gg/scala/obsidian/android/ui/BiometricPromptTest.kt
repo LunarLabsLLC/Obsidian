@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -43,7 +45,7 @@ class BiometricPromptTest {
     }
 
     @Test
-    fun theDeviceUnlockArrangementStaysUntilThePromptIsCancelled() {
+    fun theUnlockScreenWaitsWhileThePromptIsOpen() {
         var state by mutableStateOf(VaultUiState(route = Route.UNLOCK, biometricOffered = true))
         compose.setContent {
             ObsidianTheme {
@@ -57,10 +59,11 @@ class BiometricPromptTest {
         }
         compose.onNodeWithText("Unlock with screen lock").performClick()
         compose.onNodeWithText("Unlocking").assertIsDisplayed()
-        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("Unlock with screen lock").assertIsNotEnabled()
 
         compose.runOnIdle { state = state.copy(busy = false) }
         compose.onNode(hasSetTextAction()).assertExists()
         compose.onNodeWithText("Unlocking").assertDoesNotExist()
+        compose.onNodeWithText("Unlock with screen lock").assertIsEnabled()
     }
 }

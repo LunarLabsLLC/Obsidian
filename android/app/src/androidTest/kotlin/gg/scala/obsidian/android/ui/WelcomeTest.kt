@@ -36,11 +36,6 @@ class WelcomeTest {
         compose.runOnUiThread { compose.activity.onBackPressedDispatcher.onBackPressed() }
         compose.waitUntil(WAIT) { shown("Create a vault") }
         assertEquals(false, lightStatusBar())
-
-        compose.onNodeWithText("Create a vault").performClick()
-        compose.waitUntil(WAIT) { shown("Create your vault") }
-        compose.onNodeWithText("Back").performClick()
-        compose.waitUntil(WAIT) { shown("Create a vault") }
     }
 
     private fun lightStatusBar(): Boolean = compose.runOnIdle {

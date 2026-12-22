@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -94,6 +95,8 @@ private const val PHONE_FOLDS_WIDTH = 1.48f
 private const val PHONE_FOLDS_HEIGHT = 0.32f
 private const val WIDE_FOLDS_WIDTH = 0.52f
 private const val WIDE_FOLDS_HEIGHT = 0.6f
+private const val UNLOCK_FOLDS_WIDTH = 1.56f
+private const val UNLOCK_FOLDS_START = -0.0392f
 
 /**
  * @author Luna
@@ -179,7 +182,7 @@ fun ObsidianApp(
     val folds = onFolds && !(wide && keyboard)
     LightStatusBar(!folds && !LocalDarkTheme.current)
     Box(modifier.fillMaxSize().background(colors.bgSurface)) {
-        if (folds) FoldsLayer(wide)
+        if (folds) FoldsLayer(wide, unlock = state.route == Route.UNLOCK)
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
@@ -200,13 +203,17 @@ private fun LightStatusBar(light: Boolean) {
 }
 
 @Composable
-private fun FoldsLayer(wide: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun FoldsLayer(wide: Boolean, unlock: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
     Folds(
         Modifier
             .wrapContentSize(Alignment.TopStart, unbounded = true)
-            .size(maxWidth * PHONE_FOLDS_WIDTH, maxHeight * PHONE_FOLDS_HEIGHT),
+            .offset(x = if (unlock) maxWidth * UNLOCK_FOLDS_START else 0.dp)
+            .size(
+                maxWidth * (if (unlock) UNLOCK_FOLDS_WIDTH else PHONE_FOLDS_WIDTH),
+                maxHeight * PHONE_FOLDS_HEIGHT,
+            ),
     )
-    if (wide) {
+    if (wide && !unlock) {
         Folds(
             Modifier
                 .fillMaxWidth(WIDE_FOLDS_WIDTH)
@@ -301,19 +308,24 @@ private fun VaultContent(
                 Route.SETTINGS -> {
                     SecureScreen()
                     BackHandler { actions.closeSettings() }
-                    Pane(Sizes.formPane) {
-                        SettingsScreen(
-                            state = state,
-                            onBack = if (compact) null else actions.closeSettings,
-                            onChangeDeviceUnlock = actions.askToChangeDeviceUnlock,
-                            onBackup = actions.openBackup,
-                            onRestore = actions.openRestore,
-                            returnedFrom = settingsCaller,
-                            onSync = actions.syncNow,
-                            maintenanceToAnnounce = maintenanceToAnnounce,
-                            onMaintenanceShown = { maintenanceShown = it },
-                        )
-                    }
+                    SettingsScreen(
+                        state = state,
+                        onBack = actions.closeSettings,
+                        onSecurity = {
+                            if (!state.busy) {
+                                actions.closeSettings()
+                                actions.openSecurity()
+                            }
+                        },
+                        onLock = actions.lock,
+                        onChangeDeviceUnlock = actions.askToChangeDeviceUnlock,
+                        onBackup = actions.openBackup,
+                        onRestore = actions.openRestore,
+                        returnedFrom = settingsCaller,
+                        onSync = actions.syncNow,
+                        maintenanceToAnnounce = maintenanceToAnnounce,
+                        onMaintenanceShown = { maintenanceShown = it },
+                    )
                 }
                 Route.DEVICE_UNLOCK -> {
                     SecureScreen()
@@ -466,7 +478,6 @@ private fun UnlockSteps(state: VaultUiState, actions: VaultActions) {
                 onUseRecoveryKey = actions.useRecoveryKey,
                 onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
                 passwordFocus = password,
-                passwordFirst = returning,
             )
         }
         LaunchedEffect(Unit) { if (returning) password.requestFocus() }
@@ -589,9 +600,10 @@ private fun VaultPanes(
                 if (!twoPane || draft != null || !state.busy) leaveEditor(actions.newLogin)
             },
             onSecurity = { leaveEditor(actions.openSecurity) },
-            onSettings = if (twoPane) ({ leaveEditor(actions.openSettings) }) else null,
+            onSettings = { leaveEditor(actions.openSettings) },
             onLock = actions.lock,
             onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
+            wide = twoPane,
             modifier = modifier,
             listState = listState,
             maintenanceToAnnounce = maintenanceToAnnounce,
@@ -609,6 +621,7 @@ private fun VaultPanes(
             copied = state.copied,
             zone = zone,
             wide = twoPane,
+            vault = state.vaults.firstOrNull { it.id == item?.vaultId },
             onBack = onBack,
             onEdit = if (item != null && state.canEditDetail) {
                 { actions.editDetail(item) }
@@ -633,11 +646,6 @@ private fun VaultPanes(
                 ) {
                     actions.openFinding(first)
                 }
-            }
-        } else {
-            LaunchedEffect(state.selectedVaultId, state.items.firstOrNull()?.itemId, draft == null, state.detail == null) {
-                val first = state.items.firstOrNull()
-                if (draft == null && state.detail == null && !state.detailLoading && first != null) actions.open(first)
             }
         }
     }

@@ -45,7 +45,7 @@ class TabletEditorKeyboardTest {
         compose.onNodeWithText("Create vault").performScrollTo().performClick()
         compose.waitUntil(WAIT) { shown("I saved it, continue") }
         compose.checkSavedRecoveryKey(compose.shownRecoveryKey())
-        compose.waitUntil(WAIT) { shown("Search") }
+        compose.waitUntil(WAIT) { shown("Search all items") }
         compose.onNodeWithContentDescription("New login").performClick()
 
         val title = compose.onNodeWithContentDescription("Title")

@@ -28,6 +28,8 @@ import gg.scala.obsidian.android.ui.theme.text
 import gg.scala.obsidian.ffi.PasswordStrength
 
 private val METER_HEIGHT = 6.dp
+private const val PASSWORD_HINT = "At least 12 characters, rated Good or Strong. Several unrelated words work " +
+    "well; digits and symbols are not required."
 
 @Composable
 fun NewPasswordFields(
@@ -38,12 +40,23 @@ fun NewPasswordFields(
     onRepeat: (String) -> Unit,
     onToggleReveal: () -> Unit,
     onSubmit: () -> Unit,
+    quiet: Boolean = false,
 ) {
+    val guided = !quiet || state.password.isNotEmpty()
+    val toggle = @Composable { noun: String ->
+        RevealToggle(
+            revealed = state.revealPassword,
+            noun = noun,
+            onToggle = onToggleReveal,
+            revealIcon = R.drawable.ic_action_reveal,
+            concealIcon = R.drawable.ic_action_conceal,
+        )
+    }
     FormField(
         label = label,
-        hint = "At least 12 characters, rated Good or Strong. Several unrelated words work " +
-            "well; digits and symbols are not required.",
+        hint = PASSWORD_HINT.takeIf { guided },
         error = state.error.takeIf { state.errorField == Field.PASSWORD },
+        showLabel = guided,
         labelAction = { StrengthMeter(state.strength, rated = state.password.isNotEmpty()) },
     ) { name ->
         TextInput(
@@ -53,18 +66,11 @@ fun NewPasswordFields(
             secret = true,
             revealed = state.revealPassword,
             error = state.error.takeIf { state.errorField == Field.PASSWORD },
-            trailing = {
-                RevealToggle(
-                    revealed = state.revealPassword,
-                    noun = "master password",
-                    onToggle = onToggleReveal,
-                    revealIcon = R.drawable.ic_action_reveal,
-                    concealIcon = R.drawable.ic_action_conceal,
-                )
-            },
+            placeholder = name.takeIf { quiet },
+            trailing = { toggle("master password") },
         )
     }
-    FormField(label = repeatLabel, error = state.error.takeIf { state.errorField == Field.REPEAT }) { name ->
+    FormField(label = repeatLabel, error = state.error.takeIf { state.errorField == Field.REPEAT }, showLabel = !quiet) { name ->
         TextInput(
             value = state.repeat,
             onValue = onRepeat,
@@ -74,6 +80,8 @@ fun NewPasswordFields(
             error = state.error.takeIf { state.errorField == Field.REPEAT },
             imeAction = ImeAction.Go,
             onSubmit = onSubmit,
+            placeholder = name.takeIf { quiet },
+            trailing = if (quiet) ({ toggle("repeat master password") }) else null,
         )
     }
 }
