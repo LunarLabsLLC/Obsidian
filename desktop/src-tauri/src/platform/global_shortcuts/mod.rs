@@ -18,12 +18,3 @@ impl GlobalShortcuts {
 
     pub fn shutdown(_: &tauri::AppHandle) {}
 }
-
-#[cfg(not(target_os = "linux"))]
-pub struct ShortcutSetup;
-
-#[cfg(not(target_os = "linux"))]
-#[derive(Debug)]
-pub enum ShortcutBindingError {
-    Unsupported,
-}

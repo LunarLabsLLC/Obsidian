@@ -418,6 +418,8 @@ jobs:
         run: .shipyard/jobs/windows-desktop.sh
 
   apple-ui:
+    needs:
+      - secrets
     events:
       - schedule
       - manual
