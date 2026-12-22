@@ -35,7 +35,7 @@ enum LoginPicture: String, CaseIterable {
     static func matching(host: String?) -> LoginPicture? {
         let words = (host ?? "").lowercased().split { $0 == "." || $0 == "-" }
         return allCases.first { kind in
-            words.contains { $0.range(of: "^\\(kind.words)$", options: .regularExpression) != nil }
+            words.contains { $0.range(of: "^\(kind.words)$", options: .regularExpression) != nil }
         }
     }
 }
