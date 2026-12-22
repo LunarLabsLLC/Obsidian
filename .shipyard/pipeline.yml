@@ -443,7 +443,7 @@ jobs:
       - manual
     branches:
       - main
-    timeout_minutes: 120
+    timeout_minutes: 180
     runner:
       os: darwin
       labels:

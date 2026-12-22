@@ -972,14 +972,19 @@ private struct Tour {
 
     func shot(_ name: String) {
         Thread.sleep(forTimeInterval: 0.8)
-        keep(name, XCTAttachment(screenshot: app.screenshot()))
+        keep(name, app.screenshot())
     }
 
     func screen(_ name: String) {
-        keep(name, XCTAttachment(screenshot: XCUIScreen.main.screenshot()))
+        keep(name, XCUIScreen.main.screenshot())
     }
 
-    private func keep(_ name: String, _ attachment: XCTAttachment) {
+    private func keep(_ name: String, _ screenshot: XCUIScreenshot) {
+        if let folder = ProcessInfo.processInfo.environment["OBSIDIAN_SHOTS"] {
+            let file = URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")
+            XCTAssertNoThrow(try screenshot.pngRepresentation.write(to: file))
+        }
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = "\(name)-\(scheme)"
         attachment.lifetime = .keepAlways
         XCTContext.runActivity(named: attachment.name ?? name) { $0.add(attachment) }

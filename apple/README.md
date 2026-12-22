@@ -12,7 +12,6 @@ same code without pulling in the app.
 | `scripts/build-core.sh` | builds the Rust staticlibs, generates the Swift bindings and the XCFramework, then runs `xcodegen` |
 | `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size; `--ui` runs only the UI tests, one simulator at a time, each leg stopped after 75 minutes; Shipyard runs it nightly and on demand in the `apple-ui` job; `--tour` runs only the screenshot tour, which the `apple-tour` job uploads as `apple-screenshots` |
 | `scripts/check-core.sh` | refuses to test against generated bindings older than the Rust core |
-| `scripts/name-shots.sh` | renames the exported tour attachments to `01-welcome.png` and so on |
 | `ObsidianVault/` | vault session, `HttpSyncTransport`, Keychain unlock key, clipboard |
 | `Obsidian/` | app: design tokens, components, screens, app model |
 | `ObsidianTests/`, `ObsidianUITests/` | unit tests and the XCUITest flows |
