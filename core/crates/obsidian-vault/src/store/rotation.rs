@@ -2851,6 +2851,7 @@ mod tests {
         store
             .apply(vec![Change::Slot(PENDING_ROTATION_SLOT, vec![0])])
             .unwrap();
+        assert!(!store.can_edit_item(personal, github));
         assert_eq!(
             store.reseal_plan().err(),
             Some(VaultError::RevocationUnfinished)
@@ -2858,6 +2859,7 @@ mod tests {
         store
             .apply(vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)])
             .unwrap();
+        assert!(store.can_edit_item(personal, github));
         let old = AttachmentId([7; ID_LEN]);
         for attempt in 1..=MAX_RESEAL_ATTEMPTS {
             assert_eq!(

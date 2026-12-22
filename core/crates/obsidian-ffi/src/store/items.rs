@@ -90,21 +90,31 @@ impl ObsidianStore {
         })
     }
 
+    pub fn can_edit_item(&self, vault_id: String, item_id: String) -> Result<bool, ObsidianError> {
+        self.with(|session| {
+            Ok(session
+                .store
+                .can_edit_item(vault(&vault_id)?, item(&item_id)?))
+        })
+    }
+
     pub fn reveal_field(
         &self,
         vault_id: String,
         item_id: String,
         field_name: String,
     ) -> Result<SecretBytes, ObsidianError> {
-        self.with(|session| {
-            let record = session.store.item(vault(&vault_id)?, item(&item_id)?)?;
-            let field = record
-                .display_fields()
-                .find(|field| field.name() == field_name)
-                .ok_or(ObsidianError::NotFound)?;
-            let text = field.as_text().ok_or(ObsidianError::NotFound)?;
-            Ok(SecretBytes::from(text.as_bytes().to_vec()))
-        })
+        self.reveal_field_inner(&vault_id, &item_id, &field_name, None)
+    }
+
+    pub fn reveal_field_in_generation(
+        &self,
+        vault_id: String,
+        item_id: String,
+        field_name: String,
+        generation: u64,
+    ) -> Result<SecretBytes, ObsidianError> {
+        self.reveal_field_inner(&vault_id, &item_id, &field_name, Some(generation))
     }
 
     pub fn save_login(&self, input: LoginInput) -> Result<String, ObsidianError> {
@@ -121,6 +131,27 @@ impl ObsidianStore {
 }
 
 impl ObsidianStore {
+    fn reveal_field_inner(
+        &self,
+        vault_id: &str,
+        item_id: &str,
+        field_name: &str,
+        generation: Option<u64>,
+    ) -> Result<SecretBytes, ObsidianError> {
+        self.with(|session| {
+            if generation.is_some_and(|generation| session.generation != generation) {
+                return Err(ObsidianError::Locked);
+            }
+            let record = session.store.item(vault(vault_id)?, item(item_id)?)?;
+            let field = record
+                .display_fields()
+                .find(|field| field.name() == field_name)
+                .ok_or(ObsidianError::NotFound)?;
+            let text = field.as_text().ok_or(ObsidianError::NotFound)?;
+            Ok(SecretBytes::from(text.as_bytes().to_vec()))
+        })
+    }
+
     fn save_login_inner(
         &self,
         input: LoginInput,

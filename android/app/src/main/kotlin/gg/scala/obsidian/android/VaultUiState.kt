@@ -105,9 +105,18 @@ data class VaultUiState(
     val restoreOffered: Boolean? = null,
     val restore: RestoreState? = null,
     val resuming: Boolean = false,
+    val editableVaultId: String? = null,
 ) {
     val canEditDetail: Boolean
-        get() = !securityOpen || (securityEntry?.editable == true && detail?.summary?.kind == "login")
+        get() = editVaultId != null
+
+    internal val editVaultId: String?
+        get() {
+            val item = detail?.summary?.takeIf { it.kind == "login" } ?: return null
+            return item.vaultId.takeIf {
+                it == editableVaultId && (!securityOpen || securityEntry?.editable == true)
+            }
+        }
 
     val securityEntry: SecurityEntryView?
         get() = detail?.summary?.let { item ->

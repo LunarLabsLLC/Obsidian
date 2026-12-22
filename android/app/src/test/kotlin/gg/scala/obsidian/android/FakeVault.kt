@@ -44,6 +44,7 @@ class FakeVault(
             field = value
         }
     var catalog = listOf(VaultView(VAULT, "Personal", true))
+    var readOnlyVaults = emptySet<String>()
     var queries = mutableListOf<String?>()
     var failUnlockWith: Exception? = null
     var failEnrolWith: Exception? = null
@@ -185,11 +186,15 @@ class FakeVault(
             summary = summary(itemId, held.first, held.second),
             fields = buildList {
                 add(ItemFieldView("username", "text", false, held.first.username))
-                if (held.first.password != null) add(ItemFieldView("password", "password", true, null))
+                if (held.first.password != null) add(ItemFieldView("password", "hidden", true, null))
                 add(ItemFieldView("url", "url", false, held.first.website))
             },
         ).also { duringItem?.also { duringItem = null }?.invoke() }
     }
+
+    override fun canEditItem(vaultId: String, itemId: String): Boolean =
+        !locked && vaultId !in readOnlyVaults && catalog.any { it.id == vaultId } &&
+            stored[itemId]?.first?.vaultId == vaultId
 
     var report = SecurityReportView(0u, emptyList())
     val findingChanges = mutableListOf<Pair<SecurityCheck, Boolean>>()
@@ -226,6 +231,11 @@ class FakeVault(
     override fun reveal(vaultId: String, itemId: String, field: String): ByteArray {
         interrupted()
         return "revealed-$field".toByteArray().also { handed += it }
+    }
+
+    override fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray {
+        if (generation != unlockGeneration()) throw ObsidianException.Locked()
+        return reveal(vaultId, itemId, field)
     }
 
     override fun unlockGeneration(): ULong {

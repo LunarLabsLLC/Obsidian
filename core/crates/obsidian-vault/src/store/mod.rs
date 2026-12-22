@@ -2088,6 +2088,17 @@ impl VaultStore {
         Ok(ids)
     }
 
+    pub fn can_edit_item(&self, vault: VaultId, item: ItemId) -> bool {
+        !self.is_read_only()
+            && !self.item_writes_blocked(false)
+            && self.live_item(vault, item).is_ok()
+    }
+
+    fn item_writes_blocked(&self, landing_identity: bool) -> bool {
+        (self.account.slots.contains_key(PENDING_IDENTITY_SLOT) && !landing_identity)
+            || self.account.slots.contains_key(PENDING_ROTATION_SLOT)
+    }
+
     pub fn edit_item(
         &mut self,
         vault: VaultId,
@@ -2455,8 +2466,7 @@ impl VaultStore {
             && changes
                 .iter()
                 .any(|change| matches!(change, Change::DeleteSlot(PENDING_IDENTITY_SLOT)));
-        if ((self.account.slots.contains_key(PENDING_IDENTITY_SLOT) && !landing)
-            || self.account.slots.contains_key(PENDING_ROTATION_SLOT))
+        if self.item_writes_blocked(landing)
             && changes.iter().any(|change| {
                 !matches!(
                     change,

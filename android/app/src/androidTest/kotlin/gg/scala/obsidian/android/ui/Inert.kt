@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android.ui
 
 import gg.scala.obsidian.ffi.BreachPlanView
+import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 
@@ -31,6 +32,9 @@ fun inertActions(
     finishRestore: () -> Unit = {},
     selectVault: (String?) -> Unit = {},
     cancelDraft: () -> Unit = {},
+    editDetail: (ItemSummary) -> Unit = {},
+    reveal: (String) -> Unit = {},
+    copy: (String, String, ItemSummary) -> Unit = { _, _, _ -> },
 ) = VaultActions(
     password = {},
     repeat = {},
@@ -58,12 +62,12 @@ fun inertActions(
     toggleFinding = toggleFinding,
     closeDetail = closeDetail,
     newLogin = {},
-    editDetail = {},
+    editDetail = editDetail,
     changeDraft = {},
     cancelDraft = cancelDraft,
     saveDraft = saveDraft,
-    reveal = {},
-    copy = { _, _ -> },
+    reveal = reveal,
+    copy = copy,
     clearCopied = {},
     clearNotice = {},
     dismissDeviceUnlockOff = {},

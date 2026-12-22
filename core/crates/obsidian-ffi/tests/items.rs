@@ -225,6 +225,35 @@ fn a_copied_field_comes_back_only_for_a_field_that_exists() {
 }
 
 #[test]
+fn a_queued_field_reveal_cannot_read_from_a_later_unlock() {
+    let directory = TempDir::new();
+    let store = opened(&directory);
+    let vault = store.vaults().unwrap()[0].id.clone();
+    let id = store
+        .save_login(login(&vault, "Mail", "mara", "mail password", ""))
+        .unwrap();
+    let generation = store.unlock_generation().unwrap();
+    let reveal = |generation| {
+        store.reveal_field_in_generation(
+            vault.clone(),
+            id.clone(),
+            "password".to_owned(),
+            generation,
+        )
+    };
+    assert!(reveal(generation).is_ok());
+
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    assert!(matches!(reveal(generation), Err(ObsidianError::Locked)));
+    assert!(reveal(store.unlock_generation().unwrap()).is_ok());
+}
+
+#[test]
 fn an_edit_without_a_password_keeps_the_stored_one() {
     let directory = TempDir::new();
     let store = opened(&directory);
@@ -303,6 +332,9 @@ fn a_queued_login_save_cannot_write_after_lock_and_unlock() {
     let mut edit = login(&work, "Updated Mail", "mara", "mail password", "");
     edit.item_id = Some(id.clone());
     let queued_save = || store.save_login_in_generation(edit, generation);
+    assert!(store.can_edit_item(work.clone(), id.clone()).unwrap());
+    let unresolved_vault = "01010101010101010101010101010101".to_owned();
+    assert!(!store.can_edit_item(unresolved_vault, id.clone()).unwrap());
 
     store.lock();
     store

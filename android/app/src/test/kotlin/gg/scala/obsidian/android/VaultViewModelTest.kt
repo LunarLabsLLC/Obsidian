@@ -29,6 +29,7 @@ import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -254,6 +255,29 @@ class VaultViewModelTest {
         assertEquals("Updated login", edited.title)
         assertEquals(edited, model.ui.value.detail?.summary)
         assertTrue(model.ui.value.detail!!.fields.any { it.name == "password" })
+    }
+
+    @Test
+    fun draftChangesAndCancellationAreIgnoredFromTheMomentSaveIsRequested() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Mail") }
+
+        vault.during = {
+            model.draft { it.copy(title = "Changed during write") }
+            model.cancelDraft()
+            assertEquals("Mail", model.ui.value.draft?.title)
+        }
+        model.saveDraft()
+        assertTrue(model.ui.value.draftSaving)
+        model.draft { it.copy(title = "Changed before dispatch") }
+        model.cancelDraft()
+        advanceUntilIdle()
+
+        assertEquals("Mail", model.ui.value.items.single().title)
+        assertNull(model.ui.value.draft)
+        assertFalse(model.ui.value.draftSaving)
     }
 
     @Test
@@ -579,6 +603,58 @@ class VaultViewModelTest {
         assertEquals("Login saved", model.ui.value.notice, "the copy raised a notice of its own")
         model.clearCopied()
         assertNull(model.ui.value.copied)
+    }
+
+    @Test
+    fun aCopyWaitingForMainIsDroppedAfterNavigationOrNativeRelock() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val worker = StandardTestDispatcher(TestCoroutineScheduler())
+        val model = VaultViewModel(
+            session = vault,
+            biometricsReady = { false },
+            copyToClipboard = { label, value -> copied += label to String(value) },
+            worker = worker,
+        )
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        runCurrent()
+        worker.scheduler.runCurrent()
+        runCurrent()
+        model.newLogin()
+        model.draft { it.copy(title = "Mail", password = "fixture") }
+        model.saveDraft()
+        runCurrent()
+        worker.scheduler.runCurrent()
+        runCurrent()
+        val item = model.ui.value.detail!!.summary
+
+        val invalidate = listOf<() -> Unit>(
+            {
+                model.openSettings()
+                model.closeSettings()
+            },
+            {
+                vault.lock()
+                vault.unlockWithPassword(PASSWORD.toByteArray())
+            },
+            { model.closeDetail() },
+        )
+        for (change in invalidate) {
+            val handed = vault.handed.size
+            model.copy("password", "Password", item)
+            runCurrent()
+            worker.scheduler.runCurrent()
+            assertEquals(handed + 1, vault.handed.size)
+            val revealed = vault.handed.last()
+            change()
+            runCurrent()
+            worker.scheduler.runCurrent()
+            runCurrent()
+
+            assertTrue(copied.isEmpty())
+            assertNull(model.ui.value.copied)
+            assertTrue(revealed.all { it == 0.toByte() })
+        }
     }
 
     @Test
@@ -950,8 +1026,8 @@ class VaultViewModelTest {
         }
 
         val other = model.ui.value.items.first { it.title == "Fastmail" }
-        model.open(other)
         model.editDetail()
+        model.open(other)
         model.draft { it.copy(title = "Renamed Git Forge") }
         advanceUntilIdle()
 
@@ -960,6 +1036,62 @@ class VaultViewModelTest {
         assertTrue(model.ui.value.draftDirty)
         model.cancelDraft()
         assertEquals("Git Forge", model.ui.value.detail?.summary?.title)
+    }
+
+    @Test
+    fun staleOrUnresolvedEditTargetsNeverOpenAnEditor() = runTest(dispatcher) {
+        val model = unlocked(FakeVault(created = true))
+        model.newLogin()
+        model.draft { it.copy(title = "Fastmail") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val item = model.ui.value.detail!!.summary
+
+        model.editDetail(item.copy(vaultId = "another-vault"))
+        assertNull(model.ui.value.draft)
+
+        model.editDetail(item)
+        advanceUntilIdle()
+        assertEquals(item.itemId, model.ui.value.draft?.itemId)
+        model.cancelDraft()
+
+        assertFalse(model.ui.value.copy(editableVaultId = "another-vault").canEditDetail)
+    }
+
+    @Test
+    fun aLoginWithoutNativeWriteEligibilityCannotBeEditedOrSaved() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val work = VaultView("work", "Work", false)
+        vault.catalog += work
+        val model = unlocked(vault)
+        model.selectVault(work.id)
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Work mail") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val item = model.ui.value.detail!!.summary
+
+        model.editDetail(item)
+        model.draft { it.copy(title = "Changed") }
+        vault.readOnlyVaults = setOf(work.id)
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals("Work mail", vault.items(null).single().title)
+        assertEquals("Changed", model.ui.value.draft?.title)
+        model.cancelDraft()
+
+        model.open(item)
+        advanceUntilIdle()
+        assertFalse(model.ui.value.canEditDetail)
+        model.editDetail()
+        assertNull(model.ui.value.draft)
+
+        vault.readOnlyVaults = emptySet()
+        vault.catalog = vault.catalog.filterNot { it.id == work.id }
+        model.open(item)
+        advanceUntilIdle()
+        assertFalse(model.ui.value.canEditDetail)
     }
 
     @Test

@@ -14,7 +14,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -45,10 +47,17 @@ fun EditLoginScreen(
     onPasswordFocusRestored: () -> Unit = {},
 ) = Column(modifier = Modifier.fillMaxSize()) {
     val passwordFocus = remember { FocusRequester() }
+    val titleFocus = remember { FocusRequester() }
+    val inputMode = LocalInputModeManager.current
     LaunchedEffect(restorePasswordFocus) {
         if (restorePasswordFocus) {
             passwordFocus.requestFocus()
             onPasswordFocusRestored()
+        }
+    }
+    LaunchedEffect(draft.itemId) {
+        if (draft.itemId != null && !restorePasswordFocus && inputMode.inputMode == InputMode.Keyboard) {
+            titleFocus.requestFocus()
         }
     }
     val save = @Composable { modifier: Modifier ->
@@ -102,9 +111,10 @@ fun EditLoginScreen(
             FormField(label = "Title", error = titleError) { label ->
                 TextInput(
                     value = draft.title,
+                    focus = titleFocus,
                     onValue = { value -> onChange { it.copy(title = value) } },
                     label = label,
-                    readOnly = wide && busy,
+                    readOnly = busy,
                     placeholder = "Example Mail",
                     error = titleError,
                 )
@@ -114,7 +124,7 @@ fun EditLoginScreen(
                     value = draft.username,
                     onValue = { value -> onChange { it.copy(username = value) } },
                     label = label,
-                    readOnly = wide && busy,
+                    readOnly = busy,
                     placeholder = "you@example.com",
                     keyboard = KeyboardType.Email,
                 )
@@ -133,7 +143,7 @@ fun EditLoginScreen(
                     focus = passwordFocus,
                     onValue = { value -> onChange { it.copy(password = value) } },
                     label = label,
-                    readOnly = wide && busy,
+                    readOnly = busy,
                     secret = true,
                     revealed = draft.revealPassword,
                     trailing = {
@@ -154,7 +164,7 @@ fun EditLoginScreen(
                     value = draft.website,
                     onValue = { value -> onChange { it.copy(website = value) } },
                     label = label,
-                    readOnly = wide && busy,
+                    readOnly = busy,
                     placeholder = "https://example.com",
                     keyboard = KeyboardType.Uri,
                 )
@@ -164,7 +174,7 @@ fun EditLoginScreen(
                     value = draft.note,
                     onValue = { value -> onChange { it.copy(note = value) } },
                     label = label,
-                    readOnly = wide && busy,
+                    readOnly = busy,
                     singleLine = false,
                     imeAction = ImeAction.Default,
                 )
