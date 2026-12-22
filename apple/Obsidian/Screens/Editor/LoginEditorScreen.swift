@@ -116,9 +116,6 @@ struct LoginEditorScreen: View {
                     .keyboard(.url)
             }
             row("Notes", .notes, last: true) { notes }
-            #if os(iOS)
-            if pushed, model.vaults.count > 1 { vaultMenu }
-            #endif
         } action: {
             Button {
                 let submitted = draft
@@ -241,34 +238,4 @@ struct LoginEditorScreen: View {
         .contentShape(.rect)
         .onTapGesture { focus = field }
     }
-
-    #if os(iOS)
-    private var vaultMenu: some View {
-        Menu {
-            Section("Close editor and switch to") {
-                if model.selectedVaultId != nil {
-                    switchButton(to: .all)
-                }
-                ForEach(model.vaults) { vault in
-                    if vault.id != model.selectedVaultId {
-                        switchButton(to: model.scope(for: vault.id))
-                    }
-                }
-            }
-        } label: {
-            Label(model.scope(for: draft.vaultId).name, systemImage: "sidebar.leading")
-                .textStyle(.fieldLabel)
-                .frame(minHeight: Size.touch)
-        }
-        .disabled(model.busy)
-        .accessibilityHint("Close the editor and switch vaults")
-        .accessibilityIdentifier("editor-switch-vault")
-    }
-
-    private func switchButton(to scope: VaultScope) -> some View {
-        Button(scope.name) {
-            model.leaveEditor(switchingTo: scope.name) { Task { await model.selectVault(scope.id) } }
-        }
-    }
-    #endif
 }
