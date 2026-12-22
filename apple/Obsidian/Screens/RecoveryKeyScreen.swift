@@ -21,7 +21,7 @@ private struct RecoveryKeyShowStep: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        ScrollView {
+        FlowScroll(error: nil) {
             VStack(alignment: .leading, spacing: Space.x20) {
                 FlowHeading(
                     title: "Save your Recovery Key",
@@ -64,13 +64,10 @@ private struct RecoveryKeyShowStep: View {
             .padding(.vertical, Space.x32)
             .frame(maxWidth: Size.flowColumnWide)
             .frame(maxWidth: .infinity)
-        }
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                Button("I saved it, continue", action: next)
-                    .buttonStyle(PrimaryButtonStyle())
-                    .accessibilityIdentifier("key-saved")
-            }
+        } actions: {
+            Button("I saved it, continue", action: next)
+                .buttonStyle(PrimaryButtonStyle())
+                .accessibilityIdentifier("key-saved")
         }
     }
 }
@@ -117,22 +114,19 @@ private struct RecoveryKeyConfirmStep: View {
             .padding(.vertical, Space.x32)
             .frame(maxWidth: Size.flowColumnWide, alignment: .leading)
             .frame(maxWidth: .infinity)
-        }
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                Button(action: confirm) {
-                    BusyLabel(text: "Confirm", busyText: "Confirming", busy: model.busy)
-                }
-                .buttonStyle(PrimaryButtonStyle(busy: model.busy))
-                .disabled(tail.count < 4 || model.busy)
-                .accessibilityIdentifier("confirm-key")
-
-                Button("Show the key again", action: back)
-                    .buttonStyle(TextButtonStyle())
-                    .keyboardShortcut(.cancelAction)
-                    .disabled(model.busy)
-                    .accessibilityIdentifier("show-key")
+        } actions: {
+            Button(action: confirm) {
+                BusyLabel(text: "Confirm", busyText: "Confirming", busy: model.busy)
             }
+            .buttonStyle(PrimaryButtonStyle(busy: model.busy))
+            .disabled(tail.count < 4 || model.busy)
+            .accessibilityIdentifier("confirm-key")
+
+            Button("Show the key again", action: back)
+                .buttonStyle(TextButtonStyle())
+                .keyboardShortcut(.cancelAction)
+                .disabled(model.busy)
+                .accessibilityIdentifier("show-key")
         }
     }
 

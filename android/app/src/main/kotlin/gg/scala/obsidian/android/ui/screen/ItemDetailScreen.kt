@@ -281,6 +281,7 @@ fun ItemDetailScreen(
                 .semantics { if (done) liveRegion = LiveRegionMode.Polite },
             icon = if (done) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
             description = caption,
+            done = done,
         )
     }
     if (open && hasActions) {

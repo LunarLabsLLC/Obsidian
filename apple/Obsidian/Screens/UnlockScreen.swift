@@ -93,11 +93,8 @@ struct UnlockScreen: View {
             .padding(.bottom, Space.x32)
             .frame(maxWidth: Size.flowColumnWide)
             .frame(maxWidth: .infinity)
-        }
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                keyActions
-            }
+        } actions: {
+            keyActions
         }
     }
 

@@ -13,6 +13,7 @@ struct VaultScreen: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.palette) private var palette
     #endif
 
     private var wide: Bool {
@@ -160,6 +161,14 @@ struct VaultScreen: View {
                         ideal: Size.listColumn,
                         max: 420
                     )
+                    #if os(iOS)
+                    .overlay(alignment: .trailing) {
+                        Rectangle()
+                            .fill(palette.borderDefault)
+                            .frame(width: 1)
+                            .ignoresSafeArea()
+                    }
+                    #endif
             } detail: {
                 DetailPane()
             }
@@ -267,6 +276,7 @@ struct ItemListView: View {
                                 .padding(.bottom, Space.x4)
                         }
                         ForEach(items, id: \.rowID) { item in
+                            let selected = !pushes && model.selected?.rowID == item.rowID
                             HStack(spacing: 0) {
                                 Button {
                                     Task { await model.open(item) }
@@ -274,6 +284,7 @@ struct ItemListView: View {
                                     ItemRow(item: item)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                                 .accessibilityIdentifier("item-\(item.title)")
                                 if item.kind == "login" {
                                     Button {
@@ -287,7 +298,9 @@ struct ItemListView: View {
                                     .padding(.trailing, Space.x8)
                                 }
                             }
-                            .background(!pushes && model.selected?.rowID == item.rowID ? palette.selected : .clear)
+                            .background {
+                                if selected { selection }
+                            }
                         }
                     }
                 }
@@ -364,6 +377,17 @@ struct ItemListView: View {
                 openerFocused = true
             }
         }
+    }
+
+    private var selection: some View {
+        RoundedRectangle(cornerRadius: Radius.xl)
+            .fill(palette.selected)
+            .padding(.horizontal, Space.x8)
+            .overlay(alignment: .leading) {
+                Capsule()
+                    .fill(palette.borderFocus)
+                    .frame(width: Space.x4, height: Space.x24)
+            }
     }
 
     private var emptyState: some View {

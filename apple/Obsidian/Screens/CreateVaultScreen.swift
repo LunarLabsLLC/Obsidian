@@ -7,6 +7,7 @@ import UIKit
 struct CreateVaultScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
     @State private var repeated = ""
     @State private var withBiometrics = false
@@ -17,7 +18,9 @@ struct CreateVaultScreen: View {
 
     var body: some View {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        if typeSize.isAccessibilitySize {
+            form
+        } else if UIDevice.current.userInterfaceIdiom == .phone {
             VStack(spacing: 0) {
                 form
                 actions.padding(.bottom, Space.x4)
@@ -76,6 +79,7 @@ struct CreateVaultScreen: View {
             .padding(.vertical, Space.x32)
             .frame(maxWidth: Size.flowColumnWide)
             .frame(maxWidth: .infinity)
+            if typeSize.isAccessibilitySize { actions }
         }
         .safeAreaInset(edge: .top, alignment: .leading) {
             Button {

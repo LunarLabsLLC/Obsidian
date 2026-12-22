@@ -31,9 +31,10 @@ enum KeyCap {
 struct PrimaryButtonStyle: ButtonStyle {
     var icon: KeyCap = .system("return")
     var busy = false
+    var done = false
 
     func makeBody(configuration: Configuration) -> some View {
-        PrimaryKey(configuration: configuration, icon: icon, busy: busy)
+        PrimaryKey(configuration: configuration, icon: done ? .system("checkmark") : icon, busy: busy, done: done)
     }
 }
 
@@ -41,6 +42,7 @@ private struct PrimaryKey: View {
     let configuration: ButtonStyleConfiguration
     let icon: KeyCap
     let busy: Bool
+    let done: Bool
     @State private var hovering = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -52,8 +54,14 @@ private struct PrimaryKey: View {
 
     private var fill: Color {
         guard active else { return palette.borderSubtle }
+        if done { return palette.success }
         if configuration.isPressed { return palette.accentPressed }
         return hovering ? palette.accentHover : palette.accent
+    }
+
+    private var ink: Color {
+        guard active else { return palette.textSecondary }
+        return done ? palette.surface : palette.textOnAccent
     }
 
     var body: some View {
@@ -69,7 +77,7 @@ private struct PrimaryKey: View {
             }
             .background(fill)
             .clipShape(.rect(cornerRadius: Radius.key))
-            .foregroundStyle(active ? palette.textOnAccent : palette.textSecondary)
+            .foregroundStyle(ink)
             .contentShape(.rect)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.975 : 1)
             .animation(.easeOut(duration: Motion.fast), value: configuration.isPressed)
@@ -82,7 +90,7 @@ private struct PrimaryKey: View {
                 .fill(palette.surface)
                 .offset(x: -Space.x2)
             Seam()
-                .fill(palette.cap)
+                .fill(done ? palette.success : palette.cap)
             if busy {
                 ProgressView()
                     .tint(palette.textOnAccent)
@@ -299,33 +307,58 @@ struct StepDots: View {
     }
 }
 
-struct FlowScroll<Content: View>: View {
+struct FlowScroll<Content: View, Actions: View>: View {
     let error: String?
     var phoneKeyboardAnchor: String?
     @ViewBuilder var content: Content
+    @ViewBuilder var actions: Actions
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var pinned: Bool {
+        !typeSize.isAccessibilitySize
+    }
 
     var body: some View {
         ScrollViewReader { scroll in
             ScrollView {
-                content
+                VStack(spacing: 0) {
+                    content
+                    if !pinned { bar }
+                }
             }
             .onChange(of: error) { reveal(scroll) }
             .onScrollGeometryChange(for: CGFloat.self) { geometry in
                 geometry.contentInsets.bottom
             } action: { previous, bottom in
                 #if os(iOS)
-                if let phoneKeyboardAnchor, bottom > previous, error == nil, UIDevice.current.userInterfaceIdiom == .phone {
+                if pinned, let phoneKeyboardAnchor, bottom > previous, error == nil, UIDevice.current.userInterfaceIdiom == .phone {
                     scroll.scrollTo(phoneKeyboardAnchor)
                 }
                 #endif
                 reveal(scroll)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: pinned ? nil : 0) {
+            if pinned { bar }
+        }
+    }
+
+    @ViewBuilder
+    private var bar: some View {
+        if Actions.self != EmptyView.self {
+            ActionBar { actions }
+        }
     }
 
     private func reveal(_ scroll: ScrollViewProxy) {
         guard error != nil else { return }
         scroll.scrollTo(FieldError.anchor, anchor: .bottom)
+    }
+}
+
+extension FlowScroll where Actions == EmptyView {
+    init(error: String?, @ViewBuilder content: () -> Content) {
+        self.init(error: error, content: content, actions: { EmptyView() })
     }
 }
 
