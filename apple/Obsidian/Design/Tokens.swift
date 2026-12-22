@@ -184,6 +184,7 @@ enum Size {
 enum Motion {
     static let fast = 0.12
     static let base = 0.18
+    static let copied = Duration.milliseconds(1600)
     static let standard = Animation.timingCurve(0.2, 0, 0, 1, duration: base)
     static let reduced = Animation.linear(duration: fast)
 }

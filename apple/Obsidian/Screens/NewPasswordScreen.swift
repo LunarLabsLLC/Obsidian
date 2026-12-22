@@ -50,30 +50,27 @@ struct NewPasswordScreen: View {
             .padding(.vertical, Space.x32)
             .frame(maxWidth: Size.flowColumnWide)
             .frame(maxWidth: .infinity)
+        } actions: {
+            if !typeSize.isAccessibilitySize {
+                failureBanner
+            }
+            Button {
+                save()
+            } label: {
+                BusyLabel(text: "Set master password", busyText: "Saving", busy: model.busy)
+            }
+            .buttonStyle(PrimaryButtonStyle(busy: model.busy))
+            .disabled(!ready)
+            .accessibilityIdentifier("set-password")
+
+            Button("Not now") {
+                Task { await model.skipNewPassword() }
+            }
+            .buttonStyle(TextButtonStyle())
+            .disabled(model.busy)
+            .accessibilityIdentifier("skip-password")
         }
         .scrollIndicatorsFlash(onAppear: true)
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                if !typeSize.isAccessibilitySize {
-                    failureBanner
-                }
-                Button {
-                    save()
-                } label: {
-                    BusyLabel(text: "Set master password", busyText: "Saving", busy: model.busy)
-                }
-                .buttonStyle(PrimaryButtonStyle(busy: model.busy))
-                .disabled(!ready)
-                .accessibilityIdentifier("set-password")
-
-                Button("Not now") {
-                    Task { await model.skipNewPassword() }
-                }
-                .buttonStyle(TextButtonStyle())
-                .disabled(model.busy)
-                .accessibilityIdentifier("skip-password")
-            }
-        }
     }
 
     @ViewBuilder

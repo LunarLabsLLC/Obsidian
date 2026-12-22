@@ -49,10 +49,16 @@ struct ItemDetailScreen: View {
             .frame(maxWidth: .infinity)
         }
         .background(palette.surface)
+        .task(id: model.copied) {
+            guard model.copied != nil, (try? await Task.sleep(for: Motion.copied)) != nil else { return }
+            model.copied = nil
+        }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let password = detail.password {
-                Button("Copy password") { copy(password) }
-                    .buttonStyle(PrimaryButtonStyle(icon: .glyph(.actionCopy)))
+                let done = model.copied == password.name
+                Button(done ? "Password copied" : "Copy password") { copy(password) }
+                    .buttonStyle(PrimaryButtonStyle(icon: .glyph(.actionCopy), done: done))
+                    .accessibilityLabel("Copy password")
                     .accessibilityIdentifier("copy-password")
                     .padding(.horizontal, Space.x16)
                     .padding(.vertical, Space.x12)
