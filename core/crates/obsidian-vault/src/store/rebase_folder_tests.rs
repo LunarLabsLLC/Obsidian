@@ -8,15 +8,15 @@ use crate::Receipt;
 const PASSWORD: &[u8] = b"correct horse battery";
 const URL: &str = "https://example.test";
 
-struct Synced {
-    store: VaultStore,
-    remote: VaultStore,
+pub(super) struct Synced {
+    pub(super) store: VaultStore,
+    pub(super) remote: VaultStore,
     key: SigningKey,
     now: u64,
 }
 
-struct Folders {
-    id: VaultId,
+pub(super) struct Folders {
+    pub(super) id: VaultId,
     entry: ItemId,
     spare: ItemId,
     work: ItemId,
@@ -50,7 +50,7 @@ fn receipt(key: &SigningKey, state: &SyncState, time: u64, vaults: &[VaultId]) -
     .to_cbor()
 }
 
-fn synced(path: &std::path::Path) -> (Synced, Folders) {
+pub(super) fn synced(path: &std::path::Path) -> (Synced, Folders) {
     let mut store = VaultStore::create(
         path,
         Protection::Password(PASSWORD, Argon2Profile::Constrained),
@@ -102,7 +102,7 @@ fn synced(path: &std::path::Path) -> (Synced, Folders) {
     )
 }
 
-fn pull(synced: &mut Synced, id: VaultId, bump: u64) -> Result<(), VaultError> {
+pub(super) fn pull(synced: &mut Synced, id: VaultId, bump: u64) -> Result<(), VaultError> {
     let mut candidate = synced.store.sync_checkpoint()?;
     let after = candidate.vault_head(id).unwrap().0;
     let view = synced.remote.sync_state().unwrap();
@@ -137,7 +137,7 @@ fn pull(synced: &mut Synced, id: VaultId, bump: u64) -> Result<(), VaultError> {
         .persist_sync(&mut candidate, &pulled, SyncScope::Pull)
 }
 
-fn reopen(synced: &mut Synced, path: &std::path::Path) {
+pub(super) fn reopen(synced: &mut Synced, path: &std::path::Path) {
     synced.store = VaultStore::unlock(path, Unlock::Password(PASSWORD)).unwrap();
 }
 
@@ -190,7 +190,7 @@ fn an_offline_folder_delete_with_a_second_local_edit_survives_a_pull_without_rem
     );
 }
 
-fn pause() {
+pub(super) fn pause() {
     std::thread::sleep(std::time::Duration::from_millis(3));
 }
 

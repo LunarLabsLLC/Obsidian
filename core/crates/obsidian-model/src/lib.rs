@@ -3,6 +3,7 @@ mod error;
 mod id;
 mod item;
 mod text;
+mod vault;
 
 pub use error::ModelError;
 pub use id::{AttachmentId, ID_LEN, ItemId, VaultId};
@@ -11,3 +12,4 @@ pub use item::{
     MAX_MULTILINE_LEN, MAX_TEMPLATE_FIELDS, TEMPLATE_VERSION, Template, TemplateField,
 };
 pub use text::{is_bounded_text, is_valid_display_text, is_valid_text};
+pub use vault::{MAX_VAULT_UNKNOWN_LEN, UnknownFields, VaultMetadata};

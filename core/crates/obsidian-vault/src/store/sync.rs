@@ -1822,11 +1822,7 @@ impl VaultStore {
                 snapshot.insert(*item, Presence::Deleted);
             }
         }
-        let meta = |state: &VaultState| VaultMeta {
-            name: state.vault.name().to_owned(),
-            order: state.vault.order(),
-            hlc: state.head.header().hlc,
-        };
+        let meta = |state: &VaultState| VaultMeta::of(&state.vault, state.head.header().hlc);
         let remote_meta = meta(target);
         let local_meta = meta(previous);
         let delta = outbox.meta.as_ref();
@@ -1841,12 +1837,10 @@ impl VaultStore {
             },
             Some(authenticated),
         );
-        if (remote_meta.name, remote_meta.order) != (rebased.meta.name.clone(), rebased.meta.order)
-        {
-            changes.push(Change::Vault(
-                id,
-                Vault::new(target.vault.kind(), rebased.meta.name, rebased.meta.order)?,
-            ));
+        let merged = Vault::new(target.vault.kind(), rebased.meta.name, rebased.meta.order)?
+            .with_unknown(rebased.meta.unknown);
+        if target.vault != merged {
+            changes.push(Change::Vault(id, merged));
         }
         for (item, presence) in &rebased.entries {
             match presence {
