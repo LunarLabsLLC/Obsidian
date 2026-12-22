@@ -85,6 +85,9 @@ export function severity(check: SecurityCheck): StatusKind {
 }
 
 export function findingSummary(findings: Finding[]) {
+  if (findings.length === 1 && findings[0].check === 'breached') {
+    return 'This password is in a list of leaked passwords. That does not mean this account was broken into, but the password is known.';
+  }
   const reasons = findings.map(finding => {
     if (finding.check === 'breached') return 'is in a breach list';
     if (finding.check === 'reused') return 'is used in more than one item';

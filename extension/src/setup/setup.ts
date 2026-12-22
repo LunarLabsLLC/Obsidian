@@ -29,6 +29,7 @@ type State =
   | "key"
   | "key-saved";
 
+const CHOOSING = new Set<State>(["choose", "adding", "wrong-file", "too-large", "unsupported", "unreadable", "not-stored"]);
 const root = document.getElementById("setup") as HTMLElement;
 const MAX_BYTES = 256 * 1024 * 1024;
 const CLI_PATH = "~/.local/share/obsidian/vault.sqlite";
@@ -62,6 +63,10 @@ const LOCK_FACT: Fact = [
   "action.lock",
   "The file stays encrypted. Your master password is asked for in the toolbar popup only, never on this page.",
 ];
+const SYNC_FACT: Fact = [
+  "state.offline",
+  "This version does not sync. Changes made with the command-line tool do not reach the browser's copy.",
+];
 
 const KEY_FACTS: Fact[] = [
   [
@@ -76,7 +81,7 @@ const KEY_FACTS: Fact[] = [
 
 const FILE_FACTS: Fact[] = [
   ["device.browser", "The browser keeps its own copy. Logins you save in the extension go into that copy, not into the file you chose."],
-  ["state.offline", "This version does not sync. Changes made with the command-line tool do not reach the browser's copy."],
+  SYNC_FACT,
 ];
 
 function facts(state: State): HTMLElement {
@@ -119,13 +124,13 @@ function chooser(state: State): HTMLElement {
     },
     ...(busy
       ? [h("span", { class: "spinner" }), "Adding the vault"]
-      : [icon("action.import"), picked ? "Choose another file" : "Choose a file"]),
+      : [icon("action.import", 20), h("span", { class: "btn__label", text: picked ? "Choose another file" : "Choose a file" })]),
   );
   const copyPath: HTMLButtonElement = h(
     "button",
     {
       type: "button",
-      class: "icon-btn icon-btn--sm ext-page__inline",
+      class: "icon-btn",
       "aria-label": "Copy the file path",
       "data-tip": "top-end",
       onclick: async () => {
@@ -133,51 +138,35 @@ function chooser(state: State): HTMLElement {
         confirmButton(copyPath, "File path copied");
       },
     },
-    icon("action.copy", 14),
+    icon("action.copy", 20),
   );
+  const hint = {
+    "wrong-file":
+      "Exports from other password managers are not vault files. Import them with the command-line tool, then add the vault file here.",
+    unsupported: "Update the extension, then add the file again. The file still opens with the command-line tool that made it.",
+    unreadable:
+      "If the command-line tool still opens your vault, choose the file from the path below. If it does not, restore the file from a backup.",
+  }[state as string];
   return h(
     "div",
-    { class: "stack stack--16" },
+    { class: "setup" },
     h("p", {
-      class: "c-secondary",
       text: "Choose the encrypted vault file made by the Obsidian command-line tool. This version of the extension cannot create a vault.",
     }),
     h(
       "div",
-      { class: "field" },
-      h("span", { class: "field__label", id: "file-label", text: "Vault file" }),
-      h(
-        "div",
-        { class: "cluster cluster--12 cluster--wrap" },
-        choose,
-        h("span", { class: "ident c-secondary", id: "file-name", text: picked ? `${picked.name} · ${picked.size}` : "No file chosen" }),
-        input,
-      ),
-      error && h("p", { class: "field__error", id: "file-error", role: "alert" }, icon("status.danger", 14), h("span", null, error)),
-      h(
-        "p",
-        { class: "field__hint", id: "file-hint" },
-        "Unless you moved it, the command-line tool keeps it at ",
-        h("span", { class: "t-code", text: CLI_PATH }),
-        " ",
-        copyPath,
-      ),
-      state === "wrong-file" &&
-        h("p", {
-          class: "field__hint",
-          text: "Exports from other password managers are not vault files. Import them with the command-line tool, then add the vault file here.",
-        }),
-      state === "unsupported" &&
-        h("p", {
-          class: "field__hint",
-          text: "Update the extension, then add the file again. The file still opens with the command-line tool that made it.",
-        }),
-      state === "unreadable" &&
-        h("p", {
-          class: "field__hint",
-          text: "If the command-line tool still opens your vault, choose the file from the path above. If it does not, restore the file from a backup.",
-        }),
+      { class: "setup__file" },
+      icon("field.file", 20),
+      h("span", { id: "file-label", text: "Vault file" }),
+      h("span", { class: "c-secondary", id: "file-name", text: picked ? `${picked.name} · ${picked.size}` : "No file chosen" }),
+      choose,
+      input,
     ),
+    error && h("p", { class: "field__error", id: "file-error", role: "alert" }, icon("status.danger", 14), h("span", null, error)),
+    hint && h("p", { class: "c-secondary", text: hint }),
+    h("p", { class: "c-secondary", text: LOCK_FACT[1] }),
+    h("div", { class: "setup__path", id: "file-hint" }, h("span", { class: "t-code", text: CLI_PATH }), copyPath),
+    h("p", { class: "setup__note" }, icon("device.extension", 20), h("span", { text: SYNC_FACT[1] })),
   );
 }
 
@@ -434,12 +423,21 @@ function title(state: State): string {
 
 function body(state: State): HTMLElement {
   if (step) return keyStep();
-  if (state === "added" || state === "key-saved") return added(state);
   if (state === "existing" || state === "stored-unreadable") return existing(state === "stored-unreadable");
-  return chooser(state);
+  return added(state);
 }
 
 function render(state: State): void {
+  const choosing = !step && CHOOSING.has(state);
+  document.body.classList.toggle("setup-choose", choosing);
+  if (choosing) {
+    root.replaceChildren(
+      h("span", { class: "mark", "aria-hidden": "true" }),
+      h("h1", { class: "t-heading", id: "title", tabindex: -1, text: title(state) }),
+      chooser(state),
+    );
+    return;
+  }
   root.replaceChildren(
     h(
       "header",

@@ -1,10 +1,11 @@
 import { type FormEvent, useEffect, useRef, useState } from 'react';
-import { api, errorCode, errorText, serverHost, type Status as VaultStatus } from '../api';
+import { accountName, api, errorCode, errorText, serverHost, type Status as VaultStatus } from '../api';
 import { FieldError, RevealInput } from '../kit/controls';
 import { announce } from '../kit/overlay';
 import { Icon, Spinner } from '../kit/visual';
 import { SecretKeyField } from './SecretKeyField';
 import { confirmSignOut } from './SignOut';
+import { StageKey, StageLogo } from './Stage';
 
 type State = 'locked' | 'unlocking' | 'device' | 'wrong' | 'limited' | 'key' | 'bad-key' | 'failed';
 
@@ -30,7 +31,6 @@ export function Unlock({
   const [deviceFailures, setDeviceFailures] = useState(0);
   const input = useRef<HTMLInputElement>(null);
   const busy = state === 'unlocking' || state === 'device';
-  const supported = status.deviceUnlock === 'on' || status.deviceUnlock === 'off';
   const askKey = state === 'key' || state === 'bad-key';
 
   useEffect(() => {
@@ -123,28 +123,20 @@ export function Unlock({
 
   const wrongPassword = state === 'wrong' || (askKey && failure === 'wrong');
   const limited = state === 'limited';
-  const who =
-    [status.email, status.server && serverHost(status.server)].filter(Boolean).join(' · ') || 'This device only';
+  const who = accountName(status);
+  const host = status.server && serverHost(status.server);
 
   return (
-    <main className={supported ? 'flow device-unlock' : 'flow'}>
+    <main className="flow stage">
       <div className="flow__main flow__main--center">
         <form className={askKey ? 'flow__col flow__col--wide' : 'flow__col'} onSubmit={submit} noValidate>
-          <div className="unlock__who">
-            <div className="unlock__mark" data-open={busy || undefined}>
-              <svg viewBox="0 0 512 512" width="64" height="64" aria-hidden="true">
-                <path
-                  d="M76 312.08V196A165 165 0 0 1 406 196V230.18A307 307 0 0 1 296 269.35V196A55 55 0 0 0 186 196V281.12L166.62 283.14A233 233 0 0 0 76 312.08Z"
-                  fill="currentColor"
-                />
-                <path
-                  d="M46 376.1A200.5 200.5 0 0 1 169.98 315.46L284.98 303.51A339.5 339.5 0 0 0 466 227.66V406A75 75 0 0 1 391 481H121A75 75 0 0 1 46 406Z"
-                  fill="currentColor"
-                />
-              </svg>
-            </div>
-            <h1 className="t-display">Unlock Obsidian</h1>
-            <p className="c-secondary ident">{who}</p>
+          <div className="stage__who">
+            <StageLogo open={busy} />
+            <h1 className="stage__word">
+              <span className="sr-only">Unlock Obsidian</span>
+            </h1>
+            <p className="stage__account ident">{who ?? 'This device only'}</p>
+            {host && host !== who && <p className="stage__host ident">{host}</p>}
           </div>
 
           {limited && (
@@ -169,13 +161,14 @@ export function Unlock({
           )}
 
           <div className="field">
-            <label className="field__label" htmlFor="password">
+            <label className="sr-only" htmlFor="password">
               Master password
             </label>
             <RevealInput
               key={`${misses}-${deviceFailures}`}
               id="password"
               noun="master password"
+              placeholder="Master password"
               inputRef={input}
               autoComplete="current-password"
               autoFocus
@@ -212,12 +205,7 @@ export function Unlock({
           )}
 
           <div className="flow__actions">
-            <button
-              type="submit"
-              className="btn btn--primary btn--block"
-              disabled={limited || busy}
-              aria-busy={state === 'unlocking'}
-            >
+            <StageKey type="submit" disabled={limited || busy} aria-busy={state === 'unlocking'}>
               {state === 'unlocking' ? (
                 <>
                   <Spinner />
@@ -226,21 +214,16 @@ export function Unlock({
               ) : (
                 'Unlock'
               )}
-              {supported && (
-                <span className="unlock__return">
-                  <Icon name="key.enter" />
-                </span>
-              )}
-            </button>
+            </StageKey>
             {status.deviceUnlock === 'on' && !askKey && !limited && (
               <button
                 type="button"
-                className="btn btn--ghost"
+                className="btn btn--ghost stage__link"
                 disabled={busy}
                 aria-busy={state === 'device'}
                 onClick={unlockWithDevice}
               >
-                {state === 'device' ? <Spinner /> : <Icon name="device.laptop" />}
+                {state === 'device' ? <Spinner /> : <Icon name="device.laptop" size={20} />}
                 Unlock with device
               </button>
             )}
@@ -253,7 +236,7 @@ export function Unlock({
           )}
 
           {status.server && (
-            <div className="flow__links" style={{ justifyContent: 'flex-end' }}>
+            <div className="flow__links stage__foot">
               <button
                 type="button"
                 className="link-btn"

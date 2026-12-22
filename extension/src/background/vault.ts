@@ -280,7 +280,7 @@ export function reveal(vaultId: string, id: string, name: string): string {
   return current().vault.reveal(vaultId, id, name);
 }
 
-export function totp(vaultId: string, id: string): { code: string; secondsRemaining: number } {
+export function totp(vaultId: string, id: string): { code: string; secondsRemaining: number; period: number } {
   return JSON.parse(current().vault.totpCode(vaultId, id));
 }
 

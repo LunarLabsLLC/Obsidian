@@ -97,7 +97,7 @@ export function RevealInput({
           setShown(!shown);
         }}
       >
-        <Icon name={shown ? 'action.conceal' : 'action.reveal'} />
+        <Icon name={shown ? 'action.conceal' : 'action.reveal'} size={20} />
       </button>
       {children}
     </div>

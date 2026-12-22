@@ -49,6 +49,7 @@
   color: var(--color-text-primary);
   font-size: 15px;
   font-weight: 500;
+  letter-spacing: -0.016em;
 }
 
 .vault .nav-row .icon {
@@ -75,7 +76,7 @@
   color: var(--color-text-secondary);
   font-size: 14px;
   font-weight: 400;
-  letter-spacing: 0;
+  letter-spacing: -0.017em;
 }
 
 .vault .nav-head .icon-btn {
@@ -96,7 +97,7 @@
   overflow: hidden auto;
 }
 
-@media (max-height: 840px) {
+@media (max-height: 800px) {
   .vault .nav-row,
   .vault[data-sidebar="rail"] .nav-row {
     height: 40px;
@@ -142,7 +143,7 @@
 
 .vault .list-pane__head {
   gap: 4px;
-  padding: 0 20px 12px;
+  padding: 0 20px 16px;
 }
 
 .vault .list-pane__head h1 {
@@ -195,6 +196,7 @@
   gap: 6px;
   font-size: 13px;
   font-weight: 500;
+  letter-spacing: -0.018em;
 }
 
 .vault .row__title {
@@ -215,14 +217,20 @@
   height: 40px;
 }
 
+:root:not([data-density="compact"]) .vault .list-pane .row__body {
+  gap: 2px;
+}
+
 :root:not([data-density="compact"]) .vault .list-pane .row__title {
   font-size: 15px;
   line-height: 1.4;
+  letter-spacing: -0.016em;
 }
 
 :root:not([data-density="compact"]) .vault .list-pane .row__sub {
   font-size: 14px;
   line-height: 1.4;
+  letter-spacing: -0.017em;
 }
 
 .tile:is(.tile--40, .tile--76),
@@ -257,7 +265,7 @@
 
 .vault .detail__head--item {
   display: block;
-  padding: 22px 32px 20px;
+  padding: 22px 32px 21px;
 }
 
 .detail__bar {
@@ -277,6 +285,7 @@
   color: var(--color-text-secondary);
   font-size: 15px;
   font-weight: 500;
+  letter-spacing: -0.016em;
 }
 
 .detail__bar .btn {
@@ -287,6 +296,7 @@
   background: var(--color-bg-inset);
   font-size: 15px;
   font-weight: 600;
+  letter-spacing: -0.016em;
 }
 
 .detail__bar .btn--danger {
@@ -327,6 +337,8 @@
 
 .vault .detail__meta {
   font-size: 16px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
   line-height: 1.4;
 }
 
@@ -353,6 +365,7 @@
 
 .vault .field-row__label {
   align-self: end;
+  letter-spacing: -0.017em;
   font-size: 14px;
   font-weight: 400;
   line-height: 1.4;
@@ -366,6 +379,7 @@
   font-size: 17px;
   font-weight: 500;
   line-height: 1.4;
+  letter-spacing: -0.014em;
 }
 
 .vault .field-row__value .ident {
@@ -383,18 +397,13 @@
 }
 
 .vault .field-row__actions {
-  gap: 8px;
+  gap: 12px;
 }
 
 .vault .field-row__actions .icon-btn {
   width: 36px;
   height: 36px;
-  margin-right: -8px;
   color: var(--color-text-secondary);
-}
-
-.vault .field-row__actions .icon-btn + .copy-key {
-  margin-left: 12px;
 }
 
 .copy-key.btn {
@@ -404,6 +413,7 @@
   justify-content: space-between;
   gap: 28px;
   min-width: 190px;
+  letter-spacing: -0.016em;
   height: 44px;
   padding: 0 13px 0 16px;
   overflow: hidden;
@@ -429,8 +439,8 @@
   background: var(--color-accent-pressed);
 }
 
-.copy-key[data-copied] {
-  gap: 16px;
+.copy-key.btn[data-copied] {
+  min-width: 196px;
 }
 
 .copy-key[data-copied],
@@ -440,7 +450,7 @@
 }
 
 .copy-key[data-copied]::after {
-  background: color-mix(in srgb, var(--color-status-success-solid), #000 16%);
+  background: var(--color-status-success-solid);
 }
 
 .vault .detail__foot {
@@ -484,4 +494,224 @@
 
 .vault .detail__head:not(.detail__head--item) ~ .detail__scroll {
   padding-inline: 32px;
+}
+
+.vault .detail__scroll .banner {
+  align-items: center;
+  gap: 12px;
+  margin: 0 0 8px;
+  padding: 12px 16px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--color-bg-inset);
+  color: var(--st-fg);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: -0.017em;
+}
+
+.vault .detail__scroll .banner > .icon {
+  margin: 0;
+}
+
+[data-theme="high-contrast"] .vault .detail__scroll .banner {
+  border: 1px solid var(--st-border);
+}
+
+.vault .account {
+  padding-top: 12px;
+}
+
+.vault .account__who {
+  gap: 12px;
+  padding: 0 4px;
+}
+
+.vault .avatar {
+  width: 36px;
+  height: 36px;
+  border: 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+[data-theme="high-contrast"] .vault .avatar {
+  border: 1px solid var(--color-border-strong);
+}
+
+.vault .account__name {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.018em;
+}
+
+.vault .account__sync {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.02em;
+}
+
+.settings.page {
+  gap: 16px;
+  max-width: 720px;
+  padding: 48px 32px;
+}
+
+.settings.page--wide {
+  max-width: 944px;
+}
+
+.settings .page__head {
+  gap: 16px;
+}
+
+.vault__page .settings h1 {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.045em;
+}
+
+.settings .page__nav {
+  gap: 20px;
+  margin: 0;
+}
+
+.settings .page__nav a {
+  height: 48px;
+  padding: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: none;
+  color: var(--color-text-secondary);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.016em;
+}
+
+.settings .page__nav a:hover {
+  color: var(--color-text-primary);
+}
+
+.settings .page__nav a[aria-current="page"] {
+  border-color: var(--color-text-link);
+  color: var(--color-text-link);
+  font-weight: 700;
+  box-shadow: none;
+}
+
+.settings-security > div {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding-top: 12px;
+}
+
+.settings-security .section-head {
+  margin-top: 8px;
+  padding: 0;
+  color: var(--color-text-primary);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: -0.04em;
+}
+
+.settings-security .setting {
+  min-height: 0;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--color-border-default);
+}
+
+.settings-security .section-head:first-child + .setting {
+  padding-top: 0;
+}
+
+.settings-security .setting > .icon {
+  color: var(--color-text-primary);
+}
+
+.settings-security .setting__body {
+  gap: 4px;
+}
+
+.settings-security .setting__title {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.016em;
+}
+
+.settings-security .setting__desc {
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1.4;
+  letter-spacing: -0.017em;
+}
+
+.settings-security .setting__desc + .setting__desc {
+  margin-top: -4px;
+}
+
+.settings-security .setting .btn {
+  height: 37px;
+  padding: 0 16px;
+  border-color: transparent;
+  border-radius: 10px;
+  background: var(--color-bg-inset);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.016em;
+}
+
+.settings-security .setting .btn:hover {
+  background: var(--color-bg-selected);
+}
+
+.settings-security .setting .setting__danger {
+  color: var(--color-status-danger-fg);
+}
+
+[data-theme="high-contrast"] .settings-security .setting .btn {
+  border-color: var(--color-border-strong);
+}
+
+.setting__select {
+  position: relative;
+  flex: none;
+}
+
+.setting__select .icon {
+  position: absolute;
+  top: 14px;
+  right: 12px;
+  pointer-events: none;
+}
+
+.setting__select .input {
+  width: auto;
+  height: 44px;
+  padding: 0 38px 0 12px;
+  border-radius: 12px;
+  background: var(--color-bg-surface);
+  font-size: 15px;
+  letter-spacing: -0.016em;
+}
+
+.vault .field-row .field-row__value--note {
+  font-size: 16px;
+  letter-spacing: -0.015em;
+}
+
+@media (hover: hover) {
+  .vault .field-row__value--note + .field-row__actions .icon-btn:not(:focus-visible, [data-copied]) {
+    opacity: 0;
+  }
+
+  .vault .field-row:hover .field-row__value--note + .field-row__actions .icon-btn {
+    opacity: 1;
+  }
 }
