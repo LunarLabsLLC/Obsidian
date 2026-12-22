@@ -8,8 +8,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
@@ -47,15 +47,15 @@ class CopyAnnouncementTest {
             }
         }
 
-        compose.onAllNodesWithContentDescription("Copied").assertCountEquals(1)
+        compose.onAllNodesWithText("Password copied").assertCountEquals(1)
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
             .assertCountEquals(0)
 
         copied = null
         compose.waitForIdle()
 
-        compose.onAllNodesWithContentDescription("Copied").assertCountEquals(0)
-        compose.onNodeWithContentDescription("Copy password").assertIsDisplayed()
+        compose.onAllNodesWithText("Password copied").assertCountEquals(0)
+        compose.onNodeWithText("Copy password").assertIsDisplayed()
         compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
             .assertCountEquals(0)
     }

@@ -151,6 +151,10 @@ struct VaultScreen: View {
         )
     }
 
+    private var gapAboveCopy: CGFloat {
+        model.detail?.password == nil ? Space.x32 : Size.actionBar + Space.x12
+    }
+
     @ViewBuilder
     private func navigation(mode: VaultSidebarMode) -> some View {
         if wide {
@@ -166,7 +170,7 @@ struct VaultScreen: View {
                 DetailPane()
             }
             .navigationSplitViewStyle(.balanced)
-            .modifier(ToastLayer(active: model.editing == nil))
+            .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveCopy))
             .sheet(isPresented: $showingSettings) {
                 VaultSettingsScreen(sheet: true)
             }
@@ -179,7 +183,7 @@ struct VaultScreen: View {
                     }
                     .navigationDestination(isPresented: showingDetail) {
                         DetailPane()
-                            .modifier(ToastLayer(active: model.editing == nil))
+                            .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveCopy))
                     }
             }
         }
@@ -270,7 +274,7 @@ struct ItemListView: View {
                             Button {
                                 Task { await model.open(item) }
                             } label: {
-                                ItemRow(title: item.title, subtitle: item.subtitle)
+                                ItemRow(item: item)
                             }
                             .buttonStyle(.plain)
                             .background(!pushes && model.selected?.rowID == item.rowID ? palette.selected : .clear)

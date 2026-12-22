@@ -42,10 +42,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.REVEAL_MILLIS
 import gg.scala.obsidian.android.changedAt
+import gg.scala.obsidian.android.ui.component.Divider
 import gg.scala.obsidian.android.ui.component.FieldRow
 import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
+import gg.scala.obsidian.android.ui.component.LoginTile
+import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.Tile
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -109,6 +112,7 @@ fun ItemDetailScreen(
             }
         }
     }
+    val password = view.fields.singleOrNull { it.name == "password" && it.concealed }
     val hasActions = actionsAvailable && (copyFields.isNotEmpty() || onEdit != null)
     var open by remember(item.vaultId, item.itemId, hasActions, onEdit != null) { mutableStateOf(false) }
     var restoreMore by remember(item.vaultId, item.itemId) { mutableStateOf(false) }
@@ -184,7 +188,8 @@ fun ItemDetailScreen(
     }
     Column(
         modifier = Modifier
-            .fillMaxSize()
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(
                 horizontal = if (wide) Space.xlarge else Space.medium,
@@ -199,7 +204,11 @@ fun ItemDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(Space.medium),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Tile(view.summary.title, size = Sizes.tileLarge, style = text.heading)
+                if (item.kind == "login") {
+                    LoginTile(item.title, item.host, size = Sizes.tileLarge)
+                } else {
+                    Tile(item.title, size = Sizes.tileLarge, style = text.heading)
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(Space.tiny),
@@ -236,7 +245,7 @@ fun ItemDetailScreen(
                     copied = copied == field.name,
                     wide = wide,
                     onReveal = onReveal,
-                    onCopy = onCopy,
+                    onCopy = onCopy.takeIf { field !== password },
                     copyFocus = copyFocus[field.name],
                 )
             }
@@ -247,6 +256,20 @@ fun ItemDetailScreen(
                 color = colors.textSecondary,
             )
         }
+    }
+    if (password != null) {
+        val done = copied == password.name
+        Divider()
+        PrimaryButton(
+            value = if (done) "Password copied" else "Copy password",
+            onClick = { onCopy(password.name, "Password") },
+            modifier = Modifier
+                .padding(horizontal = if (wide) Space.xlarge else Space.medium, vertical = Space.snug)
+                .widthIn(max = Sizes.detailPane)
+                .fillMaxWidth()
+                .then(copyFocus[password.name]?.let { Modifier.focusRequester(it) } ?: Modifier),
+            icon = if (done) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
+        )
     }
     if (open && hasActions) {
         ItemActionsDialog(
@@ -274,7 +297,7 @@ private fun DetailField(
     copied: Boolean,
     wide: Boolean,
     onReveal: (String) -> Unit,
-    onCopy: (String, String) -> Unit,
+    onCopy: ((String, String) -> Unit)?,
     copyFocus: FocusRequester?,
 ) {
     val label = labels[field.name] ?: field.name
@@ -298,13 +321,15 @@ private fun DetailField(
                     modifier = if (revealStartedAtNanos != null) revealRing(revealStartedAtNanos) else Modifier,
                 )
             }
-            GlyphButton(
-                icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
-                description = if (copied) "Copied" else copyLabel(field.name),
-                onClick = { onCopy(field.name, label) },
-                modifier = if (copyFocus == null) Modifier else Modifier.focusRequester(copyFocus),
-                tint = if (copied) colors.statusSuccessFg else colors.textSecondary,
-            )
+            if (onCopy != null) {
+                GlyphButton(
+                    icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
+                    description = if (copied) "Copied" else copyLabel(field.name),
+                    onClick = { onCopy(field.name, label) },
+                    modifier = if (copyFocus == null) Modifier else Modifier.focusRequester(copyFocus),
+                    tint = if (copied) colors.statusSuccessFg else colors.textSecondary,
+                )
+            }
         },
     ) {
         when {
