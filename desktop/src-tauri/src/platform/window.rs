@@ -13,6 +13,8 @@ pub fn raise_main(app: &AppHandle, activation_token: Option<&str>, activation_ti
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
+    #[cfg(not(target_os = "linux"))]
+    let _ = (activation_token, activation_time);
     #[cfg(target_os = "linux")]
     if let Ok(gtk_window) = window.gtk_window() {
         use gdk::prelude::*;

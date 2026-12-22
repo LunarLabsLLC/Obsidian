@@ -12,7 +12,9 @@ pub enum AppError {
     BadSecretKey,
     Refused,
     SignOutUnfinished,
+    #[cfg(target_os = "linux")]
     DeviceUnlockUnavailable,
+    #[cfg(target_os = "linux")]
     DeviceUnlockUnsupported,
     FileNotWritten,
     RecoveryKeyUnconfirmed,
