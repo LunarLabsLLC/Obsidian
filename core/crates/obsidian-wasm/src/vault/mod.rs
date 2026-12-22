@@ -8,7 +8,8 @@ pub use secret::check_secret_key;
 use obsidian_model::{Field, Item};
 use obsidian_otp::OtpKind;
 use obsidian_vault::{
-    AccountCredential, ItemId, RecordEdit, Unlock, VaultError, VaultId, VaultStore,
+    AccountCredential, BackupProtection, ItemId, RecordEdit, Unlock, VaultError, VaultId,
+    VaultStore,
 };
 use serde_json::{Value, json};
 use wasm_bindgen::prelude::*;
@@ -51,6 +52,27 @@ impl Vault {
 
     pub fn lock(self) {
         drop(self);
+    }
+
+    #[wasm_bindgen(js_name = createBackup)]
+    pub fn create_backup(
+        &self,
+        password: &str,
+        secret_key: Option<String>,
+    ) -> Result<Vec<u8>, JsError> {
+        let secret_key = secret_key
+            .map(|typed| secret::account_key(&self.storage, &typed))
+            .transpose()?;
+        let credential = match &secret_key {
+            Some(secret_key) => Unlock::Account(AccountCredential {
+                secret_key,
+                password,
+            }),
+            None => Unlock::Password(password.as_bytes()),
+        };
+        self.store
+            .create_backup(BackupProtection::RecoveryKey, Some(credential))
+            .map_err(secret::backup_error)
     }
 
     #[wasm_bindgen(js_name = personalVault)]

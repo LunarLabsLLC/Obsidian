@@ -1,5 +1,13 @@
 #![cfg(all(target_arch = "wasm32", feature = "setup"))]
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use obsidian_account::SecretKey;
+use obsidian_crypto::RecoveryKey;
+use obsidian_vault::{
+    AccountCredential, BackupOpenError, Clock, Monotonic, Unlock, VaultStore, open_backup,
+};
 use obsidian_wasm::{
     Storage, Vault, check_secret_key, create_account_vault, create_vault, generate_passphrase,
     generate_password, passphrase_entropy, password_entropy, password_strength,
@@ -494,4 +502,109 @@ fn flip_last(encoded: &str) -> String {
         _ => '0',
     };
     characters.into_iter().collect()
+}
+
+struct BackupClock;
+
+impl Clock for BackupClock {
+    fn unix_millis(&self) -> Option<u64> {
+        Some(1_780_000_000_000)
+    }
+
+    fn monotonic(&self) -> Monotonic {
+        Duration::ZERO
+    }
+}
+
+#[wasm_bindgen_test]
+fn backup_requires_a_confirmed_recovery_key_and_a_fresh_password() {
+    let storage = memory_storage();
+    create_vault(&storage, PASSWORD, "constrained").unwrap();
+    let mut vault = Vault::unlock(storage.clone(), PASSWORD).unwrap();
+    assert_eq!(
+        refusal(vault.create_backup(PASSWORD, None).unwrap_err()),
+        "no-recovery-key"
+    );
+    vault.add_item(&vault.personal_vault(), &login()).unwrap();
+    vault.lock();
+
+    let recovery = RecoveryKey::generate().unwrap();
+    let mut store = VaultStore::unlock_in(
+        &storage,
+        Arc::new(BackupClock),
+        Unlock::Password(PASSWORD.as_bytes()),
+    )
+    .unwrap();
+    store.install_pending_recovery_key(&recovery).unwrap();
+    store.persist(&storage).unwrap();
+    let vault = Vault::unlock(storage.clone(), PASSWORD).unwrap();
+    assert_eq!(
+        refusal(vault.create_backup(PASSWORD, None).unwrap_err()),
+        "recovery-key-unconfirmed"
+    );
+    vault.lock();
+
+    store.confirm_recovery_key().unwrap();
+    store.persist(&storage).unwrap();
+    let vault = Vault::unlock(storage, PASSWORD).unwrap();
+    assert_eq!(
+        refusal(vault.create_backup("wrong password", None).unwrap_err()),
+        "refused"
+    );
+    let backup = vault.create_backup(PASSWORD, None).unwrap();
+    let (contents, _) = open_backup(&backup, &recovery).unwrap();
+    let [personal] = contents.vaults() else {
+        panic!("expected the personal vault")
+    };
+    let [(_, record)] = personal.items() else {
+        panic!("expected the fixture login")
+    };
+    assert_eq!(record.item().title(), "Example");
+    assert!(matches!(
+        open_backup(&backup, &RecoveryKey::generate().unwrap()),
+        Err(BackupOpenError::Unopened)
+    ));
+}
+
+#[wasm_bindgen_test]
+fn account_backup_requires_both_current_credentials() {
+    let storage = memory_storage();
+    let typed = create_account_vault(&storage, PASSWORD, "constrained").unwrap();
+    let account = VaultStore::account_id_in(&storage).unwrap().unwrap();
+    let secret_key = SecretKey::parse(&typed, account).unwrap();
+    let mut store = VaultStore::unlock_in(
+        &storage,
+        Arc::new(BackupClock),
+        Unlock::Account(AccountCredential {
+            secret_key: &secret_key,
+            password: PASSWORD,
+        }),
+    )
+    .unwrap();
+    let recovery = RecoveryKey::generate().unwrap();
+    store.install_pending_recovery_key(&recovery).unwrap();
+    store.confirm_recovery_key().unwrap();
+    store.persist(&storage).unwrap();
+    drop(store);
+    let vault = Vault::unlock_with_secret_key(storage, PASSWORD, &typed).unwrap();
+
+    assert!(vault.create_backup(PASSWORD, None).is_err());
+    assert_eq!(
+        refusal(
+            vault
+                .create_backup("wrong password", Some(typed.clone()))
+                .unwrap_err()
+        ),
+        "refused"
+    );
+    assert_eq!(
+        refusal(
+            vault
+                .create_backup(PASSWORD, Some("mistyped key".to_owned()))
+                .unwrap_err()
+        ),
+        "refused"
+    );
+    let backup = vault.create_backup(PASSWORD, Some(typed)).unwrap();
+    assert!(open_backup(&backup, &recovery).is_ok());
 }
