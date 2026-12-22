@@ -258,23 +258,22 @@ fn print_enrolment(enrolment: &Enrolment) -> std::io::Result<()> {
     stdout.flush()
 }
 
-async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
-    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>]";
-    let args: Vec<String> = args
-        .map(OsString::into_string)
-        .collect::<Result<_, _>>()
-        .map_err(|_| USAGE)?;
+async fn audit_export(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
+    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>] [--out <file>]";
     let mut org: Option<OrgId> = None;
     let mut after: Option<i64> = None;
     let mut limit: Option<usize> = None;
-    let mut iter = args.iter().map(String::as_str);
-    while let Some(arg) = iter.next() {
-        match arg {
-            "--org" => {
+    let mut out_path: Option<PathBuf> = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--org") => {
                 if org.is_some() {
                     return Err(USAGE);
                 }
-                let id = iter.next().ok_or(USAGE)?;
+                let id = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or(USAGE)?;
                 org = Some(OrgId(
                     HEXLOWER
                         .decode(id.as_bytes())
@@ -283,11 +282,14 @@ async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'stat
                         .ok_or(USAGE)?,
                 ));
             }
-            "--after" => {
+            Some("--after") => {
                 if after.is_some() {
                     return Err(USAGE);
                 }
-                let raw = iter.next().ok_or(USAGE)?;
+                let raw = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or(USAGE)?;
                 let parsed = raw
                     .parse::<i64>()
                     .ok()
@@ -295,17 +297,30 @@ async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'stat
                     .ok_or(USAGE)?;
                 after = Some(parsed);
             }
-            "--limit" => {
+            Some("--limit") => {
                 if limit.is_some() {
                     return Err(USAGE);
                 }
-                let raw = iter.next().ok_or(USAGE)?;
+                let raw = args
+                    .next()
+                    .and_then(|value| value.into_string().ok())
+                    .ok_or(USAGE)?;
                 let parsed = raw
                     .parse::<usize>()
                     .ok()
                     .filter(|count| *count >= 1)
                     .ok_or(USAGE)?;
                 limit = Some(parsed);
+            }
+            Some("--out") => {
+                if out_path.is_some() {
+                    return Err(USAGE);
+                }
+                let value = args.next().ok_or(USAGE)?;
+                if value.is_empty() {
+                    return Err(USAGE);
+                }
+                out_path = Some(PathBuf::from(value));
             }
             _ => return Err(USAGE),
         }
@@ -325,6 +340,25 @@ async fn audit_export(args: impl Iterator<Item = OsString>) -> Result<(), &'stat
     } else {
         output
     };
+    if let Some(path) = out_path {
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(directory)
+            .map_err(|_| "audit export could not create the output file")?;
+        file.write_all(&output)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|_| "audit export could not write the output file")?;
+        file.persist_noclobber(path).map_err(|error| {
+            if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+                "audit export output file already exists"
+            } else {
+                "audit export could not publish the output file"
+            }
+        })?;
+        return Ok(());
+    }
     let mut stdout = std::io::stdout().lock();
     stdout
         .write_all(&output)
