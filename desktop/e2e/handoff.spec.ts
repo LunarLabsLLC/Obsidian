@@ -420,7 +420,7 @@ for (const [system, userAgent, sentence] of [
           { cmd: 'linux_global_shortcut_setup_open_obsidian', args: {} }
         ]);
         expect(await calls(page, 'linux_global_shortcut_resume_session')).toHaveLength(0);
-        await page.getByRole('button', { name: 'Lock', exact: true }).click();
+        await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
         await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
         expect(await calls(page, 'linux_global_shortcut_release_settings')).toHaveLength(1);
       });
@@ -561,11 +561,12 @@ test('item detail shows strength, opens the website, lists history and names the
   });
   await page.getByText('Example Mail').first().click();
   const detail = page.getByRole('region', { name: 'Item details' });
+  await detail.getByRole('button', { name: 'Show password' }).click();
   await expect(detail.getByText('Strong')).toBeVisible();
   await detail.getByRole('button', { name: 'Open mail.example.com' }).click();
   expect((await calls(page, 'open_website')).map(call => call.args)).toEqual([{ handle: 1, field: 'url' }]);
 
-  await detail.getByRole('button', { name: 'History · 2 versions' }).click();
+  await detail.getByRole('button', { name: 'History' }).click();
   const history = page.getByRole('dialog', { name: 'History' });
   await expect(history.getByText('Password changed')).toBeVisible();
   await expect(history.getByText('Created')).toBeVisible();
@@ -883,7 +884,7 @@ test('locking discards a late maintenance reply even after unlocking again', asy
     syncResults: [{ maintenance: 'Late operator text', delay: 1000 }, 'synced']
   });
   await expect.poll(async () => (await calls(page, 'sync_now')).length).toBe(1);
-  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
   await page.getByRole('button', { name: 'Unlock', exact: true }).click();
@@ -1003,7 +1004,7 @@ test('unsupported vaults only offer password unlock', async ({ page }) => {
 test('device unlock needs a password to change and a fresh action after every lock', async ({ page }) => {
   await start(page, { deviceUnlock: 'off', unlocked: true });
   const settings = page.getByRole('button', { name: 'Settings', exact: true });
-  const lock = page.getByRole('button', { name: 'Lock', exact: true });
+  const lock = page.getByRole('button', { name: 'Lock vault', exact: true });
   const dialog = page.getByRole('dialog');
   const password = dialog.getByLabel('Master password', { exact: true });
   const device = page.getByRole('button', { name: 'Unlock with device' });
@@ -1061,7 +1062,7 @@ test('a missing key leaves the password ready and setup can repair the key', asy
   await page.locator('#device-password').fill(MASTER_PASSWORD);
   await page.keyboard.press('Enter');
   await expect(page.getByRole('dialog')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
   await page.getByRole('button', { name: 'Unlock with device' }).click();
   await expect(page.getByText('Your vault is empty.')).toBeVisible();
 });
@@ -1093,7 +1094,7 @@ for (const deviceSyncError of ['unreachable', 'sync-unavailable'] as const) {
     );
     await expect(error).toContainText('key may already be gone');
     await page.keyboard.press('Escape');
-    await page.getByRole('button', { name: 'Lock', exact: true }).click();
+    await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
     await page.getByRole('button', { name: 'Unlock with device' }).click();
     await expect(page.locator('#password')).toBeFocused();
     await page.locator('#password').fill(MASTER_PASSWORD);

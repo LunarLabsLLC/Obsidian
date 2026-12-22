@@ -54,14 +54,14 @@ async function unlock(page: Page, options: Omit<FakeOptions, 'password' | 'accou
   await page.goto('/');
   await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
   await page.getByRole('button', { name: 'Unlock' }).click();
-  await expect(page.getByRole('button', { name: 'Security Center' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Security check' })).toBeVisible();
 }
 
-const centre = (page: Page) => page.getByRole('region', { name: 'Security Center' });
+const centre = (page: Page) => page.getByRole('region', { name: 'Security check' });
 
 async function openCentre(page: Page) {
-  await page.getByRole('button', { name: 'Security Center' }).click();
-  await expect(centre(page).getByRole('heading', { name: 'Security Center', level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'Security check' }).click();
+  await expect(centre(page).getByRole('heading', { name: 'Security check', level: 1 })).toBeVisible();
 }
 
 const rows = (page: Page) => centre(page).locator('.sc__list > li');
@@ -138,8 +138,8 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
 
   const backup = page.getByRole('option', { name: /NAS backup/ });
   await backup.click();
-  await detail.getByRole('button', { name: 'Favourite' }).click();
-  await expect(backup).toContainText('Favourite');
+  await detail.getByRole('button', { name: 'Favorite' }).click();
+  await expect(backup).toContainText('Favorite');
   await expect(marker('NAS backup')).toHaveText('Breached');
   await detail.getByRole('button', { name: 'More actions' }).click();
   await page.getByRole('menuitem', { name: 'Move to trash' }).click();
@@ -151,7 +151,7 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(guidance).toHaveCount(0);
 });
 
-test('Fair stays in item details and Security Center without a vault marker', async ({ page }) => {
+test('Fair stays in item details and Security check without a vault marker', async ({ page }) => {
   await unlock(page, { items: [...ITEMS, login('Archive', 'mara', 'archive-12345')] });
   const archive = page.getByRole('option', { name: /Archive/ });
   await expect(page.getByRole('option', { name: /NAS admin/ }).locator('.status')).toHaveText('Weak');
@@ -289,7 +289,7 @@ test('selected item actions follow session editability with and without findings
   });
   const detail = page.getByRole('region', { name: 'Item details' });
   const more = detail.getByRole('button', { name: 'More actions' });
-  const writes = page.getByRole('menuitem', { name: /Edit|favourites|Share by link|Move to trash/ });
+  const writes = page.getByRole('menuitem', { name: /Edit|favorites|Share by link|Move to trash/ });
   const list = page.getByRole('listbox', { name: 'Items' });
 
   await page.getByRole('option', { name: /Git Forge/ }).click();
@@ -320,7 +320,7 @@ test('selected item actions follow session editability with and without findings
     await expect(detail.getByRole('heading', { name: title })).toBeVisible();
     if (title === 'Git Forge') await expect(detail.getByRole('note')).toContainText('not edit it');
     else await expect(detail.getByRole('note')).toHaveCount(0);
-    await expect(detail.getByRole('button', { name: /Edit|Favourite|Share by link/ })).toHaveCount(0);
+    await expect(detail.getByRole('button', { name: /Edit|Favorite|Share by link/ })).toHaveCount(0);
     await list.press('Control+e');
     await list.press('Meta+e');
     await more.click();
@@ -927,7 +927,7 @@ test('a dismissed breach finding offers Show again only while an answer still ba
   await expect(row(page, 'Shop Example')).toContainText('Dismissed: in a breach list');
   await expect(centre(page).getByRole('button', { name: 'Show again' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
   await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
   await page.getByRole('button', { name: 'Unlock' }).click();
   await openCentre(page);
@@ -1309,7 +1309,7 @@ for (const action of ['Locking and reopening', 'Signing out']) {
         .click();
       await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
     } else {
-      await page.getByRole('button', { name: 'Lock', exact: true }).click();
+      await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
       await expect(note(page)).toHaveCount(0);
       await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
       await page.getByRole('button', { name: 'Unlock' }).click();

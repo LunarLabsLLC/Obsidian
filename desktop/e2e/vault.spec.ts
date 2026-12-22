@@ -50,11 +50,12 @@ test('unlock, add a login, copy its password and lock', async ({ page }) => {
   await expect(page.locator('body')).not.toContainText(SECRET);
 
   await detail.getByRole('button', { name: 'Copy password' }).click();
-  await expect(page.getByText('Password copied')).toBeAttached();
+  await expect(detail.getByRole('button', { name: 'Password copied' })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: 'Password copied' })).toBeAttached();
   expect(await calls(page, 'copy_field')).toEqual([{ cmd: 'copy_field', args: { handle: 1, field: 'password' } }]);
   expect(await calls(page, 'reveal')).toEqual([]);
 
-  await page.getByRole('button', { name: 'Lock', exact: true }).click();
+  await page.getByRole('button', { name: 'Lock vault', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
   await expect(page.getByText('Example Mail')).toHaveCount(0);
 });
