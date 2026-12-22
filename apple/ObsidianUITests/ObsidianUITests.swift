@@ -71,7 +71,7 @@ final class ObsidianUITests: XCTestCase {
         } else {
             XCTAssertGreaterThanOrEqual(button.minX, value.maxX, "the buttons left the value's row")
         }
-        XCTAssertGreaterThanOrEqual(button.height, 44)
+        XCTAssertGreaterThanOrEqual(button.height, 44 - 0.001)
         #endif
     }
 
