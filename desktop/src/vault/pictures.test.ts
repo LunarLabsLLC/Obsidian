@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { letterPair, pictureOf } from './pictures';
+import { letterPair, pictureOf } from '../../../design/pictures';
 
 test('recognised hosts share a picture and lookalike words do not', () => {
   expect(pictureOf('mail.example.com')).toBe(0);

@@ -88,11 +88,11 @@ function secretRow(text: string, value: string): HTMLElement {
 const plainRow = (text: string, value: string) =>
   h("div", { class: "field-row" }, h("dt", { class: "field-row__label", text }), h("dd", { class: "field-row__value ident", text: value }));
 
-const loginRow = (title: string, username: string | null) =>
+const loginRow = (title: string, username: string | null, host: string) =>
   h(
     "div",
     { class: "row row--two" },
-    tile(title),
+    tile(title, host),
     h(
       "span",
       { class: "row__body" },
@@ -166,7 +166,7 @@ function saveBody(view: PromptView): HTMLElement {
       h("dl", { class: "fields" }, secretRow("Password", view.password), plainRow("Website", view.host)),
       view.vaults.length > 1 && picker,
     ),
-    actions(h("button", { type: "submit", class: "btn btn--primary", text: "Save" })),
+    actions(h("button", { type: "submit", class: "btn btn--primary" }, icon("action.confirm", 18), "Save")),
   );
 }
 
@@ -174,13 +174,17 @@ const CHOOSE = "Choose the login to update";
 
 function updateBody(view: PromptView): HTMLElement {
   let choice: number | null = null;
-  const submit = h("button", {
-    type: "submit",
-    class: "btn btn--primary",
-    text: "Update",
-    "aria-disabled": view.choices.length > 0 ? "true" : null,
-    "aria-describedby": view.choices.length > 0 ? "choice" : null,
-  });
+  const submit = h(
+    "button",
+    {
+      type: "submit",
+      class: "btn btn--primary",
+      "aria-disabled": view.choices.length > 0 ? "true" : null,
+      "aria-describedby": view.choices.length > 0 ? "choice" : null,
+    },
+    icon("action.confirm", 18),
+    "Update",
+  );
   const picker =
     view.choices.length > 0 &&
     h(
@@ -241,7 +245,7 @@ function updateBody(view: PromptView): HTMLElement {
         view.choices.length ? DIFFERENT_FROM_EACH_LOGIN : " is different from the saved one.",
       ),
       picker,
-      view.item && loginRow(view.item.title, view.item.username),
+      view.item && loginRow(view.item.title, view.item.username, view.host),
       h(
         "p",
         { class: "t-label" },
@@ -277,7 +281,7 @@ function savedBody(view: PromptView): HTMLElement {
       "div",
       { class: "inpage__body" },
       h("p", { role: "status" }, text),
-      stored && loginRow(stored.title, stored.username),
+      stored && loginRow(stored.title, stored.username, view.host),
       view.canOpen &&
         h(
           "p",
@@ -306,7 +310,7 @@ function knownBody(view: PromptView): HTMLElement {
       "div",
       { class: "inpage__body", role: "status" },
       h("p", null, h("strong", { text: view.item?.title ?? view.host }), " is already saved with this password. Nothing was changed."),
-      view.item && loginRow(view.item.title, view.item.username),
+      view.item && loginRow(view.item.title, view.item.username, view.host),
     ),
     actions(null, "Close"),
   );

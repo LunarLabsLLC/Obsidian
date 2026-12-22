@@ -84,6 +84,9 @@ function ask<T>(request: PopupRequest): Promise<T> {
 const iconButton = (glyph: string, label: string, attrs: Record<string, unknown> = {}) =>
   h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tip": "end", ...attrs }, icon(glyph));
 
+const backButton = (onclick: () => void) =>
+  h("button", { type: "button", class: "btn popup__back", "aria-label": "Back to list", onclick }, icon("action.back"), "Back");
+
 const parts = (list: Part[], tag: "span" | "strong" = "span") =>
   list.map((part) =>
     typeof part === "string" ? part : "ident" in part ? h(tag, { class: "ident", text: part.ident }) : h("strong", { text: part.name }),
@@ -93,7 +96,7 @@ const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.po
 const fillTarget = (item: Candidate) => tabLabel(tabAddress(), portDecides(itemAddress(item)));
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
 const openSettings = () => void chrome.runtime.openOptionsPage().then(() => window.close());
-const settingsButton = () => h("button", { type: "button", class: "btn", onclick: openSettings }, icon("nav.settings", 14), "Settings");
+const settingsButton = () => iconButton("nav.settings", "Settings", { "data-tip": "top-end", onclick: openSettings });
 
 async function copied(item?: { vault: string; id: string }): Promise<string> {
   const seconds = await ask<number | null>({ kind: "popup:copied", vault: item?.vault, id: item?.id });
@@ -184,7 +187,7 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
       class: `row${suggested ? " row--two" : ""}`,
       "aria-label": suggested ? `Fill ${item.title}, ${sub}, on ${fillTarget(item)}` : `Open ${item.title}, ${sub}`,
     },
-    tile(item.title),
+    tile(item.title, item.host),
     h(
       "span",
       { class: "row__body" },
@@ -200,11 +203,11 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     results?.prepend(unfilledNotice(item, true));
     results?.scrollTo(0, 0);
   });
-  const act = (glyph: string, label: string, run: () => unknown) =>
+  const act = (glyph: string, label: string, run: () => unknown, more = "") =>
     h(
       "button",
-      { type: "button", class: "icon-btn icon-btn--sm", tabindex: -1, "aria-label": label, "data-tip": "top-end", onclick: run },
-      icon(glyph, 14),
+      { type: "button", class: `icon-btn icon-btn--sm${more}`, tabindex: -1, "aria-label": label, "data-tip": "top-end", onclick: run },
+      icon(glyph),
     );
   return h(
     "li",
@@ -213,9 +216,9 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     h(
       "span",
       { class: "popup-row__actions" },
-      item.username && act("field.username", "Copy username", () => copy(item, "username", main)),
+      item.username && act("field.username", "Copy username", () => copy(item, "username", main), " popup-row__more"),
       item.hasPassword && act("action.copy", "Copy password", () => copy(item, "password", main)),
-      item.hasTotp && act("field.totp", "Copy one-time code", () => copy(item, "totp", main)),
+      item.hasTotp && act("field.totp", "Copy one-time code", () => copy(item, "totp", main), " popup-row__more"),
       act("chevron.right", "Open details", () => openDetail(item)),
     ),
   );
@@ -335,6 +338,7 @@ function pickVault(id: string | null): void {
 
 async function renderList(): Promise<void> {
   const list = h("div", { class: "popup__scroll", id: "results" });
+  const dock = h("div", { class: "popup__fill", hidden: true });
   const search = h("input", {
     type: "text",
     role: "searchbox",
@@ -366,6 +370,25 @@ async function renderList(): Promise<void> {
           .slice(0, 3);
     const rest = others.filter((item) => !recent.includes(item));
     shown = [...suggested, ...recent, ...rest];
+    const [first] = suggested;
+    dock.hidden = !first;
+    dock.replaceChildren(
+      ...(first
+        ? [
+            h(
+              "button",
+              {
+                type: "button",
+                class: "btn btn--primary btn--block",
+                "aria-label": `Fill on ${fillTarget(first)} with ${first.title}`,
+                onclick: () => rows()[0]?.click(),
+              },
+              icon("action.fill", 18),
+              h("span", { class: "btn__label", text: `Fill on ${fillTarget(first)}` }),
+            ),
+          ]
+        : []),
+    );
     list.replaceChildren(
       ...[
         !S.query && S.unfilled && unfilledNotice(S.unfilled, true),
@@ -475,8 +498,7 @@ async function renderList(): Promise<void> {
     h(
       "header",
       { class: "popup__bar" },
-      h("h1", { class: "sr-only", text: "Obsidian" }),
-      h("div", { class: "input-box" }, icon("action.search"), search),
+      h("h1", { class: "popup__brand" }, h("span", { class: "sr-only", text: "Obsidian" })),
       filter &&
         iconButton("action.filter", vault ? `Vault: ${vault.name}` : "Vault: all vaults", {
           "aria-haspopup": "menu",
@@ -503,12 +525,23 @@ async function renderList(): Promise<void> {
         },
       }),
     ),
+    h(
+      "div",
+      { class: "popup__search" },
+      h(
+        "div",
+        { class: "input-box" },
+        icon("action.search", 18),
+        search,
+        iconButton("action.add", "New login", { class: "icon-btn search-key", onclick: () => void show("new") }),
+      ),
+    ),
     list,
+    dock,
     h(
       "footer",
       { class: "popup__foot" },
-      h("button", { type: "button", class: "btn", onclick: () => void show("generator") }, icon("nav.generator", 14), "Generator"),
-      h("button", { type: "button", class: "btn", onclick: () => void show("new") }, icon("action.add", 14), "New login"),
+      h("button", { type: "button", class: "btn", onclick: () => void show("generator") }, icon("nav.generator"), "Generator"),
       settingsButton(),
     ),
   );
@@ -525,7 +558,7 @@ function renderNoKey(): void {
     h(
       "div",
       { class: "popup__locked" },
-      mark(32),
+      mark(64),
       h(
         "div",
         { class: "stack stack--4" },
@@ -549,7 +582,7 @@ function renderUnreadable(): void {
     h(
       "div",
       { class: "popup__locked" },
-      mark(32),
+      mark(64),
       h("h1", { class: "t-heading", tabindex: -1, text: UNREADABLE_TITLE }),
       h(
         "div",
@@ -622,7 +655,7 @@ function renderLocked(state: PopupState): void {
     },
     icon("action.reveal"),
   );
-  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block", text: "Unlock" });
+  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block" }, icon("action.unlock", 18), "Unlock");
   const timer = h("span", { class: "tnum", role: "timer" });
   const { pending } = state;
   const waiting =
@@ -705,7 +738,7 @@ function renderLocked(state: PopupState): void {
           });
         },
       },
-      mark(32),
+      mark(64),
       h("div", { class: "stack stack--4" }, h("h1", { class: "t-heading", tabindex: -1, text: "Obsidian is locked" })),
       waiting,
       h(
@@ -730,7 +763,7 @@ function renderEmpty(): void {
     h(
       "div",
       { class: "popup__locked" },
-      mark(32),
+      mark(64),
       h(
         "div",
         { class: "stack stack--4" },
@@ -845,7 +878,7 @@ function renderDetail(): void {
   const fillButton = h(
     "button",
     { type: "button", class: "btn btn--primary btn--block" },
-    icon("action.fill"),
+    icon("action.fill", 18),
     h("span", { class: "btn__label", text: `Fill on ${fillTarget(item)}` }),
   );
   fillButton.addEventListener("click", async () => {
@@ -901,9 +934,8 @@ function renderDetail(): void {
     h(
       "header",
       { class: "popup__bar" },
-      iconButton("action.back", "Back to list", { "data-tip": "start", onclick: () => void show("list") }),
-      tile(item.title, 20),
-      h("h1", { tabindex: -1, text: item.title }),
+      backButton(() => void show("list")),
+      h("p", { class: "popup__kind", text: `${item.type.charAt(0).toUpperCase()}${item.type.slice(1)}` }),
     ),
     h(
       "div",
@@ -911,10 +943,12 @@ function renderDetail(): void {
       h(
         "div",
         { class: "detail__top" },
-        h("p", {
-          class: "cluster c-secondary t-label",
-          text: `${item.vaultName} · ${item.type.charAt(0).toUpperCase()}${item.type.slice(1)}`,
-        }),
+        h(
+          "div",
+          { class: "popup__identity" },
+          tile(item.title, item.host, 48),
+          h("div", null, h("h1", { tabindex: -1, text: item.title }), h("p", { class: "c-secondary", text: item.vaultName })),
+        ),
         !item.fills &&
           item.host &&
           S.host &&
@@ -952,8 +986,6 @@ function renderDetail(): void {
             h("span", { class: "ident", text: siteOf(S.host ?? "") }),
             ").",
           ),
-        item.fills && fillButton,
-        item.fills && S.unfilled && unfilledNotice(item, false),
       ),
       h(
         "section",
@@ -966,6 +998,7 @@ function renderDetail(): void {
       ),
       exact,
     ),
+    item.fills ? h("div", { class: "popup__fill" }, fillButton, S.unfilled && unfilledNotice(item, false)) : "",
   );
 }
 
@@ -1106,7 +1139,7 @@ async function renderNew(): Promise<void> {
       "Save to vault",
     ),
   );
-  const submit = h("button", { type: "submit", class: "btn btn--primary", text: "Save" });
+  const submit = h("button", { type: "submit", class: "btn btn--primary" }, icon("action.confirm", 18), "Save");
   const form = h(
     "form",
     {
@@ -1161,15 +1194,7 @@ async function renderNew(): Promise<void> {
     h("footer", { class: "popup__actions" }, h("button", { type: "button", class: "btn", text: "Cancel", onclick: leave }), submit),
   );
   paintHint();
-  root.replaceChildren(
-    h(
-      "header",
-      { class: "popup__bar" },
-      iconButton("action.back", "Back to list", { "data-tip": "start", onclick: leave }),
-      h("h1", { tabindex: -1, text: "New login" }),
-    ),
-    form,
-  );
+  root.replaceChildren(h("header", { class: "popup__bar" }, backButton(leave), h("h1", { tabindex: -1, text: "New login" })), form);
 }
 
 function renderGenerator(): void {
@@ -1268,8 +1293,9 @@ function renderGenerator(): void {
   );
   const copyButton = h(
     "button",
-    { type: "button", class: "icon-btn icon-btn--sm", "aria-label": "Copy password", "data-tip": "top-end" },
-    icon("action.copy", 14),
+    { type: "button", class: "btn btn--primary btn--block" },
+    icon("action.copy", 18),
+    h("span", { class: "btn__label", text: "Copy password" }),
   );
   copyButton.addEventListener("click", async () => {
     await navigator.clipboard.writeText(current);
@@ -1281,7 +1307,7 @@ function renderGenerator(): void {
     h(
       "header",
       { class: "popup__bar" },
-      iconButton("action.back", "Back to list", { "data-tip": "start", onclick: () => void show("list") }),
+      backButton(() => void show("list")),
       h("h1", { tabindex: -1, text: "Generator" }),
     ),
     h(
@@ -1312,7 +1338,6 @@ function renderGenerator(): void {
                 },
                 icon("action.regenerate", 14),
               ),
-              copyButton,
             ),
           ),
         ),
@@ -1320,6 +1345,7 @@ function renderGenerator(): void {
         controls,
       ),
     ),
+    h("div", { class: "popup__fill" }, copyButton),
   );
 }
 
