@@ -102,7 +102,7 @@ class UnlockFlowTest {
         compose.onNodeWithText("Unlock with screen lock").performClick()
         confirmUntil("Search all items")
 
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.openFromMenu("Settings")
         await("Unlock with screen lock")
         compose.onNode(isToggleable()).assertIsOn().performClick()
         await("Turn off device unlock")
@@ -207,7 +207,7 @@ class UnlockFlowTest {
             recoveryKey = compose.shownRecoveryKey()
             compose.checkSavedRecoveryKey(recoveryKey)
             await("Search all items")
-            compose.onNodeWithContentDescription("Settings").performClick()
+            compose.openFromMenu("Settings")
             await("Unlock with screen lock")
             compose.onNode(isToggleable()).assertIsOff().performClick()
             await("Turn on device unlock")

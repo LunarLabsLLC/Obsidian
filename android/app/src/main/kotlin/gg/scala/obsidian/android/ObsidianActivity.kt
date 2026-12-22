@@ -35,7 +35,6 @@ import gg.scala.obsidian.android.ui.VaultActions
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.VaultSession
-import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -73,7 +72,6 @@ class ObsidianActivity : FragmentActivity() {
                 ObsidianApp(
                     state = state,
                     actions = actions(model, clipboard, chooseRestoreFile),
-                    now = Instant.now(),
                     zone = ZoneId.systemDefault(),
                     modifier = Modifier.fillMaxSize(),
                     insets = WindowInsets.safeDrawing,
@@ -192,7 +190,6 @@ class ObsidianActivity : FragmentActivity() {
         closeGenerator = model::closeGenerator,
         regenerate = model::regenerate,
         toggleGeneratedReveal = model::toggleGeneratedReveal,
-        copyGenerated = model::copyGenerated,
         useGenerated = model::useGenerated,
         openSettings = model::openSettings,
         closeSettings = model::closeSettings,

@@ -23,7 +23,6 @@ import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneOffset
 
 /**
@@ -44,7 +43,7 @@ class TabletEditorLayoutTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
                 ObsidianTheme {
-                    ObsidianApp(state, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -59,7 +58,7 @@ class TabletEditorLayoutTest {
 
         compose.runOnIdle { window.value = DpSize(799.dp, 800.dp) }
         compose.onNodeWithContentDescription("Search").assertDoesNotExist()
-        compose.onNodeWithText("Save").assertIsDisplayed()
+        compose.onNodeWithText("Save login").assertIsDisplayed()
         compose.onNodeWithText("Tablet draft").assertIsDisplayed()
 
         compose.runOnIdle { window.value = DpSize(1280.dp, 420.dp) }

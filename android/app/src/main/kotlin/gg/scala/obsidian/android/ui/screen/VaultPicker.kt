@@ -57,14 +57,9 @@ internal fun VaultPicker(
     current: VaultView?,
     enabled: Boolean,
     onSelect: (String?) -> Unit,
-    onSecurity: (() -> Unit)? = null,
-    onSettings: (() -> Unit)? = null,
+    onSecurity: () -> Unit,
+    onSettings: () -> Unit,
 ) {
-    val name = current?.name ?: "All items"
-    if (vaults.size < 2 && onSecurity == null && onSettings == null) {
-        Heading(name, Modifier.padding(start = Space.tiny), style = text.scope, maxLines = 1)
-        return
-    }
     var open by remember { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val selectedId = current?.id
@@ -81,7 +76,7 @@ internal fun VaultPicker(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Heading(
-            value = name,
+            value = current?.name ?: "All items",
             modifier = Modifier.weight(1f, fill = false),
             style = text.scope,
             maxLines = 1,
@@ -103,14 +98,12 @@ internal fun VaultPicker(
             Triple("Security check", R.drawable.ic_nav_security, onSecurity),
             Triple("Settings", R.drawable.ic_action_settings, onSettings),
         )) {
-            if (action != null) {
-                item {
-                    Box(Modifier.padding(horizontal = Space.snug)) {
-                        NavRow(icon, label, onClick = {
-                            dismiss()
-                            action()
-                        })
-                    }
+            item {
+                Box(Modifier.padding(horizontal = Space.snug)) {
+                    NavRow(icon, label, onClick = {
+                        dismiss()
+                        action()
+                    })
                 }
             }
         }

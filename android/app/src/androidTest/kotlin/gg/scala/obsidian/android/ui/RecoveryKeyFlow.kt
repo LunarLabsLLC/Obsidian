@@ -56,9 +56,16 @@ fun obsidianComposeRule() = AndroidComposeTestRule(
     checkNotNull(activity)
 }
 
-fun SemanticsNodeInteractionsProvider.pressCreateVault() {
-    val button = onNodeWithText("Create vault")
-    val scrolls = onAllNodes(hasText("Create vault") and hasAnyAncestor(hasScrollAction()))
+fun SemanticsNodeInteractionsProvider.pressCreateVault() = press("Create vault")
+
+fun SemanticsNodeInteractionsProvider.press(text: String) {
+    val button = onNodeWithText(text)
+    val scrolls = onAllNodes(hasText(text) and hasAnyAncestor(hasScrollAction()))
     if (scrolls.fetchSemanticsNodes().isNotEmpty()) button.performScrollTo()
     button.performClick()
+}
+
+fun SemanticsNodeInteractionsProvider.openFromMenu(entry: String) {
+    onNodeWithText("All items").performClick()
+    press(entry)
 }

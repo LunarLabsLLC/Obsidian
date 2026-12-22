@@ -26,6 +26,7 @@ object Space {
     val none: Dp = 0.dp
     val hair: Dp = 2.dp
     val tiny: Dp = 4.dp
+    val passage: Dp = 6.dp
     val small: Dp = 8.dp
     val snug: Dp = 12.dp
     val medium: Dp = 16.dp
@@ -82,7 +83,6 @@ object Sizes {
     val listPane: Dp = 399.dp
     val formPane: Dp = 360.dp
     val keyPane: Dp = 440.dp
-    val editPane: Dp = 560.dp
     val detailPane: Dp = 608.dp
 }
 

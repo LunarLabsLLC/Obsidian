@@ -56,7 +56,7 @@ class TabletEditorKeyboardTest {
                 activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
             }
         }
-        val note = compose.onNodeWithContentDescription("Note")
+        val note = compose.onNodeWithContentDescription("Notes")
         note.performScrollTo().performTouchInput { click() }
         note.performTextInput("Reachable with the keyboard open")
         note.assertIsDisplayed()

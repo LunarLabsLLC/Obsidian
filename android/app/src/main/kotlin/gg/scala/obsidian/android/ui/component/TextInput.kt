@@ -5,12 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,6 +37,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error as invalidField
 import androidx.compose.ui.semantics.semantics
@@ -128,43 +131,193 @@ fun TextInput(
             if (value.isEmpty() && placeholder != null) {
                 Label(placeholder, style = text.bodyLarge, color = colors.textTertiary, maxLines = minLines)
             }
-            BasicTextField(
+            EditableText(
                 value = value,
-                onValueChange = onValue,
+                onValue = onValue,
+                style = style,
+                focus = focus,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(focus)
                     .onFocusChanged { focused = it.isFocused }
                     .onPreviewKeyEvent { event ->
                         val submits = minLines > 1 && event.key in ENTER && onSubmit != null
                         if (submits && event.type == KeyEventType.KeyDown) onSubmit?.invoke()
                         submits
-                    }
-                    .semantics {
-                        if (label != null) contentDescription = label
-                        if (message != null) invalidField(message)
                     },
-                textStyle = style.copy(color = colors.textPrimary),
-                cursorBrush = SolidColor(colors.textPrimary),
+                label = label,
+                secret = secret,
+                revealed = revealed,
+                error = message,
                 singleLine = singleLine,
                 minLines = minLines,
                 readOnly = readOnly,
-                visualTransformation = when {
-                    secret && !revealed -> PasswordVisualTransformation()
-                    else -> transformation
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (secret) KeyboardType.Password else keyboard,
-                    imeAction = imeAction,
-                    autoCorrectEnabled = if (secret) false else null,
-                ),
-                keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                    onDone = { onSubmit?.invoke() },
-                    onGo = { onSubmit?.invoke() },
-                ),
+                transformation = transformation,
+                keyboard = keyboard,
+                imeAction = imeAction,
+                onSubmit = onSubmit,
             )
         }
         trailing?.invoke()
+    }
+}
+
+@Composable
+private fun EditableText(
+    value: String,
+    onValue: (String) -> Unit,
+    style: TextStyle,
+    focus: FocusRequester,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    secret: Boolean = false,
+    revealed: Boolean = false,
+    error: String? = null,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    readOnly: Boolean = false,
+    transformation: VisualTransformation = VisualTransformation.None,
+    keyboard: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Next,
+    onSubmit: (() -> Unit)? = null,
+    cursor: Color = colors.textPrimary,
+    decoration: @Composable (@Composable () -> Unit) -> Unit = { it() },
+) = BasicTextField(
+    value = value,
+    onValueChange = onValue,
+    modifier = modifier
+        .fillMaxWidth()
+        .focusRequester(focus)
+        .semantics {
+            if (label != null) contentDescription = label
+            if (error != null) invalidField(error)
+        },
+    textStyle = style.copy(color = colors.textPrimary),
+    cursorBrush = SolidColor(cursor),
+    singleLine = singleLine,
+    minLines = minLines,
+    readOnly = readOnly,
+    visualTransformation = when {
+        secret && !revealed -> PasswordVisualTransformation()
+        else -> transformation
+    },
+    keyboardOptions = KeyboardOptions(
+        keyboardType = if (secret) KeyboardType.Password else keyboard,
+        imeAction = imeAction,
+        autoCorrectEnabled = if (secret) false else null,
+    ),
+    keyboardActions = KeyboardActions(
+        onDone = { onSubmit?.invoke() },
+        onGo = { onSubmit?.invoke() },
+    ),
+    decorationBox = decoration,
+)
+
+@Composable
+fun LineInput(
+    value: String,
+    onValue: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    placeholder: String? = null,
+    secret: Boolean = false,
+    revealed: Boolean = false,
+    hint: String? = null,
+    singleLine: Boolean = true,
+    readOnly: Boolean = false,
+    focus: FocusRequester = remember { FocusRequester() },
+    keyboard: KeyboardType = KeyboardType.Text,
+    imeAction: ImeAction = ImeAction.Next,
+    actions: @Composable () -> Unit = {},
+) = Column(modifier.fillMaxWidth()) {
+    val style = when {
+        secret && revealed -> text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp)
+        secret -> text.hiddenValue
+        singleLine -> text.fieldValue
+        else -> text.bodyLarge
+    }
+    var focused by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.underline(focused),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        EditableText(
+            value = value,
+            onValue = onValue,
+            style = style,
+            focus = focus,
+            modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
+            label = label,
+            secret = secret,
+            revealed = revealed,
+            singleLine = singleLine,
+            readOnly = readOnly,
+            keyboard = keyboard,
+            imeAction = imeAction,
+            cursor = colors.textLink,
+        ) { field ->
+            Column(
+                modifier = Modifier.heightIn(min = Sizes.fieldRowLarge).padding(vertical = Space.snug),
+                verticalArrangement = Arrangement.spacedBy(Space.hair, Alignment.CenterVertically),
+            ) {
+                Label(label, Modifier.clearAndSetSemantics {}, text.fieldLabel, colors.textSecondary)
+                Box(Modifier.padding(top = if (singleLine) Space.none else Space.passage)) {
+                    if (value.isEmpty() && placeholder != null) {
+                        Label(placeholder, style = style, color = colors.textTertiary)
+                    }
+                    field()
+                }
+            }
+        }
+        actions()
+    }
+    FieldNotes(null, hint, Modifier.padding(vertical = Space.small))
+}
+
+@Composable
+fun TitleInput(
+    value: String,
+    onValue: (String) -> Unit,
+    caption: String,
+    focus: FocusRequester,
+    modifier: Modifier = Modifier,
+    error: String? = null,
+    readOnly: Boolean = false,
+) {
+    var focused by remember { mutableStateOf(false) }
+    EditableText(
+        value = value,
+        onValue = onValue,
+        style = text.itemTitle,
+        focus = focus,
+        modifier = modifier.onFocusChanged { focused = it.isFocused },
+        label = "Title",
+        error = error,
+        readOnly = readOnly,
+        cursor = colors.textLink,
+    ) { field ->
+        Column(
+            modifier = Modifier.heightIn(min = Sizes.touchTarget),
+            verticalArrangement = Arrangement.spacedBy(Space.hair, Alignment.CenterVertically),
+        ) {
+            Box(Modifier.fillMaxWidth().underline(focused, error != null).padding(bottom = Space.hair)) {
+                if (value.isEmpty()) Label("Title", style = text.itemTitle, color = colors.textTertiary)
+                field()
+            }
+            Label(caption, Modifier.clearAndSetSemantics {}, text.fieldLabel, colors.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun Modifier.underline(focused: Boolean, invalid: Boolean = false): Modifier {
+    val color = when {
+        invalid -> colors.statusDangerFg
+        focused -> colors.textLink
+        else -> colors.borderStrong
+    }
+    val thickness = if (focused) 2.dp else 1.dp
+    return drawBehind {
+        val height = thickness.toPx()
+        drawRect(color, Offset(0f, size.height - height), Size(size.width, height))
     }
 }
 
@@ -176,9 +329,11 @@ fun RevealToggle(
     @DrawableRes revealIcon: Int,
     @DrawableRes concealIcon: Int,
     modifier: Modifier = Modifier,
+    tint: Color = colors.textPrimary,
 ) = GlyphButton(
     icon = if (revealed) concealIcon else revealIcon,
     description = if (revealed) "Hide $noun" else "Show $noun",
     onClick = onToggle,
     modifier = modifier,
+    tint = tint,
 )

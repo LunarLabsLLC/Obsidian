@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
@@ -285,11 +284,10 @@ fun QuietButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    emphasized: Boolean = false,
     strong: Boolean = false,
 ) = Box(
     modifier = modifier
-        .sizeIn(minWidth = if (emphasized) Sizes.touchTarget else Space.none, minHeight = Sizes.touchTarget)
+        .heightIn(min = Sizes.touchTarget)
         .clip(RoundedCornerShape(Radius.medium))
         .clickable(enabled = enabled, role = Role.Button) { onClick() }
         .padding(horizontal = Space.snug, vertical = Space.snug),
@@ -297,12 +295,8 @@ fun QuietButton(
 ) {
     Label(
         value = value,
-        style = if (emphasized || strong) text.title else text.quietAction,
-        color = when {
-            !enabled -> colors.textDisabled
-            emphasized -> colors.textPrimary
-            else -> colors.textLink
-        },
+        style = if (strong) text.title else text.quietAction,
+        color = if (enabled) colors.textLink else colors.textDisabled,
         maxLines = 2,
         align = TextAlign.Center,
     )
@@ -385,7 +379,7 @@ fun EmptyState(title: String, body: String? = null, action: (@Composable () -> U
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Space.medium, vertical = Space.large),
+            .padding(horizontal = Space.roomy, vertical = Space.large),
         verticalArrangement = Arrangement.spacedBy(Space.snug),
     ) {
         Label(title, style = text.titleSmall, color = colors.textPrimary)
@@ -408,8 +402,6 @@ fun FormField(
     modifier = modifier.fillMaxWidth(),
     verticalArrangement = Arrangement.spacedBy(Space.small),
 ) {
-    val shown = remember { BringIntoViewRequester() }
-    LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
     if (showLabel) FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(Space.small, Alignment.Start),
@@ -423,9 +415,22 @@ fun FormField(
         }
     }
     field(label)
+    FieldNotes(error, hint, urgent = urgent, count = count)
+}
+
+@Composable
+internal fun FieldNotes(
+    error: String?,
+    hint: String?,
+    modifier: Modifier = Modifier,
+    urgent: Boolean = false,
+    count: (@Composable () -> Unit)? = null,
+) {
+    val shown = remember { BringIntoViewRequester() }
+    LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
     if (error != null) {
         Row(
-            modifier = Modifier.bringIntoViewRequester(shown).semantics {
+            modifier = modifier.bringIntoViewRequester(shown).semantics {
                 liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
             },
             horizontalArrangement = Arrangement.spacedBy(Space.small),
@@ -441,7 +446,7 @@ fun FormField(
         }
     }
     if (hint != null || count != null) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.small)) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(Space.small)) {
             Box(modifier = Modifier.weight(1f)) {
                 if (hint != null) Label(hint, style = text.support, color = colors.textSecondary)
             }

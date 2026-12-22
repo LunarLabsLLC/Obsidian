@@ -18,7 +18,6 @@ import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
@@ -72,7 +71,6 @@ class SecretFieldImeTest {
                     ObsidianApp(
                         state = VaultUiState(route = route),
                         actions = inertActions(),
-                        now = Instant.EPOCH,
                         zone = ZoneId.of("UTC"),
                     )
                 }

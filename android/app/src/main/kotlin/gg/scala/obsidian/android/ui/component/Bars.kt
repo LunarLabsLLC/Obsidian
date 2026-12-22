@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -208,18 +209,31 @@ fun FieldRow(
 }
 
 @Composable
-fun NavRow(@DrawableRes icon: Int, label: String, onClick: () -> Unit, divided: Boolean = false) = Box {
+fun NavRow(
+    @DrawableRes icon: Int,
+    label: String,
+    onClick: () -> Unit,
+    divided: Boolean = false,
+    selected: Boolean? = null,
+) = Box {
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = Sizes.bar)
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(
+                if (selected == null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+                },
+            )
             .padding(horizontal = Space.tiny),
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(icon, null, size = Sizes.iconNav, tint = colors.textSecondary)
-        Label(label, style = text.navRow)
+        Label(label, Modifier.weight(1f), style = text.navRow)
+        if (selected == true) Glyph(R.drawable.ic_action_confirm, null, tint = colors.textSecondary)
     }
     if (divided) Divider()
 }

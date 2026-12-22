@@ -11,6 +11,7 @@ import androidx.core.view.WindowCompat
 import gg.scala.obsidian.android.ui.brand.Folds
 import gg.scala.obsidian.android.ui.screen.WelcomeScreen
 import gg.scala.obsidian.android.ui.screen.itemsBackLabel
+import gg.scala.obsidian.android.ui.screen.loginTitle
 import gg.scala.obsidian.android.ui.screen.wideWindow
 import gg.scala.obsidian.android.ui.theme.LocalDarkTheme
 import androidx.activity.compose.BackHandler
@@ -76,7 +77,7 @@ import gg.scala.obsidian.android.ui.screen.SecurityCheckScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
-import gg.scala.obsidian.android.ui.screen.copyBarHeight
+import gg.scala.obsidian.android.ui.screen.actionBarHeight
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -85,7 +86,6 @@ import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import kotlinx.coroutines.delay
-import java.time.Instant
 import java.time.ZoneId
 
 private const val NOTICE_MILLIS = 4_000L
@@ -148,7 +148,6 @@ class VaultActions(
     val closeGenerator: () -> Unit = {},
     val regenerate: ((GeneratorOptions) -> GeneratorOptions) -> Unit = {},
     val toggleGeneratedReveal: () -> Unit = {},
-    val copyGenerated: () -> Unit = {},
     val useGenerated: () -> Unit = {},
     val startCreate: () -> Unit = {},
     val backToWelcome: () -> Unit = {},
@@ -170,7 +169,6 @@ class VaultActions(
 fun ObsidianApp(
     state: VaultUiState,
     actions: VaultActions,
-    now: Instant,
     zone: ZoneId,
     modifier: Modifier = Modifier,
     insets: WindowInsets? = null,
@@ -187,7 +185,7 @@ fun ObsidianApp(
                 .fillMaxSize()
                 .then(if (insets == null) Modifier else Modifier.windowInsetsPadding(insets)),
         ) {
-            VaultContent(state, actions, now, zone, compact = maxWidth < Sizes.twoPaneFrom)
+            VaultContent(state, actions, zone, compact = maxWidth < Sizes.twoPaneFrom)
         }
     }
 }
@@ -230,7 +228,6 @@ private fun FoldsLayer(wide: Boolean, unlock: Boolean) = BoxWithConstraints(Modi
 private fun VaultContent(
     state: VaultUiState,
     actions: VaultActions,
-    now: Instant,
     zone: ZoneId,
     compact: Boolean,
 ) {
@@ -303,7 +300,6 @@ private fun VaultContent(
                     BackHandler { actions.closeSettings() }
                     SettingsScreen(
                         state = state,
-                        wide = !compact,
                         onBack = actions.closeSettings,
                         onSecurity = {
                             if (!state.busy) {
@@ -374,10 +370,10 @@ private fun VaultContent(
                     SecureScreen()
                     if (state.securityOpen) {
                         BackHandler(onBack = actions.closeSecurity)
-                        VaultPanes(state, actions, now, zone, rememberLazyListState(), twoPane = !compact)
+                        VaultPanes(state, actions, zone, rememberLazyListState(), twoPane = !compact)
                     } else {
                         VaultPanes(
-                            state, actions, now, zone, listState, twoPane = !compact,
+                            state, actions, zone, listState, twoPane = !compact,
                             maintenanceToAnnounce = maintenanceToAnnounce,
                             onMaintenanceShown = { maintenanceShown = it },
                         )
@@ -385,12 +381,12 @@ private fun VaultContent(
                 }
             }
             if (alert == null) {
-                val copyBar = state.route == Route.LIST && state.detail?.password != null
+                val actionBar = state.route == Route.LIST || state.route == Route.EDIT
                 Toast(
                     message = state.notice,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = if (copyBar) copyBarHeight() else 0.dp),
+                        .padding(bottom = if (actionBar) actionBarHeight() else 0.dp),
                 )
             }
         }
@@ -462,7 +458,6 @@ private fun Alert(message: String) = Box(
 private fun VaultPanes(
     state: VaultUiState,
     actions: VaultActions,
-    now: Instant,
     zone: ZoneId,
     listState: LazyListState,
     twoPane: Boolean,
@@ -507,10 +502,11 @@ private fun VaultPanes(
         if (generator != null) {
             GeneratorScreen(
                 state = generator,
+                back = loginTitle(current.isNew),
+                wide = twoPane,
                 onBack = actions.closeGenerator,
                 onChange = actions.regenerate,
                 onReveal = actions.toggleGeneratedReveal,
-                onCopy = actions.copyGenerated,
                 onUse = actions.useGenerated,
             )
         } else {
@@ -550,8 +546,6 @@ private fun VaultPanes(
             )
         } else VaultListScreen(
             state = state,
-            now = now,
-            zone = zone,
             onSelectVault = { id -> leaveEditor { actions.selectVault(id) } },
             onSearch = actions.search,
             onOpen = { item -> leaveEditor { actions.open(item) } },
@@ -583,6 +577,7 @@ private fun VaultPanes(
             zone = zone,
             wide = twoPane,
             vault = state.vaults.firstOrNull { it.id == item?.vaultId },
+            back = if (state.securityOpen) "Security check" else state.itemsBackLabel,
             onBack = onBack,
             onEdit = if (item != null && state.canEditDetail) {
                 { actions.editDetail(item) }
@@ -623,7 +618,7 @@ private fun VaultPanes(
         if (twoPane || draft != null || state.detail != null) {
             Box(modifier = Modifier.weight(1f).fillMaxHeight().semantics { isTraversalGroup = true }) {
                 if (draft != null) {
-                    if (twoPane) Pane(Sizes.editPane) { editor(draft) } else editor(draft)
+                    editor(draft)
                 } else {
                     detail(Modifier.fillMaxSize(), if (twoPane) null else actions.closeDetail)
                 }

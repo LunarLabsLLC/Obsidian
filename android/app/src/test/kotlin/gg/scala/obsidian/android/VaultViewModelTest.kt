@@ -1548,7 +1548,7 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun generatorHidesItsResultAndCopiesOnlyTheCurrentBytes() = runTest(dispatcher) {
+    fun generatorHidesItsResultAndWipesReplacedBytes() = runTest(dispatcher) {
         val first = "abcdefghijklmnopqrst".toByteArray()
         val second = "abcdefgh".toByteArray()
         val vault = FakeVault(created = true)
@@ -1568,21 +1568,15 @@ class VaultViewModelTest {
         assertEquals("abcdefghijklmnopqrst", model.ui.value.generator?.revealed)
         model.toggleGeneratedReveal()
         assertNull(model.ui.value.generator?.revealed)
-        model.copyGenerated()
-        assertEquals(listOf("Password" to "abcdefghijklmnopqrst"), copied)
-        assertTrue(model.ui.value.generator?.copied == true)
-        advanceUntilIdle()
-        assertTrue(model.ui.value.generator?.copied == false)
 
         model.regenerate { it.copy(length = 8) }
-        model.copyGenerated()
-        assertEquals(1, copied.size)
-        runCurrent()
         assertTrue(first.all { it == 0.toByte() })
-        model.copyGenerated()
-        assertEquals("Password" to "abcdefgh", copied.last())
+        runCurrent()
+        model.toggleGeneratedReveal()
+        assertEquals("abcdefgh", model.ui.value.generator?.revealed)
         model.closeGenerator()
         assertTrue(second.all { it == 0.toByte() })
+        assertTrue(copied.isEmpty())
         assertEquals("mail", model.ui.value.query)
         model.leftForeground()
         assertNull(model.ui.value.generator)

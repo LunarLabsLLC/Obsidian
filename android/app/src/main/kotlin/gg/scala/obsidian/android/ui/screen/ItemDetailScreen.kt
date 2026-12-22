@@ -108,7 +108,7 @@ private val labels = mapOf(
 )
 
 @Composable
-internal fun copyBarHeight(): Dp {
+internal fun actionBarHeight(): Dp {
     val line = with(LocalDensity.current) { text.action.lineHeight.toDp() }
     return maxOf(Sizes.key, line + Space.small * 2) + Space.medium + barInset()
 }
@@ -130,6 +130,7 @@ fun ItemDetailScreen(
     zone: ZoneId,
     wide: Boolean,
     vault: VaultView?,
+    back: String,
     onBack: (() -> Unit)?,
     onEdit: (() -> Unit)?,
     onReveal: (String) -> Unit,
@@ -213,21 +214,13 @@ fun ItemDetailScreen(
             .padding(horizontal = if (wide) Space.xlarge else Space.medium),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (onBack != null && findings != null) {
-            BackButton("Security check", onBack)
-        } else if (onBack != null) {
-            GlyphButton(R.drawable.ic_action_back, "Back", onBack, size = Sizes.iconLarge)
-        }
+        if (onBack != null) BackButton(back, onBack)
         if (wide) {
             Label(vault?.name.orEmpty(), Modifier.weight(1f), text.fieldLabel, colors.textSecondary, maxLines = 1)
         } else {
             Spacer(Modifier.weight(1f))
         }
-        if (onEdit != null && wide) {
-            EditButton({ editAction() }, enabled = !busy)
-        } else if (onEdit != null) {
-            GlyphButton(R.drawable.ic_action_edit, "Edit", { editAction() }, enabled = !busy)
-        }
+        if (onEdit != null) EditButton({ editAction() }, enabled = !busy)
     }
     Column(
         modifier = Modifier
@@ -262,7 +255,7 @@ fun ItemDetailScreen(
                         style = text.itemTitle,
                         maxLines = 3,
                     )
-                    Crumb(vault.takeIf { wide }, kindName(item.kind))
+                    Crumb(vault, kindName(item.kind))
                 }
             }
             findings?.invoke()
@@ -397,7 +390,7 @@ private fun DetailField(
                     modifier = if (revealStartedAtNanos != null) button.then(revealRing(revealStartedAtNanos)) else button,
                 )
             }
-            if (wide && address != null) {
+            if (address != null) {
                 val links = LocalUriHandler.current
                 GlyphButton(
                     icon = R.drawable.ic_action_open,
@@ -434,7 +427,7 @@ private fun DetailField(
             }
             !field.concealed -> Label(
                 value = field.value.orEmpty(),
-                modifier = if (passage) Modifier.padding(top = Space.hair) else Modifier,
+                modifier = if (passage) Modifier.padding(top = Space.passage) else Modifier,
                 style = if (passage) text.bodyLarge else text.fieldValue,
             )
             period != null -> Row(

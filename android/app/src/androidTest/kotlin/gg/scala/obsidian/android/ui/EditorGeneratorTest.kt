@@ -7,6 +7,7 @@ import android.os.Parcel
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -67,7 +68,7 @@ class EditorGeneratorTest {
     @Test
     fun theEditorGetsTheGeneratedPasswordBackAcrossRotationAndBack() {
         compose.onNodeWithContentDescription("New login").performClick()
-        await("Save login", "Save")
+        await("Save login")
         compose.onNodeWithContentDescription("Title").performTextInput("Generated")
         compose.onNodeWithContentDescription("Password").performTextInput(TYPED)
 
@@ -81,7 +82,7 @@ class EditorGeneratorTest {
         compose.onNodeWithText(password).assertExists()
         rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
 
-        compose.onNodeWithText("Use password").performScrollTo().performClick()
+        compose.press("Use password")
         compose.waitForIdle()
         assertEquals(password, passwordField())
 
@@ -102,11 +103,16 @@ class EditorGeneratorTest {
             Appearance.DARK to Configuration.UI_MODE_NIGHT_YES,
             Appearance.LIGHT to Configuration.UI_MODE_NIGHT_NO,
         )) {
-            openSettings()
+            compose.openFromMenu("Settings")
+            await("Appearance")
             compose.onNodeWithText("Appearance").performClick()
             compose.onNodeWithText(choice.label).performClick()
             compose.waitUntil(WAIT) { configuration().uiMode and Configuration.UI_MODE_NIGHT_MASK == night }
             assertEquals(choice, context().appearance)
+            compose.waitUntil(WAIT) { shown(choice.label) }
+            compose.onNodeWithText(choice.label).assertIsSelected()
+            compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            await("Lock vault")
             compose.activityRule.scenario.recreate()
             compose.waitUntil(WAIT) { compose.unlockShown() }
             assertEquals(night, configuration().uiMode and Configuration.UI_MODE_NIGHT_MASK)
@@ -114,19 +120,11 @@ class EditorGeneratorTest {
         }
     }
 
-    private fun openSettings() {
-        if (compose.onAllNodesWithContentDescription("Settings").fetchSemanticsNodes().isNotEmpty()) {
-            compose.onNodeWithContentDescription("Settings").performClick()
-        } else {
-            compose.onNodeWithText("All items").performClick()
-            compose.onNodeWithText("Settings").performClick()
-        }
-        await("Appearance")
-    }
-
     private fun openGenerator() {
         compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
-        await("Password generated")
+        compose.waitUntil(WAIT) {
+            compose.onAllNodesWithContentDescription("Password generated, hidden").fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     private fun revealGenerated(): String {
@@ -174,7 +172,7 @@ class EditorGeneratorTest {
         await("Search all items")
     }
 
-    private fun await(vararg texts: String) = compose.waitUntil(WAIT) { texts.any(::shown) }
+    private fun await(text: String) = compose.waitUntil(WAIT) { shown(text) }
 
     private fun shown(text: String) =
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()

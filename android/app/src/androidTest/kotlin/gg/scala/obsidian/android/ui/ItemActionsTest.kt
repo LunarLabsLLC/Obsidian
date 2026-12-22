@@ -25,7 +25,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneOffset
 
 @RunWith(AndroidJUnit4::class)
@@ -47,7 +46,7 @@ class ItemActionsTest {
         )
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(360.dp, 740.dp))) {
-                ObsidianTheme { ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC) }
+                ObsidianTheme { ObsidianApp(state.value, actions, ZoneOffset.UTC) }
             }
         }
 

@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -38,6 +39,7 @@ fun SwitchRow(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     note: String? = null,
+    style: TextStyle = text.bodyLarge,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
@@ -58,7 +60,7 @@ fun SwitchRow(
     ) {
         Label(
             value = label,
-            style = text.bodyLarge,
+            style = style,
             color = if (enabled || checked) colors.textPrimary else colors.textDisabled,
         )
         if (helper != null) Label(helper, style = text.bodySmall, color = colors.textSecondary)

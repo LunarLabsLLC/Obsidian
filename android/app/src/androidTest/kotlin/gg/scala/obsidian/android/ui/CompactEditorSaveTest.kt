@@ -6,13 +6,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -26,7 +29,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneOffset
 
 /**
@@ -49,37 +51,36 @@ class CompactEditorSaveTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale.value)) {
                     ObsidianTheme {
-                        ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                        ObsidianApp(state.value, actions, ZoneOffset.UTC)
                     }
                 }
             }
         }
 
-        val save = compose.onNodeWithText("Save")
-        val saveLogin = compose.onNodeWithText("Save login")
+        val save = compose.onNodeWithText("Save login")
         val cancel = compose.onNodeWithText("Cancel")
-        val title = compose.onNodeWithText("New login")
+        val notes = compose.onNodeWithContentDescription("Notes")
 
-        saveLogin.assertIsDisplayed().assertIsEnabled()
-        save.assertDoesNotExist()
-
-        compose.runOnIdle { window.value = DpSize(799.dp, 800.dp) }
-        saveLogin.assertDoesNotExist()
-        save.assertIsDisplayed().assertIsEnabled()
-        cancel.assertIsDisplayed().assertHasClickAction()
-        title.assertIsDisplayed()
-        assertTrue(title.getUnclippedBoundsInRoot().top < save.getUnclippedBoundsInRoot().bottom)
+        for (size in listOf(DpSize(800.dp, 800.dp), DpSize(799.dp, 800.dp))) {
+            compose.runOnIdle { window.value = size }
+            save.assertIsDisplayed().assertIsEnabled()
+            cancel.assertIsDisplayed().assertHasClickAction()
+            assertTrue(save.getUnclippedBoundsInRoot().top > notes.getUnclippedBoundsInRoot().bottom)
+        }
 
         compose.runOnIdle {
             window.value = DpSize(320.dp, 800.dp)
             fontScale.value = 2f
         }
-        title.assertIsDisplayed()
+        for (field in listOf("Title", "Username", "Password", "Website", "Notes")) {
+            compose.onNodeWithContentDescription(field).performScrollTo().assertIsDisplayed()
+                .assertHeightIsAtLeast(48.dp)
+        }
         save.assertIsDisplayed().assertIsEnabled()
+
+        compose.runOnIdle { window.value = DpSize(320.dp, 400.dp) }
+        save.performScrollTo().assertIsDisplayed().assertIsEnabled()
         cancel.assertIsDisplayed().assertHasClickAction()
-        val titleTop = title.getUnclippedBoundsInRoot().top
-        assertTrue(titleTop >= save.getUnclippedBoundsInRoot().bottom)
-        assertTrue(titleTop >= cancel.getUnclippedBoundsInRoot().bottom)
 
         val saveBounds = save.getUnclippedBoundsInRoot()
         save.performClick()

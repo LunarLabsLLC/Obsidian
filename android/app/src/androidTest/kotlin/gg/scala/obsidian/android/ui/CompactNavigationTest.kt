@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -56,7 +57,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneOffset
 
 /**
@@ -84,7 +84,7 @@ class CompactNavigationTest {
     private val mail = shop.copy(itemId = "2", title = "Example Mail", findings = listOf(reused))
 
     @Test
-    fun settingsOpenFromTheGearAndKeepTheItemsQueryAndScroll() {
+    fun settingsOpenFromTheMenuAndKeepTheItemsQueryAndScroll() {
         val state = mutableStateOf(
             VaultUiState(
                 route = Route.LIST,
@@ -100,7 +100,7 @@ class CompactNavigationTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     ObsidianTheme(dark = true) {
-                        ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                        ObsidianApp(state.value, actions, ZoneOffset.UTC)
                     }
                 }
             }
@@ -109,12 +109,42 @@ class CompactNavigationTest {
         compose.onNode(tab).assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
         compose.onNodeWithText("Login 21").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Settings").performClick()
-        compose.onNodeWithText("Lock vault").assertIsDisplayed()
+        compose.openFromMenu("Settings")
+        compose.onNodeWithText("Lock vault").performScrollTo().assertIsDisplayed()
         compose.onNode(tab).assertDoesNotExist()
         compose.onNodeWithText("All items").assertIsDisplayed().performClick()
         compose.onNodeWithText("Login").assertIsDisplayed()
         compose.onNodeWithText("Login 21").assertIsDisplayed()
+    }
+
+    @Test
+    fun searchStaysPinnedBelowTheListAndTheHeadScrollsAwayInAShortWindow() {
+        val window = mutableStateOf(DpSize(412.dp, 780.dp))
+        val state = VaultUiState(
+            route = Route.LIST,
+            items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") },
+        )
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
+                ObsidianTheme {
+                    ObsidianApp(state, inertActions(), ZoneOffset.UTC)
+                }
+            }
+        }
+
+        val search = compose.onNodeWithContentDescription("Search")
+        search.assertIsDisplayed().performClick()
+        for ((height, headStays) in listOf(780.dp to true, 260.dp to false)) {
+            compose.runOnIdle { window.value = DpSize(412.dp, height) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+            search.assertIsDisplayed().assertIsFocused()
+            assertTrue(height - search.getUnclippedBoundsInRoot().bottom < 48.dp)
+            if (headStays) {
+                compose.onNodeWithText("Recent").assertIsDisplayed()
+            } else {
+                compose.onNodeWithText("Recent").assertDoesNotExist()
+            }
+        }
     }
 
     @Test
@@ -130,7 +160,7 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(800.dp, 800.dp))) {
                 ObsidianTheme {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -153,19 +183,19 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
                 ObsidianTheme(dark = false) {
-                    ObsidianApp(state, inertActions(), Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state, inertActions(), ZoneOffset.UTC)
                 }
             }
         }
-        compose.onNodeWithText("Use password").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Use password").assertIsDisplayed()
         compose.onNodeWithText(generated).assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(800.dp, 780.dp) }
-        compose.onNodeWithText("Generate password").assertIsDisplayed()
+        compose.onNodeWithText("Generator").assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(1280.dp, 420.dp) }
         compose.onNodeWithText("Use password").assertExists()
         compose.onNodeWithText(generated).assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(320.dp, 600.dp) }
-        compose.onNodeWithText("Use password").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Use password").assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(generated).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -191,17 +221,17 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(412.dp, 780.dp))) {
                 ObsidianTheme {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
 
         compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Password hidden").assertIsDisplayed()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithContentDescription("Password generated, hidden").assertIsDisplayed()
+        compose.onNodeWithText("New login").performClick()
         compose.onNodeWithContentDescription("Password").assertIsFocused()
         compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
-        compose.onNodeWithText("Use password").performScrollTo().performClick()
+        compose.onNodeWithText("Use password").performClick()
         compose.onNodeWithContentDescription("Password").assertIsFocused()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Keep editing").assertIsDisplayed()
@@ -231,12 +261,12 @@ class CompactNavigationTest {
             input = LocalInputModeManager.current
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
                 ObsidianTheme(dark = size.value.width >= 800.dp) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
         val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
-        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.openFromMenu("Settings")
         compose.onNodeWithText("Security check").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Fair").assertIsDisplayed()
         compose.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
@@ -281,7 +311,7 @@ class CompactNavigationTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     ObsidianTheme(dark = true) {
-                        ObsidianApp(state.value, inertActions(), Instant.EPOCH, ZoneOffset.UTC)
+                        ObsidianApp(state.value, inertActions(), ZoneOffset.UTC)
                     }
                 }
             }
@@ -341,7 +371,7 @@ class CompactNavigationTest {
             input = LocalInputModeManager.current
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
                 ObsidianTheme(dark = dark.value) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -421,7 +451,7 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
                 ObsidianTheme(dark = true) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -466,7 +496,7 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(800.dp, 800.dp))) {
                 ObsidianTheme(dark = false) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }

@@ -72,7 +72,6 @@ class VaultViewModel(
     private var syncRequest = 0L
     private var syncLink: Pair<String, String>? = null
     private var generatorRequest = 0
-    private var copyFeedback = 0
     private var generated: ByteArray? = null
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
@@ -341,24 +340,6 @@ class VaultViewModel(
         }
     }
 
-    fun copyGenerated() {
-        synchronized(gate) {
-            val current = visibleGenerator() ?: return
-            val result = generated ?: return
-            result.copyOf().consumed { copyToClipboard("Password", it) }
-            val feedback = ++copyFeedback
-            state.update { it.copy(generator = current.copy(copied = true)) }
-            viewModelScope.launch {
-                delay(1_500)
-                synchronized(gate) {
-                    if (feedback == copyFeedback) {
-                        state.update { it.copy(generator = it.generator?.copy(copied = false)) }
-                    }
-                }
-            }
-        }
-    }
-
     fun useGenerated() {
         synchronized(gate) {
             if (visibleGenerator() == null || state.value.draftSaving) return
@@ -377,7 +358,6 @@ class VaultViewModel(
 
     private fun clearGenerated() {
         generatorRequest++
-        copyFeedback++
         generated?.fill(0)
         generated = null
     }

@@ -18,7 +18,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneId
 
 @RunWith(AndroidJUnit4::class)
@@ -34,7 +33,6 @@ class BiometricPromptTest {
                 ObsidianApp(
                     state = VaultUiState(route = Route.UNLOCK, biometricOffered = true),
                     actions = inertActions(biometricUnlock = { started++ }),
-                    now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
             }
@@ -52,7 +50,6 @@ class BiometricPromptTest {
                 ObsidianApp(
                     state = state,
                     actions = inertActions(biometricUnlock = { state = state.copy(busy = true) }),
-                    now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
             }
