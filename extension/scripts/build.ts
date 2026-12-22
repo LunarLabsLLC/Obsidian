@@ -100,7 +100,15 @@ for (const browser of ["chromium", "firefox"] as const) {
   cpSync(join(here, "src/pages/app.css"), join(dir, "styles/app.css"));
   cpSync(join(repo, "design/tokens/tokens.css"), join(dir, "styles/tokens.css"));
   writeFileSync(join(dir, "styles/theme.css"), theme);
-  for (const art of ["mark", "mark-on-dark", "lockup-horizontal-small", "lockup-horizontal-small-on-dark", "folds"])
+  for (const art of [
+    "mark",
+    "mark-on-dark",
+    "lockup-horizontal-small",
+    "lockup-horizontal-small-on-dark",
+    "wordmark",
+    "wordmark-on-dark",
+    "folds",
+  ])
     cpSync(join(repo, `assets/brand/${art}.svg`), join(dir, `styles/brand/${art}.svg`));
   cpSync(join(here, "src/pages/key.svg"), join(dir, "styles/key.svg"));
   cpSync(join(repo, "design/prototypes/shared/base.css"), join(dir, "styles/base.css"));
