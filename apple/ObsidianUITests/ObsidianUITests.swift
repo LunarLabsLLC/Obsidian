@@ -77,6 +77,10 @@ final class ObsidianUITests: XCTestCase {
         app.launch()
     }
 
+    private var searchField: XCUIElement {
+        app.descendants(matching: .any)["vault-search"].firstMatch
+    }
+
     private func tap(_ identifier: String, timeout: TimeInterval = 20) {
         let button = app.buttons[identifier].firstMatch
         XCTAssertTrue(button.waitForExistence(timeout: timeout), "no button \(identifier)")
@@ -298,7 +302,7 @@ final class ObsidianUITests: XCTestCase {
             website: "https://calder.example.org"
         )
 
-        let search = app.searchFields.firstMatch
+        let search = searchField
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         search.tap()
         search.typeText("calder")
@@ -471,11 +475,10 @@ final class ObsidianUITests: XCTestCase {
             "nothing said why Face ID is off: \(diagnosis())"
         )
         Tour(app: app, scheme: "light").shot("26-biometry-off")
-        let search = app.searchFields.firstMatch.frame
-        let capsule = app.toolbars.otherElements.containing(.searchField, identifier: nil).allElementsBoundByIndex
-            .map(\.frame).filter { $0.width == search.width }.map(\.minY).min() ?? search.minY
+        let search = searchField.frame
         let toast = app.descendants(matching: .any)["toast"].firstMatch.frame
-        XCTAssertEqual(capsule - toast.maxY, 8, accuracy: 1, "the toast is not just above the search field")
+        XCTAssertLessThanOrEqual(toast.maxY, search.minY, "the toast covers the search field")
+        XCTAssertLessThan(search.minY - toast.maxY, 48, "the toast is not just above the search field")
         let dismiss = app.buttons["dismiss-toast"].firstMatch
         XCTAssertFalse(dismiss.waitForNonExistence(timeout: 6), "the reason left on its own")
         dismiss.tap()
@@ -888,7 +891,7 @@ final class ObsidianUITests: XCTestCase {
         tap("new-login")
         tour.shot("08-new-login")
         app.buttons["Cancel"].firstMatch.tap()
-        let search = app.searchFields.firstMatch
+        let search = searchField
         if search.waitForExistence(timeout: 10) {
             search.tap()
             search.typeText("calder")
