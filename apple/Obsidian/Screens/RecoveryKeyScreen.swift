@@ -21,7 +21,7 @@ private struct RecoveryKeyShowStep: View {
     @Environment(\.palette) private var palette
 
     var body: some View {
-        ScrollView {
+        FlowScroll(error: nil) {
             VStack(alignment: .leading, spacing: Space.x20) {
                 FlowHeading(
                     title: "Save your Recovery Key",
