@@ -12,7 +12,10 @@ struct DetailPane: View {
     }
 
     var body: some View {
-        if pushed || model.selected != nil {
+        if !pushed, let draft = model.editing {
+            LoginEditorScreen(pushed: false)
+                .id(draft.id)
+        } else if pushed || model.selected != nil {
             GeometryReader { proxy in
                 VStack(spacing: 0) {
                     header(width: proxy.size.width)
@@ -32,9 +35,11 @@ struct DetailPane: View {
             VStack(spacing: Space.x16) {
                 Padlock(size: 56)
                     .opacity(0.7)
+                #if os(macOS)
                 Text("No item selected")
                     .textStyle(.itemPlace)
                     .foregroundStyle(palette.textSecondary)
+                #endif
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background {

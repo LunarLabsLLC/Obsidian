@@ -1,6 +1,8 @@
 import Foundation
 import ObsidianVault
 
+@testable import Obsidian
+
 final class FakeVault: Vault, @unchecked Sendable {
     static let recoveryKey = "AAAA-BBBB-CCCC-DDDD"
 
@@ -301,6 +303,16 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     func strength(of password: String) -> PasswordStrength {
         rated
+    }
+
+    var generated: [PasswordGenerator.Options] = []
+
+    func makePassword(length: Int, uppercase: Bool, digits: Bool, symbols: Bool) throws -> Data {
+        if let failure { throw failure }
+        generated.append(
+            PasswordGenerator.Options(length: length, uppercase: uppercase, digits: digits, symbols: symbols)
+        )
+        return Data("made-\(generated.count)-\(length)".utf8)
     }
 
     func syncStatus() throws -> SyncStatus {

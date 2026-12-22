@@ -1,7 +1,6 @@
 #if os(iOS)
 import SwiftUI
 import UIKit
-import Vision
 import XCTest
 
 @testable import Obsidian
@@ -15,22 +14,8 @@ final class PrivacyCoverRenderingTests: XCTestCase {
         let model = AppModel(session: vault, watchDeviceLock: false, biometry: nil)
         await model.unlock(password: "long master password")
 
-        let windowScene = try XCTUnwrap(
-            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive },
-            "Hosted iOS tests need a foreground window scene"
-        )
-        let previousKeyWindow = windowScene.keyWindow
-        let window = UIWindow(windowScene: windowScene)
-        window.frame = windowScene.coordinateSpace.bounds
         let scene = InjectedScene()
-        window.overrideUserInterfaceStyle = .light
-        window.rootViewController = UIHostingController(rootView: HostedVault(model: model, scene: scene))
-        defer {
-            window.isHidden = true
-            window.rootViewController = nil
-            previousKeyWindow?.makeKey()
-        }
+        let window = try hostedWindow(HostedVault(model: model, scene: scene))
 
         let stages: [(name: String, phase: ScenePhase)] = [
             ("active-before", .active),
@@ -55,31 +40,8 @@ final class PrivacyCoverRenderingTests: XCTestCase {
             let image = try snapshot(of: window, named: stage.name)
             let covered = stage.phase == .inactive
             XCTAssertEqual(try showsCenteredPadlock(in: image), covered, stage.name)
-            XCTAssertEqual(try showsTitle(title, in: image), !covered, stage.name)
+            XCTAssertEqual(try shows(title, in: image), !covered, stage.name)
         }
-    }
-
-    private func snapshot(of window: UIWindow, named name: String) throws -> UIImage {
-        window.layoutIfNeeded()
-        var complete = false
-        let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
-            complete = window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
-        }
-        let attachment = XCTAttachment(image: image)
-        attachment.name = name
-        attachment.lifetime = .keepAlways
-        add(attachment)
-        return try XCTUnwrap(complete ? image : nil, "Incomplete UIKit snapshot for \(name)")
-    }
-
-    private func showsTitle(_ title: String, in image: UIImage) throws -> Bool {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLanguages = ["en-US"]
-        let handler = VNImageRequestHandler(cgImage: try XCTUnwrap(image.cgImage))
-        try handler.perform([request])
-        return request.results?.contains { observation in
-            observation.topCandidates(1).first?.string.localizedCaseInsensitiveContains(title) == true
-        } ?? false
     }
 
     private func showsCenteredPadlock(in image: UIImage) throws -> Bool {

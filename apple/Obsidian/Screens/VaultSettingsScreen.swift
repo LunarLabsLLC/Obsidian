@@ -38,42 +38,8 @@ struct VaultSettingsScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            #if os(iOS)
-            HStack {
-                BackLink(title: model.scope(for: model.selectedVaultId).name, action: back)
-                    .disabled(submitting || model.restoring)
-                Spacer(minLength: 0)
-            }
-            .padding(.leading, Space.x20)
-            .padding(.top, Space.x4)
-            #endif
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Settings")
-                        .textStyle(.pageTitle)
-                        .foregroundStyle(palette.textPrimary)
-                        .accessibilityAddTraits(.isHeader)
-                    rows
-                }
-                #if os(iOS)
-                .frame(maxWidth: Size.detailColumn, alignment: .leading)
-                .padding(.top, Space.x24)
-                #else
-                .frame(maxWidth: Size.settingsColumn, alignment: .leading)
-                .padding(.top, Space.x48)
-                #endif
-                .padding(.horizontal, Space.x24)
-                .padding(.bottom, Space.x32)
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .background(palette.surface)
-        #if os(iOS)
-        .navigationTitle("Settings")
-        .toolbar(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden(submitting || model.restoring)
-        #else
+        page
+        #if os(macOS)
         .sheet(item: $backup) { backup in
             NavigationStack {
                 Group {
@@ -107,8 +73,26 @@ struct VaultSettingsScreen: View {
     }
 
     #if os(iOS)
+    private var page: some View {
+        SettingsPage(
+            title: "Settings",
+            back: model.scope(for: model.selectedVaultId).name,
+            held: submitting || model.restoring,
+            close: back
+        ) { rows }
+    }
+
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
+            NavigationLink {
+                AppearanceScreen()
+            } label: {
+                SettingRow(glyph: .themeSystem, title: "Appearance") { EmptyView() }
+            }
+            .buttonStyle(.plain)
+            .disabled(submitting)
+            .accessibilityIdentifier("appearance")
+            Hairline()
             if let state = model.syncState {
                 syncRow(state, title: "Sync")
                 Hairline()
@@ -149,6 +133,10 @@ struct VaultSettingsScreen: View {
             .foregroundStyle(palette.textSecondary)
     }
     #else
+    private var page: some View {
+        SettingsPage(title: "Settings") { rows }
+    }
+
     private var rows: some View {
         VStack(alignment: .leading, spacing: Space.x24 + Space.x4) {
             section("This device") {
@@ -323,7 +311,7 @@ struct VaultSettingsScreen: View {
     }
 }
 
-private struct SettingRow<Control: View>: View {
+struct SettingRow<Control: View>: View {
     let glyph: IconGlyph
     let title: String
     var detail = ""

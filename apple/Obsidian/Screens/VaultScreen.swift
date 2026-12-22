@@ -29,15 +29,6 @@ struct VaultScreen: View {
         let era = model.generation
         layout
             .onChange(of: model.selectedVaultId) { arrangement.kind = nil }
-            .sheet(item: $model.editing) { draft in
-                LoginEditorScreen(draft: draft)
-                    .modifier(ToastLayer(active: true))
-                    .overlay {
-                        if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
-                            PrivacyCover()
-                        }
-                    }
-            }
             .task(id: model.query) {
                 await model.refresh()
             }
@@ -74,12 +65,28 @@ struct VaultScreen: View {
         ItemListView(
             pushes: !wide, showingSettings: $showingSettings, arrangement: $arrangement, searchFocused: $searchFocused
         ) { id in
-            Task { await model.selectVault(id) }
+            guard id != model.selectedVaultId else { return }
+            model.leaveEditor(switchingTo: model.scope(for: id).name) { Task { await model.selectVault(id) } }
         }
     }
 
-    private var gapAboveCopy: CGFloat {
-        guard model.detail?.password != nil else { return Space.x32 }
+    private var editor: some View {
+        LoginEditorScreen(pushed: true)
+            .modifier(ToastLayer(active: true, gap: gapAboveKey))
+            .background { SwipeBack() }
+    }
+
+    private func showingEditor(overDetail: Bool) -> Binding<Bool> {
+        Binding(
+            get: { model.editing != nil && (model.selected != nil) == overDetail },
+            set: { shown in
+                if !shown, !model.draftChanged { model.leaveEditor() }
+            }
+        )
+    }
+
+    private var gapAboveKey: CGFloat {
+        guard model.editing != nil || model.detail?.password != nil else { return Space.x32 }
         return Size.actionBar + (wide ? Space.x16 : Space.x8)
     }
 
@@ -89,7 +96,7 @@ struct VaultScreen: View {
             NavigationStack {
                 VaultSettingsScreen { showingSettings = false }
             }
-            .modifier(ToastLayer(active: model.editing == nil))
+            .modifier(ToastLayer(active: true))
         } else {
             GeometryReader { proxy in
                 HStack(spacing: 0) {
@@ -103,7 +110,7 @@ struct VaultScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveCopy))
+            .modifier(ToastLayer(active: true, gap: gapAboveKey))
         }
     }
 
@@ -113,32 +120,26 @@ struct VaultScreen: View {
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationDestination(isPresented: $showingSettings) {
                     VaultSettingsScreen { showingSettings = false }
-                        .modifier(ToastLayer(active: model.editing == nil))
+                        .modifier(ToastLayer(active: true))
                         .background { SwipeBack() }
                 }
                 .navigationDestination(isPresented: showingDetail) {
                     DetailPane(pushed: true)
                         .toolbar(.hidden, for: .navigationBar)
-                        .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveCopy))
+                        .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveKey))
                         .background { SwipeBack() }
+                        .navigationDestination(isPresented: showingEditor(overDetail: true)) { editor }
                 }
+                .navigationDestination(isPresented: showingEditor(overDetail: false)) { editor }
         }
     }
     #endif
 }
 
 enum Recency {
-    static func changed(_ unixSeconds: UInt64) -> String {
-        formatted(unixSeconds, as: "d MMM yyyy, HH:mm")
-    }
-
     static func day(_ unixSeconds: UInt64) -> String {
-        formatted(unixSeconds, as: "yyyy-MM-dd")
-    }
-
-    private static func formatted(_ unixSeconds: UInt64, as format: String) -> String {
         let formatter = DateFormatter()
-        formatter.dateFormat = format
+        formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(unixSeconds)))
     }
 }

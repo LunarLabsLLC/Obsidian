@@ -220,6 +220,10 @@ public final class VaultSession: Vault, @unchecked Sendable {
         passwordStrength(password: Data(password.utf8))
     }
 
+    public func makePassword(length: Int, uppercase: Bool, digits: Bool, symbols: Bool) throws -> Data {
+        try generatePassword(length: UInt32(length), uppercase: uppercase, digits: digits, symbols: symbols)
+    }
+
     public func syncStatus() throws -> SyncStatus {
         try store.syncStatus()
     }

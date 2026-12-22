@@ -10,7 +10,7 @@ same code without pulling in the app.
 | --- | --- |
 | `project.yml` | XcodeGen project; `Obsidian.xcodeproj` is generated and never committed |
 | `scripts/build-core.sh` | builds the Rust staticlibs, generates the Swift bindings and the XCFramework, then runs `xcodegen` |
-| `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size; `--ui` runs only the UI tests, one simulator at a time, each leg stopped after 75 minutes; Shipyard runs it nightly and on demand in the `apple-ui` job; `--tour` runs only the screenshot tour, on the iPad in two parts so that each fits its 25 minute limit, which the `apple-tour` job uploads as `apple-screenshots` |
+| `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size; `--ui` runs only the UI tests, one simulator at a time, each leg stopped after 75 minutes; Shipyard runs it nightly and on demand in the `apple-ui` job; `--tour` runs only the screenshot tour, on the iPad in two parts so that each fits its 25 minute limit, then a shorter tour of the list menus, the editor, the generator and Appearance in both colour schemes with the iPad in landscape, and starts no leg after 170 minutes; `ObsidianTests/MacTourTests` draws the Mac window to PNG files inside the test process, which needs no UI automation permission; the `apple-tour` job uploads all of them as `apple-screenshots` |
 | `scripts/check-core.sh` | refuses to test against generated bindings older than the Rust core |
 | `ObsidianVault/` | vault session, `HttpSyncTransport`, Keychain unlock key, clipboard |
 | `Obsidian/` | app: design tokens, components, screens, app model |
@@ -110,7 +110,7 @@ before the removal still holds the old entry.
 
 The vault locks when the app goes to the background on iOS, and when the device or screen locks
 on either platform. Locking drops the revealed values, the unsaved editor draft, the item list,
-what was typed on the unlock screen, a held Recovery Key and any notice, and an unlock that lands
+a generated password, what was typed on the unlock screen, a held Recovery Key and any notice, and an unlock that lands
 after a lock locks the core again instead of opening the vault. On iOS the app is covered by the
 brand mark whenever an open vault or the Recovery Key field is on screen and the scene is not
 active, and on backgrounding in every phase; on macOS nothing is covered, because an inactive
@@ -126,11 +126,11 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
 - macOS builds here are unsigned, so Touch ID unlock on the Mac and the macOS UI tests cannot
   run yet (#436); macOS unit tests and the macOS build do run.
 - `ObsidianVault` wires `HttpSyncTransport` (ephemeral `URLSession`, platform TLS trust store, no redirects, bounded response size) and `VaultSession` sync calls (`syncStatus`, `syncNow`, `turnOnSync`, `serverInfo`), and `obsidian-ffi` exposes recovery kit QR and Secret Key helpers; Native sessions expose account signup and sign-in. The sign-in and maintenance screens remain open under `#696` and `#73`.
-- No AutoFill credential provider, no passkeys, no TOTP, no generator, no trash, and no favourites yet. Those are later PRs.
+- No AutoFill credential provider, no passkeys, no TOTP, no trash, and no favourites yet. Those are later PRs.
 - A single local vault only; the iPad and Mac layout is a two-column split view (#439).
 - UI tests launch with `-obsidian-ui-test`. The app then turns view animations off and writes
   automatic keyboard minimization off, again if UIKit turns that switch back on. That minimization
-  is the animation XCTest was waiting out on iPad after the editor sheet opened (#437). An open
+  is the animation XCTest was waiting out on iPad after a sheet opened (#437). An open
   sheet and a hardware-keyboard availability change are not activity, and neither re-arms it. The
   Shipyard apple job runs unit tests only, so it does not execute this launch path.
 
