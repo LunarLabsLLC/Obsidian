@@ -122,9 +122,21 @@ pub fn signup(
     )
     .map_err(auth::registered_elsewhere)?;
     live.check()?;
+    let existing = pinned
+        .as_ref()
+        .map(|_| Client::open(store).map_err(sync_error))
+        .transpose()?;
+    if login.finished.identity.is_none()
+        || existing
+            .as_ref()
+            .is_none_or(|client| client.state().registry_receipt().is_none())
+    {
+        store.require_matching_signup_key(&login.root_key()?)?;
+        live.check()?;
+    }
     let mut session = SyncSession::new(LiveTransport::new(&http, live));
-    let mut client = match pinned {
-        Some(_) => Client::open(store).map_err(sync_error)?,
+    let mut client = match existing {
+        Some(client) => client,
         None => {
             let info =
                 ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?).map_err(sync_error)?;

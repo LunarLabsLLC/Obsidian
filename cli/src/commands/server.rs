@@ -99,6 +99,13 @@ pub fn signup(
     )?;
     let login =
         auth::login(&http, account, &secret_key, password).map_err(auth::registered_elsewhere)?;
+    if login.finished.identity.is_none()
+        || existing
+            .as_ref()
+            .is_none_or(|client| client.state().registry_receipt().is_none())
+    {
+        store.require_matching_signup_key(&login.root_key()?)?;
+    }
     let mut session = Session::new(&http);
     let mut client = match existing {
         Some(client) => client,

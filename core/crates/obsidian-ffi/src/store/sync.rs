@@ -319,7 +319,7 @@ pub fn pairing_accept(
     destination: Arc<ObsidianStore>,
     protection: NewProtection,
 ) -> Result<(), ObsidianError> {
-    destination.open_with(true, || {
+    destination.open_with(true, |_| {
         if destination.exists() {
             return Err(VaultError::AlreadyExists.into());
         }

@@ -117,6 +117,8 @@ pub enum ObsidianError {
     VaultLimit,
     #[error("the account deletion request outcome is unknown; check account deletion status")]
     AccountDeletionOutcomeUnknown,
+    #[error("the server holds an unfinished sign-up made before this account's keys changed")]
+    SignupKeyMismatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -179,6 +181,7 @@ impl From<VaultError> for ObsidianError {
         match error {
             VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
             VaultError::VaultLimit => Self::VaultLimit,
+            VaultError::SignupKeyMismatch => Self::SignupKeyMismatch,
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
             VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => Self::Unsupported,
             VaultError::Downgrade

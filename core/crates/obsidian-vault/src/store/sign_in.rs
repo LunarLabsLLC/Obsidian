@@ -135,6 +135,13 @@ impl VaultStore {
         Ok((opened.user_key, self.registry.epoch()))
     }
 
+    pub fn require_matching_signup_key(&self, server_key: &SymmetricKey) -> Result<(), VaultError> {
+        if self.user_key.user_key_id() != server_key.user_key_id() {
+            return Err(VaultError::SignupKeyMismatch);
+        }
+        Ok(())
+    }
+
     pub fn recovery_target(&self) -> Option<(SealingPublicKey, RecoveryId)> {
         Some((
             self.recovery_public.clone()?,
