@@ -58,40 +58,50 @@ note() {
   echo "leg failed: $1" >&2
 }
 
-rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
-prepare "$phone_udid"
-run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" $units \
-  -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
-  -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
-  -only-testing:ObsidianUITests/ObsidianUITests/testSearchAndEditKeepTheSavedPassword \
-  -only-testing:ObsidianUITests/ObsidianUITests/testBiometricUnlockAfterLock \
-  -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
-  -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst \
-  -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingLocksTheVault \
-  -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
-  -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingClearsATypedRecoveryKey \
-  -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
-  -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff \
-  -only-testing:ObsidianUITests/ObsidianUITests/testAToastStaysAboveTheEditor \
-  -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
-  note phone
-[ -z "$bound" ] || xcrun simctl shutdown "$phone_udid"
-tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet") && prepare "$tablet_udid" &&
-run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" $units \
-  -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
-  -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
-  -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
-  -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
-  note tablet
+tablet_ready() {
+  tablet_udid=$(xcrun simctl create "Obsidian Tablet Tests" "$tablet") && prepare "$tablet_udid"
+}
 
-if [ -z "$bound" ]; then
-  build_mac || note mac-build
-  run -destination "platform=macOS,arch=arm64" -resultBundlePath "$build/mac.xcresult" \
-    -only-testing:ObsidianTests ||
-    note mac-tests
+if [ "${1:-}" = "--tour" ]; then
+  bound="perl -e alarm(shift);exec(@ARGV)||die 1200"
+  prepare "$phone_udid"
+  tablet_ready
+else
+  rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
+  prepare "$phone_udid"
+  run -destination "id=$phone_udid" -resultBundlePath "$build/phone.xcresult" $units \
+    -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+    -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
+    -only-testing:ObsidianUITests/ObsidianUITests/testSearchAndEditKeepTheSavedPassword \
+    -only-testing:ObsidianUITests/ObsidianUITests/testBiometricUnlockAfterLock \
+    -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
+    -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst \
+    -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingLocksTheVault \
+    -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
+    -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingClearsATypedRecoveryKey \
+    -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
+    -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff \
+    -only-testing:ObsidianUITests/ObsidianUITests/testAToastStaysAboveTheEditor \
+    -only-testing:ObsidianUITests/ObsidianUITests/testTheClipboardExpiresWithTheAppInTheBackground ||
+    note phone
+  [ -z "$bound" ] || xcrun simctl shutdown "$phone_udid"
+  tablet_ready &&
+  run -destination "id=$tablet_udid" -resultBundlePath "$build/tablet.xcresult" $units \
+    -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
+    -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
+    -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
+    -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
+    note tablet
+
+  if [ -z "$bound" ]; then
+    build_mac || note mac-build
+    run -destination "platform=macOS,arch=arm64" -resultBundlePath "$build/mac.xcresult" \
+      -only-testing:ObsidianTests ||
+      note mac-tests
+  fi
 fi
 
-if [ "${1:-}" = "--screenshots" ]; then
+if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
   for appearance in light dark; do
     for device in phone tablet; do
       udid=$phone_udid
