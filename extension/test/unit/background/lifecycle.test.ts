@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 
+import { mockIndexedDb } from "../indexed-db.ts";
 import { useVaultMock } from "./vault-mock.ts";
 
 let unlocked = false;
@@ -22,7 +23,7 @@ Object.assign(globalThis, {
   },
 });
 
-const { refreshIcon, vaultAdded } = await import("../../../src/background/lifecycle.ts");
+const { refreshIcon, startLifecycle, vaultAdded } = await import("../../../src/background/lifecycle.ts");
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -86,4 +87,43 @@ test("a vault added by the setup page drops the cached shape and redraws the ico
   expect(forgotten).toBe(1);
   expect(titles.at(-1)).toBe("Obsidian (locked)");
   expect(icons.at(-1)).toBe("icons/locked-16.png");
+});
+
+test("startup keeps clipboard cleanup pending when the offscreen clear fails", async () => {
+  const originalChrome = chrome;
+  const originalIndexedDb = indexedDB;
+  try {
+    const { indexed } = mockIndexedDb();
+    indexed.set("clipboardClearPending", true);
+    useVaultMock({
+      isUnlocked: () => false,
+      hasVault: async () => true,
+      onLockChange: () => undefined,
+    });
+    let closed = false;
+    Object.assign(globalThis, {
+      chrome: {
+        ...originalChrome,
+        idle: { setDetectionInterval: () => undefined, onStateChanged: { addListener: () => undefined } },
+        storage: { local: { remove: async () => undefined, get: async () => ({}) } },
+        runtime: {
+          getURL: () => "offscreen.html",
+          getContexts: async () => [{ documentUrl: "offscreen.html" }],
+          ContextType: { OFFSCREEN_DOCUMENT: "OFFSCREEN_DOCUMENT" },
+          sendMessage: async () => false,
+        },
+        offscreen: {
+          closeDocument: async () => {
+            closed = true;
+          },
+        },
+      },
+    });
+    startLifecycle();
+    await settle();
+    expect(closed).toBe(true);
+    expect(indexed.get("clipboardClearPending")).toBe(true);
+  } finally {
+    Object.assign(globalThis, { chrome: originalChrome, indexedDB: originalIndexedDb });
+  }
 });

@@ -13,7 +13,7 @@ async function clearClipboard(): Promise<void> {
   clearTimeout(clipboardTimer);
   clipboardTimer = undefined;
   if (typeof document !== "undefined") {
-    await navigator.clipboard.writeText("").catch(() => undefined);
+    await navigator.clipboard.writeText("");
     await writePreference(CLEAR_PENDING, false);
     return;
   }
@@ -26,15 +26,18 @@ async function clearClipboard(): Promise<void> {
       justification: "Clear a copied password from the clipboard when the chosen time is up.",
     });
   }
-  await chrome.runtime.sendMessage({ kind: "offscreen:clear" }).catch(() => undefined);
-  await chrome.offscreen.closeDocument().catch(() => undefined);
-  await writePreference(CLEAR_PENDING, false);
+  try {
+    const cleared: unknown = await chrome.runtime.sendMessage({ kind: "offscreen:clear" });
+    if (cleared === true) await writePreference(CLEAR_PENDING, false);
+  } finally {
+    await chrome.offscreen.closeDocument().catch(() => undefined);
+  }
 }
 
 export async function scheduleClipboardClear(): Promise<number | null> {
   const seconds = (await settings()).clearSeconds;
   clearTimeout(clipboardTimer);
-  clipboardTimer = seconds === null ? undefined : setTimeout(() => void clearClipboard(), seconds * 1000);
+  clipboardTimer = seconds === null ? undefined : setTimeout(() => void clearClipboard().catch(() => undefined), seconds * 1000);
   await writePreference(CLEAR_PENDING, seconds !== null);
   return seconds;
 }
@@ -61,18 +64,19 @@ export function vaultAdded(): Promise<void> {
 }
 
 export function startLifecycle(): void {
+  const idle = chrome.idle;
   void readPreference(CLEAR_PENDING).then((pending) => {
-    if (pending === true) void clearClipboard();
+    if (pending === true) void clearClipboard().catch(() => undefined);
   });
-  void settings().then(({ lockMinutes }) => chrome.idle.setDetectionInterval(lockMinutes * 60));
-  onSettings(({ lockMinutes }) => chrome.idle.setDetectionInterval(lockMinutes * 60));
-  chrome.idle.onStateChanged.addListener((state) => {
+  void settings().then(({ lockMinutes }) => idle.setDetectionInterval(lockMinutes * 60));
+  onSettings(({ lockMinutes }) => idle.setDetectionInterval(lockMinutes * 60));
+  idle.onStateChanged.addListener((state) => {
     if (state !== "active") lock();
   });
   onLockChange((unlocked) => {
     clearInterval(keepalive);
     keepalive = unlocked ? setInterval(() => void chrome.runtime.getPlatformInfo(), KEEPALIVE_MS) : undefined;
-    if (!unlocked && clipboardTimer !== undefined) void clearClipboard();
+    if (!unlocked && clipboardTimer !== undefined) void clearClipboard().catch(() => undefined);
     void refreshIcon();
   });
   void readPreference("vaultAdded").catch(() => undefined);
