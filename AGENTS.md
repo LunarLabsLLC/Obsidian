@@ -29,8 +29,9 @@ Roles are fixed for the whole lifecycle. Verify a model is available (`orchestra
 
 ## Design source
 
-- Every UI must match the owner's [Figma page](https://www.figma.com/design/1coCSszZB6oy8Iv59b9H5N/LL-Suite?node-id=0-1). Ask the owner before designing anything that is not in it.
-- Never claim a match without a side-by-side of the running app and the Figma screen.
+- The design lives in the owner's Paper file ["Obsidian"](https://app.paper.design/file/01MAFQPCE1T9F8T4T4DCX6DF9C). Do design work in Paper, never in Figma. Every UI must match it.
+- When a design needs to change or something is missing, show the owner the proposed change and get a yes before editing Paper. Then update Paper first and the apps after it.
+- Never claim a match without a side-by-side of the running app and the Paper screen.
 
 ## Approval gates
 
