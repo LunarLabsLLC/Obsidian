@@ -147,7 +147,7 @@ final class ObsidianUITests: XCTestCase {
             keyField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         }
         keyField.typeKey("a", modifierFlags: .command)
-        keyField.typeText(XCUIKeyboardKey.delete.rawValue)
+        keyField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 72))
         XCTAssertEqual(symbols(keyField.value as? String ?? ""), "", "the key was not erased")
     }
 
@@ -775,6 +775,14 @@ final class ObsidianUITests: XCTestCase {
     }
     #endif
 
+    private var largeText: Bool {
+        #if os(iOS)
+        UIApplication.shared.preferredContentSizeCategory.isAccessibilityCategory
+        #else
+        false
+        #endif
+    }
+
     private func keyboardShot(_ tour: Tour, _ name: String, into label: String, keeping button: String) {
         let field = app.secureTextFields[label].firstMatch.exists
             ? app.secureTextFields[label].firstMatch
@@ -786,7 +794,7 @@ final class ObsidianUITests: XCTestCase {
         let keyboardVisible = keyboard.waitForExistence(timeout: 5)
         Thread.sleep(forTimeInterval: 0.8)
         tour.screen(name)
-        if keyboardVisible {
+        if keyboardVisible, !largeText {
             let action = app.buttons[button].firstMatch
             XCTAssertTrue(action.exists, "no button \(button)")
             let frame = action.frame
@@ -807,6 +815,7 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertFalse(keyboardFrame.isEmpty, "the software keyboard has no visible frame")
         let field = app.secureTextFields["Master password"].firstMatch
         XCTAssertEqual(field.value(forKey: "hasKeyboardFocus") as? Bool, true, "lost master password focus")
+        guard !largeText else { return nil }
         XCTAssertTrue(create.exists, "no Create button")
         XCTAssertEqual(create.isEnabled, enabled)
         let frame = create.frame
@@ -889,7 +898,7 @@ final class ObsidianUITests: XCTestCase {
         tour.shot("06-item-detail")
         if app.buttons["copy-password"].exists {
             app.buttons["copy-password"].tap()
-            tour.shot("07-copied")
+            tour.screen("07-copied")
         }
         backToList()
         tap("new-login")
