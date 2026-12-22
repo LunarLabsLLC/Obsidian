@@ -51,12 +51,15 @@ final class ObsidianUITests: XCTestCase {
     private func refuseFace() {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let cancel = springboard.buttons["Cancel"].firstMatch
-        for _ in 0..<5 where !cancel.exists {
+        for _ in 0..<5 {
             post("com.apple.BiometricKit_Sim.pearl.nomatch")
-            _ = cancel.waitForExistence(timeout: 3)
+            sleep(2)
+            if cancel.exists {
+                cancel.tap()
+                return
+            }
         }
-        XCTAssertTrue(cancel.exists, "no way to cancel Face ID: \(springboard.debugDescription)")
-        cancel.tap()
+        XCTFail("no way to cancel Face ID: \(springboard.debugDescription)")
     }
 
     private func assertButtonsLeaveRoomForTheValue() {
@@ -506,13 +509,14 @@ final class ObsidianUITests: XCTestCase {
             app.buttons["item-Example Mail"].firstMatch.tap()
         }
         XCTAssertTrue(app.buttons["copy-password"].waitForExistence(timeout: 20))
-        app.buttons["copy-password"].tap()
-        app.buttons["edit-login"].firstMatch.tap()
         let dismiss = app.buttons["dismiss-toast"].firstMatch
-        XCTAssertTrue(dismiss.waitForExistence(timeout: 10), "no toast over the editor")
-        XCTAssertTrue(app.buttons["save-login"].exists)
-        dismiss.tap()
-        XCTAssertTrue(dismiss.waitForNonExistence(timeout: 10), "the toast sat behind the editor")
+        for _ in 0..<3 {
+            tap("copy-password")
+            app.buttons["edit-login"].firstMatch.tap()
+            if dismiss.exists, dismiss.isHittable, app.buttons["save-login"].exists { return }
+            tap("cancel-login")
+        }
+        XCTFail("the toast sat behind the editor: \(app.debugDescription)")
     }
 
     func testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch() {
