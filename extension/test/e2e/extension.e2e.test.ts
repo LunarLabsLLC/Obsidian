@@ -427,7 +427,7 @@ for (const name of browsers) {
     test("a new login made in the popup is saved, and Undo removes it", async () => {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector(".popup-row");
-      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.click("button[aria-label='New login']");
       await popup.waitForSelector("#new-name");
       await popup.typeInto("#new-name", "Popup Login");
       await popup.click("button[type=submit]");
@@ -455,7 +455,7 @@ for (const name of browsers) {
         (text) => !text.includes("Popup Login"),
       );
       expect(await popup.evaluate<number>("document.querySelectorAll('.popup__notice').length")).toBe(0);
-      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.click("button[aria-label='New login']");
       await popup.waitForSelector("#new-name");
       await popup.typeInto("#new-name", "Half typed");
       await popup.click(".popup__actions .btn");
@@ -469,7 +469,7 @@ for (const name of browsers) {
     test("a new login for an IP address is announced with the port it fills on", async () => {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector(".popup-row");
-      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.click("button[aria-label='New login']");
       await popup.waitForSelector("#new-name");
       await popup.typeInto("#new-name", "Local Login");
       await popup.typeInto("#new-username", "pat@local.example");
@@ -497,7 +497,7 @@ for (const name of browsers) {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector(".popup-row");
       await page.front();
-      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.click("button[aria-label='New login']");
       await popup.waitForSelector("#new-url");
       const hint = () =>
         popup.evaluate<string>("(() => { const el = document.getElementById('new-url-hint'); return el.hidden ? '' : el.textContent; })()");
@@ -542,7 +542,7 @@ for (const name of browsers) {
       const popup = await driver.extension("popup.html");
       await popup.waitForSelector(".popup-row");
       await page.front();
-      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.click("button[aria-label='New login']");
       await popup.waitForSelector("#new-url");
       expect(await popup.evaluate<string>("document.getElementById('new-url').value")).toBe(`http://127.0.0.1:${server.port}`);
       await popup.typeInto("#new-username", "port@example.test");
@@ -579,8 +579,8 @@ for (const name of browsers) {
         await popup.evaluate<string>("document.querySelector('[aria-labelledby=g-Suggested-for-] .row').getAttribute('aria-label')"),
       ).toEndWith(`, port@example.test, on 127.0.0.1:${server.port}`);
       await popup.evaluate("document.querySelector('[aria-labelledby=g-Suggested-for-] [aria-label=\"Open details\"]').click()");
-      await popup.waitForSelector(".detail__top .btn__label");
-      expect(await popup.evaluate<string>("document.querySelector('.detail__top .btn__label').textContent")).toBe(
+      await popup.waitForSelector(".popup__fill .btn__label");
+      expect(await popup.evaluate<string>("document.querySelector('.popup__fill .btn__label').textContent")).toBe(
         `Fill on 127.0.0.1:${server.port}`,
       );
       await popup.close();
@@ -621,7 +621,7 @@ for (const name of browsers) {
     test("a login saved for https, the tab on http: the note and the copy warning say the scheme decides", async () => {
       const page = await driver.open(url("bank.example", "/login"));
       const popup = await popupOn(page);
-      await clickText(popup, ".popup__foot .btn", "New login");
+      await popup.click("button[aria-label='New login']");
       await popup.waitForSelector("#new-name");
       await setValue(popup, "#new-name", "Secure Bank");
       await popup.typeInto("#new-username", "sam@bank.example");
@@ -768,13 +768,13 @@ for (const name of browsers) {
       await popup.evaluate(
         `[...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(BANK.title)}).querySelector("button[aria-label='Open details']").click()`,
       );
-      await popup.waitForSelector(".detail__top .btn--primary");
+      await popup.waitForSelector(".popup__fill .btn--primary");
       expect(await popup.evaluate<number>("document.querySelectorAll('#unfilled').length")).toBe(0);
-      await popup.evaluate("(() => { const fill = document.querySelector('.detail__top .btn--primary'); fill.focus(); fill.click(); })()");
+      await popup.evaluate("(() => { const fill = document.querySelector('.popup__fill .btn--primary'); fill.focus(); fill.click(); })()");
       await popup.waitForSelector("#unfilled");
       expect(
         await popup.evaluate<{ text: string; after: boolean; focus: boolean }>(
-          `(() => { const note = document.getElementById("unfilled"); const fill = document.querySelector(".detail__top .btn--primary"); return { text: note.textContent, after: fill.nextElementSibling === note, focus: document.activeElement === fill }; })()`,
+          `(() => { const note = document.getElementById("unfilled"); const fill = document.querySelector(".popup__fill .btn--primary"); return { text: note.textContent, after: fill.nextElementSibling === note, focus: document.activeElement === fill }; })()`,
         ),
       ).toEqual({ text: UNFILLED, after: true, focus: true });
       expect(await values(child)).toEqual({ u: "", p: "" });

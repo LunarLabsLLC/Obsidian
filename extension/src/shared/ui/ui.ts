@@ -1,4 +1,5 @@
-import { icons, marks } from "./icons.ts";
+import { FOLD, loginPicture } from "../../../../design/pictures.ts";
+import { icons } from "./icons.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const MASK = "•".repeat(12);
@@ -51,15 +52,29 @@ export function icon(name: string, size = 16): SVGElement {
   return el;
 }
 
-export function mark(size = 64): SVGElement {
-  const cut = marks[size < 32 ? "micro" : "standard"];
-  const el = svg("svg", { class: "mark", viewBox: cut.viewBox, width: size, height: size, "aria-hidden": "true" });
-  el.append(svg("path", { d: cut.d, fill: "currentColor", "fill-rule": "evenodd" }));
+export function mark(size = 64): HTMLElement {
+  const el = h("span", { class: "mark", "aria-hidden": "true" });
+  el.style.width = el.style.height = `${size}px`;
   return el;
 }
 
-export function tile(text: string, size = 28): HTMLElement {
-  return h("span", { class: `tile${size === 28 ? "" : ` tile--${size}`}`, "aria-hidden": "true" }, text.slice(0, 1).toUpperCase());
+export function tile(title: string, host: string | null, size = 28): HTMLElement {
+  const { back, front, art, letter } = loginPicture(host, title);
+  const picture = svg("svg", { viewBox: "0 0 64 64" });
+  picture.append(svg("path", { fill: back, d: "M0 0h64v64H0z" }), svg("path", { fill: front, d: FOLD }));
+  for (const shape of art ?? [])
+    picture.append(
+      svg(
+        "path",
+        Object.fromEntries(Object.entries(shape).map(([key, value]) => [key.replace(/[A-Z]/g, (ch) => `-${ch.toLowerCase()}`), value])),
+      ),
+    );
+  if (!art) {
+    const text = svg("text", { x: 32, y: 45, fill: "#fff", "font-size": 36, "font-weight": 680, "text-anchor": "middle" });
+    text.textContent = letter;
+    picture.append(text);
+  }
+  return h("span", { class: `tile${size === 28 ? "" : ` tile--${size}`}`, "aria-hidden": "true" }, picture);
 }
 
 export function secretRuns(value: string): HTMLElement[] {
