@@ -498,21 +498,20 @@ struct Tile: View {
 }
 
 struct ItemRow: View {
-    let title: String
-    let subtitle: String
+    let item: ItemSummary
     @Environment(\.palette) private var palette
 
     var body: some View {
         HStack(spacing: Space.x12) {
-            Tile(text: String(title.prefix(1)), size: Size.tileRow)
+            ItemTile(item: item, size: Size.tileRow)
             VStack(alignment: .leading, spacing: Space.x2) {
-                Text(title)
+                Text(item.title)
                     .textStyle(.body)
                     .fontWeight(.medium)
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
-                if !subtitle.isEmpty {
-                    Text(subtitle)
+                if !item.subtitle.isEmpty {
+                    Text(item.subtitle)
                         .textStyle(.label)
                         .fontWeight(.regular)
                         .foregroundStyle(palette.textSecondary)

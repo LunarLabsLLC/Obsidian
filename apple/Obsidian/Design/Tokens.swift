@@ -167,6 +167,7 @@ enum Size {
     static let tile: CGFloat = 28
     static let tileRow: CGFloat = 40
     static let tileHead: CGFloat = 56
+    static let actionBar: CGFloat = 76
     static let flowColumn: CGFloat = 360
     static let flowColumnWide: CGFloat = 440
     static let detailColumn: CGFloat = 720

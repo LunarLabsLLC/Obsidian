@@ -96,6 +96,8 @@ fun ItemRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    kind: String = "login",
+    host: String? = null,
     status: (@Composable () -> Unit)? = null,
 ) {
     val marker = colors.borderSelected
@@ -113,7 +115,7 @@ fun ItemRow(
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Tile(title)
+        if (kind == "login") LoginTile(title, host) else Tile(title)
         Column(modifier = Modifier.weight(1f)) {
             Label(
                 value = title,

@@ -153,6 +153,8 @@ fun VaultListScreen(
                 ItemRow(
                     title = summary.title,
                     subtitle = summary.subtitle,
+                    kind = summary.kind,
+                    host = summary.host,
                     selected = selectedVault == summary.vaultId && selectedItem == summary.itemId,
                     onClick = { onOpen(summary) },
                 )

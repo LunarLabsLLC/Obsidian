@@ -13,6 +13,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -76,10 +77,10 @@ class ItemActionsTest {
         compose.onNodeWithText("Copy one-time code").assertDoesNotExist()
         compose.onNodeWithText("Edit").assertDoesNotExist()
         compose.onNodeWithText("Delete").assertDoesNotExist()
-        compose.onNodeWithText("Copy password").assertIsDisplayed().performClick()
+        inSheet("Copy password").assertIsDisplayed().performClick()
 
         sheet().assertDoesNotExist()
-        compose.onNodeWithContentDescription("Copied").assertIsDisplayed()
+        compose.onNodeWithText("Password copied").assertIsDisplayed()
         compose.runOnIdle {
             val copy = Triple("password", "Password", summary)
             assertEquals(listOf(copy), copies)
@@ -115,7 +116,7 @@ class ItemActionsTest {
         val more = compose.onNodeWithContentDescription("More actions")
         more.performSemanticsAction(SemanticsActions.RequestFocus)
             .performKeyInput { pressKey(Key.Enter) }
-        val password = compose.onNodeWithText("Copy password").assertIsFocused()
+        val password = inSheet("Copy password").assertIsFocused()
         password.performKeyInput { pressKey(Key.DirectionUp) }
         val close = compose.onNodeWithContentDescription("Close").assertIsFocused()
         close.performKeyInput { pressKey(Key.DirectionUp) }
@@ -150,9 +151,11 @@ class ItemActionsTest {
         compose.runOnIdle { assertEquals(summary, edited) }
     }
 
-    private fun sheet() = compose.onNode(
-        SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Item actions"),
-    )
+    private val pane = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, "Item actions")
+
+    private fun sheet() = compose.onNode(pane)
+
+    private fun inSheet(label: String) = compose.onNode(hasText(label) and hasAnyAncestor(pane))
 
     private companion object {
         val summary = ItemSummary("vault", "item", "login", "Example Mail", "", null, 0UL)
