@@ -47,7 +47,7 @@ class RecoveryKeyResumeTest {
         input.assertTextEquals("")
         compose.onNodeWithText("Confirm").assertIsNotEnabled()
         input.performTextInput(wrongTail)
-        compose.onNodeWithText("Confirm").performScrollTo().performClick()
+        compose.press("Confirm")
         val mismatch = compose.onNodeWithText("That does not match your Recovery Key. Check the last group in the copy you saved.")
         mismatch.assertExists()
         input.performTextReplacement(tail)
@@ -83,7 +83,7 @@ class RecoveryKeyResumeTest {
 
     private fun unlock() {
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        compose.press("Unlock")
     }
 
     private fun shown(text: String) =

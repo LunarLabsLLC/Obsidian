@@ -137,18 +137,18 @@ class UnlockFlowTest {
         await("Unlock with your Recovery Key")
         compose.onNode(hasSetTextAction()).performTextInput("\n  ${recoveryKey.lowercase()}  ")
         compose.onNodeWithText("56 / 56").assertExists()
-        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        compose.press("Unlock")
         await("Set a new master password")
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(NEW_PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(NEW_PASSWORD)
-        compose.onNodeWithText("Set master password").performScrollTo().performClick()
+        compose.press("Set master password")
         confirmUntil("Master password changed")
 
         compose.onNodeWithContentDescription("Lock").performClick()
         compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").assertExists()
         compose.onNode(hasSetTextAction()).performTextInput(NEW_PASSWORD)
-        compose.onNodeWithText("Unlock").performClick()
+        compose.press("Unlock")
         await("Search all items")
     }
 
@@ -170,7 +170,7 @@ class UnlockFlowTest {
 
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
         compose.onNodeWithText(lost).assertExists()
-        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        compose.press("Unlock")
         await("Search all items")
         compose.onNodeWithText(lost).assertIsDisplayed()
         compose.onNodeWithContentDescription("Lock").performClick()
@@ -179,7 +179,7 @@ class UnlockFlowTest {
         compose.onNodeWithContentDescription("Dismiss").performScrollTo().performClick()
         compose.onNodeWithText(lost).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        compose.press("Unlock")
         await("Search all items")
         compose.onNodeWithText(lost).assertDoesNotExist()
     }

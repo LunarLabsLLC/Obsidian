@@ -168,7 +168,7 @@ class EditorGeneratorTest {
 
     private fun unlock() {
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        compose.press("Unlock")
         await("Search all items")
     }
 
