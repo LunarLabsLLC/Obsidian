@@ -151,11 +151,11 @@ struct VaultScreen: View {
         )
     }
 
-    @ViewBuilder
     private var gapAboveCopy: CGFloat {
         model.detail?.password == nil ? Space.x32 : Size.actionBar + Space.x12
     }
 
+    @ViewBuilder
     private func navigation(mode: VaultSidebarMode) -> some View {
         if wide {
             NavigationSplitView(columnVisibility: $columns) {
