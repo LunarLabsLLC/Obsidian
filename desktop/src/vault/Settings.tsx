@@ -1,6 +1,5 @@
 import { type FormEvent, useState } from 'react';
 import {
-  accountName,
   api,
   errorCode,
   errorText,
@@ -130,13 +129,11 @@ export function Settings({
   onSignOut: () => void;
 }) {
   const deviceOn = status.deviceUnlock === 'on';
-  const current = tab === 'security' ? 'Security' : 'Appearance';
   return (
-    <div className={tab === 'appearance' ? 'page page--wide' : 'page settings-security'}>
+    <div className={tab === 'appearance' ? 'page page--wide settings' : 'page settings settings-security'}>
       <header className="page__head">
-        <span className="page__crumb">Settings › {current}</span>
         <h1 className="t-heading" tabIndex={-1}>
-          {current}
+          Settings
         </h1>
         <nav className="page__nav" aria-label="Settings sections">
           {(
@@ -182,25 +179,22 @@ export function Settings({
                   : 'Obsidian also locks when the screen locks or the computer goes to sleep, if your system reports it. Lock the screen once and see if Obsidian locks too.'}
               </span>
             </div>
-            <div
-              className="segmented"
-              role="radiogroup"
-              aria-labelledby="auto-lock-label"
-              aria-describedby="auto-lock-description"
-            >
-              {AUTO_LOCK.map(minutes => (
-                <label key={minutes}>
-                  <input
-                    type="radio"
-                    name="auto-lock"
-                    value={minutes}
-                    checked={status.autoLockMinutes === minutes}
-                    onChange={() => onAutoLock(minutes)}
-                  />
-                  {minutes === 60 ? '1 hour' : `${minutes} min`}
-                </label>
-              ))}
-            </div>
+            <span className="setting__select">
+              <select
+                className="input"
+                aria-labelledby="auto-lock-label"
+                aria-describedby="auto-lock-description"
+                value={status.autoLockMinutes}
+                onChange={event => onAutoLock(Number(event.target.value))}
+              >
+                {AUTO_LOCK.map(minutes => (
+                  <option key={minutes} value={minutes}>
+                    {minutes === 60 ? '1 hour' : minutes === 1 ? '1 minute' : `${minutes} minutes`}
+                  </option>
+                ))}
+              </select>
+              <Icon name="chevron.down" />
+            </span>
           </div>
           {(deviceOn || status.deviceUnlock === 'off') && (
             <DeviceUnlock status={status} onStatus={onStatus} onLock={onLock} />
@@ -223,7 +217,7 @@ export function Settings({
                         : 'The Secret Key is kept in a file on this device. Your vault is protected by your master password only.'
                     : status.protection === 'dpapi'
                       ? 'Sealed by Windows for your account, so a copy of the file alone does not reveal it. Programs running as you can open it, and so can an administrator of this device or its domain.'
-                      : "Kept in this device's keystore."}
+                      : 'Kept in this device’s keystore.'}
               </span>
             </div>
             {status.protection === 'file' && !deviceOn && <Status kind="neutral" label="Password only" badge />}
@@ -234,22 +228,15 @@ export function Settings({
           <div className="setting">
             <Icon name={maintenance ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'} size={20} />
             <div className="setting__body">
-              <span className="setting__title">{accountName(status) ?? 'This device only'}</span>
+              <span className="setting__title">{status.server ? serverHost(status.server) : 'This device only'}</span>
               <span className="setting__desc">
-                {status.server
-                  ? [status.email && serverHost(status.server), syncLabel].filter(Boolean).join(' · ')
-                  : 'Items stay on this device and are not synced.'}
+                {status.server ? syncLabel : 'Items stay on this device and are not synced.'}
               </span>
             </div>
             {status.server ? (
-              <div className="cluster">
-                <button type="button" className="btn" onClick={onSync}>
-                  Sync now
-                </button>
-                <button type="button" className="btn" onClick={onSignOut}>
-                  Sign out
-                </button>
-              </div>
+              <button type="button" className="btn" onClick={onSync}>
+                Sync now
+              </button>
             ) : (
               <button type="button" className="btn" onClick={onConnect}>
                 Connect to a server
@@ -275,6 +262,18 @@ export function Settings({
                 }}
               >
                 Copy
+              </button>
+            </div>
+          )}
+          {status.server && (
+            <div className="setting">
+              <Icon name="action.sign-out" size={20} />
+              <div className="setting__body">
+                <span className="setting__title">Sign out of this device</span>
+                <span className="setting__desc">You’ll need your recovery kit to sign in again.</span>
+              </div>
+              <button type="button" className="btn setting__danger" onClick={onSignOut}>
+                Sign out
               </button>
             </div>
           )}

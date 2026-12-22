@@ -2,7 +2,6 @@ import { FOLD, loginPicture } from "../../../../design/pictures.ts";
 import { icons } from "./icons.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const MASK = "•".repeat(12);
 
 type Child = Node | string | null | undefined | false | Child[];
 type Props = Record<string, unknown> | null;
@@ -88,12 +87,12 @@ export function secretRuns(value: string): HTMLElement[] {
   return runs.map((run) => h("span", { class: run.kind || null, text: run.text }));
 }
 
-export function setSecret(el: HTMLElement, value: string | null): void {
+export function setSecret(el: HTMLElement, value: string | null, dots = 12): void {
   el.classList.add("secret");
   el.classList.toggle("secret--masked", value === null);
   el.replaceChildren(
     ...(value === null
-      ? [h("span", { "aria-hidden": "true", text: MASK }), h("span", { class: "sr-only", text: "Hidden" })]
+      ? [h("span", { "aria-hidden": "true", text: "•".repeat(dots) }), h("span", { class: "sr-only", text: "Hidden" })]
       : secretRuns(value)),
   );
 }
@@ -132,11 +131,14 @@ export function confirmButton(button: HTMLButtonElement, done: string, glyph = "
   const before = text?.textContent;
   const size = Number(button.querySelector("svg")?.getAttribute("width") ?? 16);
   button.dataset.copied = "1";
-  button.querySelector("svg")?.replaceWith(icon("action.confirm", size));
+  button.querySelector("svg")?.replaceWith(icon("action.confirm", text ? size : Math.min(size, 18)));
   if (text) text.textContent = done;
   else button.setAttribute("aria-label", done);
   announce(done);
+  const toast = !text && button.closest(".popup") && h("div", { class: "toast", "aria-hidden": "true" }, icon("action.confirm", 18), done);
+  if (toast) button.closest(".popup")?.append(toast);
   setTimeout(() => {
+    if (toast) toast.remove();
     delete button.dataset.copied;
     button.querySelector("svg")?.replaceWith(icon(glyph, size));
     if (text) text.textContent = before ?? "";

@@ -50,7 +50,7 @@ for (const name of browsers) {
       expect(page).toContain(
         "cut-short.sqlite could not be read. The file is damaged or incomplete, or it is not an Obsidian vault file. Nothing was added.",
       );
-      expect(page).toContain("If the command-line tool still opens your vault, choose the file from the path above.");
+      expect(page).toContain("If the command-line tool still opens your vault, choose the file from the path below.");
       expect(page).not.toContain("Exports from other password managers");
       expect(await setup.evaluate<string>("document.getElementById('choose').getAttribute('aria-describedby')")).toBe(
         "file-name file-error",

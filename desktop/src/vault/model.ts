@@ -206,7 +206,7 @@ const LABELS: Record<string, string> = {
   password: 'Password',
   url: 'Website',
   totp: 'One-time code',
-  note: 'Note',
+  note: 'Notes',
   cardholder: 'Cardholder',
   number: 'Card number',
   expiry: 'Expiry',

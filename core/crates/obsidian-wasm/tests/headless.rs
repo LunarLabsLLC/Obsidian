@@ -303,6 +303,7 @@ fn a_vault_keeps_an_item_across_lock_and_unlock() {
     assert_eq!(found[0]["id"], id.as_str());
     let code = parse(vault.totp_code(&personal, &id));
     assert_eq!(code["code"].as_str().unwrap().len(), 6);
+    assert_eq!(code["period"], 30);
 }
 
 #[wasm_bindgen_test]

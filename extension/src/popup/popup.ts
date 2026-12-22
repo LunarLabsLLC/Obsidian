@@ -81,11 +81,11 @@ function ask<T>(request: PopupRequest): Promise<T> {
   return chrome.runtime.sendMessage(request);
 }
 
-const iconButton = (glyph: string, label: string, attrs: Record<string, unknown> = {}) =>
-  h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tip": "end", ...attrs }, icon(glyph));
+const iconButton = (glyph: string, label: string, attrs: Record<string, unknown> = {}, size = 20) =>
+  h("button", { type: "button", class: "icon-btn", "aria-label": label, "data-tip": "end", ...attrs }, icon(glyph, size));
 
 const backButton = (onclick: () => void) =>
-  h("button", { type: "button", class: "btn popup__back", "aria-label": "Back to list", onclick }, icon("action.back"), "Back");
+  h("button", { type: "button", class: "btn popup__back", "aria-label": "Back to list", onclick }, icon("chevron.left", 20), "Back");
 
 const parts = (list: Part[], tag: "span" | "strong" = "span") =>
   list.map((part) =>
@@ -94,6 +94,12 @@ const parts = (list: Part[], tag: "span" | "strong" = "span") =>
 const tabAddress = () => ({ host: S.host ?? "", scheme: S.scheme, port: S.port });
 const itemAddress = (item: Candidate) => ({ host: item.host ?? "", port: item.port, exact: item.exact, url: item.url });
 const fillTarget = (item: Candidate) => tabLabel(tabAddress(), portDecides(itemAddress(item)));
+const fillLabel = (item: Candidate) => {
+  const target = fillTarget(item);
+  const site = siteOf(S.host ?? "");
+  const at = target.lastIndexOf(site);
+  return h("span", { class: "btn__label" }, `Fill on ${target.slice(0, at)}`, h("strong", { text: site }), target.slice(at + site.length));
+};
 const linkButton = (text: string, onclick: () => void) => h("button", { type: "button", class: "link-btn", text, onclick });
 const openSettings = () => void chrome.runtime.openOptionsPage().then(() => window.close());
 const settingsButton = () => iconButton("nav.settings", "Settings", { "data-tip": "top-end", onclick: openSettings });
@@ -113,15 +119,20 @@ function showCopyNote(note: Part[] | null, row: HTMLElement): void {
     { id: "copy-note", class: "banner status--warning popup__dock", role: "note" },
     icon("status.warning"),
     h("span", null, parts(note, "strong")),
-    iconButton("action.close", "Dismiss", {
-      class: "icon-btn icon-btn--sm",
-      "data-tip": "top-end",
-      onclick: () => {
-        if (Date.now() - shown < 500) return;
-        el.remove();
-        (row.isConnected ? row : root.querySelector<HTMLElement>("[role=searchbox]"))?.focus();
+    iconButton(
+      "action.close",
+      "Dismiss",
+      {
+        class: "icon-btn icon-btn--sm",
+        "data-tip": "top-end",
+        onclick: () => {
+          if (Date.now() - shown < 500) return;
+          el.remove();
+          (row.isConnected ? row : root.querySelector<HTMLElement>("[role=searchbox]"))?.focus();
+        },
       },
-    }),
+      16,
+    ),
   );
   document.getElementById("results")?.after(el);
   row.scrollIntoView({ block: "nearest" });
@@ -207,7 +218,7 @@ function rowFor(item: Candidate, suggested: boolean): HTMLElement {
     h(
       "button",
       { type: "button", class: `icon-btn icon-btn--sm${more}`, tabindex: -1, "aria-label": label, "data-tip": "top-end", onclick: run },
-      icon(glyph),
+      icon(glyph, 18),
     );
   return h(
     "li",
@@ -230,7 +241,11 @@ function group(title: string, items: Candidate[], suggested: boolean, strong?: s
   return h(
     "section",
     { "aria-labelledby": id },
-    h("h2", { id, class: "group-head" }, title, strong && h("strong", { class: "ident", text: strong })),
+    h(
+      "h2",
+      { id, class: "group-head" },
+      strong ? [icon("field.url"), h("span", { class: "sr-only", text: title }), h("strong", { class: "ident", text: strong })] : title,
+    ),
     h(
       "ul",
       null,
@@ -342,8 +357,9 @@ async function renderList(): Promise<void> {
   const search = h("input", {
     type: "text",
     role: "searchbox",
-    "aria-label": "Search items",
-    placeholder: "Search items",
+    "aria-label": "Search logins",
+    "aria-keyshortcuts": "/",
+    placeholder: "Search logins",
     value: S.query,
     autofocus: true,
     autocomplete: "off",
@@ -383,8 +399,8 @@ async function renderList(): Promise<void> {
                 "aria-label": `Fill on ${fillTarget(first)} with ${first.title}`,
                 onclick: () => rows()[0]?.click(),
               },
-              icon("action.fill", 18),
-              h("span", { class: "btn__label", text: `Fill on ${fillTarget(first)}` }),
+              icon("action.fill", 20),
+              fillLabel(first),
             ),
           ]
         : []),
@@ -531,8 +547,9 @@ async function renderList(): Promise<void> {
       h(
         "div",
         { class: "input-box" },
-        icon("action.search", 18),
+        icon("action.search", 20),
         search,
+        h("kbd", { class: "kbd", "aria-hidden": "true", text: "/" }),
         iconButton("action.add", "New login", { class: "icon-btn search-key", onclick: () => void show("new") }),
       ),
     ),
@@ -541,7 +558,7 @@ async function renderList(): Promise<void> {
     h(
       "footer",
       { class: "popup__foot" },
-      h("button", { type: "button", class: "btn", onclick: () => void show("generator") }, icon("nav.generator"), "Generator"),
+      h("button", { type: "button", class: "btn", onclick: () => void show("generator") }, icon("nav.generator", 18), "Generator"),
       settingsButton(),
     ),
   );
@@ -624,6 +641,7 @@ function renderLocked(state: PopupState): void {
     id: "pw",
     type: "password",
     class: "t-secret",
+    placeholder: "Master password",
     autofocus: true,
     autocomplete: "current-password",
     spellcheck: "false",
@@ -650,12 +668,12 @@ function renderLocked(state: PopupState): void {
         input.type = shown ? "text" : "password";
         reveal.setAttribute("aria-pressed", String(shown));
         reveal.setAttribute("aria-label", `${shown ? "Hide" : "Show"} master password`);
-        reveal.replaceChildren(icon(shown ? "action.conceal" : "action.reveal"));
+        reveal.replaceChildren(icon(shown ? "action.conceal" : "action.reveal", 20));
       },
     },
-    icon("action.reveal"),
+    icon("action.reveal", 20),
   );
-  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block" }, icon("action.unlock", 18), "Unlock");
+  const submit = h("button", { type: "submit", class: "btn btn--primary btn--block" }, icon("key.enter", 20), "Unlock");
   const timer = h("span", { class: "tnum", role: "timer" });
   const { pending } = state;
   const waiting =
@@ -685,7 +703,7 @@ function renderLocked(state: PopupState): void {
     h(
       "form",
       {
-        class: "popup__locked",
+        class: "popup__locked popup__unlock",
         novalidate: true,
         onsubmit: async (event: SubmitEvent) => {
           event.preventDefault();
@@ -738,19 +756,19 @@ function renderLocked(state: PopupState): void {
           });
         },
       },
-      mark(64),
-      h("div", { class: "stack stack--4" }, h("h1", { class: "t-heading", tabindex: -1, text: "Obsidian is locked" })),
+      h("div", { class: "popup__logo" }, mark(76), h("span", { class: "wordmark", "aria-hidden": "true" })),
+      h("h1", { class: "sr-only", tabindex: -1, text: "Obsidian is locked" }),
       waiting,
       h(
         "div",
         { class: "field" },
-        h("label", { class: "field__label", for: "pw", text: "Master password" }),
+        h("label", { class: "sr-only", for: "pw", text: "Master password" }),
         h("div", { class: "input-box" }, input, reveal),
         error,
       ),
       h("div", { class: "stack stack--8" }, submit, replaceKey),
       h("p", {
-        class: "c-secondary t-label",
+        class: "c-secondary",
         text: "The extension only asks for your master password here in the toolbar popup, never inside a page you are visiting.",
       }),
     ),
@@ -800,10 +818,49 @@ const LABELS: Record<string, string> = {
 };
 const label = (field: DetailField) => LABELS[field.name] ?? field.name.charAt(0).toUpperCase() + field.name.slice(1);
 
+function showWebsite(value: HTMLElement, url: string): void {
+  const [, host, path] = url.match(/^https:\/\/([^/?#]+)(.*)$/i) ?? ["", url, ""];
+  value.replaceChildren(host, path === "/" ? "" : h("span", { class: "c-secondary", text: path }));
+}
+
+interface Code {
+  code: string;
+  secondsRemaining: number;
+  period: number;
+}
+
+function codeRow(detail: Detail, value: HTMLElement): { timer: HTMLElement; setShown: (shown: boolean) => void } {
+  const left = h("span", { class: "tnum" });
+  const timer = h("span", { class: "timer", role: "img" }, left);
+  let shown = false;
+  const tick = async () => {
+    const { code, secondsRemaining, period } = await ask<Code>({ kind: "popup:totp", vault: detail.vault, id: detail.id });
+    left.textContent = String(secondsRemaining);
+    timer.setAttribute("aria-label", `${secondsRemaining} seconds left`);
+    timer.style.setProperty("--left", String(secondsRemaining / period));
+    if (shown) value.textContent = `${code.slice(0, 3)} ${code.slice(3)}`;
+  };
+  const setShown = (next: boolean) => {
+    shown = next;
+    value.classList.toggle("secret--masked", !shown);
+    if (shown) return void tick();
+    value.replaceChildren(h("span", { "aria-hidden": "true", text: "••• •••" }), h("span", { class: "sr-only", text: "Hidden" }));
+  };
+  value.classList.add("field-row__code", "tnum");
+  setShown(false);
+  void tick();
+  const ticking = setInterval(() => {
+    if (!value.isConnected) return clearInterval(ticking);
+    void tick();
+  }, 1000);
+  return { timer, setShown };
+}
+
 function fieldRow(detail: Detail, field: DetailField): HTMLElement {
-  const noun = label(field).toLowerCase();
+  const noun = field.name === "totp" ? "one-time code" : label(field).toLowerCase();
   const id = `field-${field.name.replace(/\W+/g, "-")}`;
   const value = h("span", { id, class: "ident" });
+  const code = field.type === "totp" ? codeRow(detail, value) : null;
   const copyButton = h(
     "button",
     {
@@ -823,20 +880,11 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
         confirmButton(copyButton, `${field.type === "totp" ? "Code" : label(field)} copied${clears}`);
       },
     },
-    icon("action.copy"),
+    icon("action.copy", 20),
   );
   const actions: HTMLElement[] = [copyButton];
-  if (field.type === "totp") {
-    const tickTotp = async () => {
-      const code = await ask<{ code: string; secondsRemaining: number }>({ kind: "popup:totp", vault: detail.vault, id: detail.id });
-      value.textContent = `${code.code.slice(0, 3)} ${code.code.slice(3)}`;
-      value.title = `${code.secondsRemaining} s left`;
-    };
-    value.className = "tnum";
-    void tickTotp();
-    setInterval(tickTotp, 1000);
-  } else if (field.concealed) {
-    setSecret(value, null);
+  if (code || field.concealed) {
+    if (!code) setSecret(value, null);
     const reveal = h(
       "button",
       {
@@ -848,18 +896,22 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
         "data-tip": "top-end",
         onclick: async () => {
           const shown = reveal.getAttribute("aria-pressed") !== "true";
-          setSecret(
-            value,
-            shown ? await ask<string>({ kind: "popup:reveal", vault: detail.vault, id: detail.id, field: field.name }) : null,
-          );
+          if (code) code.setShown(shown);
+          else
+            setSecret(
+              value,
+              shown ? await ask<string>({ kind: "popup:reveal", vault: detail.vault, id: detail.id, field: field.name }) : null,
+            );
           reveal.setAttribute("aria-pressed", String(shown));
           reveal.setAttribute("aria-label", `${shown ? "Hide" : "Show"} ${noun}`);
-          reveal.replaceChildren(icon(shown ? "action.conceal" : "action.reveal"));
+          reveal.replaceChildren(icon(shown ? "action.conceal" : "action.reveal", 20));
         },
       },
-      icon("action.reveal"),
+      icon("action.reveal", 20),
     );
     actions.unshift(reveal);
+  } else if (field.name === "url") {
+    showWebsite(value, field.value ?? "");
   } else {
     value.textContent = field.value ?? "";
   }
@@ -867,7 +919,7 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
     "div",
     { class: "field-row" },
     h("dt", { class: "field-row__label", text: label(field) }),
-    h("dd", { class: `field-row__value${field.name === "note" ? " field-row__value--note" : ""}` }, value),
+    h("dd", { class: `field-row__value${field.name === "note" ? " field-row__value--note" : ""}` }, value, code?.timer),
     h("dd", { class: "field-row__actions" }, actions),
   );
 }
@@ -875,16 +927,12 @@ function fieldRow(detail: Detail, field: DetailField): HTMLElement {
 function renderDetail(): void {
   const item = S.detail;
   if (!item) return;
-  const fillButton = h(
-    "button",
-    { type: "button", class: "btn btn--primary btn--block" },
-    icon("action.fill", 18),
-    h("span", { class: "btn__label", text: `Fill on ${fillTarget(item)}` }),
-  );
+  const fillButton = h("button", { type: "button", class: "btn btn--primary btn--block" }, icon("action.fill", 20), fillLabel(item));
   fillButton.addEventListener("click", async () => {
     if (!(await fill(item))) fillButton.after(unfilledNotice(item, false));
   });
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
+  const kind = `${item.type.charAt(0).toUpperCase()}${item.type.slice(1)}`;
   const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
   const ipAddressItem = Boolean(item.host && isIpAddress(item.host));
   const exact =
@@ -893,13 +941,8 @@ function renderDetail(): void {
       : item.host
         ? h(
             "div",
-            { class: "option option--between popup__option" },
-            h(
-              "div",
-              { class: "stack stack--2" },
-              h("label", { for: "exact", text: "Fill on this exact address only" }),
-              h("span", { class: "c-secondary t-label", id: "exact-desc" }, parts(reach({ host: item.host, port: item.port }, item.exact))),
-            ),
+            { class: "popup__option" },
+            h("label", { for: "exact", text: "Fill on this exact address only" }),
             h("input", {
               id: "exact",
               class: "switch",
@@ -928,6 +971,7 @@ function renderDetail(): void {
                 );
               },
             }),
+            h("p", { class: "c-secondary", id: "exact-desc" }, parts(reach({ host: item.host, port: item.port }, item.exact))),
           )
         : null;
   root.replaceChildren(
@@ -935,7 +979,7 @@ function renderDetail(): void {
       "header",
       { class: "popup__bar" },
       backButton(() => void show("list")),
-      h("p", { class: "popup__kind", text: `${item.type.charAt(0).toUpperCase()}${item.type.slice(1)}` }),
+      h("p", { class: "popup__kind", text: kind }),
     ),
     h(
       "div",
@@ -947,7 +991,12 @@ function renderDetail(): void {
           "div",
           { class: "popup__identity" },
           tile(item.title, item.host, 48),
-          h("div", null, h("h1", { tabindex: -1, text: item.title }), h("p", { class: "c-secondary", text: item.vaultName })),
+          h(
+            "div",
+            null,
+            h("h1", { tabindex: -1, text: item.title }),
+            h("p", { class: "c-secondary", text: `${item.vaultName} · ${kind}` }),
+          ),
         ),
         !item.fills &&
           item.host &&
@@ -1199,15 +1248,34 @@ async function renderNew(): Promise<void> {
 
 function renderGenerator(): void {
   const options: GeneratorOptions = { ...DEFAULT_GENERATOR };
-  const output = h("output", { class: "secret generator__value", "aria-label": "Generated password" });
-  const meter = h("span");
-  const controls = h("div", { class: "stack stack--8" });
+  const output = h("output", { id: "generated", class: "generator__value", "aria-label": "Generated password" });
+  const meter = h("div", { class: "generator__meter", hidden: true });
+  const reveal = h("button", {
+    type: "button",
+    class: "icon-btn",
+    "aria-controls": "generated",
+    "data-tip": "end",
+    onclick: () => {
+      shown = !shown;
+      paint();
+    },
+  });
+  const controls = h("div");
   let current = "";
+  let shown = false;
+
+  function paint(): void {
+    setSecret(output, shown ? current : null, current.length);
+    meter.hidden = !shown;
+    reveal.setAttribute("aria-pressed", String(shown));
+    reveal.setAttribute("aria-label", `${shown ? "Hide" : "Show"} generated password`);
+    reveal.replaceChildren(icon(shown ? "action.conceal" : "action.reveal", 20));
+  }
 
   async function roll(): Promise<void> {
     const result = await ask<Generated>({ kind: "generate", options });
     current = result.value;
-    setSecret(output, current);
+    paint();
     meter.replaceChildren(strength(result.bits));
     root.querySelector(".generator :focus-visible")?.scrollIntoView({ block: "nearest" });
   }
@@ -1217,8 +1285,8 @@ function renderGenerator(): void {
     const value = h("span", { class: "tnum", text: String(options[key]) });
     return h(
       "div",
-      { class: "stack stack--4" },
-      h("div", { class: "cluster cluster--between t-body-sm" }, h("label", { for: id, text }), value),
+      { class: "generator__range" },
+      h("label", { for: id, text }),
       h("input", {
         id,
         class: "slider",
@@ -1232,13 +1300,14 @@ function renderGenerator(): void {
           void roll();
         },
       }),
+      value,
     );
   };
   const toggle = (text: string, key: "uppercase" | "digits" | "symbols" | "capitalize" | "includeDigit") => {
     const id = `gen-${key}`;
     return h(
       "div",
-      { class: "option option--between t-body-sm" },
+      { class: "option option--between" },
       h("label", { for: id, text }),
       h("input", {
         id,
@@ -1294,7 +1363,7 @@ function renderGenerator(): void {
   const copyButton = h(
     "button",
     { type: "button", class: "btn btn--primary btn--block" },
-    icon("action.copy", 18),
+    icon("action.copy", 20),
     h("span", { class: "btn__label", text: "Copy password" }),
   );
   copyButton.addEventListener("click", async () => {
@@ -1315,32 +1384,15 @@ function renderGenerator(): void {
       { class: "popup__scroll popup__scroll--padded" },
       h(
         "div",
-        { class: "generator stack" },
+        { class: "generator" },
         h(
           "div",
-          { class: "well generator__well" },
+          { class: "generator__field" },
           output,
-          h(
-            "div",
-            { class: "cluster cluster--between" },
-            meter,
-            h(
-              "div",
-              { class: "cluster cluster--4" },
-              h(
-                "button",
-                {
-                  type: "button",
-                  class: "icon-btn icon-btn--sm",
-                  "aria-label": "Generate another",
-                  "data-tip": "top-end",
-                  onclick: () => void roll(),
-                },
-                icon("action.regenerate", 14),
-              ),
-            ),
-          ),
+          reveal,
+          iconButton("action.regenerate", "Generate another", { onclick: () => void roll() }),
         ),
+        meter,
         kinds,
         controls,
       ),
@@ -1377,6 +1429,14 @@ root.addEventListener("keydown", (event) => {
     event.preventDefault();
     leaveForm();
   } else if (S.view === "detail" || S.view === "generator") void show("list");
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || document.querySelector(":popover-open, dialog[open]")) return;
+  const search = root.querySelector<HTMLElement>("[role=searchbox]");
+  if (!search || event.target === search) return;
+  event.preventDefault();
+  search.focus();
 });
 
 void show("list");

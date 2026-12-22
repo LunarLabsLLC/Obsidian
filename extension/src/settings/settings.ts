@@ -1,7 +1,7 @@
 import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
 import { followOwnOffer, thisBrowsersOffer } from "../shared/own-offer.ts";
 import { readStore } from "../shared/store.ts";
-import { announce, dialog, flash, h, icon, mark } from "../shared/ui/ui.ts";
+import { announce, dialog, flash, h, icon } from "../shared/ui/ui.ts";
 import { ENTER_KEY, KEY_PAGE } from "../shared/unlock.ts";
 import { latestOnly } from "./latest.ts";
 
@@ -15,9 +15,9 @@ const LOCK: [string, string][] = [
 ];
 const VAULT_GROUP = "Vault in this browser";
 const CLEAR: [string, string][] = [
-  ["30", "After 30 seconds"],
-  ["60", "After 1 minute"],
-  ["120", "After 2 minutes"],
+  ["30", "30 seconds"],
+  ["60", "1 minute"],
+  ["120", "2 minutes"],
   ["never", "Never"],
 ];
 
@@ -44,10 +44,9 @@ const group = (title: string, ...rows: HTMLElement[]) =>
   h("section", { "aria-labelledby": `g-${slug(title)}` }, h("h2", { class: "section-head", id: `g-${slug(title)}`, text: title }), rows);
 
 function select(id: string, options: [string, string][], value: string, locked: boolean, onPick: (value: string, text: string) => void) {
-  return h(
+  const control = h(
     "select",
     {
-      class: "input",
       id,
       disabled: locked,
       "aria-describedby": `${id}-desc`,
@@ -58,6 +57,7 @@ function select(id: string, options: [string, string][], value: string, locked: 
     },
     options.map(([option, text]) => h("option", { value: option, selected: option === value, text })),
   );
+  return h("span", { class: "select" }, control, icon("chevron.down"));
 }
 
 async function change(update: Partial<Settings>, said: string): Promise<void> {
@@ -231,10 +231,9 @@ function ownOfferRow(): HTMLElement {
   const act: HTMLButtonElement = h(
     "button",
     { type: "button", class: "btn", id: "own-offer", onclick: () => followOwnOffer(offer, act) },
-    icon(offer.opens ? "action.open" : "action.copy"),
     h("span", { class: "btn__label", text: offer.action }),
   );
-  return setting(offer.title, `${offer.state} ${offer.before}${offer.shown}${offer.after}`, act);
+  return setting(offer.title, offer.opens ? offer.state : `${offer.state} ${offer.before}${offer.shown}${offer.after}`, act);
 }
 
 function sites(state: SettingsState): HTMLElement {
@@ -328,7 +327,7 @@ function draw(state: SettingsState): void {
       h(
         "header",
         { class: "page__head" },
-        h("p", { class: "page__crumb ext-page__brand" }, mark(16), "Obsidian browser extension"),
+        h("p", { class: "lockup" }, h("span", { class: "sr-only", text: "Obsidian browser extension" })),
         h("h1", { class: "t-heading", tabindex: -1, text: "Settings" }),
       ),
       damaged &&
@@ -395,7 +394,7 @@ function draw(state: SettingsState): void {
             select("clear", CLEAR, clearSeconds === null ? "never" : String(clearSeconds), locked, (value, text) =>
               change(
                 { clearSeconds: value === "never" ? null : Number(value) },
-                value === "never" ? "Copied passwords are not cleared" : `Clears copied passwords ${text.toLowerCase()}`,
+                value === "never" ? "Copied passwords are not cleared" : `Clears copied passwords after ${text}`,
               ),
             ),
             "clear",

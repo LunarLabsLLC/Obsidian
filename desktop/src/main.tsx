@@ -6,6 +6,7 @@ import '../../design/prototypes/shared/flows.css';
 import '../../design/prototypes/shared/security.css';
 import '../../design/prototypes/shared/share.css';
 import './app.css';
+import './flows/stage.css';
 import './vault/vault.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
