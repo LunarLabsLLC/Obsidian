@@ -17,19 +17,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.input.ImeAction
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.recencyOf
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.EmptyState
-import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.GroupHead
 import gg.scala.obsidian.android.ui.component.ItemRow
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.SecondaryButton
-import gg.scala.obsidian.android.ui.component.TextInput
+import gg.scala.obsidian.android.ui.component.SearchAdd
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -37,6 +35,7 @@ import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 private const val MAINTENANCE_ITEM = "server-maintenance"
@@ -55,6 +54,8 @@ fun VaultListScreen(
     onSelectVault: (String?) -> Unit,
     onSearch: (String) -> Unit,
     onOpen: (ItemSummary) -> Unit,
+    onCopyPassword: (ItemSummary) -> Unit,
+    onCopyShown: () -> Unit,
     onNewLogin: () -> Unit,
     onSettings: (() -> Unit)?,
     onSecurity: () -> Unit,
@@ -65,12 +66,16 @@ fun VaultListScreen(
     maintenanceToAnnounce: Long? = state.maintenanceEntry,
     onMaintenanceShown: (Long) -> Unit = {},
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
+    LaunchedEffect(state.copiedRow) {
+        if (state.copiedRow == null) return@LaunchedEffect
+        delay(COPIED_MILLIS)
+        onCopyShown()
+    }
     val current = state.vaults.firstOrNull { it.id == state.selectedVaultId }
     TopBar(
         titleBelowActions = LocalDensity.current.fontScale >= 1.3f,
         titleContent = { VaultPicker(state.vaults, current, !state.draftSaving, onSelectVault) },
     ) {
-        GlyphButton(R.drawable.ic_action_add, "New login", onNewLogin)
         GlyphButton(R.drawable.ic_nav_security, "Security check", onSecurity, enabled = !state.busy)
         if (onSettings != null) GlyphButton(R.drawable.ic_action_settings, "Settings", onSettings)
         GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
@@ -82,20 +87,17 @@ fun VaultListScreen(
             modifier = Modifier.padding(horizontal = Space.medium, vertical = Space.tiny),
         )
     }
-    TextInput(
-        value = state.query,
-        onValue = onSearch,
+    SearchAdd(
+        query = state.query,
+        onSearch = onSearch,
+        onAdd = onNewLogin,
+        readOnly = state.draftSaving,
         modifier = Modifier.padding(
             start = Space.medium,
             end = Space.medium,
             top = Space.tiny,
             bottom = Space.small,
         ),
-        label = "Search",
-        readOnly = state.draftSaving,
-        placeholder = "Search",
-        imeAction = ImeAction.Search,
-        leading = { Glyph(R.drawable.ic_action_search, null, tint = colors.textTertiary) },
     )
     val selectedItem = if (state.draft != null) state.draft.itemId else state.detail?.summary?.itemId
     val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
@@ -157,6 +159,10 @@ fun VaultListScreen(
                     host = summary.host,
                     selected = selectedVault == summary.vaultId && selectedItem == summary.itemId,
                     onClick = { onOpen(summary) },
+                    onCopyPassword = if (summary.kind == "login" && state.draft == null) {
+                        { onCopyPassword(summary) }
+                    } else null,
+                    copied = state.copiedRow == summary,
                 )
             }
         }

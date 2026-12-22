@@ -519,10 +519,13 @@ struct ItemRow: View {
                 }
             }
             Spacer(minLength: Space.x8)
-            Icon(.chevronRight, size: Size.iconSm)
-                .foregroundStyle(palette.textTertiary)
+            if item.kind != "login" {
+                Icon(.chevronRight, size: Size.iconSm)
+                    .foregroundStyle(palette.textTertiary)
+            }
         }
-        .padding(.horizontal, Space.x16)
+        .padding(.leading, Space.x16)
+        .padding(.trailing, item.kind == "login" ? 0 : Space.x16)
         .frame(minHeight: Size.row)
         .contentShape(.rect)
     }

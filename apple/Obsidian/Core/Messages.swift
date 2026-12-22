@@ -12,6 +12,10 @@ enum Messages {
         #endif
     }
 
+    static func noPassword(_ title: String) -> String {
+        "\(title) has no password."
+    }
+
     static func saved(_ title: String) -> String {
         "\(title.isEmpty ? "Item" : title) saved."
     }

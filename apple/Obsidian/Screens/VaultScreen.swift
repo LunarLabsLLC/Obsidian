@@ -212,6 +212,7 @@ private struct DetailPane: View {
 
 private extension ItemSummary {
     var rowID: [String] { [vaultId, itemId] }
+    var account: String { subtitle.isEmpty ? title : "\(title), \(subtitle)" }
 }
 
 struct ItemListView: View {
@@ -271,14 +272,27 @@ struct ItemListView: View {
                                 .padding(.bottom, Space.x4)
                         }
                         ForEach(items, id: \.rowID) { item in
-                            Button {
-                                Task { await model.open(item) }
-                            } label: {
-                                ItemRow(item: item)
+                            HStack(spacing: 0) {
+                                Button {
+                                    Task { await model.open(item) }
+                                } label: {
+                                    ItemRow(item: item)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityIdentifier("item-\(item.title)")
+                                if item.kind == "login" {
+                                    Button {
+                                        Task { await model.copyPassword(of: item) }
+                                    } label: {
+                                        Icon(.actionCopy)
+                                    }
+                                    .buttonStyle(IconButtonStyle())
+                                    .accessibilityLabel("Copy password for \(item.account)")
+                                    .accessibilityIdentifier("copy-row-\(item.title)")
+                                    .padding(.trailing, Space.x8)
+                                }
                             }
-                            .buttonStyle(.plain)
                             .background(!pushes && model.selected?.rowID == item.rowID ? palette.selected : .clear)
-                            .accessibilityIdentifier("item-\(item.title)")
                         }
                     }
                 }

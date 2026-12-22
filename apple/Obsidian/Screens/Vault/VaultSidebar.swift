@@ -84,11 +84,11 @@ struct VaultSidebar: View {
             select(scope.id)
         } label: {
             HStack(spacing: Space.x8) {
-                if scope.id == nil {
-                    Image(systemName: "square.grid.2x2")
-                        .frame(width: Size.icon, height: Size.icon)
+                if let id = scope.id {
+                    ToneTile(title: scope.name, key: id, size: Size.iconLg)
                 } else {
-                    Tile(text: String(scope.name.prefix(1)), size: Size.icon)
+                    Image(systemName: "square.grid.2x2")
+                        .frame(width: Size.iconLg, height: Size.iconLg)
                 }
                 if !rail {
                     Text(scope.name)

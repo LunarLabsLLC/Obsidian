@@ -132,6 +132,7 @@ final class AppModel: ObservableObject {
     private var biometricChangeError: String?
     private var itemsRequest = 0
     private var detailRequest = 0
+    private var rowCopyRequest = 0
     private var pendingWork = 0
     private var savingLogin = false
 
@@ -601,6 +602,26 @@ final class AppModel: ObservableObject {
             show(Messages.copied(label))
         } whileCurrent: {
             self.detailRequest == request
+        }
+    }
+
+    func copyPassword(of item: ItemSummary) async {
+        guard phase == .open, editing == nil, item.kind == "login", items.contains(item) else { return }
+        rowCopyRequest += 1
+        let request = rowCopyRequest
+        await work(generation) { [session] () -> String? in
+            guard let password = try session.item(vaultId: item.vaultId, itemId: item.itemId).password else { return nil }
+            return try session.value(vaultId: item.vaultId, itemId: item.itemId, field: password.name)
+        } then: { [weak self] value in
+            guard let self else { return }
+            guard let value else {
+                show(Messages.noPassword(item.title))
+                return
+            }
+            Clipboard.copy(value)
+            show(Messages.copied("\(item.title) password"))
+        } whileCurrent: {
+            self.rowCopyRequest == request && self.editing == nil && self.items.contains(item)
         }
     }
 

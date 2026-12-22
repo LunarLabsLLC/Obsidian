@@ -98,6 +98,8 @@ fun ItemRow(
     enabled: Boolean = true,
     kind: String = "login",
     host: String? = null,
+    onCopyPassword: (() -> Unit)? = null,
+    copied: Boolean = false,
     status: (@Composable () -> Unit)? = null,
 ) {
     val marker = colors.borderSelected
@@ -111,7 +113,12 @@ fun ItemRow(
             }
             .semantics { this.selected = selected }
             .clickable(enabled = enabled, onClickLabel = "Open", role = Role.Button) { onClick() }
-            .padding(horizontal = Space.medium, vertical = Space.small),
+            .padding(
+                start = Space.medium,
+                end = if (onCopyPassword == null) Space.medium else Space.tiny,
+                top = Space.small,
+                bottom = Space.small,
+            ),
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -128,6 +135,17 @@ fun ItemRow(
             if (subtitle.isNotEmpty()) {
                 Label(subtitle, style = text.label, color = colors.textSecondary, maxLines = 1)
             }
+        }
+        if (onCopyPassword != null) {
+            val account = if (subtitle.isEmpty()) title else "$title, $subtitle"
+            GlyphButton(
+                icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
+                description = if (copied) "Copied password for $account" else "Copy password for $account",
+                onClick = onCopyPassword,
+                modifier = if (copied) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier,
+                tint = if (copied) colors.statusSuccessFg else colors.textSecondary,
+                enabled = enabled,
+            )
         }
     }
 }

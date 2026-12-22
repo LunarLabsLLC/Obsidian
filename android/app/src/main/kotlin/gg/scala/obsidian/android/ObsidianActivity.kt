@@ -184,6 +184,7 @@ class ObsidianActivity : FragmentActivity() {
         saveDraft = model::saveDraft,
         reveal = model::reveal,
         copy = model::copy,
+        copyPassword = model::copyPassword,
         clearCopied = model::clearCopied,
         clearNotice = model::clearNotice,
         dismissDeviceUnlockOff = model::dismissDeviceUnlockOff,

@@ -78,6 +78,7 @@ class VaultViewModel(
     private var detailPresentation = 0L
     private var securityRequest = 0L
     private var revealRequest = 0L
+    private var rowCopyRequest = 0L
     private var revealExpiry: Job? = null
     private var backup: BackupState? = null
     private var backupRequest = 0
@@ -1411,18 +1412,50 @@ class VaultViewModel(
             request == revealRequest && presentation == detailPresentation && it.detail === view && it.isShowing(item)
         }
         read(wanted) {
-            val value = try {
-                readAfterBusy(wanted) { session.reveal(item.vaultId, item.itemId, name, nativeGeneration) }
-            } catch (_: ObsidianException.Locked) {
+            copySecret(item, name, label, nativeGeneration, wanted) { it.copy(copied = name) }
+        }
+    }
+
+    fun copyPassword(target: ItemSummary) = synchronized(gate) {
+        val nativeGeneration = nativeUnlockGeneration ?: return@synchronized
+        val request = ++rowCopyRequest
+        val wanted: (VaultUiState) -> Boolean = {
+            request == rowCopyRequest && it.route == Route.LIST && !it.securityOpen && it.draft == null &&
+                target in it.items
+        }
+        if (target.kind != "login" || !wanted(state.value)) return@synchronized
+        read(wanted) {
+            val view = readAfterBusy(wanted) { session.item(target.vaultId, target.itemId) } ?: return@read
+            val password = view.password
+            if (password == null) {
+                update { if (wanted(it)) it.copy(notice = "${target.title} has no password") else it }
                 return@read
-            } ?: return@read
-            value.consumed { bytes ->
-                withContext(Dispatchers.Main.immediate) {
-                    synchronized(gate) {
-                        if (isCurrent(wanted) && unlockedGeneration() == nativeGeneration) {
-                            copyToClipboard(label, bytes)
-                            update { it.copy(copied = name) }
-                        }
+            }
+            copySecret(target, password.name, "Password", nativeGeneration, wanted) {
+                it.copy(copiedRow = target)
+            }
+        }
+    }
+
+    private suspend fun Work.copySecret(
+        item: ItemSummary,
+        name: String,
+        label: String,
+        nativeGeneration: ULong,
+        wanted: (VaultUiState) -> Boolean,
+        copied: (VaultUiState) -> VaultUiState,
+    ) {
+        val value = try {
+            readAfterBusy(wanted) { session.reveal(item.vaultId, item.itemId, name, nativeGeneration) }
+        } catch (_: ObsidianException.Locked) {
+            null
+        } ?: return
+        value.consumed { bytes ->
+            withContext(Dispatchers.Main.immediate) {
+                synchronized(gate) {
+                    if (isCurrent(wanted) && unlockedGeneration() == nativeGeneration) {
+                        copyToClipboard(label, bytes)
+                        update(copied)
                     }
                 }
             }
@@ -1468,7 +1501,7 @@ class VaultViewModel(
         state.update { it.copy(deviceUnlockOff = null) }
     }
 
-    fun clearCopied() = state.update { it.copy(copied = null) }
+    fun clearCopied() = state.update { it.copy(copied = null, copiedRow = null) }
 
     private fun edited(before: LoginDraft?, after: LoginDraft?): Boolean =
         after != null && before?.copy(revealPassword = after.revealPassword) != after

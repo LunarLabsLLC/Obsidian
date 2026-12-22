@@ -4,6 +4,7 @@ import gg.scala.obsidian.android.backup.BackupState
 import gg.scala.obsidian.android.backup.RestoreState
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
+import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.PasswordStrength
@@ -101,6 +102,7 @@ data class VaultUiState(
     val revealStartedAtNanos: Long? = null,
     val expiredReveal: String? = null,
     val copied: String? = null,
+    val copiedRow: ItemSummary? = null,
     val generator: GeneratorState? = null,
     val draft: LoginDraft? = null,
     val draftDirty: Boolean = false,
@@ -134,3 +136,6 @@ data class VaultUiState(
             report?.entries?.firstOrNull { it.vaultId == item.vaultId && it.itemId == item.itemId }
         }
 }
+
+internal val ItemView.password: ItemFieldView?
+    get() = fields.singleOrNull { it.name == "password" && it.concealed }
