@@ -268,6 +268,7 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertIn("os: darwin", body)
                 self.assertIn("labels:\n        - obsidian-mac-ui\n", body)
                 if name == "apple-ui":
+                    self.assertIn("needs:\n      - secrets\n", body)
                     self.assertIn("run: .shipyard/jobs/apple-ui.sh\n", body)
                 else:
                     self.assertIn(".shipyard/jobs/apple-ui.sh --tour || result=failed\n", body)
