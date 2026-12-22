@@ -410,9 +410,39 @@ async fn assert_bound_chain(server: &TestServer) {
     assert!(org_empty.status.success());
     assert!(org_empty.stdout.is_empty());
 
+    let out_dir = common::temp_dir();
+    let out_path = out_dir.join("export.jsonl");
+    let to_file = run_audit_export_with(
+        Some(&server.config.database_url),
+        &["--org", &org_hex, "--out", out_path.to_str().unwrap()],
+    );
+    assert!(to_file.status.success());
+    assert!(to_file.stdout.is_empty());
+    assert!(to_file.stderr.is_empty());
+    assert_eq!(std::fs::read(&out_path).unwrap(), org_report);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&out_path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+    let overwrite = run_audit_export_with(
+        Some(&server.config.database_url),
+        &["--org", &org_hex, "--out", out_path.to_str().unwrap()],
+    );
+    assert!(!overwrite.status.success());
+    assert!(overwrite.stdout.is_empty());
+    assert_eq!(
+        overwrite.stderr,
+        b"obsidian-server: audit export output file already exists\n"
+    );
+    assert_eq!(std::fs::read(&out_path).unwrap(), org_report);
+    assert_eq!(std::fs::read_dir(&out_dir).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&out_dir);
+
     let short = "33".repeat(15);
     let upper = "AB".repeat(16);
-    let invalid: [&[&str]; 12] = [
+    let invalid: [&[&str]; 15] = [
         &["--org"],
         &["--org", &short],
         &["--org", &upper],
@@ -425,6 +455,9 @@ async fn assert_bound_chain(server: &TestServer) {
         &["--after", "abc"],
         &["--limit"],
         &["--limit", "0"],
+        &["--out"],
+        &["--out", ""],
+        &["--out", "a.jsonl", "--out", "b.jsonl"],
     ];
     for args in invalid {
         let result = run_audit_export_with(Some(&server.config.database_url), args);
@@ -432,7 +465,7 @@ async fn assert_bound_chain(server: &TestServer) {
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>]\n"
+            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>] [--out <file>]\n"
         );
     }
 }
