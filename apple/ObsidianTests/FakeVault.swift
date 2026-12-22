@@ -5,7 +5,17 @@ final class FakeVault: Vault, @unchecked Sendable {
     static let recoveryKey = "AAAA-BBBB-CCCC-DDDD"
 
     var created: Bool
-    var locked = true
+    private let syncGate = NSLock()
+    private var lockedState = true
+    private var syncActive = false
+    private var unlockAttempts = 0
+
+    var locked: Bool {
+        get { syncGate.withLock { lockedState } }
+        set { syncGate.withLock { lockedState = newValue } }
+    }
+
+    var unlockCalls: Int { syncGate.withLock { unlockAttempts } }
     var enrolled = false
     var pending: String?
     var rated: PasswordStrength = .veryStrong
@@ -13,13 +23,15 @@ final class FakeVault: Vault, @unchecked Sendable {
     var duringBiometrics: (() async -> Void)?
     var duringDeviceKey: (() async -> Void)?
     var duringRemoval: (() -> Void)?
+    var beforeItems: (@Sendable (String) throws -> Void)?
+    var onSaveBusy: (() -> Void)?
     var deviceKeyError: DeviceKeyError?
     var failure: ObsidianError?
     var removalFailure: ObsidianError?
     var passwords: [String] = []
     var queries: [String] = []
 
-    private let vault = "vault-1"
+    var catalog = [VaultView(id: "vault-1", name: "Personal", personal: true)]
     private var order: [String] = []
     private var stored: [String: LoginInput] = [:]
     private var next = 1
@@ -28,11 +40,11 @@ final class FakeVault: Vault, @unchecked Sendable {
         self.created = created
     }
 
-    func seed(_ titles: [String]) {
+    func seed(_ titles: [String], vaultId: String = "vault-1") {
         for title in titles {
-            _ = try? saveLogin(
+            _ = try? storeLogin(
                 LoginInput(
-                    vaultId: vault,
+                    vaultId: vaultId,
                     itemId: nil,
                     title: title,
                     username: "\(title.lowercased())@example.com",
@@ -67,16 +79,27 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func unlock(password: String) throws {
+        try beginUnlock()
         interrupted()
         if let failure { throw failure }
         locked = false
     }
 
     func unlock(recoveryKey: Data) throws {
+        try beginUnlock()
         interrupted()
         if let failure { throw failure }
         locked = false
         pending = nil
+    }
+
+    private func beginUnlock() throws {
+        try syncGate.withLock {
+            unlockAttempts += 1
+            if syncActive {
+                throw lockedState ? ObsidianError.Busy : ObsidianError.AlreadyUnlocked
+            }
+        }
     }
 
     func deviceKey(reason: String) async throws -> DeviceKey? {
@@ -107,6 +130,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func unlockWithBiometrics(reason: String) async throws {
+        try beginUnlock()
         if let hook = duringBiometrics {
             duringBiometrics = nil
             await hook()
@@ -129,24 +153,39 @@ final class FakeVault: Vault, @unchecked Sendable {
         heldTicket = nil
     }
 
+    func vaults() throws -> [VaultView] {
+        guard !locked else { throw ObsidianError.Locked }
+        return catalog
+    }
+
     func personalVaultId() throws -> String {
-        vault
+        guard let personal = catalog.first(where: { $0.personal }) else {
+            throw VaultSessionError.noPersonalVault
+        }
+        return personal.id
     }
 
     func items(query: String) throws -> [ItemSummary] {
+        try checkSyncAccess()
         interrupted()
-        queries.append(query)
-        let wanted = query.trimmingCharacters(in: .whitespaces).lowercased()
-        return order.compactMap { id in
-            guard let input = stored[id] else { return nil }
-            guard wanted.isEmpty || input.title.lowercased().contains(wanted) else { return nil }
-            return summary(id: id, input: input)
+        try beforeItems?(query)
+        return syncGate.withLock {
+            queries.append(query)
+            let wanted = query.trimmingCharacters(in: .whitespaces).lowercased()
+            return order.compactMap { id in
+                guard let input = stored[id] else { return nil }
+                guard wanted.isEmpty || input.title.lowercased().contains(wanted) else { return nil }
+                return summary(id: id, input: input)
+            }
         }
     }
 
     func item(vaultId: String, itemId: String) throws -> ItemView {
+        try checkSyncAccess()
         interrupted()
-        guard let input = stored[itemId] else { throw VaultSessionError.noValue }
+        guard let input = syncGate.withLock({ stored[itemId] }), input.vaultId == vaultId else {
+            throw VaultSessionError.noValue
+        }
         return ItemView(
             summary: summary(id: itemId, input: input),
             fields: [
@@ -157,29 +196,53 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func value(vaultId: String, itemId: String, field: String) throws -> String {
+        try checkSyncAccess()
         interrupted()
-        guard stored[itemId] != nil else { throw VaultSessionError.noValue }
+        guard syncGate.withLock({ stored[itemId]?.vaultId }) == vaultId else { throw VaultSessionError.noValue }
         return "\(field) of \(itemId)"
     }
 
     @discardableResult
     func saveLogin(_ input: LoginInput) throws -> String {
-        interrupted()
-        let id = input.itemId ?? "item-\(next)"
-        if stored[id] == nil {
-            order.append(id)
-            next += 1
+        do {
+            try checkSyncAccess()
+        } catch ObsidianError.Busy {
+            onSaveBusy?()
+            throw ObsidianError.Busy
         }
-        stored[id] = LoginInput(
-            vaultId: vault,
-            itemId: id,
-            title: input.title,
-            username: input.username,
-            password: input.password,
-            website: input.website,
-            note: input.note
-        )
-        return id
+        interrupted()
+        return try storeLogin(input)
+    }
+
+    private func checkSyncAccess() throws {
+        try syncGate.withLock {
+            if syncActive {
+                throw lockedState ? ObsidianError.Locked : ObsidianError.Busy
+            }
+        }
+    }
+
+    private func storeLogin(_ input: LoginInput) throws -> String {
+        try syncGate.withLock {
+            let id = input.itemId ?? "item-\(next)"
+            if input.itemId != nil, stored[id]?.vaultId != input.vaultId {
+                throw VaultSessionError.noValue
+            }
+            if stored[id] == nil {
+                order.append(id)
+                next += 1
+            }
+            stored[id] = LoginInput(
+                vaultId: input.vaultId,
+                itemId: id,
+                title: input.title,
+                username: input.username,
+                password: input.password,
+                website: input.website,
+                note: input.note
+            )
+            return id
+        }
     }
 
     var backup = Data()
@@ -229,7 +292,11 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     var syncServerUrl: String?
     var syncRegistered = false
+    var syncAccountId = "00000000000000000000000000000000"
     var syncOutcome: SyncNowOutcome = .synced
+    var syncFailure: ObsidianError?
+    var duringSync: (() -> Void)?
+    var syncCalls = 0
     var serverInfoResponse = SyncServerInfo(signupMode: .open, breachSource: nil)
 
     func strength(of password: String) -> PasswordStrength {
@@ -237,22 +304,46 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func syncStatus() throws -> SyncStatus {
-        SyncStatus(
-            accountId: "00000000000000000000000000000000",
-            serverUrl: syncServerUrl,
-            registered: syncRegistered,
-            vaults: []
-        )
+        try syncGate.withLock {
+            guard !lockedState else { throw ObsidianError.Locked }
+            return SyncStatus(
+                accountId: syncAccountId,
+                serverUrl: syncServerUrl,
+                registered: syncRegistered,
+                vaults: []
+            )
+        }
     }
 
     func syncNow() throws -> SyncNowOutcome {
-        syncOutcome
+        try syncResult()
     }
 
     func turnOnSync(serverUrl: String, invite: Data? = nil) throws -> SyncNowOutcome {
-        syncServerUrl = serverUrl
-        syncRegistered = true
-        return syncOutcome
+        try syncResult(serverUrl: serverUrl)
+    }
+
+    private func syncResult(serverUrl: String? = nil) throws -> SyncNowOutcome {
+        let (outcome, failure, hook) = try syncGate.withLock {
+            guard !lockedState else { throw ObsidianError.Locked }
+            guard !syncActive else { throw ObsidianError.Busy }
+            if let serverUrl, let pinned = syncServerUrl, pinned != serverUrl {
+                throw ObsidianError.NotAllowed
+            }
+            if serverUrl == nil { syncCalls += 1 }
+            syncActive = true
+            return (syncOutcome, syncFailure, duringSync)
+        }
+        defer { syncGate.withLock { syncActive = false } }
+        hook?()
+        if let failure { throw failure }
+        if let serverUrl {
+            syncGate.withLock {
+                syncServerUrl = serverUrl
+                syncRegistered = true
+            }
+        }
+        return outcome
     }
 
     func serverInfo(serverUrl: String) throws -> SyncServerInfo {
@@ -273,6 +364,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func unlock(secretKey: Data, password: String) throws {
+        try beginUnlock()
         if let failure { throw failure }
         locked = false
     }
@@ -349,7 +441,7 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     private func summary(id: String, input: LoginInput) -> ItemSummary {
         ItemSummary(
-            vaultId: vault,
+            vaultId: input.vaultId,
             itemId: id,
             kind: "login",
             title: input.title,

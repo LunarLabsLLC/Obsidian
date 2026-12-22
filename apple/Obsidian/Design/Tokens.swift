@@ -170,9 +170,12 @@ enum Size {
     static let flowColumn: CGFloat = 360
     static let flowColumnWide: CGFloat = 440
     static let detailColumn: CGFloat = 720
+    static let sidebarRail: CGFloat = 56
     #if os(macOS)
+    static let sidebarColumn: CGFloat = 240
     static let listColumn: CGFloat = 360
     #else
+    static let sidebarColumn: CGFloat = 280
     static let listColumn: CGFloat = 380
     #endif
 }

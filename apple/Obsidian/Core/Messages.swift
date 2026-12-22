@@ -33,6 +33,8 @@ enum Messages {
     static let recoveryKeyTailWrong =
         "That does not match your Recovery Key. Check the last group in the copy you saved."
     static let recoveryUnlockFailed = "Obsidian could not open this vault. Try again."
+    static let maintenanceTitle = "Server maintenance"
+    static let maintenanceDetail = "You can still receive updates. Changes you make stay on this device until they can sync."
     static let passwordChanged = "Master password changed."
 
     static func biometricsOff(_ biometry: Biometry?, enrolled: Bool) -> String {
@@ -97,6 +99,23 @@ enum Messages {
         case .fair: return "Fair"
         case .strong: return "Good"
         case .veryStrong: return "Strong"
+        }
+    }
+
+    static func syncLinkFailure(_ error: Error, differentServer: Bool = false) -> String {
+        switch error {
+        case ObsidianError.NotAllowed where differentServer:
+            return "This vault is already pinned to a different sync server."
+        case ObsidianError.NotAllowed:
+            return "This vault or server refused the sync request."
+        case ObsidianError.InvalidInput:
+            return "Check the sync server address and invitation."
+        case ObsidianError.SyncTransport:
+            return "Obsidian could not reach the sync server."
+        case ObsidianError.SyncHttp(let status):
+            return "The sync server returned HTTP \(status)."
+        default:
+            return describe(error, biometry: nil)
         }
     }
 

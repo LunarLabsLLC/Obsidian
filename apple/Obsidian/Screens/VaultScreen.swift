@@ -5,6 +5,12 @@ struct VaultScreen: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showingSettings = false
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var collapsed = false
+    @State private var drawerOpen = false
+    @State private var resumeSearch = false
+    @FocusState private var searchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
@@ -14,6 +20,14 @@ struct VaultScreen: View {
         return sizeClass == .regular
         #else
         return true
+        #endif
+    }
+
+    private var tablet: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
         #endif
     }
 
@@ -29,40 +43,66 @@ struct VaultScreen: View {
             set: { shown in
                 if !shown {
                     model.selected = nil
-                    model.detail = nil
                 }
             }
         )
     }
 
     var body: some View {
-        Group {
-            if wide {
-                NavigationSplitView {
-                    ItemListView(pushes: false, showingSettings: $showingSettings)
-                        .navigationSplitViewColumnWidth(
-                            min: 300,
-                            ideal: Size.listColumn,
-                            max: 420
-                        )
-                } detail: {
-                    DetailPane()
-                }
-                .modifier(ToastLayer(active: model.editing == nil))
-                .sheet(isPresented: $showingSettings) {
-                    VaultSettingsScreen(sheet: true)
-                }
-            } else {
-                NavigationStack {
-                    ItemListView(pushes: true, showingSettings: $showingSettings)
-                        .modifier(ToastLayer(active: model.editing == nil && model.selected == nil, gap: gapAboveSearch))
-                        .navigationDestination(isPresented: $showingSettings) {
-                            VaultSettingsScreen()
+        let era = model.generation
+        GeometryReader { proxy in
+            let mode = VaultSidebarMode.resolve(
+                size: proxy.size, tablet: tablet, compact: !wide,
+                collapsed: collapsed, vaultCount: model.vaults.count
+            )
+            HStack(spacing: 0) {
+                if mode == .expanded || mode == .rail {
+                    VaultSidebar(mode: mode, toggle: {
+                        if proxy.size.width < VaultSidebarMode.expandedWidth {
+                            openDrawer()
+                        } else {
+                            withAnimation(reduceMotion ? nil : Motion.standard) { collapsed.toggle() }
                         }
-                        .navigationDestination(isPresented: showingDetail) {
-                            DetailPane()
-                                .modifier(ToastLayer(active: model.editing == nil))
-                        }
+                    }, select: select)
+                    .frame(width: mode == .rail ? Size.sidebarRail : Size.sidebarColumn)
+                }
+                navigation(mode: mode)
+            }
+            .disabled(drawerOpen)
+            .allowsHitTesting(!drawerOpen)
+            .accessibilityHidden(drawerOpen)
+            .overlay {
+                if drawerOpen {
+                    Button(action: closeDrawer) {
+                        Color.black.opacity(0.32).ignoresSafeArea()
+                    }
+                    .buttonStyle(.plain)
+                    .focusable(false)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityHidden(true)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if drawerOpen {
+                    VaultSidebar(mode: .drawer, toggle: closeDrawer, select: select)
+                        .frame(width: min(300, max(0, proxy.size.width - Size.sidebarRail)))
+                        .accessibilityAddTraits(.isModal)
+                        .accessibilityAction(.escape) { closeDrawer() }
+                        .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                }
+            }
+            .onChange(of: mode) {
+                if drawerOpen { closeDrawer() }
+            }
+        }
+        .onChange(of: model.selectedVaultId) {
+            columns = .all
+        }
+        .onChange(of: wide) {
+            if searchFocused && (wide || model.selected == nil) {
+                Task { @MainActor in
+                    await Task.yield()
+                    searchFocused = true
                 }
             }
         }
@@ -78,26 +118,109 @@ struct VaultScreen: View {
         .task(id: model.query) {
             await model.refresh()
         }
+        .onChange(of: scenePhase == .active && model.syncState?.isMaintenance == true, initial: true) { _, visible in
+            guard visible, model.takeMaintenanceAnnouncement(era: era) else { return }
+            postAnnouncement("\(Messages.maintenanceTitle). \(Messages.maintenanceDetail)", politely: true)
+        }
+    }
+
+    private func openDrawer() {
+        resumeSearch = searchFocused
+        searchFocused = false
+        withAnimation(reduceMotion ? Motion.reduced : Motion.standard) { drawerOpen = true }
+    }
+
+    private func closeDrawer() {
+        withAnimation(reduceMotion ? Motion.reduced : Motion.standard) { drawerOpen = false }
+    }
+
+    private func select(_ id: String?) {
+        if drawerOpen {
+            if id != model.selectedVaultId { resumeSearch = false }
+            closeDrawer()
+        }
+        guard id != model.selectedVaultId else { return }
+        Task { await model.selectVault(id) }
+    }
+
+    private func list(mode: VaultSidebarMode) -> some View {
+        ItemListView(
+            pushes: !wide, showingSettings: $showingSettings,
+            openSidebar: mode == .drawer ? openDrawer : nil,
+            drawerOpen: drawerOpen, resumeSearch: resumeSearch, searchFocused: $searchFocused
+        )
+    }
+
+    @ViewBuilder
+    private func navigation(mode: VaultSidebarMode) -> some View {
+        if wide {
+            NavigationSplitView(columnVisibility: $columns) {
+                list(mode: mode)
+                    .toolbar(removing: drawerOpen ? .sidebarToggle : nil)
+                    .navigationSplitViewColumnWidth(
+                        min: 300,
+                        ideal: Size.listColumn,
+                        max: 420
+                    )
+            } detail: {
+                DetailPane()
+            }
+            .navigationSplitViewStyle(.balanced)
+            .modifier(ToastLayer(active: model.editing == nil))
+            .sheet(isPresented: $showingSettings) {
+                VaultSettingsScreen(sheet: true)
+            }
+        } else {
+            NavigationStack {
+                list(mode: mode)
+                    .modifier(ToastLayer(active: model.editing == nil && model.selected == nil, gap: gapAboveSearch))
+                    .navigationDestination(isPresented: $showingSettings) {
+                        VaultSettingsScreen()
+                    }
+                    .navigationDestination(isPresented: showingDetail) {
+                        DetailPane()
+                            .modifier(ToastLayer(active: model.editing == nil))
+                    }
+            }
+        }
     }
 }
 
 private struct DetailPane: View {
     @EnvironmentObject private var model: AppModel
+    #if os(iOS)
+    @Environment(\.palette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
+    #endif
 
     var body: some View {
         if let detail = model.detail {
             ItemDetailScreen(detail: detail)
         } else if model.selected == nil {
             EmptyStateView(title: "No item selected")
+                #if os(iOS)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(colorScheme == .dark ? palette.surface : .clear)
+                #endif
         }
     }
+}
+
+private extension ItemSummary {
+    var rowID: [String] { [vaultId, itemId] }
 }
 
 struct ItemListView: View {
     let pushes: Bool
     @Binding var showingSettings: Bool
+    let openSidebar: (() -> Void)?
+    let drawerOpen: Bool
+    let resumeSearch: Bool
+    let searchFocused: FocusState<Bool>.Binding
+    @AccessibilityFocusState private var openerFocused: Bool
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
 
     private var groups: [(String, [ItemSummary])] {
         guard model.query.isEmpty else { return [("", model.items)] }
@@ -111,10 +234,25 @@ struct ItemListView: View {
         return order.map { ($0, found[$0] ?? []) }
     }
 
+    private var removedSearch: ToolbarDefaultItemKind? {
+        guard #available(iOS 26, macOS 26, *), drawerOpen else { return nil }
+        return .search
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if model.items.isEmpty, model.loaded {
+                if case .maintenance(let message)? = model.syncState {
+                    Banner(text: Messages.maintenanceDetail, title: Messages.maintenanceTitle, message: message, warning: true)
+                        .padding(.horizontal, Space.x16)
+                        .padding(.bottom, Space.x12)
+                        .accessibilityHidden(PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase))
+                }
+                if !model.loaded, model.busy {
+                    ProgressView("Loading items…")
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, Space.x48)
+                } else if model.items.isEmpty, model.loaded {
                     emptyState
                         .frame(maxWidth: .infinity)
                         .padding(.top, Space.x48)
@@ -128,14 +266,14 @@ struct ItemListView: View {
                                 .padding(.top, Space.x12)
                                 .padding(.bottom, Space.x4)
                         }
-                        ForEach(items) { item in
+                        ForEach(items, id: \.rowID) { item in
                             Button {
                                 Task { await model.open(item) }
                             } label: {
                                 ItemRow(title: item.title, subtitle: item.subtitle)
                             }
                             .buttonStyle(.plain)
-                            .background(model.selected?.itemId == item.itemId && !pushes ? palette.selected : .clear)
+                            .background(!pushes && model.selected?.rowID == item.rowID ? palette.selected : .clear)
                             .accessibilityIdentifier("item-\(item.title)")
                         }
                     }
@@ -145,37 +283,62 @@ struct ItemListView: View {
         }
         .background(palette.surface)
         .searchable(text: $model.query, prompt: "Search")
-        .navigationTitle("All items")
+        .searchFocused(searchFocused)
+        .toolbar(removing: removedSearch)
+        .disabled(drawerOpen)
+        .accessibilityHidden(drawerOpen)
+        .navigationTitle(model.scope(for: model.selectedVaultId).name)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.large)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showingSettings = true
-                } label: {
-                    Icon(.actionSettings, size: Size.iconLg)
+            if !drawerOpen {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showingSettings = true
+                    } label: {
+                        Icon(.actionSettings, size: Size.iconLg)
+                    }
+                    .accessibilityLabel("Settings")
+                    .accessibilityIdentifier("vault-settings")
                 }
-                .accessibilityLabel("Settings")
-                .accessibilityIdentifier("vault-settings")
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        model.newLogin()
+                    } label: {
+                        Icon(.actionAdd, size: Size.iconLg)
+                    }
+                    .accessibilityLabel("New login")
+                    .accessibilityIdentifier("new-login")
+                }
+                if let openSidebar {
+                    ToolbarItem(placement: .navigation) {
+                        Button(action: openSidebar) {
+                            Image(systemName: "square.stack.3d.up")
+                        }
+                        .accessibilityLabel("Open vault switcher")
+                        .accessibilityIdentifier("open-vault-sidebar")
+                        .accessibilityFocused($openerFocused)
+                    }
+                }
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        model.lock()
+                    } label: {
+                        Icon(.actionLock, size: Size.iconLg)
+                    }
+                    .accessibilityLabel("Lock")
+                    .accessibilityIdentifier("lock")
+                }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    model.newLogin()
-                } label: {
-                    Icon(.actionAdd, size: Size.iconLg)
-                }
-                .accessibilityLabel("New login")
-                .accessibilityIdentifier("new-login")
-            }
-            ToolbarItem(placement: .navigation) {
-                Button {
-                    model.lock()
-                } label: {
-                    Icon(.actionLock, size: Size.iconLg)
-                }
-                .accessibilityLabel("Lock")
-                .accessibilityIdentifier("lock")
+        }
+        .onChange(of: drawerOpen) {
+            if drawerOpen {
+                openerFocused = false
+            } else if resumeSearch {
+                searchFocused.wrappedValue = true
+            } else if openSidebar != nil {
+                openerFocused = true
             }
         }
     }
@@ -184,7 +347,8 @@ struct ItemListView: View {
         Group {
             if model.query.isEmpty {
                 EmptyStateView(
-                    title: "This vault is empty",
+                    title: model.vaults.count > 1 && model.selectedVaultId == nil
+                        ? "No items yet" : "This vault is empty",
                     text: "Logins you add are listed here, newest first."
                 ) {
                     Button {
