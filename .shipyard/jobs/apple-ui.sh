@@ -3,9 +3,10 @@ set -euo pipefail
 
 case "$(id -un)" in obsidian-ci|obsidian-ci-2) ;; *) echo "refusing to build outside the obsidian-ci accounts" >&2; exit 1 ;; esac
 
-if [ "${1:-}" != clean ]; then
+mode="${1:---ui}"
+if [ "${2:-}" != clean ]; then
   exec env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" LANG=en_US.UTF-8 CI=true \
-    PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" bash "$0" clean
+    PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" bash "$0" "$mode" clean
 fi
 
 export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0
@@ -16,4 +17,4 @@ rustc --version
 xcodebuild -version
 
 sh apple/scripts/build-core.sh
-sh apple/scripts/test.sh --ui
+sh apple/scripts/test.sh "$mode"

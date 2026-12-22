@@ -257,7 +257,7 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertIn("- obsidian-mac", body)
                 self.assertIn("run: .shipyard/jobs/apple.sh", body)
                 continue
-            if name == "apple-ui":
+            if name in ("apple-ui", "apple-tour"):
                 self.assertNotIn("trusted-ci", body)
                 self.assertNotIn("OBSIDIAN_CI_SCRIPT", body)
                 self.assertNotIn("docker.sock", body)
@@ -267,7 +267,11 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertIn("timeout_minutes: 120\n", body)
                 self.assertIn("os: darwin", body)
                 self.assertIn("labels:\n        - obsidian-mac-ui\n", body)
-                self.assertIn("run: .shipyard/jobs/apple-ui.sh", body)
+                if name == "apple-ui":
+                    self.assertIn("run: .shipyard/jobs/apple-ui.sh\n", body)
+                else:
+                    self.assertIn(".shipyard/jobs/apple-ui.sh --tour || result=failed\n", body)
+                    self.assertIn('[ "$(cat apple/build/screenshots/result)" = passed ]', body)
                 continue
             self.assertIn("OBSIDIAN_CI_SCRIPT:", body)
             self.assertTrue(
