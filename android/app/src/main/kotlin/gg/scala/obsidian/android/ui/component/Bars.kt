@@ -18,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -103,13 +105,28 @@ fun ItemRow(
     status: (@Composable () -> Unit)? = null,
 ) {
     val marker = colors.borderSelected
+    val fill = colors.bgSelected
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = Sizes.row)
-            .background(if (selected) colors.bgSelected else colors.bgSurface)
+            .background(colors.bgSurface)
             .drawBehind {
-                if (selected) drawRect(marker, size = Size(Space.hair.toPx(), size.height))
+                if (!selected) return@drawBehind
+                val inset = Space.small.toPx()
+                val bar = Size(Space.tiny.toPx(), Space.large.toPx())
+                drawRoundRect(
+                    color = fill,
+                    topLeft = Offset(inset, 0f),
+                    size = Size(size.width - 2 * inset, size.height),
+                    cornerRadius = CornerRadius(Radius.xlarge.toPx()),
+                )
+                drawRoundRect(
+                    color = marker,
+                    topLeft = Offset(0f, (size.height - bar.height) / 2),
+                    size = bar,
+                    cornerRadius = CornerRadius(bar.width / 2),
+                )
             }
             .semantics { if (selected) this.selected = true }
             .clickable(enabled = enabled, onClickLabel = "Open", role = Role.Button) { onClick() }

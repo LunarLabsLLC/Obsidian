@@ -147,6 +147,7 @@ fun PrimaryButton(
     busy: Boolean = false,
     @DrawableRes icon: Int = R.drawable.ic_key_enter,
     description: String? = null,
+    done: Boolean = false,
 ) {
     if (danger) {
         DangerButton(value, onClick, modifier, enabled)
@@ -172,6 +173,7 @@ fun PrimaryButton(
             .background(
                 when {
                     !live -> colors.borderDefault
+                    done -> colors.statusSuccessFg
                     pressed -> colors.accentPressed
                     hovered -> colors.accentHover
                     else -> colors.accentDefault
@@ -186,7 +188,11 @@ fun PrimaryButton(
             .semantics { if (description != null) contentDescription = description },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val ink = if (live) colors.textOnAccent else colors.textSecondary
+        val ink = when {
+            !live -> colors.textSecondary
+            done -> colors.bgSurface
+            else -> colors.textOnAccent
+        }
         Label(
             value = value,
             modifier = Modifier
@@ -204,7 +210,7 @@ fun PrimaryButton(
         ) {
             if (live) {
                 Seam(colors.bgSurface, Modifier.matchParentSize().offset(x = -Space.hair))
-                Seam(colors.accentCap, Modifier.matchParentSize())
+                Seam(if (done) colors.statusSuccessFg else colors.accentCap, Modifier.matchParentSize())
             }
             if (busy) Spinner(ink) else Glyph(icon, null, tint = ink)
         }
