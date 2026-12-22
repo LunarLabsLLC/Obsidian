@@ -26,6 +26,7 @@ async function start(page: Page, options: Omit<FakeOptions, 'password' | 'accoun
 
 test('sign-up shows every error, prints the kit, confirms going back and can stay local', async ({ page }) => {
   await start(page, { exists: false, register: 'unreachable' });
+  await page.getByRole('button', { name: 'Create a vault' }).click();
   await expect(page.getByRole('heading', { name: 'Create your account' })).toBeVisible();
   const email = page.getByRole('textbox', { name: 'Contact email (optional)' });
   await expect(email).toHaveAttribute('aria-describedby', 'email-hint');
@@ -88,6 +89,7 @@ test('sign-up shows every error, prints the kit, confirms going back and can sta
 
 test('a failed discard keeps the saved kit until a confirmed retry succeeds', async ({ page }) => {
   await start(page, { exists: false, holdDiscard: true });
+  await page.getByRole('button', { name: 'Create a vault' }).click();
   await page.getByRole('textbox', { name: 'Master password', exact: true }).fill(GOOD);
   await page.getByRole('textbox', { name: 'Repeat master password' }).fill(GOOD);
   await page.getByRole('button', { name: 'Continue' }).click();
@@ -382,7 +384,7 @@ for (const [system, userAgent, sentence] of [
             ]
           });
           await page.getByRole('button', { name: 'Settings', exact: true }).click();
-          await expect(page.getByRole('radiogroup', { name: 'Lock after inactivity' })).toHaveAccessibleDescription(
+          await expect(page.getByRole('combobox', { name: 'Lock after inactivity' })).toHaveAccessibleDescription(
             description
           );
         });
@@ -395,7 +397,7 @@ for (const [system, userAgent, sentence] of [
           lockWatchResults: [pending, pending, { sessionLock: 'registered', suspend: 'registered' }]
         });
         await page.getByRole('button', { name: 'Settings', exact: true }).click();
-        const lock = page.getByRole('radiogroup', { name: 'Lock after inactivity' });
+        const lock = page.getByRole('combobox', { name: 'Lock after inactivity' });
         await expect(lock).toHaveAccessibleDescription(
           'Obsidian can’t confirm registration for screen lock notifications. Obsidian is registered for sleep notifications.'
         );
@@ -516,7 +518,8 @@ test('a local vault connects to a server, then offers sign out with its unsynced
   await expect(page.getByText('Settings › Import')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Import items' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('heading', { name: 'Security' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Security', exact: true })).toHaveAttribute('aria-current', 'page');
 });
 
 test('the title is checked on save, so the generator opens with one click', async ({ page }) => {
@@ -779,7 +782,9 @@ for (const outcome of ['locked', 'success', 'refused'] as const) {
     await expect(page.locator('#secret-key')).toHaveCount(0);
     await page.evaluate(() => (window as unknown as SignInBackend).__finishRegistration());
     if (outcome === 'refused') {
-      await expect(page.locator('#new-password, #password')).toHaveValue('');
+      await expect(page.getByRole('alert')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Create a vault' }).click();
+      await expect(page.locator('#new-password')).toHaveValue('');
       await expect(page.getByRole('alert')).toHaveCount(0);
       return;
     }

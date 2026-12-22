@@ -6,6 +6,7 @@ import { ThemePicker } from '../kit/theme';
 import { Icon, Mark, Spinner, Status, Strength, strengthWord } from '../kit/visual';
 import { ImportFlow } from './Import';
 import { RestoreBackup } from './RestoreBackup';
+import { StageKey, StageLogo } from './Stage';
 
 type Step = 'account' | 'kit' | 'confirm' | 'theme' | 'import';
 
@@ -540,17 +541,46 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
   );
 }
 
+function Welcome({ onCreate, onSignIn }: { onCreate: () => void; onSignIn: () => void }) {
+  return (
+    <main className="flow stage stage--welcome">
+      <div className="flow__main flow__main--center">
+        <div className="flow__col">
+          <div className="stage__who">
+            <StageLogo />
+            <h1 className="stage__word">
+              <span className="sr-only">Obsidian</span>
+            </h1>
+            <p className="stage__account">Your secrets. Your control.</p>
+          </div>
+          <div className="flow__actions">
+            <StageKey autoFocus onClick={onCreate}>
+              Create a vault
+            </StageKey>
+            <button type="button" className="btn btn--ghost stage__link" onClick={onSignIn}>
+              I already have an account
+            </button>
+          </div>
+        </div>
+      </div>
+    </main>
+  );
+}
+
 export function Onboarding({
   resume,
+  welcome,
   onSignIn,
   onLock,
   onDone
 }: {
   resume?: Kit | null;
+  welcome: boolean;
   onSignIn: () => void;
   onLock: () => void;
   onDone: () => void;
 }) {
+  const [greeting, setGreeting] = useState(welcome);
   const [step, setStep] = useState<Step>(resume ? 'kit' : 'account');
   const [kit, setKit] = useState<Kit | null>(resume ?? null);
   const [saved, setSaved] = useState('');
@@ -601,7 +631,8 @@ export function Onboarding({
   };
   useEffect(() => {
     main.current?.querySelector<HTMLElement>('h1')?.focus();
-  }, [step]);
+  }, [step, greeting]);
+  if (greeting) return <Welcome onCreate={() => setGreeting(false)} onSignIn={onSignIn} />;
   return (
     <div className="flow">
       <FlowBar label="New account">

@@ -46,7 +46,7 @@ function Control({
       <textarea
         id={id}
         className="input"
-        rows={label === 'Note' ? 3 : 4}
+        rows={label === 'Notes' ? 3 : 4}
         value={value ?? ''}
         onChange={event => onChange(event.target.value)}
       />

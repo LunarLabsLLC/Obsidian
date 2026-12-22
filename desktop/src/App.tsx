@@ -15,6 +15,7 @@ export function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [resume, setResume] = useState<Kit | null>(null);
   const [session, setSession] = useState(0);
+  const [creating, setCreating] = useState(false);
   const touched = useRef(0);
   const routeRequest = useRef(0);
   const registration = useRef<{ interrupted: boolean } | null>(null);
@@ -116,7 +117,11 @@ export function App() {
         <Onboarding
           key={resume ? 'resume' : 'new'}
           resume={resume}
-          onSignIn={() => setScreen('signin')}
+          welcome={!resume && !creating}
+          onSignIn={() => {
+            setCreating(false);
+            setScreen('signin');
+          }}
           onLock={locked}
           onDone={() => void route()}
         />
@@ -125,7 +130,10 @@ export function App() {
         <SignIn
           key={session}
           onRegister={register}
-          onCreate={() => setScreen('onboarding')}
+          onCreate={() => {
+            setCreating(true);
+            setScreen('onboarding');
+          }}
           onDone={() => void route()}
         />
       )}

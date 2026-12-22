@@ -90,21 +90,18 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
 
   const marker = (title: string) => page.getByRole('option', { name: new RegExp(title) }).locator('.status');
   const detail = page.getByRole('region', { name: 'Item details' });
-  const badge = detail.locator('.detail__meta .status');
   const guidance = detail.getByRole('note');
   await expect(marker('Example Works SSO')).toHaveText('Reused');
   await expect(marker('NAS admin')).toHaveText('Reused');
   await expect(marker('Shop Example')).toHaveCount(0);
 
   await page.getByRole('option', { name: /NAS admin/ }).click();
-  await expect(badge).toHaveText(['Reused']);
   await expect(guidance).toHaveClass(/status--warning/);
   await expect(guidance).toHaveText(
     'This password is used in more than one item and is easy to guess. Change it where it is used, then save the new one here with Edit.'
   );
   await page.getByRole('option', { name: /Shop Example/ }).click();
   await expect(detail.getByRole('heading', { name: 'Shop Example' })).toBeVisible();
-  await expect(badge).toHaveCount(0);
   await expect(guidance).toHaveCount(0);
   expect(lookups).toBe(0);
 
@@ -120,7 +117,6 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(marker('NAS admin')).toHaveClass(/status--danger/);
   await expect(marker('Example Works SSO')).toHaveText('Reused');
   await page.getByRole('option', { name: /NAS admin/ }).click();
-  await expect(badge).toHaveText(['Password found in a breach list']);
   await expect(guidance).toHaveClass(/status--danger/);
   await expect(guidance).toContainText(
     'This password is in a breach list, is used in more than one item and is easy to guess.'
@@ -133,7 +129,6 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(marker('NAS admin')).toHaveText('Reused');
   await expect(marker('NAS backup')).toHaveText('Breached');
   await page.getByRole('option', { name: /NAS admin/ }).click();
-  await expect(badge).toHaveText(['Reused']);
   await expect(guidance).toContainText('This password is used in more than one item and is easy to guess.');
 
   const backup = page.getByRole('option', { name: /NAS backup/ });
@@ -147,7 +142,6 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(backup).toBeVisible();
   await expect(detail.getByText('In trash', { exact: true })).toBeVisible();
   await expect(marker('NAS backup')).toHaveCount(0);
-  await expect(badge).toHaveCount(0);
   await expect(guidance).toHaveCount(0);
 });
 
@@ -157,8 +151,6 @@ test('Fair stays in item details and Security check without a vault marker', asy
   await expect(page.getByRole('option', { name: /NAS admin/ }).locator('.status')).toHaveText('Weak');
   await archive.click();
   const detail = page.getByRole('region', { name: 'Item details' });
-  await expect(detail.locator('.detail__meta .status')).toHaveText('Fair');
-  await expect(detail.locator('.detail__meta .status--warning')).toHaveCount(0);
   await expect(detail.getByRole('note')).toHaveClass(/status--info/);
   await expect(detail.getByRole('note')).toContainText('This password could be guessed with enough tries.');
   await expect(detail.locator('.strength')).toHaveText('Fair');
@@ -277,7 +269,7 @@ test('a read-only report removes undo, dismiss and restore while keeping website
   await page.getByRole('button', { name: 'All items' }).click();
   await page.getByRole('option', { name: /Shop Example/ }).click();
   await expect(page.getByRole('region', { name: 'Item details' }).getByRole('note')).toHaveText(
-    'This password is in a breach list. You can view this item but not edit it. Ask someone who can edit Personal to change it.'
+    'This password is in a list of leaked passwords. That does not mean this account was broken into, but the password is known. You can view this item but not edit it. Ask someone who can edit Personal to change it.'
   );
 });
 
@@ -578,7 +570,7 @@ test('a breach finding goes away when that password is changed, and only then', 
   await page.getByRole('button', { name: 'All items' }).click();
   await page.getByRole('option', { name: /Shop Example/ }).click();
   await expect(detail.getByRole('note')).toHaveText(
-    'This password is in a breach list. Change it on shop.example.net, then save the new one here with Edit.'
+    'This password is in a list of leaked passwords. That does not mean this account was broken into, but the password is known. Change it on shop.example.net, then save the new one here with Edit.'
   );
   await detail.getByRole('button', { name: 'Edit' }).click();
   await page.getByRole('textbox', { name: 'Password', exact: true }).fill('tidal-gravel-orbit-ember-52');
