@@ -58,7 +58,6 @@ import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RestoreStep
 import gg.scala.obsidian.android.password
 import gg.scala.obsidian.android.ui.component.Banner
-import gg.scala.obsidian.android.ui.component.BottomNavigation
 import gg.scala.obsidian.android.ui.component.DiscardGuard
 import gg.scala.obsidian.android.ui.component.Toast
 import gg.scala.obsidian.android.ui.component.VerticalRule
@@ -145,7 +144,7 @@ class VaultActions(
     val turnOnDeviceUnlock: () -> Unit,
     val turnOffDeviceUnlock: () -> Unit,
     val lock: () -> Unit,
-    val openGenerator: (Boolean) -> Unit = {},
+    val openGenerator: () -> Unit = {},
     val closeGenerator: () -> Unit = {},
     val regenerate: ((GeneratorOptions) -> GeneratorOptions) -> Unit = {},
     val toggleGeneratedReveal: () -> Unit = {},
@@ -180,7 +179,7 @@ fun ObsidianApp(
     val wide = wideWindow()
     val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val folds = onFolds && !(wide && keyboard)
-    LightStatusBar(!folds && !LocalDarkTheme.current)
+    LightSystemBars(status = !folds && !LocalDarkTheme.current, navigation = !LocalDarkTheme.current)
     Box(modifier.fillMaxSize().background(colors.bgSurface)) {
         if (folds) FoldsLayer(wide, unlock = state.route == Route.UNLOCK)
         BoxWithConstraints(
@@ -194,11 +193,14 @@ fun ObsidianApp(
 }
 
 @Composable
-private fun LightStatusBar(light: Boolean) {
+private fun LightSystemBars(status: Boolean, navigation: Boolean) {
     val view = LocalView.current
     SideEffect {
         val window = (view.context as? Activity)?.window ?: return@SideEffect
-        WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = light
+        WindowCompat.getInsetsController(window, view).run {
+            isAppearanceLightStatusBars = status
+            isAppearanceLightNavigationBars = navigation
+        }
     }
 }
 
@@ -233,15 +235,13 @@ private fun VaultContent(
     compact: Boolean,
 ) {
     val unlocked = when (state.route) {
-        Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK,
+        Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK,
         Route.BACKUP, Route.RESTORE -> true
         else -> false
     }
     val listState = key(unlocked, state.selectedVaultId) { rememberLazyListState() }
     var maintenanceShown by remember(unlocked) { mutableStateOf<Long?>(null) }
     val maintenanceToAnnounce = state.maintenanceEntry?.takeUnless { it == maintenanceShown }
-    val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val focus = LocalFocusManager.current
     var settingsCaller by remember { mutableStateOf<Route?>(null) }
     LaunchedEffect(state.route) { if (state.route != Route.SETTINGS) settingsCaller = state.route }
     val alert = state.error.takeIf { state.errorField == null && !inline(state.route) }
@@ -298,18 +298,12 @@ private fun VaultContent(
                         )
                     }
                 }
-                Route.GENERATOR -> {
-                    SecureScreen()
-                    BackHandler(onBack = actions.closeGenerator)
-                    Pane(Sizes.formPane) {
-                        Generator(state, actions, if (compact) null else actions.closeGenerator)
-                    }
-                }
                 Route.SETTINGS -> {
                     SecureScreen()
                     BackHandler { actions.closeSettings() }
                     SettingsScreen(
                         state = state,
+                        wide = !compact,
                         onBack = actions.closeSettings,
                         onSecurity = {
                             if (!state.busy) {
@@ -401,52 +395,12 @@ private fun VaultContent(
             }
         }
         if (alert != null) Alert(alert)
-        val root = state.route == Route.SETTINGS || state.route == Route.GENERATOR ||
-            (state.route == Route.LIST && !state.securityOpen && state.detail == null)
-        if (compact && root && !imeVisible) {
-            BottomNavigation(
-                route = state.route,
-                onItems = {
-                    when (state.route) {
-                        Route.SETTINGS -> actions.closeSettings()
-                        Route.GENERATOR -> actions.closeGenerator()
-                        else -> Unit
-                    }
-                },
-                onGenerator = {
-                    if (state.route != Route.GENERATOR) {
-                        focus.clearFocus()
-                        actions.openGenerator(false)
-                    }
-                },
-                onSettings = {
-                    if (state.route != Route.SETTINGS) {
-                        focus.clearFocus()
-                        actions.openSettings()
-                    }
-                },
-            )
-        }
     }
     LaunchedEffect(state.notice) {
         if (state.notice == null) return@LaunchedEffect
         delay(NOTICE_MILLIS)
         actions.clearNotice()
     }
-}
-
-@Composable
-private fun Generator(state: VaultUiState, actions: VaultActions, onBack: (() -> Unit)?) {
-    val generator = state.generator ?: return
-    GeneratorScreen(
-        state = generator,
-        itemsBackLabel = state.itemsBackLabel,
-        onBack = onBack,
-        onChange = actions.regenerate,
-        onReveal = actions.toggleGeneratedReveal,
-        onCopy = actions.copyGenerated,
-        onUse = actions.useGenerated,
-    )
 }
 
 private fun inline(route: Route): Boolean =
@@ -516,13 +470,13 @@ private fun VaultPanes(
     onMaintenanceShown: (Long) -> Unit = {},
 ) {
     val draft = state.draft
-    val generating = state.generator?.editor == true && draft != null
+    val generator = state.generator.takeIf { draft != null }
     val editorState = key(draft != null) { rememberSaveableStateHolder() }
     var returnToPassword by remember(draft != null) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     var discardAction by remember(draft != null) { mutableStateOf<(() -> Unit)?>(null) }
     val leaveEditor: (() -> Unit) -> Unit = { next ->
-        if (generating) actions.closeGenerator()
+        if (generator != null) actions.closeGenerator()
         if (draft == null) {
             next()
         } else if (!state.draftSaving && discardAction == null) {
@@ -536,7 +490,7 @@ private fun VaultPanes(
     }
     val cancel = { leaveEditor {} }
     if (draft != null) {
-        BackHandler(onBack = if (generating) actions.closeGenerator else cancel)
+        BackHandler(onBack = if (generator != null) actions.closeGenerator else cancel)
         discardAction?.let { next ->
             DiscardGuard(
                 isNew = draft.isNew,
@@ -550,8 +504,15 @@ private fun VaultPanes(
         }
     }
     val editor = @Composable { current: LoginDraft ->
-        if (generating) {
-            Generator(state, actions, actions.closeGenerator)
+        if (generator != null) {
+            GeneratorScreen(
+                state = generator,
+                onBack = actions.closeGenerator,
+                onChange = actions.regenerate,
+                onReveal = actions.toggleGeneratedReveal,
+                onCopy = actions.copyGenerated,
+                onUse = actions.useGenerated,
+            )
         } else {
             editorState.SaveableStateProvider("edit-login") {
                 EditLoginScreen(
@@ -565,7 +526,7 @@ private fun VaultPanes(
                     onGenerate = {
                         focus.clearFocus()
                         returnToPassword = true
-                        actions.openGenerator(true)
+                        actions.openGenerator()
                     },
                     restorePasswordFocus = returnToPassword,
                     onPasswordFocusRestored = { returnToPassword = false },

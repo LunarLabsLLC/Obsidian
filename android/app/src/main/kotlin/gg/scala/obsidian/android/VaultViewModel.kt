@@ -282,48 +282,21 @@ class VaultViewModel(
         synchronized(gate) { state.value = closed }
     }
 
-    fun openGenerator(editor: Boolean) {
+    fun openGenerator() {
         synchronized(gate) {
             val current = state.value
-            if (editor) {
-                if (current.route != Route.EDIT || current.draft == null || current.draftSaving) return
-            } else if (current.route != Route.LIST && current.route != Route.SETTINGS) {
-                return
-            }
+            if (current.route != Route.EDIT || current.draft == null || current.draftSaving) return
             leaveDetail()
-            if (!editor && current.generator?.editor == false) {
-                state.update { it.copy(route = Route.GENERATOR, notice = null) }
-                if (generated == null) regenerate { it }
-                return
-            }
-            state.update {
-                it.copy(
-                    route = if (editor) it.route else Route.GENERATOR,
-                    generator = GeneratorState(editor),
-                    notice = null,
-                )
-            }
+            state.update { it.copy(generator = GeneratorState(), notice = null) }
             regenerate { it }
         }
     }
 
     fun closeGenerator() {
         synchronized(gate) {
-            val current = state.value
-            val generator = current.generator ?: return
-            copyFeedback++
-            if (generator.editor) {
-                clearGenerated()
-                state.update { it.copy(generator = null) }
-            } else if (current.route == Route.GENERATOR) {
-                generatorRequest++
-                state.update {
-                    it.copy(
-                        route = Route.LIST,
-                        generator = generator.copy(revealed = null, copied = false),
-                    )
-                }
-            }
+            if (state.value.generator == null) return
+            clearGenerated()
+            state.update { it.copy(generator = null) }
         }
     }
 
@@ -334,7 +307,7 @@ class VaultViewModel(
             clearGenerated()
             val request = generatorRequest
             state.update {
-                it.copy(generator = GeneratorState(editor = current.editor, options = options))
+                it.copy(generator = GeneratorState(options))
             }
             viewModelScope.launch(worker) {
                 if (synchronized(gate) { request != generatorRequest }) return@launch
@@ -388,9 +361,8 @@ class VaultViewModel(
 
     fun useGenerated() {
         synchronized(gate) {
-            val current = visibleGenerator() ?: return
+            if (visibleGenerator() == null || state.value.draftSaving) return
             val result = generated ?: return
-            if (!current.editor || state.value.draftSaving) return
             val password = result.decodeToString()
             draft { it.copy(password = password, keepPassword = false, revealPassword = false) }
             state.update { it.copy(draftDirty = true) }
@@ -400,9 +372,7 @@ class VaultViewModel(
 
     private fun visibleGenerator(): GeneratorState? {
         val current = state.value
-        return current.generator?.takeIf {
-            current.route == Route.GENERATOR || (it.editor && current.route == Route.EDIT && current.draft != null)
-        }
+        return current.generator?.takeIf { current.route == Route.EDIT && current.draft != null }
     }
 
     private fun clearGenerated() {
@@ -414,7 +384,6 @@ class VaultViewModel(
 
     fun openSettings() {
         synchronized(gate) {
-            if (state.value.route == Route.GENERATOR) closeGenerator()
             if (state.value.route != Route.LIST) return
             leaveDetail()
             state.update { it.copy(route = Route.SETTINGS, copied = null, notice = null) }
@@ -1765,7 +1734,7 @@ class VaultViewModel(
             if (era != generation || holder != era) return null
             val current = state.value
             when (current.route) {
-                Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK -> Unit
+                Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK -> Unit
                 else -> return null
             }
             if (current.syncing && serverUrl == null) return null

@@ -94,15 +94,15 @@ class UnlockFlowTest {
         confirmUntil("Device unlock is on")
         compose.onNode(isToggleable()).assertIsOn()
 
-        await("Items")
-        compose.onNodeWithText("Items").performClick()
+        await("All items")
+        compose.onNodeWithText("All items").performClick()
         await("Search all items")
         compose.onNodeWithContentDescription("Lock").performClick()
         compose.waitUntil(WAIT) { compose.unlockShown() }
         compose.onNodeWithText("Unlock with screen lock").performClick()
         confirmUntil("Search all items")
 
-        compose.onNodeWithText("Settings").performClick()
+        compose.onNodeWithContentDescription("Settings").performClick()
         await("Unlock with screen lock")
         compose.onNode(isToggleable()).assertIsOn().performClick()
         await("Turn off device unlock")
@@ -110,8 +110,8 @@ class UnlockFlowTest {
         compose.onNodeWithText("Turn off").performClick()
         await("Device unlock is off")
         compose.onNode(isToggleable()).assertIsOff()
-        await("Items")
-        compose.onNodeWithText("Items").performClick()
+        await("All items")
+        compose.onNodeWithText("All items").performClick()
         await("Search all items")
         compose.onNodeWithContentDescription("Lock").performClick()
         compose.waitUntil(WAIT) { compose.unlockShown() }
@@ -122,8 +122,8 @@ class UnlockFlowTest {
     fun aRecoveryKeyOpensTheVaultAndSetsANewPasswordThatKeepsDeviceUnlock() = fromTheTurnOnStep {
         compose.onNodeWithText("Turn on").performClick()
         confirmUntil("Device unlock is on")
-        await("Items")
-        compose.onNodeWithText("Items").performClick()
+        await("All items")
+        compose.onNodeWithText("All items").performClick()
         await("Search all items")
         compose.onNodeWithContentDescription("Lock").performClick()
         compose.waitUntil(WAIT) { compose.unlockShown() }
@@ -158,8 +158,8 @@ class UnlockFlowTest {
             "You can turn it on again in Settings."
         compose.onNodeWithText("Turn on").performClick()
         confirmUntil("Device unlock is on")
-        await("Items")
-        compose.onNodeWithText("Items").performClick()
+        await("All items")
+        compose.onNodeWithText("All items").performClick()
         await("Search all items")
         compose.onNodeWithText(lost).assertDoesNotExist()
         screenLock.remove()
@@ -207,7 +207,7 @@ class UnlockFlowTest {
             recoveryKey = compose.shownRecoveryKey()
             compose.checkSavedRecoveryKey(recoveryKey)
             await("Search all items")
-            compose.onNodeWithText("Settings").performClick()
+            compose.onNodeWithContentDescription("Settings").performClick()
             await("Unlock with screen lock")
             compose.onNode(isToggleable()).assertIsOff().performClick()
             await("Turn on device unlock")

@@ -48,20 +48,19 @@ import gg.scala.obsidian.android.ui.theme.text
 @Composable
 fun GeneratorScreen(
     state: GeneratorState,
-    itemsBackLabel: String,
-    onBack: (() -> Unit)?,
+    onBack: () -> Unit,
     onChange: ((GeneratorOptions) -> GeneratorOptions) -> Unit,
     onReveal: () -> Unit,
     onCopy: () -> Unit,
     onUse: () -> Unit,
 ) {
-    val title = if (state.editor) "Generate password" else "Generator"
+    val title = "Generate password"
     Column(Modifier.fillMaxSize().background(colors.bgSurface).semantics { paneTitle = title }) {
         TopBar(
             title = title,
-            back = if (state.editor) "Cancel" else itemsBackLabel,
+            back = "Cancel",
             onBack = onBack,
-            titleBelowActions = onBack != null,
+            titleBelowActions = true,
         )
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Space.medium),
@@ -126,22 +125,13 @@ fun GeneratorScreen(
                 if (state.copied) liveRegion = LiveRegionMode.Polite
             }
             val copyLabel = if (state.copied) "Copied" else "Copy password"
-            if (state.editor) {
-                PrimaryButton(
-                    "Use password",
-                    onClick = onUse,
-                    enabled = state.ready,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                )
-                SecondaryButton(copyLabel, onClick = onCopy, modifier = copyFeedback, enabled = state.ready)
-            } else {
-                PrimaryButton(
-                    copyLabel,
-                    onClick = onCopy,
-                    modifier = copyFeedback.heightIn(min = 52.dp),
-                    enabled = state.ready,
-                )
-            }
+            PrimaryButton(
+                "Use password",
+                onClick = onUse,
+                enabled = state.ready,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            )
+            SecondaryButton(copyLabel, onClick = onCopy, modifier = copyFeedback, enabled = state.ready)
         }
     }
 }

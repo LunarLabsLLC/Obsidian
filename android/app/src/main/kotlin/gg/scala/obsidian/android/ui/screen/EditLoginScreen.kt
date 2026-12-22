@@ -24,6 +24,7 @@ import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.component.Divider
 import gg.scala.obsidian.android.ui.component.FormField
+import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
@@ -131,7 +132,6 @@ fun EditLoginScreen(
             }
             FormField(
                 label = "Password",
-                labelAction = { QuietButton("Generate", onClick = onGenerate, enabled = !busy) },
                 hint = if (draft.keepPassword && draft.password.isEmpty()) {
                     "Leave this empty to keep the saved password."
                 } else {
@@ -147,6 +147,12 @@ fun EditLoginScreen(
                     secret = true,
                     revealed = draft.revealPassword,
                     trailing = {
+                        GlyphButton(
+                            R.drawable.ic_action_generate,
+                            "Generate password",
+                            onGenerate,
+                            enabled = !busy,
+                        )
                         RevealToggle(
                             revealed = draft.revealPassword,
                             noun = "password",

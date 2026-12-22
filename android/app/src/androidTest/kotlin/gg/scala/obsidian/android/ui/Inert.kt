@@ -15,7 +15,7 @@ fun inertActions(
     toggleFinding: (SecurityFindingView) -> Unit = {},
     saveDraft: () -> Unit = {},
     biometricUnlock: () -> Unit = {},
-    openGenerator: (Boolean) -> Unit = {},
+    openGenerator: () -> Unit = {},
     closeGenerator: () -> Unit = {},
     useGenerated: () -> Unit = {},
     openSettings: () -> Unit = {},

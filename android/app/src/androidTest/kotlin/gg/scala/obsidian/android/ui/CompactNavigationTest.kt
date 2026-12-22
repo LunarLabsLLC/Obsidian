@@ -84,7 +84,7 @@ class CompactNavigationTest {
     private val mail = shop.copy(itemId = "2", title = "Example Mail", findings = listOf(reused))
 
     @Test
-    fun compactTabsRetainTheItemsQueryAndScrollAndStayOffNestedScreens() {
+    fun settingsOpenFromTheGearAndKeepTheItemsQueryAndScroll() {
         val state = mutableStateOf(
             VaultUiState(
                 route = Route.LIST,
@@ -93,8 +93,6 @@ class CompactNavigationTest {
             ),
         )
         val actions = inertActions(
-            openGenerator = { state.value = state.value.copy(route = Route.GENERATOR, generator = GeneratorState(false)) },
-            closeGenerator = { state.value = state.value.copy(route = Route.LIST) },
             openSettings = { state.value = state.value.copy(route = Route.SETTINGS) },
             closeSettings = { state.value = state.value.copy(route = Route.LIST) },
         )
@@ -108,26 +106,15 @@ class CompactNavigationTest {
             }
         }
 
-        destination("Items").assertIsSelected()
+        compose.onNode(tab).assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
         compose.onNodeWithText("Login 21").assertIsDisplayed()
-        destination("Generator").performClick().assertIsSelected()
-        destination("Settings").performClick().assertIsSelected()
-        compose.onNodeWithText("All items").assertIsDisplayed()
-        destination("Items").performClick().assertIsSelected()
+        compose.onNodeWithContentDescription("Settings").performClick()
+        compose.onNodeWithText("Lock vault").assertIsDisplayed()
+        compose.onNode(tab).assertDoesNotExist()
+        compose.onNodeWithText("All items").assertIsDisplayed().performClick()
         compose.onNodeWithText("Login").assertIsDisplayed()
         compose.onNodeWithText("Login 21").assertIsDisplayed()
-
-        compose.runOnIdle { state.value = state.value.copy(detail = ItemView(first, emptyList())) }
-        destination("Items").assertDoesNotExist()
-        compose.runOnIdle {
-            state.value = state.value.copy(route = Route.EDIT, draft = LoginDraft(title = "Draft"))
-        }
-        destination("Items").assertDoesNotExist()
-        compose.runOnIdle { state.value = VaultUiState(route = Route.DEVICE_UNLOCK) }
-        destination("Items").assertDoesNotExist()
-        compose.runOnIdle { state.value = VaultUiState(route = Route.UNLOCK) }
-        destination("Items").assertDoesNotExist()
     }
 
     @Test
@@ -159,8 +146,9 @@ class CompactNavigationTest {
         val window = mutableStateOf(DpSize(799.dp, 780.dp))
         val generated = "a".repeat(64)
         val state = VaultUiState(
-            route = Route.GENERATOR,
-            generator = GeneratorState(false, GeneratorOptions(length = 64), ready = true, revealed = generated),
+            route = Route.EDIT,
+            draft = LoginDraft(title = "Draft"),
+            generator = GeneratorState(GeneratorOptions(length = 64), ready = true, revealed = generated),
         )
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
@@ -169,16 +157,15 @@ class CompactNavigationTest {
                 }
             }
         }
-        destination("Generator").assertIsSelected()
+        compose.onNodeWithText("Use password").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(generated).assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(800.dp, 780.dp) }
-        destination("Generator").assertDoesNotExist()
-        compose.onNodeWithText("All items").assertIsDisplayed()
+        compose.onNodeWithText("Generate password").assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(1280.dp, 420.dp) }
-        compose.onNodeWithContentDescription("Search").assertDoesNotExist()
+        compose.onNodeWithText("Use password").assertExists()
         compose.onNodeWithText(generated).assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(320.dp, 600.dp) }
-        destination("Generator").assertIsSelected()
+        compose.onNodeWithText("Use password").performScrollTo().assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(generated).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -189,8 +176,8 @@ class CompactNavigationTest {
     fun usingTheEditorGeneratorRestoresPasswordFocusAndKeepsTheDirtyGuard() {
         val state = mutableStateOf(VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Draft")))
         val actions = inertActions(
-            openGenerator = { editor ->
-                state.value = state.value.copy(generator = GeneratorState(editor, ready = true))
+            openGenerator = {
+                state.value = state.value.copy(generator = GeneratorState(ready = true))
             },
             closeGenerator = { state.value = state.value.copy(generator = null) },
             useGenerated = {
@@ -209,12 +196,11 @@ class CompactNavigationTest {
             }
         }
 
-        compose.onNodeWithText("Generate").performScrollTo().performClick()
-        destination("Items").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Password hidden").assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithContentDescription("Password").assertIsFocused()
-        compose.onNodeWithText("Generate").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
         compose.onNodeWithText("Use password").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Password").assertIsFocused()
         compose.onNodeWithText("Cancel").performClick()
@@ -251,8 +237,7 @@ class CompactNavigationTest {
         }
         val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
         compose.onNodeWithContentDescription("Settings").performClick()
-        compose.onNodeWithText("Security check").assertIsDisplayed().performClick()
-        destination("Items").assertDoesNotExist()
+        compose.onNodeWithText("Security check").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Fair").assertIsDisplayed()
         compose.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
         compose.onNode(button and hasText("Reused · Weak")).performSemanticsAction(SemanticsActions.RequestFocus)
@@ -509,6 +494,4 @@ class CompactNavigationTest {
     private fun choice(name: String) = compose.onNode(
         SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and hasText(name),
     )
-
-    private fun destination(label: String) = compose.onNode(tab and hasText(label))
 }

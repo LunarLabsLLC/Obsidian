@@ -11,16 +11,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import gg.scala.obsidian.android.Route
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -35,8 +40,10 @@ import gg.scala.obsidian.android.ui.component.NavRow
 import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.SectionHead
 import gg.scala.obsidian.android.ui.component.TopBar
+import gg.scala.obsidian.android.ui.theme.Appearance
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
+import gg.scala.obsidian.android.ui.theme.appearance
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 import gg.scala.obsidian.android.vault.SensitiveClipboard
@@ -45,6 +52,7 @@ import gg.scala.obsidian.ffi.SyncNowOutcome
 @Composable
 fun SettingsScreen(
     state: VaultUiState,
+    wide: Boolean,
     onBack: () -> Unit,
     onSecurity: () -> Unit,
     onLock: () -> Unit,
@@ -74,7 +82,8 @@ fun SettingsScreen(
                 color = colors.textSecondary,
             )
         }
-        NavRow(R.drawable.ic_nav_security, "Security check", onSecurity)
+        AppearanceRow()
+        if (wide) NavRow(R.drawable.ic_nav_security, "Security check", onSecurity, divided = true)
         NavRow(R.drawable.ic_action_lock, "Lock vault", onLock, divided = true)
         if (state.syncLinked) {
             val entry = state.maintenanceEntry
@@ -140,6 +149,25 @@ fun SettingsScreen(
             onClick = onRestore,
             enabled = state.restoreOffered == true,
         )
+        if (!wide) NavRow(R.drawable.ic_nav_security, "Security check", onSecurity, divided = true)
+    }
+}
+
+@Composable
+private fun AppearanceRow() {
+    val context = LocalContext.current
+    var chosen by remember { mutableStateOf(context.appearance) }
+    var open by remember { mutableStateOf(false) }
+    NavRow(R.drawable.ic_theme_system, "Appearance", { open = true })
+    if (!open) return
+    ChoiceSheet("Appearance", { open = false }) {
+        items(Appearance.entries) { appearance ->
+            Choice(appearance.label, appearance.icon, appearance == chosen) {
+                open = false
+                chosen = appearance
+                context.appearance = appearance
+            }
+        }
     }
 }
 

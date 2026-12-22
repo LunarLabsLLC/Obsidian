@@ -35,7 +35,6 @@ enum class Route {
     NEW_PASSWORD,
     LIST,
     EDIT,
-    GENERATOR,
     SETTINGS,
     DEVICE_UNLOCK,
     BACKUP,
