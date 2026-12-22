@@ -87,6 +87,8 @@ pub enum ObsidianError {
     SyncUploadTooLarge,
     #[error("the sync server returned HTTP {status}")]
     SyncHttp { status: u16 },
+    #[error("the account was deleted on the server")]
+    AccountGone,
     #[error("the sync response failed an integrity check")]
     SyncIntegrity,
     #[error("the sync server presented a conflicting history")]
@@ -292,6 +294,10 @@ impl From<SessionError> for ObsidianError {
                 ..
             }
             | SessionError::Contended => Self::SyncHeadMoved,
+            SessionError::Refused {
+                status: 410,
+                code: Some(SyncErrorCode::AccountGone),
+            } => Self::AccountGone,
             SessionError::Refused { status, .. } => Self::SyncHttp { status },
             SessionError::Unreachable => Self::SyncTransport,
         }

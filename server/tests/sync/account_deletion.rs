@@ -1732,3 +1732,39 @@ fn a_deleted_account_device_receives_account_gone_on_sync() {
         check(&h);
     }
 }
+
+#[test]
+fn ffi_sync_reports_account_gone_and_preserves_the_local_vault() {
+    let check = |h: &Harness| {
+        let transport = ffi_transport(h, |_, _, _| {});
+        let account = FfiAccount::sign_up(transport.clone());
+        let vault_count = account.store.vaults().unwrap().len();
+        assert_ne!(vault_count, 0);
+        let due = account
+            .schedule(transport.clone())
+            .unwrap()
+            .due_at_unix_seconds
+            .unwrap();
+        assert_eq!(
+            h.rt.block_on(erase_account(&h.server.state, account.id, due))
+                .unwrap(),
+            Erased::Deleted
+        );
+
+        let error = account.store.sync_now(transport).unwrap_err();
+        assert_eq!(error, ObsidianError::AccountGone);
+
+        let generic = ffi_transport(h, |_, _, response| {
+            if response.status == 410 {
+                response.body.clear();
+            }
+        });
+        let error = account.store.sync_now(generic).unwrap_err();
+        assert_eq!(error, ObsidianError::SyncHttp { status: 410 });
+        assert_eq!(account.store.vaults().unwrap().len(), vault_count);
+    };
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}
