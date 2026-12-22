@@ -2,9 +2,11 @@ package gg.scala.obsidian.android.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -52,6 +54,7 @@ import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.VaultView
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -117,6 +120,7 @@ class CompactNavigationTest {
         compose.onNodeWithText("Login 21").assertIsDisplayed()
     }
 
+    @OptIn(ExperimentalComposeUiApi::class)
     @Test
     fun searchStaysPinnedBelowTheListAndTheHeadScrollsAwayInAShortWindow() {
         val window = mutableStateOf(DpSize(412.dp, 780.dp))
@@ -127,7 +131,9 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
                 ObsidianTheme {
-                    ObsidianApp(state, inertActions(), ZoneOffset.UTC)
+                    InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
+                        ObsidianApp(state, inertActions(), ZoneOffset.UTC)
+                    }
                 }
             }
         }
