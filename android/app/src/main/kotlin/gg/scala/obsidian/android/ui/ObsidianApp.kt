@@ -122,12 +122,12 @@ class VaultActions(
     val toggleFinding: (SecurityFindingView) -> Unit,
     val closeDetail: () -> Unit,
     val newLogin: () -> Unit,
-    val editDetail: () -> Unit,
+    val editDetail: (ItemSummary) -> Unit,
     val changeDraft: ((LoginDraft) -> LoginDraft) -> Unit,
     val cancelDraft: () -> Unit,
     val saveDraft: () -> Unit,
     val reveal: (String) -> Unit,
-    val copy: (String, String) -> Unit,
+    val copy: (String, String, ItemSummary) -> Unit,
     val clearCopied: () -> Unit,
     val clearNotice: () -> Unit,
     val dismissDeviceUnlockOff: () -> Unit,
@@ -575,6 +575,7 @@ private fun VaultPanes(
         )
     }
     val detail = @Composable { modifier: Modifier, onBack: (() -> Unit)? ->
+        val item = state.detail?.summary
         ItemDetailScreen(
             view = state.detail,
             revealedField = state.revealedField,
@@ -585,15 +586,16 @@ private fun VaultPanes(
             zone = zone,
             wide = twoPane,
             onBack = onBack,
-            onEdit = if (state.canEditDetail) {
-                { if (!twoPane || !state.busy) actions.editDetail() }
+            onEdit = if (item != null && state.canEditDetail) {
+                { actions.editDetail(item) }
             } else null,
-            editEnabled = !state.securityOpen || !state.busy,
+            busy = state.busy,
+            actionsAvailable = !state.securityOpen || state.securityEntry != null,
             findings = if (state.securityOpen) {
                 { PasswordFindings(state, actions.toggleFinding) }
             } else null,
             onReveal = actions.reveal,
-            onCopy = actions.copy,
+            onCopy = { name, label -> if (item != null) actions.copy(name, label, item) },
             onCopyShown = actions.clearCopied,
             modifier = modifier,
         )
@@ -612,23 +614,25 @@ private fun VaultPanes(
                 if (draft == null && state.detail == null && first != null) actions.open(first)
             }
         }
-        Row(modifier = Modifier.fillMaxSize()) {
+    }
+    if (!twoPane && draft == null && state.detail != null) {
+        BackHandler { actions.closeDetail() }
+    }
+    Row(modifier = Modifier.fillMaxSize()) {
+        if (twoPane) {
             list(Modifier.width(Sizes.listPane).fillMaxHeight())
             VerticalRule(modifier = Modifier.fillMaxHeight())
+        } else if (draft == null && state.detail == null) {
+            list(Modifier.fillMaxSize())
+        }
+        if (twoPane || draft != null || state.detail != null) {
             Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                 if (draft != null) {
-                    Pane(Sizes.editPane) { editor(draft) }
+                    if (twoPane) Pane(Sizes.editPane) { editor(draft) } else editor(draft)
                 } else {
-                    detail(Modifier.fillMaxSize(), null)
+                    detail(Modifier.fillMaxSize(), if (twoPane) null else actions.closeDetail)
                 }
             }
         }
-    } else if (draft != null) {
-        editor(draft)
-    } else if (state.detail != null) {
-        BackHandler { actions.closeDetail() }
-        detail(Modifier.fillMaxSize(), actions.closeDetail)
-    } else {
-        list(Modifier.fillMaxSize())
     }
 }

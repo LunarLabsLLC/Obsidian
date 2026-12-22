@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android.ui.screen
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,20 +15,30 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.REVEAL_MILLIS
 import gg.scala.obsidian.android.changedAt
@@ -73,17 +84,103 @@ fun ItemDetailScreen(
     onCopy: (String, String) -> Unit,
     onCopyShown: () -> Unit,
     modifier: Modifier = Modifier,
-    editEnabled: Boolean = true,
+    busy: Boolean = false,
+    actionsAvailable: Boolean = true,
     findings: (@Composable () -> Unit)? = null,
 ) = Column(modifier = modifier.fillMaxSize().background(colors.bgSurface)) {
     if (view == null) return@Column
+    val item = view.summary
+    val copyFields = remember(view.fields) {
+        val counts = view.fields.groupingBy { copyLabel(it.name) }.eachCount()
+        view.fields.filter { field ->
+            counts[copyLabel(field.name)] == 1 && field.name.isNotBlank() && field.name != "totp" &&
+                when (field.kind) {
+                    "hidden" -> field.name == "password"
+                    "text", "url", "multiline", "email", "phone", "date", "number" -> !field.value.isNullOrEmpty()
+                    else -> false
+                }
+        }.sortedBy { field ->
+            when (field.name) {
+                "username" -> 0
+                "password" -> 1
+                "url" -> 2
+                "note" -> 3
+                else -> 4
+            }
+        }
+    }
+    val hasActions = actionsAvailable && (copyFields.isNotEmpty() || onEdit != null)
+    var open by remember(item.vaultId, item.itemId, hasActions, onEdit != null) { mutableStateOf(false) }
+    var restoreMore by remember(item.vaultId, item.itemId) { mutableStateOf(false) }
+    var focusField by remember(item.vaultId, item.itemId) { mutableStateOf<String?>(null) }
+    val moreFocus = remember { FocusRequester() }
+    val headingFocus = remember { FocusRequester() }
+    val copyFocus = remember(copyFields.map { it.name }) { copyFields.associate { it.name to FocusRequester() } }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val canActivate = {
+        hasActions && !busy && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        open = false
+        restoreMore = false
+        focusField = null
+    }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val more: @Composable () -> Unit = {
+        if (hasActions) {
+            GlyphButton(
+                R.drawable.ic_action_more,
+                "More actions",
+                onClick = {
+                    if (!open && canActivate()) {
+                        focus.clearFocus()
+                        keyboard?.hide()
+                        open = true
+                    }
+                },
+                modifier = Modifier.focusRequester(moreFocus),
+                enabled = !busy,
+            )
+        }
+    }
+    val copyAction: (String, Boolean) -> Boolean = { name, fromDialog ->
+        if (!canActivate() || open != fromDialog || focusField != null) {
+            false
+        } else {
+            open = false
+            focusField = name
+            onCopy(name, labels[name] ?: name)
+            true
+        }
+    }
+    val editAction: (Boolean) -> Boolean = { fromDialog ->
+        if (onEdit == null || !canActivate() || open != fromDialog) {
+            false
+        } else {
+            open = false
+            onEdit()
+            true
+        }
+    }
+    LaunchedEffect(restoreMore, focusField) {
+        if (open) return@LaunchedEffect
+        val selected = focusField
+        if (selected != null) {
+            (copyFocus[selected] ?: headingFocus).requestFocus()
+            focusField = null
+        } else if (restoreMore) {
+            (if (hasActions && !busy) moreFocus else headingFocus).requestFocus()
+            restoreMore = false
+        }
+    }
     LaunchedEffect(copied) {
         if (copied == null) return@LaunchedEffect
         delay(COPIED_MILLIS)
         onCopyShown()
     }
     if (onBack != null) {
-        TopBar(back = if (findings == null) "Items" else "Security check", onBack = onBack)
+        TopBar(back = if (findings == null) "Items" else "Security check", onBack = onBack, actions = more)
     }
     Column(
         modifier = Modifier
@@ -107,11 +204,26 @@ fun ItemDetailScreen(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(Space.tiny),
                 ) {
-                    Heading(view.summary.title, style = text.heading)
+                    Heading(
+                        item.title,
+                        modifier = Modifier.focusRequester(headingFocus).focusable().semantics {
+                            if (!busy && hasActions && !open) {
+                                customActions = copyFields.map { field ->
+                                    CustomAccessibilityAction(copyLabel(field.name)) { copyAction(field.name, false) }
+                                } + listOfNotNull(onEdit?.let {
+                                    CustomAccessibilityAction("Edit") { editAction(false) }
+                                })
+                            }
+                        },
+                        style = text.heading,
+                    )
                     val kind = if (view.summary.kind == "login") "Login" else "Item"
                     Label(kind, style = text.bodySmall, color = colors.textSecondary)
                 }
-                if (onEdit != null) GlyphButton(R.drawable.ic_action_edit, "Edit", onEdit, enabled = editEnabled)
+                if (onEdit != null) {
+                    GlyphButton(R.drawable.ic_action_edit, "Edit", { editAction(false) }, enabled = !busy)
+                }
+                if (onBack == null) more()
             }
             findings?.invoke()
             for (field in view.fields) {
@@ -125,6 +237,7 @@ fun ItemDetailScreen(
                     wide = wide,
                     onReveal = onReveal,
                     onCopy = onCopy,
+                    copyFocus = copyFocus[field.name],
                 )
             }
             Label(
@@ -135,7 +248,21 @@ fun ItemDetailScreen(
             )
         }
     }
+    if (open && hasActions) {
+        ItemActionsDialog(
+            title = item.title,
+            copies = copyFields.map { field -> copyLabel(field.name) to { copyAction(field.name, true) } },
+            edit = onEdit?.let { { editAction(true) } },
+            busy = busy,
+            onDismiss = {
+                open = false
+                restoreMore = true
+            },
+        )
+    }
 }
+
+private fun copyLabel(name: String): String = "Copy ${(labels[name] ?: name).lowercase()}"
 
 @Composable
 private fun DetailField(
@@ -148,6 +275,7 @@ private fun DetailField(
     wide: Boolean,
     onReveal: (String) -> Unit,
     onCopy: (String, String) -> Unit,
+    copyFocus: FocusRequester?,
 ) {
     val label = labels[field.name] ?: field.name
     FieldRow(
@@ -172,8 +300,9 @@ private fun DetailField(
             }
             GlyphButton(
                 icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
-                description = if (copied) "Copied" else "Copy ${label.lowercase()}",
+                description = if (copied) "Copied" else copyLabel(field.name),
                 onClick = { onCopy(field.name, label) },
+                modifier = if (copyFocus == null) Modifier else Modifier.focusRequester(copyFocus),
                 tint = if (copied) colors.statusSuccessFg else colors.textSecondary,
             )
         },

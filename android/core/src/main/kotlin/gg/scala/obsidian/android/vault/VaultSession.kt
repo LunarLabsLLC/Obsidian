@@ -143,6 +143,8 @@ class VaultSession(
 
     override fun item(vaultId: String, itemId: String): ItemView = store.item(vaultId, itemId)
 
+    override fun canEditItem(vaultId: String, itemId: String): Boolean = store.canEditItem(vaultId, itemId)
+
     override fun securityReportWithBreachCoverage(): SecurityReportWithBreachView =
         store.securityReportWithBreachCoverage()
 
@@ -162,6 +164,9 @@ class VaultSession(
 
     override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
         store.revealField(vaultId, itemId, field)
+
+    override fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray =
+        store.revealFieldInGeneration(vaultId, itemId, field, generation)
 
     override fun unlockGeneration(): ULong = store.unlockGeneration()
 

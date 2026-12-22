@@ -80,6 +80,8 @@ interface Vault {
 
     fun item(vaultId: String, itemId: String): ItemView
 
+    fun canEditItem(vaultId: String, itemId: String): Boolean
+
     fun securityReportWithBreachCoverage(): SecurityReportWithBreachView
 
     fun breachPlan(): BreachPlanView
@@ -93,6 +95,8 @@ interface Vault {
     fun showFinding(vaultId: String, itemId: String, check: SecurityCheck)
 
     fun reveal(vaultId: String, itemId: String, field: String): ByteArray
+
+    fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray
 
     fun unlockGeneration(): ULong
 

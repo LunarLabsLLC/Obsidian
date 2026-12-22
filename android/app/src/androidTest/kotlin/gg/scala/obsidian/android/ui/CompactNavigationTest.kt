@@ -209,7 +209,7 @@ class CompactNavigationTest {
         val actions = inertActions(
             closeDetail = { state.value = state.value.copy(detail = null) },
             openSecurity = { state.value = state.value.copy(securityOpen = true, report = report) },
-            openFinding = { state.value = state.value.copy(detail = opened) },
+            openFinding = { state.value = state.value.copy(detail = opened, editableVaultId = opened.summary.vaultId) },
             toggleFinding = { toggled = it },
             closeSecurity = { state.value = VaultUiState(route = Route.LIST) },
         )

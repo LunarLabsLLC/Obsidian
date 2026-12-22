@@ -29,10 +29,10 @@ class ClipboardTest {
         ActivityScenario.launch(ObsidianActivity::class.java).use { scenario ->
             Thread.sleep(SETTLE_MILLIS)
             val clipboard = SensitiveClipboard(manager, Handler(Looper.getMainLooper()))
-            onTheMainThread { clipboard.copy("Password", "hunter2".toByteArray()) }
-            Thread.sleep(SETTLE_MILLIS)
-
-            assertEquals("the copied secret did not reach the clipboard", "hunter2", text())
+            scenario.onActivity {
+                clipboard.copy("Password", "hunter2".toByteArray())
+                assertEquals("the copied secret did not reach the clipboard", "hunter2", text())
+            }
             assertTrue(
                 "the clip was not marked sensitive",
                 manager.primaryClipDescription?.extras

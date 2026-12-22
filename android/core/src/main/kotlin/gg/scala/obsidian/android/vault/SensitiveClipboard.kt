@@ -30,7 +30,11 @@ class SensitiveClipboard(
     fun copy(label: String, value: ByteArray) {
         val text = String(value, Charsets.UTF_8)
         value.fill(0)
-        handler.post { put(label, text) }
+        if (Looper.myLooper() == handler.looper) {
+            put(label, text)
+        } else {
+            handler.post { put(label, text) }
+        }
     }
 
     private fun put(label: String, text: String) {
