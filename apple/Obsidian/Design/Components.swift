@@ -508,28 +508,6 @@ struct PlainField: View {
     }
 }
 
-struct Tile: View {
-    let text: String
-    var size: CGFloat = Size.tile
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: size >= Size.tileRow ? Radius.lg : Radius.md)
-            .fill(palette.neutralSurface)
-            .overlay {
-                RoundedRectangle(cornerRadius: size >= Size.tileRow ? Radius.lg : Radius.md)
-                    .stroke(palette.neutralBorder, lineWidth: 1)
-            }
-            .overlay {
-                Text(text.uppercased())
-                    .textStyle(size >= Size.tileHead ? .heading : size >= Size.tileRow ? .title : .label)
-                    .foregroundStyle(palette.textSecondary)
-            }
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
-    }
-}
-
 struct ItemRow: View {
     let item: ItemSummary
     @Environment(\.palette) private var palette

@@ -33,6 +33,9 @@ struct Palette {
     let dangerSurface: Color
     let neutralSurface: Color
     let neutralBorder: Color
+    let neutralText: Color
+    let databaseTile: Color
+    let databaseTileText: Color
 
     static let obsidian = Palette(
         canvas: .hex(0x211B30),
@@ -60,8 +63,11 @@ struct Palette {
         warning: .hex(0xFFE07C),
         danger: .hex(0xFF906B),
         dangerSurface: .hex(0x211B30),
-        neutralSurface: .hex(0x211B30),
-        neutralBorder: .hex(0x463D59)
+        neutralSurface: .hex(0x373642),
+        neutralBorder: .hex(0x463D59),
+        neutralText: .hex(0xD6D2E9),
+        databaseTile: .hex(0x1E3456),
+        databaseTileText: .hex(0xADCCFF)
     )
 
     static let snow = Palette(
@@ -90,8 +96,11 @@ struct Palette {
         warning: .hex(0x955900),
         danger: .hex(0x650C1C),
         dangerSurface: .hex(0xF6F5F8),
-        neutralSurface: .hex(0xF6F5F8),
-        neutralBorder: .hex(0xE9E7ED)
+        neutralSurface: .hex(0xEFEDF4),
+        neutralBorder: .hex(0xE9E7ED),
+        neutralText: .hex(0x4F4B5C),
+        databaseTile: .hex(0x1E3456),
+        databaseTileText: .hex(0xADCCFF)
     )
 
     static func of(_ scheme: ColorScheme) -> Palette {

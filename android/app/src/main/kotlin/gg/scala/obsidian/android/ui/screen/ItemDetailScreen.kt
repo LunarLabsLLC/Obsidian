@@ -50,9 +50,8 @@ import gg.scala.obsidian.android.ui.component.FieldRow
 import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
-import gg.scala.obsidian.android.ui.component.LoginTile
+import gg.scala.obsidian.android.ui.component.ItemTile
 import gg.scala.obsidian.android.ui.component.PrimaryButton
-import gg.scala.obsidian.android.ui.component.Tile
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -213,11 +212,7 @@ fun ItemDetailScreen(
                 horizontalArrangement = Arrangement.spacedBy(Space.medium),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (item.kind == "login") {
-                    LoginTile(item.title, item.host, size = Sizes.tileLarge)
-                } else {
-                    Tile(item.title, size = Sizes.tileLarge, style = text.heading)
-                }
+                ItemTile(item.title, item.kind, item.host, size = Sizes.tileLarge)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(Space.tiny),

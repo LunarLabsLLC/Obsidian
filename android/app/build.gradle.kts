@@ -5,7 +5,7 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val designIcons = layout.projectDirectory.file("../../design/prototypes/shared/icons.js")
+val designIcons = layout.projectDirectory.file("../../design/prototypes/shared/icons-open.js")
 val brandResources = layout.projectDirectory.dir("../../assets/brand/platform/android/res")
 val generatedResources = layout.buildDirectory.dir("generated/designRes")
 
@@ -17,6 +17,10 @@ val iconNames = listOf(
     "field.password", "field.url", "field.username", "item.login", "key.enter", "nav.all-items", "nav.security",
     "state.biometric", "state.busy",
     "status.danger", "status.info", "status.warning",
+    "field.email", "item.api-credential", "item.card", "item.certificate", "item.crypto-phrase",
+    "item.custom", "item.database", "item.document", "item.env", "item.identity",
+    "item.licence", "item.note", "item.passkey", "item.recovery-codes", "item.server",
+    "item.ssh-key", "item.wifi",
 )
 
 android {
@@ -101,7 +105,7 @@ abstract class GenerateDesignDrawables : DefaultTask() {
         drawables.deleteRecursively()
         drawables.mkdirs()
         val set = json(source, "OBSIDIAN_ICON_SET")
-        val strokeWidth = set["strokeWidth"].toString()
+        val strokeWidth = (set["strokeWidth"] ?: "1.75").toString()
         val shapes = json(source, "OBSIDIAN_ICONS")
         for (name in names.get()) {
             val nodes = shapes[name] ?: throw GradleException("no icon named $name in ${icons.get()}")
@@ -124,6 +128,9 @@ abstract class GenerateDesignDrawables : DefaultTask() {
             val data = when (tag) {
                 "path" -> attributes.getValue("d")
                 "rect" -> rectangle(attributes)
+                "line" -> attributes.run { "M${getValue("x1")},${getValue("y1")} L${getValue("x2")},${getValue("y2")}" }
+                "circle" -> ellipse(attributes, "r", "r")
+                "ellipse" -> ellipse(attributes, "rx", "ry")
                 else -> throw GradleException("unsupported icon shape <$tag>")
             }
             """
@@ -136,6 +143,13 @@ abstract class GenerateDesignDrawables : DefaultTask() {
             """.trimMargin()
         }
         return vector(24, paths.joinToString("\n"))
+    }
+
+    private fun ellipse(attributes: Map<String, String>, across: String, down: String): String {
+        val rx = attributes.getValue(across).toDouble()
+        val ry = attributes.getValue(down).toDouble()
+        return "M${attributes.getValue("cx").toDouble() - rx},${attributes.getValue("cy")} " +
+            "a$rx,$ry 0 1 0 ${2 * rx},0 a$rx,$ry 0 1 0 ${-2 * rx},0 z"
     }
 
     private fun rectangle(attributes: Map<String, String>): String {
