@@ -20,6 +20,8 @@ Policy for published AppImage builds (tracked in `#81`):
 3. **Verify outputs:** confirm `build-appimage.sh` verifies the pinned AppImage runtime SHA-256 (`617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46`) and record the resulting AppImage SHA-256 alongside the WebKitGTK version included in the build.
 4. **Distro packages and Flatpak:** `.deb` builds use the host's system WebKitGTK 4.1 package, and Flatpak builds inherit WebKitGTK updates from `org.gnome.Platform//51`.
 
+The AppImage uses bundled WebKitGTK. The host must provide working `/usr/bin/bwrap` and `/usr/bin/xdg-dbus-proxy`, available as `bubblewrap` and `xdg-dbus-proxy` on Debian. If the sandbox prerequisites fail, the AppImage reports the error on standard error and exits.
+
 ## Flatpak browser native messaging
 
 Native-messaging unlock between the browser extension and the desktop app is not yet implemented (`#36`). Once the desktop native-messaging host ships, Linux Flatpak support follows these platform boundaries (`#81`):

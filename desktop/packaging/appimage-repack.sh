@@ -51,7 +51,17 @@ for path in (
     if content.count(relocated) != 1:
         raise SystemExit(f"Unexpected WebKitGTK relocation for {path.decode()}")
     content = content.replace(relocated, original)
+for suffix in (b"\0", b"/injected-bundle/\0"):
+    relocated_helpers = b"././/lib/x86_64-linux-gnu/webkit2gtk-4.1" + suffix
+    sandbox_helpers = b"././/lib32////////////////webkit2gtk-4.1" + suffix
+    if len(relocated_helpers) != len(sandbox_helpers) or content.count(relocated_helpers) != 1:
+        raise SystemExit("Unexpected WebKitGTK helper or injected bundle directory")
+    content = content.replace(relocated_helpers, sandbox_helpers)
 library.write_bytes(content)
+
+processes = Path("squashfs-root/usr/lib32/webkit2gtk-4.1")
+processes.parent.mkdir(exist_ok=True)
+processes.symlink_to("../lib/x86_64-linux-gnu/webkit2gtk-4.1")
 
 apprun = Path("squashfs-root/AppRun")
 launch = 'exec "$this_dir"/AppRun.wrapped "$@"\n'
@@ -60,9 +70,12 @@ if script.count(launch) != 1:
     raise SystemExit("Unexpected AppRun launch line")
 apprun.write_text(script.replace(launch, 'source "$this_dir"/apprun-hooks/webkit-sandbox.sh\n\n' + launch))
 Path("squashfs-root/apprun-hooks/webkit-sandbox.sh").write_text(
-    "if [ -x /usr/bin/xdg-dbus-proxy ] && /usr/bin/bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all true 2>/dev/null; then\n"
-    "  export WEBKIT_FORCE_SANDBOX=1\n"
+    "unset SNAP SNAP_NAME SNAP_REVISION WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS\n"
+    "if [ -e /.flatpak-info ] || [ ! -x /usr/bin/xdg-dbus-proxy ] || ! /usr/bin/bwrap --ro-bind / / --proc /proc --dev /dev --unshare-all true 2>/dev/null; then\n"
+    "  printf '%s\\n' 'Obsidian needs working bubblewrap and xdg-dbus-proxy in /usr/bin to start its web sandbox.' >&2\n"
+    "  exit 1\n"
     "fi\n"
+    "export WEBKIT_FORCE_SANDBOX=1\n"
 )
 PY
 install -m 0644 -- "$gpg_error" squashfs-root/usr/lib/libgpg-error.so.0
