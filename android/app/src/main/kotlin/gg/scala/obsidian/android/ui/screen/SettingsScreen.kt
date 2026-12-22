@@ -4,6 +4,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -20,9 +21,14 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.Role
 import gg.scala.obsidian.android.Route
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RESTORE_LINKED
 import gg.scala.obsidian.android.ui.component.Label
+import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.SectionHead
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -30,6 +36,7 @@ import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 import gg.scala.obsidian.android.vault.SensitiveClipboard
+import gg.scala.obsidian.ffi.SyncNowOutcome
 
 @Composable
 fun SettingsScreen(
@@ -39,6 +46,9 @@ fun SettingsScreen(
     onBackup: () -> Unit,
     onRestore: () -> Unit,
     returnedFrom: Route? = null,
+    onSync: () -> Unit,
+    maintenanceToAnnounce: Long?,
+    onMaintenanceShown: (Long) -> Unit,
 ) = Column(modifier = Modifier.fillMaxSize()) {
     TopBar(title = "Settings", back = state.itemsBackLabel, onBack = onBack)
     Column(
@@ -47,6 +57,40 @@ fun SettingsScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Space.medium),
     ) {
+        if (state.syncLinked) {
+            val entry = state.maintenanceEntry
+            val announce = remember(entry) { entry != null && entry == maintenanceToAnnounce }
+            if (announce && entry != null) {
+                LaunchedEffect(entry) { onMaintenanceShown(entry) }
+            }
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(top = Space.medium),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                itemVerticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
+                    Label("Sync", style = text.label)
+                    Label(
+                        value = when (state.syncOutcome) {
+                            SyncNowOutcome.Synced -> "Synced"
+                            is SyncNowOutcome.Maintenance -> "Maintenance"
+                            null -> "Not synced"
+                        },
+                        modifier = if (announce) Modifier.clearAndSetSemantics {
+                            contentDescription = "$MAINTENANCE_TITLE. $MAINTENANCE_DETAIL"
+                            liveRegion = LiveRegionMode.Polite
+                        } else Modifier,
+                        style = text.support,
+                        color = colors.textSecondary,
+                    )
+                }
+                QuietButton(
+                    value = if (state.syncing) "Syncing…" else "Sync now",
+                    onClick = onSync,
+                    enabled = !state.syncing,
+                )
+            }
+        }
         SectionHead("Unlock")
         DeviceUnlockSwitch(
             state = state,

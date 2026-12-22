@@ -195,6 +195,7 @@ class ObsidianActivity : FragmentActivity() {
         useGenerated = model::useGenerated,
         openSettings = model::openSettings,
         closeSettings = model::closeSettings,
+        syncNow = model::syncNow,
         askToChangeDeviceUnlock = model::askToChangeDeviceUnlock,
         leaveDeviceUnlock = model::leaveDeviceUnlock,
         turnOnDeviceUnlock = {

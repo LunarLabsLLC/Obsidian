@@ -10,6 +10,7 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultView
 
 internal val BreachPlanView.available: Boolean
@@ -83,15 +84,18 @@ data class VaultUiState(
     val protection: ProtectionLevel? = null,
     val query: String = "",
     val items: List<ItemSummary> = emptyList(),
+    val itemsLoading: Boolean = false,
     val vaults: List<VaultView> = emptyList(),
     val selectedVaultId: String? = null,
     val securityOpen: Boolean = false,
+    val securityLoading: Boolean = false,
     val report: SecurityReportView? = null,
     val breachPlan: BreachPlanView? = null,
     val coverage: BreachCoverageView? = null,
     val runningCheck: BreachPlanView? = null,
     val breachNotice: String? = null,
     val detail: ItemView? = null,
+    val detailLoading: Boolean = false,
     val revealedField: String? = null,
     val revealedValue: String? = null,
     val revealStartedAtNanos: Long? = null,
@@ -106,7 +110,14 @@ data class VaultUiState(
     val restore: RestoreState? = null,
     val resuming: Boolean = false,
     val editableVaultId: String? = null,
+    val syncLinked: Boolean = false,
+    val syncing: Boolean = false,
+    val syncOutcome: SyncNowOutcome? = null,
+    val maintenanceEntry: Long? = null,
 ) {
+    val securityBusy: Boolean
+        get() = busy || securityLoading
+
     val canEditDetail: Boolean
         get() = editVaultId != null
 

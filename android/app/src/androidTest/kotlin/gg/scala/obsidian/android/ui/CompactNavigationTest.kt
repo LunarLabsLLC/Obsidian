@@ -130,6 +130,35 @@ class CompactNavigationTest {
     }
 
     @Test
+    fun tabletRequestsItsInitialDetailDuringSyncAndKeepsThePendingSelection() {
+        val state = mutableStateOf(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(), items = listOf(first), syncing = true),
+        )
+        val openedItems = mutableListOf<ItemSummary>()
+        val actions = inertActions(open = {
+            openedItems += it
+            state.value = state.value.copy(detailLoading = true)
+        })
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(800.dp, 800.dp))) {
+                ObsidianTheme {
+                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                }
+            }
+        }
+
+        compose.runOnIdle {
+            assertTrue(openedItems.isEmpty())
+            state.value = state.value.copy(route = Route.LIST, draft = null)
+        }
+        compose.runOnIdle {
+            assertEquals(listOf(first), openedItems)
+            state.value = state.value.copy(items = listOf(first.copy(itemId = "2"), first))
+        }
+        compose.runOnIdle { assertEquals(listOf(first), openedItems) }
+    }
+
+    @Test
     fun generatorStaysOpenAcrossTheTabletBreakpointAndRevealedOutputWraps() {
         val window = mutableStateOf(DpSize(799.dp, 780.dp))
         val generated = "a".repeat(64)

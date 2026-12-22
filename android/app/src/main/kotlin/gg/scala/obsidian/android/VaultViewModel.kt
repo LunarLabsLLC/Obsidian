@@ -29,6 +29,8 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
+import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.SyncStatus
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +40,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.IOException
 
@@ -56,15 +60,23 @@ class VaultViewModel(
     private val state = MutableStateFlow(VaultUiState())
     private val gate = Any()
     private val reportGate = Any()
+    private val itemWrites = Mutex()
+    private var itemsRequest = 0L
+    private var editorRequest = 0L
+    private var draftWriteFrozen = false
+    private var committedCreateEditor: Long? = null
     private var generation = 0
     private var holder = -1
-    private var scopeVersion = 0L
-    private var itemsRequest = 0L
+    private var nativeUnlockGeneration: ULong? = null
+    private var syncRequest = 0L
+    private var syncLink: Pair<String, String>? = null
     private var generatorRequest = 0
     private var copyFeedback = 0
     private var generated: ByteArray? = null
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
+    private var detailPresentation = 0L
+    private var securityRequest = 0L
     private var revealRequest = 0L
     private var revealExpiry: Job? = null
     private var backup: BackupState? = null
@@ -170,15 +182,17 @@ class VaultViewModel(
     fun unlockWithPassword() {
         val typed = state.value.password
         work {
+            if (!awaitItemWrites()) return@work
             typed.toByteArray().consumed(session::unlockWithPassword)
-            claim()
+            if (!claim()) return@work
             opened()
         }
     }
 
     fun unlockWithDeviceKey() = work {
+        if (!awaitItemWrites()) return@work
         session.unlockWithDeviceKey()
-        claim()
+        if (!claim()) return@work
         opened()
     }
 
@@ -197,6 +211,7 @@ class VaultViewModel(
     fun unlockWithRecoveryKey() {
         val typed = state.value.recoveryKey
         work {
+            if (!awaitItemWrites()) return@work
             val key = typed.toByteArray()
             try {
                 session.unlockWithRecoveryKey(key)
@@ -251,8 +266,9 @@ class VaultViewModel(
     fun lock() {
         synchronized(gate) {
             generation++
-            scopeVersion++
+            nativeUnlockGeneration = null
             clearGenerated()
+            syncLink = null
             concealReveal()
             forgetRecoveryKey()
             if (state.value.route == Route.BACKUP && backup?.step !in OUTLIVES_LOCK) dropBackup()
@@ -272,7 +288,7 @@ class VaultViewModel(
             } else if (current.route != Route.LIST && current.route != Route.SETTINGS) {
                 return
             }
-            concealReveal()
+            leaveDetail()
             if (!editor && current.generator?.editor == false) {
                 state.update { it.copy(route = Route.GENERATOR, notice = null) }
                 if (generated == null) regenerate { it }
@@ -398,7 +414,7 @@ class VaultViewModel(
         synchronized(gate) {
             if (state.value.route == Route.GENERATOR) closeGenerator()
             if (state.value.route != Route.LIST) return
-            concealReveal()
+            leaveDetail()
             state.update { it.copy(route = Route.SETTINGS, copied = null, notice = null) }
         }
         loadSettings()
@@ -423,6 +439,106 @@ class VaultViewModel(
                     restoreOffered = offered,
                 )
             }
+        }
+    }
+
+    fun syncNow() = currentWork().requestSync(perform = session::syncNow)
+
+    fun turnOnSync(serverUrl: String, invite: ByteArray? = null) =
+        currentWork().requestSync(serverUrl) {
+            session.turnOnSync(serverUrl, invite)
+        }
+
+    private fun Work.requestSync(serverUrl: String? = null, perform: () -> SyncNowOutcome) {
+        val request = beginSync(serverUrl) ?: return
+        viewModelScope.launch(worker) {
+            withItemWrites { runSync(request, serverUrl, perform) }
+        }
+    }
+
+    private suspend fun Work.runSync(request: Long, serverUrl: String?, perform: () -> SyncNowOutcome) {
+        if (!isCurrentSync(request)) return
+        val before = try {
+            session.syncStatus()
+        } catch (failure: ObsidianException) {
+            update {
+                if (!isCurrentSync(request)) it else it.copy(
+                    syncing = false,
+                    error = if (serverUrl != null) syncMessage(failure) else it.error,
+                    errorField = if (serverUrl != null) null else it.errorField,
+                )
+            }
+            return
+        }
+        val link = before.registeredLink()
+        val canSync = serverUrl != null || link != null
+        if (!updateSyncLink(request, link) { it.copy(syncing = canSync) } || !canSync) return
+
+        val result: Result<SyncNowOutcome> = try {
+            val outcome = perform()
+            Result.success(
+                if (outcome is SyncNowOutcome.Maintenance && outcome.banner.isNullOrBlank()) {
+                    SyncNowOutcome.Maintenance(null)
+                } else outcome,
+            )
+        } catch (failure: ObsidianException) {
+            Result.failure(failure)
+        }
+        if (!isCurrentSync(request)) return
+
+        val expected = if (serverUrl == null) link else before.accountId to serverUrl
+        val after: Result<SyncStatus> = try {
+            Result.success(session.syncStatus())
+        } catch (failure: ObsidianException) {
+            Result.failure(failure)
+        }
+        val actual = after.getOrNull()?.registeredLink()
+        val outcome = result.getOrNull()
+        val failure = result.exceptionOrNull() ?: after.exceptionOrNull()
+        refreshVaultCatalog(request)
+        refreshCurrentItems()
+        updateSyncLink(request, if (after.isSuccess) actual else link) {
+            when {
+                serverUrl != null && failure is ObsidianException -> it.copy(
+                    syncing = false,
+                    error = syncMessage(failure, before.serverUrl != null && before.serverUrl != serverUrl),
+                    errorField = null,
+                )
+                after.isFailure || actual != expected -> it.copy(syncing = false)
+                else -> it.copy(
+                    syncing = false,
+                    syncOutcome = outcome,
+                    maintenanceEntry = if (outcome is SyncNowOutcome.Maintenance) {
+                        it.maintenanceEntry ?: request
+                    } else null,
+                )
+            }
+        }
+    }
+
+    private fun syncMessage(failure: ObsidianException, differentServer: Boolean = false): String = when (failure) {
+        is ObsidianException.NotAllowed -> if (differentServer) {
+            "This vault is already linked to a different sync server."
+        } else {
+            "This vault could not be linked to the sync server."
+        }
+        is ObsidianException.InvalidInput -> "Check the sync server address and invite."
+        is ObsidianException.SyncHttp -> "The sync server returned HTTP ${failure.status}."
+        is ObsidianException.SyncTransport -> "Couldn’t reach the sync server. Try again."
+        else -> message(failure)
+    }
+
+    private fun SyncStatus.registeredLink(): Pair<String, String>? =
+        serverUrl?.takeIf { registered && it.isNotBlank() }?.let { accountId to it }
+
+    private fun setSyncLink(link: Pair<String, String>?, change: (VaultUiState) -> VaultUiState) {
+        val changed = syncLink != link
+        syncLink = link
+        state.update {
+            val current = if (changed) {
+                it.copy(syncLinked = link != null, syncOutcome = null, maintenanceEntry = null)
+            } else it
+            change(current)
         }
     }
 
@@ -742,7 +858,7 @@ class VaultViewModel(
         val items = session.items(null)
         synchronized(gate) {
             if (restore?.step != RestoreStep.DONE || !isCurrent()) return@synchronized
-            scopeVersion++
+            leaveDetail()
             itemsRequest++
             val shown = update {
                 it.copy(
@@ -818,37 +934,38 @@ class VaultViewModel(
                 current.selectedVaultId == vaultId || (vaultId != null && current.vaults.none { it.id == vaultId })
             ) return
 
-            scopeVersion++
-            concealReveal()
+            leaveDetail()
             state.update {
                 it.copy(
                     selectedVaultId = vaultId,
                     query = "",
                     items = emptyList(),
+                    itemsLoading = true,
                     detail = null,
+                    editableVaultId = null,
                     copied = null,
                     notice = null,
+                    error = null,
+                    errorField = null,
                 )
             }
             loadItems(vaultId, "")
         }
     }
 
-    fun search(query: String) {
-        synchronized(gate) {
-            val current = state.value
-            if ((current.route != Route.LIST && current.route != Route.EDIT) || current.securityOpen) return
-            state.update { it.copy(query = query) }
-            loadItems(current.selectedVaultId, query)
-        }
+    fun search(query: String) = synchronized(gate) {
+        val current = state.value
+        if (holder != generation || (current.route != Route.LIST && current.route != Route.EDIT) ||
+            current.securityOpen
+        ) return@synchronized
+        state.update { it.copy(query = query, itemsLoading = true, error = null, errorField = null) }
+        loadItems(current.selectedVaultId, query)
     }
 
     private fun loadItems(vaultId: String?, query: String) {
         val request = ++itemsRequest
-        work(isRelevant = { request == itemsRequest }) {
-            val items = scopedItems(vaultId, query)
-            update { it.copy(items = items) }
-        }
+        val work = currentWork()
+        viewModelScope.launch(worker) { work.refreshItems(request, vaultId, query, deferBusy = true) }
     }
 
     private fun scopedItems(vaultId: String?, query: String): List<ItemSummary> {
@@ -856,28 +973,47 @@ class VaultViewModel(
         return if (vaultId == null) items else items.filter { it.vaultId == vaultId }
     }
 
-    fun openSecurity() {
+    fun openSecurity() = synchronized(gate) {
         val current = state.value
-        if (current.route != Route.LIST || current.busy || current.draft != null) return
-        concealReveal()
-        state.update { it.copy(securityOpen = true, detail = null, copied = null, notice = null) }
-        work { refreshReport() }
+        if (current.route != Route.LIST || current.busy || current.draft != null) return@synchronized
+        leaveDetail()
+        val request = ++securityRequest
+        val wanted: (VaultUiState) -> Boolean = {
+            request == securityRequest && it.route == Route.LIST && it.securityOpen
+        }
+        state.update {
+            it.copy(
+                securityOpen = true, securityLoading = true, detail = null, editableVaultId = null,
+                copied = null, notice = null,
+                error = null, errorField = null,
+            )
+        }
+        read(wanted) {
+            try {
+                readAfterBusy(wanted) { refreshReport(wanted = wanted) }
+            } finally {
+                update { if (request == securityRequest) it.copy(securityLoading = false) else it }
+            }
+        }
     }
 
-    fun closeSecurity() {
-        if (!state.value.securityOpen || state.value.draft != null) return
+    fun closeSecurity() = synchronized(gate) {
+        if (!state.value.securityOpen || state.value.draft != null) return@synchronized
+        securityRequest++
         closeDetail()
         state.update {
             it.copy(
-                securityOpen = false, report = null, breachPlan = null, coverage = null, breachNotice = null, error = null,
+                securityOpen = false, securityLoading = false, report = null, breachPlan = null,
+                coverage = null, breachNotice = null, error = null,
             )
         }
     }
 
     fun checkBreaches(plan: BreachPlanView) {
         val current = state.value
-        if (!current.securityOpen || current.route != Route.LIST || current.busy || current.runningCheck != null ||
-            current.breachPlan !== plan || !plan.available || plan.lookups == 0u || current.report?.checked != plan.passwords
+        if (!current.securityOpen || current.route != Route.LIST || current.securityBusy ||
+            current.runningCheck != null || current.breachPlan !== plan || !plan.available ||
+            plan.lookups == 0u || current.report?.checked != plan.passwords
         ) return
         work {
             val approved = try {
@@ -926,7 +1062,9 @@ class VaultViewModel(
     fun turnOffBreaches(plan: BreachPlanView) {
         val current = state.value
         val refreshed = current.breachPlan ?: return
-        if (!current.securityOpen || current.busy || refreshed.generation != plan.generation || current.draftSaving) return
+        if (!current.securityOpen || current.securityBusy ||
+            refreshed.generation != plan.generation || current.draftSaving
+        ) return
         work {
             session.setBreachConsent(refreshed, false)
             update { it.copy(runningCheck = null, breachNotice = null) }
@@ -934,18 +1072,27 @@ class VaultViewModel(
         }
     }
 
-    private fun Work.refreshReport(notice: String? = null, finished: BreachPlanView? = null) = synchronized(reportGate) {
-        if (finished != null && state.value.runningCheck !== finished) return@synchronized
+    private fun Work.refreshReport(
+        notice: String? = null,
+        finished: BreachPlanView? = null,
+        wanted: (VaultUiState) -> Boolean = { true },
+    ) = synchronized(reportGate) {
+        if (!isCurrent { wanted(it) && (finished == null || it.runningCheck === finished) }) return@synchronized
         val offered = try {
             session.breachPlan()
-        } catch (_: ObsidianException) {
+        } catch (failure: ObsidianException) {
+            if (failure is ObsidianException.Busy) throw failure
             null
         }
         val result = try {
             session.securityReportWithBreachCoverage()
         } catch (failure: ObsidianException) {
-            update {
-                if (it.securityOpen) it.copy(report = null, detail = null, breachPlan = null, coverage = null) else it
+            if (failure !is ObsidianException.Busy) {
+                update {
+                    if (wanted(it) && it.securityOpen) {
+                        it.copy(report = null, detail = null, editableVaultId = null, breachPlan = null, coverage = null)
+                    } else it
+                }
             }
             throw failure
         }
@@ -960,7 +1107,7 @@ class VaultViewModel(
         }.sortedWith(compareBy({ priority(it) }, { it.title }))
         update {
             when {
-                finished != null && it.runningCheck !== finished -> it
+                !wanted(it) || (finished != null && it.runningCheck !== finished) -> it
                 !it.securityOpen -> if (finished != null) it.copy(runningCheck = null) else it
                 else -> it.copy(
                     report = result.report.copy(entries = entries),
@@ -988,7 +1135,7 @@ class VaultViewModel(
     fun toggleFinding(finding: SecurityFindingView) {
         val current = state.value
         val entry = current.securityEntry ?: return
-        if (current.busy || current.route != Route.LIST || !entry.editable) return
+        if (current.securityBusy || current.route != Route.LIST || !entry.editable) return
         if (entry.findings.none { it === finding }) return
         concealReveal()
         work {
@@ -1001,69 +1148,75 @@ class VaultViewModel(
         }
     }
 
-    fun openFinding(entry: SecurityEntryView) {
+    fun openFinding(entry: SecurityEntryView) = synchronized(gate) {
         val current = state.value
-        if (current.route != Route.LIST || current.busy || current.report?.entries?.any { it === entry } != true) return
+        if (current.securityBusy || current.report?.entries?.any { it === entry } != true) return@synchronized
         open(entry.vaultId, entry.itemId, security = true)
     }
 
     fun open(item: ItemSummary) = open(item.vaultId, item.itemId, security = false)
 
-    private fun open(vaultId: String, itemId: String, security: Boolean) {
-        synchronized(gate) {
-            val current = state.value
-            if (current.route != Route.LIST || current.securityOpen != security) return
-            if (!security && current.selectedVaultId != null && current.selectedVaultId != vaultId) return
-
-            val scope = scopeVersion
-            concealReveal()
-            work(isRelevant = { scope == scopeVersion }) {
-                val view = session.item(vaultId, itemId)
-                val editable = editableVault(view.summary)
-                update {
-                    if (it.route != Route.LIST || it.securityOpen != security) return@update it
-                    it.copy(
-                        detail = view,
-                        editableVaultId = editable,
-                        revealedField = null,
-                        revealedValue = null,
-                        revealStartedAtNanos = null,
-                        expiredReveal = null,
-                        copied = null,
-                        notice = null,
-                    )
+    private fun open(vaultId: String, itemId: String, security: Boolean) = synchronized(gate) {
+        val current = state.value
+        if (current.route != Route.LIST || current.securityOpen != security) return@synchronized
+        if (!security && current.selectedVaultId != null && current.selectedVaultId != vaultId) return@synchronized
+        leaveDetail()
+        val presentation = detailPresentation
+        val wanted: (VaultUiState) -> Boolean = {
+            presentation == detailPresentation && it.route == Route.LIST && it.securityOpen == security
+        }
+        state.update { it.copy(detailLoading = true, copied = null, error = null, errorField = null) }
+        read(wanted) {
+            try {
+                val (view, editable) = readAfterBusy(wanted) {
+                    val view = session.item(vaultId, itemId)
+                    view to editableVault(view.summary)
+                } ?: return@read
+                synchronized(gate) {
+                    if (isCurrent(wanted)) {
+                        leaveDetail()
+                        update { it.copy(detail = view, editableVaultId = editable, copied = null, notice = null) }
+                    }
                 }
+            } finally {
+                update { if (presentation == detailPresentation) it.copy(detailLoading = false) else it }
             }
         }
     }
 
-    fun closeDetail() {
-        concealReveal()
-        state.update { it.copy(detail = null, copied = null, notice = null) }
+    fun closeDetail() = synchronized(gate) {
+        leaveDetail()
+        state.update { it.copy(detail = null, editableVaultId = null, copied = null, notice = null) }
     }
 
-    fun newLogin() {
-        synchronized(gate) {
-            val current = state.value
-            if (current.route != Route.LIST || current.securityOpen) return
-            val destination = if (current.selectedVaultId == null) {
-                current.vaults.firstOrNull { it.personal }
-            } else {
-                current.vaults.firstOrNull { it.id == current.selectedVaultId }
-            } ?: return
-            concealReveal()
-            state.update { it.copy(route = Route.EDIT, draft = LoginDraft(vaultId = destination.id), draftDirty = false) }
-        }
+    private fun leaveDetail() {
+        detailPresentation++
+        concealReveal()
+        state.update { it.copy(detailLoading = false) }
+    }
+
+    fun newLogin() = synchronized(gate) {
+        val current = state.value
+        if (current.route != Route.LIST || current.securityOpen) return@synchronized
+        val destination = if (current.selectedVaultId == null) {
+            current.vaults.firstOrNull { it.personal }
+        } else {
+            current.vaults.firstOrNull { it.id == current.selectedVaultId }
+        } ?: return@synchronized
+        editorRequest++
+        leaveDetail()
+        state.update { it.copy(route = Route.EDIT, draft = LoginDraft(vaultId = destination.id), draftDirty = false) }
     }
 
     fun editDetail(target: ItemSummary? = state.value.detail?.summary) = synchronized(gate) {
         val current = state.value
         val view = current.detail ?: return@synchronized
-        if (!current.canEditDetail || current.busy || !current.isShowing(target)) return@synchronized
-        concealReveal()
+        if (!current.canEditDetail || current.securityBusy || !current.isShowing(target)) return@synchronized
+        editorRequest++
+        leaveDetail()
         val field = { name: String -> view.fields.firstOrNull { it.name == name }?.value.orEmpty() }
         state.update {
-            if (!it.canEditDetail || it.busy || !it.isShowing(target) || it.detail !== view) return@update it
+            if (!it.canEditDetail || it.securityBusy || !it.isShowing(target) || it.detail !== view) return@update it
             it.copy(
                 route = Route.EDIT,
                 draftDirty = false,
@@ -1083,7 +1236,7 @@ class VaultViewModel(
     fun draft(change: (LoginDraft) -> LoginDraft) = synchronized(gate) {
         state.update {
             val draft = it.draft ?: return@update it
-            if (it.draftSaving) return@update it
+            if (it.draftSaving && draftWriteFrozen) return@update it
             val next = change(draft).copy(itemId = draft.itemId, vaultId = draft.vaultId)
             it.copy(
                 draft = next,
@@ -1095,8 +1248,10 @@ class VaultViewModel(
     }
 
     fun cancelDraft() = synchronized(gate) {
+        val current = state.value
+        if (current.route != Route.EDIT || (current.draftSaving && draftWriteFrozen)) return@synchronized
+        editorRequest++
         state.update {
-            if (it.route != Route.EDIT || it.draftSaving) return@update it
             it.copy(
                 route = Route.LIST,
                 draft = null,
@@ -1107,43 +1262,44 @@ class VaultViewModel(
         }
     }
 
-    fun saveDraft() {
-        val (current, scope, saveGeneration) = synchronized(gate) {
-            val current = state.value
-            if (current.route != Route.EDIT || current.draftSaving) return
-            val draft = current.draft ?: return
-            if (draft.vaultId == null) return
-            if (draft.title.isBlank()) {
-                state.update {
-                    it.copy(error = "Give this item a title.", errorField = Field.TITLE)
-                }
-                return
+    fun saveDraft() = synchronized(gate) {
+        val current = state.value
+        if (current.route != Route.EDIT || current.draftSaving) return@synchronized
+        val draft = current.draft ?: return@synchronized
+        val vaultId = draft.vaultId ?: return@synchronized
+        val nativeGeneration = nativeUnlockGeneration ?: return@synchronized
+        if (draft.title.isBlank()) {
+            state.update {
+                it.copy(error = "Give this item a title.", errorField = Field.TITLE)
             }
-            val nativeGeneration = runCatching { session.unlockGeneration() }
-            state.update { it.copy(draftSaving = true) }
-            Triple(current, scopeVersion, nativeGeneration)
+            return@synchronized
         }
-        val draft = requireNotNull(current.draft)
-        val vaultId = requireNotNull(draft.vaultId)
-        work(savingDraft = true, isRelevant = { scope == scopeVersion }) {
-            val nativeGeneration = saveGeneration.getOrThrow()
-            val shown = state.value
-            if (!isCurrent() || shown.route != Route.EDIT || shown.draft !== draft) return@work
-            if (!draft.isNew) {
-                val item = shown.detail?.summary
-                if (item == null || item.itemId != draft.itemId || shown.editVaultId != vaultId ||
-                    shown.securityOpen != current.securityOpen || editableVault(item) != vaultId
-                ) {
+        val editor = editorRequest
+        val itemId = draft.itemId
+        val committedCreate = committedCreateEditor == editor
+        draftWriteFrozen = !current.syncing || !itemWrites.isLocked
+        state.update { it.copy(draftSaving = true) }
+        work(savingDraft = true) {
+            synchronized(gate) {
+                if (!isCurrent { it.activeDraft(editor) === draft }) return@work
+                draftWriteFrozen = true
+            }
+            if (itemId != null) {
+                val shown = state.value
+                val activeEdit = shown.detail?.summary?.itemId == itemId && shown.editVaultId == vaultId &&
+                    shown.securityOpen == current.securityOpen
+                if ((!committedCreate && !activeEdit) || !canEditLogin(vaultId, itemId)) {
                     update { it.copy(editableVaultId = null, error = "This item can no longer be edited.") }
                     return@work
                 }
             }
+            if (!isCurrent { it.activeDraft(editor) === draft }) return@work
             val typed = draft.password.takeIf(String::isNotEmpty)?.toByteArray()
             val saved = try {
                 session.saveLogin(
                     LoginInput(
                         vaultId = vaultId,
-                        itemId = draft.itemId,
+                        itemId = itemId,
                         title = draft.title.trim(),
                         username = draft.username.trim(),
                         password = typed,
@@ -1155,14 +1311,20 @@ class VaultViewModel(
             } finally {
                 typed?.fill(0)
             }
+            val savedDraft = if (draft.isNew) draft.copy(itemId = saved) else draft
+            update {
+                if (it.activeDraft(editor) !== draft) return@update it
+                if (draft.isNew) committedCreateEditor = editor
+                it.copy(draft = savedDraft)
+            }
+            if (!isCurrent { it.activeDraft(editor) === savedDraft }) {
+                refreshCurrentItems()
+                return@work
+            }
             val view = if (current.securityOpen) null else session.item(vaultId, saved)
             val editable = view?.summary?.let(::editableVault)
-            val (query, request) = synchronized(gate) {
-                if (!isCurrent()) return@work
-                state.value.query to ++itemsRequest
-            }
-            val items = scopedItems(current.selectedVaultId, query)
             update {
+                if (it.activeDraft(editor) !== savedDraft) return@update it
                 it.copy(
                     route = Route.LIST,
                     draft = null,
@@ -1175,12 +1337,15 @@ class VaultViewModel(
                     revealStartedAtNanos = null,
                     expiredReveal = null,
                     notice = if (draft.isNew) "Login saved" else "Changes saved",
-                    items = if (request == itemsRequest) items else it.items,
                 )
             }
+            refreshCurrentItems()
             if (current.securityOpen) refreshReport()
         }
     }
+
+    private fun VaultUiState.activeDraft(editor: Long): LoginDraft? =
+        draft.takeIf { route == Route.EDIT && editorRequest == editor }
 
     private fun concealReveal(expiredField: String? = null) {
         synchronized(gate) {
@@ -1198,33 +1363,35 @@ class VaultViewModel(
         }
     }
 
-    fun reveal(name: String) {
-        val (view, request, scope) = synchronized(gate) {
-            val shown = state.value
-            val detail = shown.detail ?: return
-            if (shown.route != Route.LIST) return
-            concealReveal()
-            if (shown.revealedField == name) return
-            Triple(detail, revealRequest, scopeVersion)
+    fun reveal(name: String) = synchronized(gate) {
+        val shown = state.value
+        val view = shown.detail ?: return@synchronized
+        if (shown.route != Route.LIST) return@synchronized
+        concealReveal()
+        if (shown.revealedField == name) return@synchronized
+        val request = revealRequest
+        val wanted: (VaultUiState) -> Boolean = {
+            request == revealRequest && it.route == Route.LIST && it.detail === view
         }
-        work(isRelevant = { scope == scopeVersion }) {
-            val value = session.reveal(view.summary.vaultId, view.summary.itemId, name)
-                .consumed { String(it, Charsets.UTF_8) }
-            synchronized(gate) {
-                if (request != revealRequest || state.value.route != Route.LIST || state.value.detail !== view) {
-                    return@synchronized
-                }
-                val shown = update {
-                    it.copy(revealedField = name, revealedValue = value, revealStartedAtNanos = System.nanoTime())
-                }
-                if (shown) {
+        state.update { it.copy(error = null, errorField = null) }
+        read(wanted) {
+            val value = readAfterBusy(wanted) {
+                session.reveal(view.summary.vaultId, view.summary.itemId, name)
+            } ?: return@read
+            value.consumed { bytes ->
+                synchronized(gate) {
+                    if (!isCurrent(wanted)) return@consumed
+                    update {
+                        it.copy(
+                            revealedField = name,
+                            revealedValue = bytes.decodeToString(),
+                            revealStartedAtNanos = System.nanoTime(),
+                        )
+                    }
                     revealExpiry = viewModelScope.launch {
                         delay(REVEAL_MILLIS)
                         synchronized(gate) {
-                            val current = state.value
-                            if (request == revealRequest && current.detail === view && current.revealedField == name) {
-                                concealReveal(expiredField = name)
-                            }
+                            if (isCurrent(wanted)) concealReveal(expiredField = name)
                         }
                     }
                 }
@@ -1232,32 +1399,29 @@ class VaultViewModel(
         }
     }
 
-    fun copy(name: String, label: String, target: ItemSummary? = state.value.detail?.summary) {
-        synchronized(gate) {
-            val item = target ?: return
-            val current = state.value
-            if (!current.isShowing(item)) return
-            val view = current.detail
-            val request = revealRequest
-            val scope = scopeVersion
-            val nativeGeneration = unlockedGeneration() ?: return
-            fun stillShowing(): Boolean =
-                request == revealRequest && state.value.detail === view && state.value.isShowing(item)
-
-            work(isRelevant = { scope == scopeVersion }) {
-                if (!synchronized(gate) { isCurrent() && stillShowing() }) return@work
-                val revealed = try {
-                    session.reveal(item.vaultId, item.itemId, name, nativeGeneration)
-                } catch (_: ObsidianException.Locked) {
-                    return@work
-                }
-                revealed.consumed { value ->
-                    withContext(Dispatchers.Main.immediate) {
-                        synchronized(gate) {
-                            if (isCurrent() && stillShowing() && unlockedGeneration() == nativeGeneration) {
-                                copyToClipboard(label, value)
-                                update { it.copy(copied = name) }
-                            }
+    fun copy(name: String, label: String, target: ItemSummary? = state.value.detail?.summary) = synchronized(gate) {
+        val item = target ?: return@synchronized
+        val shown = state.value
+        if (!shown.isShowing(item)) return@synchronized
+        val view = shown.detail
+        val presentation = detailPresentation
+        val request = revealRequest
+        val nativeGeneration = nativeUnlockGeneration ?: return@synchronized
+        val wanted: (VaultUiState) -> Boolean = {
+            request == revealRequest && presentation == detailPresentation && it.detail === view && it.isShowing(item)
+        }
+        read(wanted) {
+            val value = try {
+                readAfterBusy(wanted) { session.reveal(item.vaultId, item.itemId, name, nativeGeneration) }
+            } catch (_: ObsidianException.Locked) {
+                return@read
+            } ?: return@read
+            value.consumed { bytes ->
+                withContext(Dispatchers.Main.immediate) {
+                    synchronized(gate) {
+                        if (isCurrent(wanted) && unlockedGeneration() == nativeGeneration) {
+                            copyToClipboard(label, bytes)
+                            update { it.copy(copied = name) }
                         }
                     }
                 }
@@ -1265,20 +1429,36 @@ class VaultViewModel(
         }
     }
 
-    private fun VaultUiState.isShowing(target: ItemSummary?): Boolean {
-        return target != null && route == Route.LIST && draft == null && detail?.summary === target
-    }
+    private fun VaultUiState.isShowing(target: ItemSummary?): Boolean =
+        target != null && route == Route.LIST && draft == null && !detailLoading && detail?.summary === target
 
-    private fun editableVault(item: ItemSummary): String? = try {
-        item.vaultId.takeIf { item.kind == "login" && session.canEditItem(it, item.itemId) }
-    } catch (_: ObsidianException) {
-        null
+    private fun editableVault(item: ItemSummary): String? =
+        item.vaultId.takeIf { item.kind == "login" && canEditLogin(it, item.itemId) }
+
+    private fun canEditLogin(vaultId: String, itemId: String): Boolean = try {
+        session.canEditItem(vaultId, itemId)
+    } catch (failure: ObsidianException) {
+        if (failure is ObsidianException.Busy) throw failure
+        false
     }
 
     private fun unlockedGeneration(): ULong? = try {
         session.unlockGeneration()
     } catch (_: ObsidianException) {
         null
+    }
+
+    private fun read(wanted: (VaultUiState) -> Boolean, step: suspend Work.() -> Unit) {
+        val work = currentWork()
+        viewModelScope.launch(worker) {
+            try {
+                work.step()
+            } catch (failure: ObsidianException) {
+                work.update {
+                    if (wanted(it)) it.copy(error = message(failure), errorField = null) else it
+                }
+            }
+        }
     }
 
     fun clearNotice() = state.update { it.copy(notice = null) }
@@ -1303,9 +1483,11 @@ class VaultViewModel(
     }
 
     private fun Work.showItems(notice: String? = null) {
+        val nativeGeneration = session.unlockGeneration()
         val vaults = session.vaults()
         val items = session.items(null)
-        update {
+        val shown = update {
+            nativeUnlockGeneration = nativeGeneration
             forgetRecoveryKey()
             it.copy(
                 route = home(),
@@ -1321,6 +1503,9 @@ class VaultViewModel(
                 items = items,
                 notice = notice,
             )
+        }
+        if (shown) {
+            requestSync(perform = session::syncNow)
         }
     }
 
@@ -1369,11 +1554,12 @@ class VaultViewModel(
     public override fun onCleared() {
         synchronized(gate) {
             generation++
-            scopeVersion++
+            nativeUnlockGeneration = null
             clearGenerated()
             forgetRecoveryKey()
             dropBackup()
             dropRestore()
+            syncLink = null
             state.value = VaultUiState()
         }
         session.lock()
@@ -1386,13 +1572,14 @@ class VaultViewModel(
         fill(0)
     }
 
+    private fun currentWork(): Work = synchronized(gate) { Work(generation) }
+
     private fun work(
         savingDraft: Boolean = false,
         on: CoroutineDispatcher = worker,
-        isRelevant: () -> Boolean = { true },
         step: suspend Work.() -> Unit,
     ) {
-        val work = Work(synchronized(gate) { generation }, isRelevant)
+        val work = currentWork()
         viewModelScope.launch {
             val started = work.update {
                 it.copy(
@@ -1404,7 +1591,9 @@ class VaultViewModel(
             }
             if (!started) return@launch
             try {
-                withContext(on) { work.step() }
+                withContext(on) {
+                    if (savingDraft) work.withItemWrites { work.step() } else work.step()
+                }
             } catch (failure: ObsidianException) {
                 if (failure is ObsidianException.DeviceKey &&
                     failure.reason is DeviceKeyException.Invalidated
@@ -1426,8 +1615,111 @@ class VaultViewModel(
         }
     }
 
-    private inner class Work(private val era: Int, private val isRelevant: () -> Boolean) {
-        fun isCurrent(): Boolean = era == generation && isRelevant()
+    private inner class Work(private val era: Int) {
+        private var openedSession = false
+
+        fun isCurrent(wanted: (VaultUiState) -> Boolean = { true }): Boolean = synchronized(gate) {
+            era == generation && wanted(state.value)
+        }
+
+        suspend fun awaitItemWrites(): Boolean = itemWrites.withLock { isCurrent { true } }
+
+        suspend fun withItemWrites(step: suspend () -> Unit) = itemWrites.withLock {
+            if (isCurrent { true }) step()
+        }
+
+        suspend fun <T> readAfterBusy(wanted: (VaultUiState) -> Boolean, read: () -> T): T? {
+            if (!isCurrent(wanted)) return null
+            return try {
+                read()
+            } catch (_: ObsidianException.Busy) {
+                itemWrites.withLock { if (isCurrent(wanted)) read() else null }
+            }
+        }
+
+        fun refreshVaultCatalog(request: Long) {
+            val vaults = try {
+                session.vaults()
+            } catch (failure: ObsidianException) {
+                update {
+                    if (isCurrentSync(request)) it.copy(error = message(failure), errorField = null) else it
+                }
+                return
+            }
+            synchronized(gate) {
+                if (!isCurrentSync(request)) return
+                val current = state.value
+                val selected = current.selectedVaultId?.takeIf { id -> vaults.any { it.id == id } }
+                val removed = current.vaults.any { old -> vaults.none { it.id == old.id } }
+                val clearDetail = selected != current.selectedVaultId ||
+                    current.detail?.let { detail -> vaults.none { it.id == detail.summary.vaultId } } == true
+                if (clearDetail || (removed && current.detailLoading)) leaveDetail()
+                update {
+                    it.copy(
+                        vaults = vaults,
+                        selectedVaultId = selected,
+                        detail = if (clearDetail) null else it.detail,
+                        editableVaultId = if (clearDetail) null else it.editableVaultId,
+                        copied = if (clearDetail) null else it.copied,
+                    )
+                }
+            }
+        }
+
+        suspend fun refreshCurrentItems() {
+            val (request, vaultId, query) = synchronized(gate) {
+                if (era != generation) return
+                val current = state.value
+                Triple(++itemsRequest, current.selectedVaultId, current.query)
+            }
+            refreshItems(request, vaultId, query)
+        }
+
+        suspend fun refreshItems(request: Long, vaultId: String?, query: String, deferBusy: Boolean = false) {
+            val wanted: (VaultUiState) -> Boolean = { request == itemsRequest }
+            if (!isCurrent(wanted)) return
+            try {
+                val items = if (deferBusy) {
+                    readAfterBusy(wanted) { scopedItems(vaultId, query) } ?: return
+                } else scopedItems(vaultId, query)
+                update { if (wanted(it)) it.copy(items = items, itemsLoading = false) else it }
+            } catch (failure: ObsidianException) {
+                update {
+                    if (wanted(it)) {
+                        it.copy(itemsLoading = false, error = message(failure), errorField = null)
+                    } else it
+                }
+            }
+        }
+
+        fun beginSync(serverUrl: String?): Long? = synchronized(gate) {
+            if (era != generation || holder != era) return null
+            val current = state.value
+            when (current.route) {
+                Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK -> Unit
+                else -> return null
+            }
+            if (current.syncing && serverUrl == null) return null
+            state.update {
+                if (serverUrl == null) it.copy(syncing = true)
+                else it.copy(syncing = true, error = null, errorField = null)
+            }
+            ++syncRequest
+        }
+
+        fun isCurrentSync(request: Long): Boolean = synchronized(gate) {
+            era == generation && request == syncRequest
+        }
+
+        fun updateSyncLink(
+            request: Long,
+            link: Pair<String, String>?,
+            change: (VaultUiState) -> VaultUiState,
+        ): Boolean = synchronized(gate) {
+            if (!isCurrentSync(request)) return false
+            setSyncLink(link, change)
+            true
+        }
 
         fun update(change: (VaultUiState) -> VaultUiState): Boolean = synchronized(gate) {
             if (!isCurrent()) return false
@@ -1436,6 +1728,7 @@ class VaultViewModel(
         }
 
         fun claim(recoveryKey: ByteArray? = null): Boolean = synchronized(gate) {
+            openedSession = true
             if (era != generation) return false
             holder = era
             forgetRecoveryKey()
@@ -1448,7 +1741,7 @@ class VaultViewModel(
         }
 
         fun release() = synchronized(gate) {
-            if (era == generation || holder == generation || session.isLocked()) return@synchronized
+            if (!openedSession || era == generation || holder == generation || session.isLocked()) return@synchronized
             session.lock()
         }
     }
@@ -1464,6 +1757,7 @@ class VaultViewModel(
         is ObsidianException.PasswordTooWeak -> "This password is too weak to protect a vault."
         is ObsidianException.InvalidInput -> "Check the values you entered."
         is ObsidianException.Locked -> "This vault is locked."
+        is ObsidianException.Busy -> "This vault is busy. Try again."
         else -> "Obsidian could not finish that. Try again."
     }
 
