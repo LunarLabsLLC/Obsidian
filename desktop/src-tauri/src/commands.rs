@@ -64,7 +64,6 @@ pub async fn create_account(
     let (server, email) = (filled(server), filled(email));
     run(app, move |app, session| {
         let kit = session.create_account(&password, server.as_deref(), email.as_deref())?;
-        #[cfg(unix)]
         resume_ssh_agent(app);
         Ok(kit)
     })
@@ -138,7 +137,6 @@ pub async fn unlock(
 ) -> AppResult<()> {
     run(app, move |app, session| {
         session.unlock(&password, secret_key.as_deref().map(String::as_str))?;
-        #[cfg(unix)]
         resume_ssh_agent(app);
         Ok(())
     })
@@ -465,7 +463,6 @@ pub async fn sign_in(
 ) -> AppResult<()> {
     run(app, move |app, session| {
         session.sign_in(&server, &account, &password, &secret_key)?;
-        #[cfg(unix)]
         resume_ssh_agent(app);
         Ok(())
     })
@@ -680,6 +677,9 @@ fn resume_ssh_agent(app: &AppHandle) {
         ssh_agent::APPROVAL_TIMEOUT,
     );
 }
+
+#[cfg(not(unix))]
+fn resume_ssh_agent(_: &AppHandle) {}
 
 #[cfg(unix)]
 #[tauri::command]

@@ -423,6 +423,7 @@ fn desktop_sync_preserves_the_account_gone_code() {
 pub mod tests {
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc;
+    #[cfg(unix)]
     use std::time::Duration;
 
     use obsidian_cli::net::auth;
@@ -663,8 +664,10 @@ pub mod tests {
         assert!(!session.is_unlocked());
     }
 
+    #[cfg(unix)]
     struct Paused<'a>(&'a Server);
 
+    #[cfg(unix)]
     impl<'a> Paused<'a> {
         fn new(server: &'a Server) -> Self {
             signal(server, "-STOP");
@@ -672,12 +675,14 @@ pub mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for Paused<'_> {
         fn drop(&mut self) {
             signal(self.0, "-CONT");
         }
     }
 
+    #[cfg(unix)]
     fn signal(server: &Server, name: &str) {
         let status = Command::new("kill")
             .arg(name)
