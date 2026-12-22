@@ -14,6 +14,7 @@ enum class BackupStep {
 }
 
 enum class BackupFailure(val message: String) {
+    KEY_UNCONFIRMED_ELSEWHERE("Confirm the new Recovery Key on the device that replaced it, then sync both devices before saving a backup."),
     NOT_MADE("Couldn’t make the backup. Try again."),
     NOT_WRITTEN("Couldn’t save the file here."),
 }

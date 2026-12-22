@@ -221,6 +221,23 @@ class SaveBackupTest {
     }
 
     @Test
+    fun aKeyReplacedOnAPeerBlocksRetryUntilTheDialogIsReopened() = runTest(dispatcher) {
+        var attempts = 0
+        vault.backup = {
+            attempts++
+            throw ObsidianException.RecoveryKeyUnconfirmedElsewhere()
+        }
+        val model = opened()
+        model.makeBackup()
+        advanceUntilIdle()
+
+        assertEquals(BackupState(failure = BackupFailure.KEY_UNCONFIRMED_ELSEWHERE), model.ui.value.backup)
+        model.makeBackup()
+        advanceUntilIdle()
+        assertEquals(1, attempts)
+    }
+
+    @Test
     fun theSuggestedNameOnlyCarriesTheDate() =
         assertEquals("obsidian-backup-2026-01-05.obsidian", backupFileName(LocalDate.of(2026, 1, 5)))
 

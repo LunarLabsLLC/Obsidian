@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 enum BackupRefusal: Error, Equatable {
     case noRecoveryKey
     case unconfirmedRecoveryKey
+    case recoveryKeyUnconfirmedElsewhere
     case notMade
     case notSaved
 }
@@ -44,6 +45,7 @@ struct BackupSave {
 
     var ready: Bool {
         !making && !exporting && refusal != .unconfirmedRecoveryKey
+            && refusal != .recoveryKeyUnconfirmedElsewhere
     }
 
     mutating func begin() {

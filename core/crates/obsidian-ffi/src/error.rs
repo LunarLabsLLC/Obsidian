@@ -121,6 +121,8 @@ pub enum ObsidianError {
     AccountDeletionOutcomeUnknown,
     #[error("the server holds an unfinished sign-up made before this account's keys changed")]
     SignupKeyMismatch,
+    #[error("the Recovery Key must be confirmed on the device that replaced it")]
+    RecoveryKeyUnconfirmedElsewhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -206,8 +208,8 @@ impl From<VaultError> for ObsidianError {
             | VaultError::NotTrashed
             | VaultError::RecoveryKeyUnconfirmed
             | VaultError::RecoveryKeyPending
-            | VaultError::RecoveryKeyUnconfirmedElsewhere
             | VaultError::StaleGrant => Self::NotAllowed,
+            VaultError::RecoveryKeyUnconfirmedElsewhere => Self::RecoveryKeyUnconfirmedElsewhere,
             VaultError::WeakPassword => Self::PasswordTooWeak,
             VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
             VaultError::Damaged => Self::Damaged,

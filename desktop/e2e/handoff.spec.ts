@@ -274,14 +274,22 @@ for (const [error, sentence, retry] of [
   });
 }
 
-test('a backup waits for a checked Recovery Key', async ({ page }) => {
-  const dialog = await openBackup(page, { backupResults: [{ error: 'recovery-key-unconfirmed' }] });
-  const save = dialog.getByRole('button', { name: 'Save backup' });
-  await save.click();
-  await expect(dialog.getByRole('alert')).toHaveText('Save and check your Recovery Key first.');
-  await expect(save).toBeDisabled();
-  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
-});
+for (const [error, message] of [
+  ['recovery-key-unconfirmed', 'Save and check your Recovery Key first.'],
+  [
+    'recovery-key-unconfirmed-elsewhere',
+    'Confirm the new Recovery Key on the device that replaced it, then sync both devices before saving a backup.'
+  ]
+] as const) {
+  test(`a backup waits for a checked Recovery Key when ${error}`, async ({ page }) => {
+    const dialog = await openBackup(page, { backupResults: [{ error }] });
+    const save = dialog.getByRole('button', { name: 'Save backup' });
+    await save.click();
+    await expect(dialog.getByRole('alert')).toHaveText(message);
+    await expect(save).toBeDisabled();
+    await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused();
+  });
+}
 
 test('a vault without a Recovery Key offers no backup', async ({ page }) => {
   const dialog = await openBackup(page, { backupResults: [{ error: 'no-recovery-key' }] });

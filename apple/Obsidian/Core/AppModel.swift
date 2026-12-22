@@ -508,6 +508,8 @@ final class AppModel: ObservableObject {
             return .success(SealedBackup(bytes: bytes, generation: era))
         case .failure(ObsidianError.NoRecoveryKey):
             return .failure(.noRecoveryKey)
+        case .failure(ObsidianError.RecoveryKeyUnconfirmedElsewhere):
+            return .failure(.recoveryKeyUnconfirmedElsewhere)
         case .failure(ObsidianError.NotAllowed):
             let pending = try? session.pendingRecoveryKey()
             return .failure(pending == nil ? .notMade : .unconfirmedRecoveryKey)

@@ -83,6 +83,9 @@ test('a backup is picked, opened with its old key, reviewed and added once', asy
 
   await primary(page, 'Add 42 items').click();
   await expect(page.getByRole('heading', { name: '42 items added' })).toBeFocused();
+  await expect(
+    page.getByText('Shares, organizations and emergency access of the old account did not come back.', { exact: true })
+  ).toBeVisible();
   await expect(page.getByText('7 items were already here.')).toBeVisible();
   expect(await calls(page, 'restore_apply')).toEqual([{ ticket: 'first' }]);
   await primary(page, 'Done').click();
