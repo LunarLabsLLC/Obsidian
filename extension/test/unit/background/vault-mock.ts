@@ -31,6 +31,7 @@ const names = [
   "touch",
   "recent",
   "flush",
+  "flushForCopy",
   "removeVault",
   "generate",
 ];

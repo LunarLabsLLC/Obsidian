@@ -77,6 +77,7 @@ let open: {
   epoch: number;
 } | null = null;
 let closing: Promise<void> | undefined;
+let closingWrite: Promise<void> | undefined;
 let lockGeneration = 0;
 let nextEpoch = 0;
 let described: VaultShape | null | undefined;
@@ -240,7 +241,8 @@ export async function forgetSecretKey(): Promise<void> {
 export function lock(): void {
   lockGeneration++;
   if (!open) return;
-  closing = open.storage.flush().catch(() => undefined);
+  closingWrite = open.storage.flush();
+  closing = closingWrite.catch(() => undefined);
   open.vault.lock();
   open = null;
   for (const listener of listeners) listener(false);
@@ -359,6 +361,11 @@ export async function flush(): Promise<void> {
   await (open?.storage.flush() ?? closing);
 }
 
+export async function flushForCopy(): Promise<void> {
+  await (open?.storage.flush() ?? closingWrite);
+  await closing;
+}
+
 function finishClosing(change: () => Promise<void>): Promise<void> {
   const pending = (closing ?? Promise.resolve()).then(change);
   closing = pending.catch(() => undefined);
@@ -369,6 +376,7 @@ export async function removeVault(): Promise<void> {
   lock();
   await finishClosing(async () => {
     await removeStore();
+    closingWrite = undefined;
     forgetShape();
   });
 }

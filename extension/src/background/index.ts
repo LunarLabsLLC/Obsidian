@@ -487,7 +487,7 @@ async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
     case "settings:state":
       return settingsState();
     case "settings:flush":
-      await vault.flush();
+      await vault.flushForCopy();
       return true;
     case "settings:remove-key":
       await vault.forgetSecretKey();

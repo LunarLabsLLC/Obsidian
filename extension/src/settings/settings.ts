@@ -1,7 +1,7 @@
 import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
 import { followOwnOffer, thisBrowsersOffer } from "../shared/own-offer.ts";
 import { readStore } from "../shared/store.ts";
-import { announce, dialog, h, icon, mark } from "../shared/ui/ui.ts";
+import { announce, dialog, flash, h, icon, mark } from "../shared/ui/ui.ts";
 import { ENTER_KEY, KEY_PAGE } from "../shared/unlock.ts";
 import { latestOnly } from "./latest.ts";
 
@@ -74,13 +74,23 @@ function size(bytes: number): string {
 }
 
 async function download(button: HTMLButtonElement): Promise<void> {
+  if (button.getAttribute("aria-busy") === "true") return;
   button.setAttribute("aria-busy", "true");
   button.replaceChildren(h("span", { class: "spinner" }), "Saving a copy");
-  await ask({ kind: "settings:flush" });
-  const bytes = await readStore();
-  button.removeAttribute("aria-busy");
-  button.replaceChildren(icon("action.download"), "Save a copy");
-  if (!bytes) return;
+  let bytes: Awaited<ReturnType<typeof readStore>> = null;
+  try {
+    const flushed = await ask<boolean>({ kind: "settings:flush" });
+    if (flushed === true) bytes = await readStore();
+  } catch {
+    bytes = null;
+  } finally {
+    button.removeAttribute("aria-busy");
+    button.replaceChildren(icon("action.download"), "Save a copy");
+  }
+  if (!bytes) {
+    flash(button.closest(".setting")?.querySelector(".setting__desc") ?? null, "Couldn’t save a copy. Try again.");
+    return;
+  }
   const now = new Date();
   const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
   const name = `obsidian-vault-${date}.sqlite`;
