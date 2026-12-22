@@ -111,7 +111,7 @@ fun ItemRow(
             .drawBehind {
                 if (selected) drawRect(marker, size = Size(Space.hair.toPx(), size.height))
             }
-            .semantics { this.selected = selected }
+            .semantics { if (selected) this.selected = true }
             .clickable(enabled = enabled, onClickLabel = "Open", role = Role.Button) { onClick() }
             .padding(
                 start = Space.medium,
@@ -167,7 +167,7 @@ fun FieldRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.weight(1f).semantics(mergeDescendants = true) {},
             verticalArrangement = Arrangement.spacedBy(Space.hair),
         ) {
             Label(label, style = text.label, color = colors.textSecondary)
