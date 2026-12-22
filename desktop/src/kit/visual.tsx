@@ -1,4 +1,4 @@
-import '../../../design/prototypes/shared/icons.js';
+import '../../../design/prototypes/shared/icons-open.js';
 import { createElement, type ReactNode } from 'react';
 
 type IconNode = [string, Record<string, string>];
@@ -70,17 +70,19 @@ export function Tile({
   glyph,
   text,
   color,
+  children,
   size = 28
 }: {
   glyph?: string;
   text?: string;
   color?: string;
+  children?: ReactNode;
   size?: number;
 }) {
-  const iconSize = size >= 56 ? 24 : size >= 40 ? 20 : size >= 28 ? 16 : 12;
+  const iconSize = size >= 76 ? 36 : size >= 56 ? 24 : size >= 40 ? 20 : size >= 28 ? 16 : 12;
   return (
     <span className={size === 28 ? 'tile' : `tile tile--${size}`} data-color={color} aria-hidden="true">
-      {glyph ? <Icon name={glyph} size={iconSize} /> : text}
+      {children ?? (glyph ? <Icon name={glyph} size={iconSize} /> : text)}
     </span>
   );
 }

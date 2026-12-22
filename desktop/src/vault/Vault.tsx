@@ -50,14 +50,14 @@ import { SetupQr } from './SetupQr';
 import { SshApprovals } from './SshApprovals';
 import { TypePicker } from './TypePicker';
 import { VaultForm } from './VaultForm';
-import { VaultTile } from './VaultTile';
+import { VaultTile, vaultIcon } from './VaultTile';
 
 type Scope =
   | { kind: 'all' }
   | { kind: 'favourites' }
   | { kind: 'trash' }
   | { kind: 'vault'; id: string }
-  | { kind: 'type'; id: string }
+  | { kind: 'codes' }
   | { kind: 'tag'; id: string };
 
 type View = { kind: 'item' } | { kind: 'form'; mode: FormMode } | { kind: 'bulk' };
@@ -76,7 +76,7 @@ const SORTS: [Sort, string][] = [
   ['title', 'Title'],
   ['created', 'Date created']
 ];
-const WIDTHS = { sidebar: [200, 320, 240], list: [320, 420, 360] };
+const WIDTHS = { sidebar: [200, 320, 248], list: [320, 480, 417] };
 const SYNC_LABEL: Record<Sync, string> = {
   local: 'This device only',
   syncing: 'Syncing',
@@ -101,7 +101,7 @@ function inScope(item: ItemSummary, scope: Scope) {
     scope.kind === 'all' ||
     (scope.kind === 'favourites' && item.favourite) ||
     (scope.kind === 'vault' && item.vault === scope.id) ||
-    (scope.kind === 'type' && item.kind === scope.id) ||
+    (scope.kind === 'codes' && item.copyable.includes('totp')) ||
     (scope.kind === 'tag' && item.tags.includes(scope.id))
   );
 }
@@ -139,7 +139,6 @@ export function Vault({
   const [detail, setDetail] = useState<Detail | null>(null);
   const [qr, setQr] = useState<{ handle: number; updated: number; origin: HTMLElement } | null>(null);
   const [collapsed, setCollapsed] = useState(false);
-  const [typesOpen, setTypesOpen] = useState(false);
   const [layout, setLayout] = useState<'wide' | 'medium' | 'narrow'>('wide');
   const [showItem, setShowItem] = useState(false);
   const [sync, setSync] = useState<Sync>('local');
@@ -687,7 +686,7 @@ export function Vault({
         }
       },
       editable && {
-        label: item.favourite ? 'Remove from favourites' : 'Add to favourites',
+        label: item.favourite ? 'Remove from favorites' : 'Add to favorites',
         icon: 'action.favourite',
         onSelect: () => void toggleFavourite(item)
       },
@@ -715,23 +714,8 @@ export function Vault({
 
   const scopeLabel = (target: Scope) => {
     if (target.kind === 'vault') return vaults.find(vault => vault.id === target.id)?.name ?? 'Vault';
-    if (target.kind === 'type') return typeOf(target.id).label;
     if (target.kind === 'tag') return target.id;
-    return { all: 'All items', favourites: 'Favourites', trash: 'Trash' }[target.kind];
-  };
-
-  const scopeGlyph = (target: Scope) => {
-    if (target.kind === 'vault') {
-      const vault = vaults.find(entry => entry.id === target.id);
-      return vault ? <VaultTile vault={vault} /> : null;
-    }
-    const name =
-      target.kind === 'type'
-        ? typeOf(target.id).icon
-        : target.kind === 'tag'
-          ? 'nav.tags'
-          : { all: 'nav.all-items', favourites: 'nav.favourites', trash: 'nav.trash' }[target.kind];
-    return <Icon name={name} />;
+    return { all: 'All items', favourites: 'Favorites', codes: 'One-time codes', trash: 'Trash' }[target.kind];
   };
 
   const scopeMenu = (anchor: HTMLElement) =>
@@ -746,7 +730,7 @@ export function Vault({
           onSelect: () => goScope({ kind: 'all' })
         },
         {
-          label: 'Favourites',
+          label: 'Favorites',
           icon: 'nav.favourites',
           count: count({ kind: 'favourites' }),
           checked: scope.kind === 'favourites',
@@ -998,19 +982,16 @@ export function Vault({
       key={label + ('id' in target ? target.id : '')}
       type="button"
       className="nav-row"
-      data-tip="right"
-      data-label={label}
+      title={rail ? label : undefined}
       aria-label={total != null ? `${label}, ${plural(total, 'item')}` : label}
       aria-current={!page && same(target, scope) ? 'true' : undefined}
       onClick={() => goScope(target)}
     >
       {lead}
       <span className="nav-row__label">{label}</span>
-      {total != null && <span className="count">{total}</span>}
     </button>
   );
 
-  const usedTypes = Object.keys(TYPES).filter(id => count({ kind: 'type', id }));
   const tags = [...new Set(items.filter(item => !item.trashed).flatMap(item => item.tags))].sort();
   const multi = checked.size > 0;
   const groupOf = (item: ItemSummary) =>
@@ -1081,7 +1062,7 @@ export function Vault({
     if (scope.kind === 'favourites') {
       return (
         <div className="empty">
-          <p className="empty__title">No favourites yet.</p>
+          <p className="empty__title">No favorites yet.</p>
           <p>Mark an item with the star to keep it here.</p>
         </div>
       );
@@ -1227,15 +1208,33 @@ export function Vault({
         />
       )}
       <nav className="sidebar" aria-label="Vaults and filters">
+        <div className="sidebar__brand" role="img" aria-label="Obsidian" />
         <div className="sidebar__scroll">
           <div className="nav-list">
-            {navRow('All items', <Icon name="nav.all-items" />, { kind: 'all' }, count({ kind: 'all' }))}
+            {navRow('All items', <Icon name="nav.all-items" size={20} />, { kind: 'all' }, count({ kind: 'all' }))}
             {navRow(
-              'Favourites',
-              <Icon name="nav.favourites" />,
+              'Favorites',
+              <Icon name="nav.favourites" size={20} />,
               { kind: 'favourites' },
               count({ kind: 'favourites' })
             )}
+            {navRow(
+              'One-time codes',
+              <Icon name="field.totp" size={20} />,
+              { kind: 'codes' },
+              count({ kind: 'codes' })
+            )}
+            <button
+              type="button"
+              className="nav-row"
+              title={rail ? 'Security check' : undefined}
+              aria-label="Security check"
+              aria-current={page?.kind === 'security' ? 'true' : undefined}
+              onClick={showSecurity}
+            >
+              <Icon name="nav.security" size={20} />
+              <span className="nav-row__label">Security check</span>
+            </button>
           </div>
           <div className="nav-head">
             <span>Vaults</span>
@@ -1253,39 +1252,12 @@ export function Vault({
             {vaults.map(vault =>
               navRow(
                 vault.name,
-                <VaultTile vault={vault} />,
+                <Icon name={vaultIcon(vault)} size={20} />,
                 { kind: 'vault', id: vault.id },
                 count({ kind: 'vault', id: vault.id })
               )
             )}
           </div>
-          {usedTypes.length > 0 && (
-            <>
-              <div className="nav-head nav-section--optional">
-                <button
-                  type="button"
-                  className="nav-head__toggle"
-                  aria-expanded={typesOpen}
-                  onClick={() => setTypesOpen(!typesOpen)}
-                >
-                  Types
-                  <Icon name={typesOpen ? 'chevron.down' : 'chevron.right'} size={12} />
-                </button>
-              </div>
-              {typesOpen && (
-                <div className="nav-list nav-section--optional">
-                  {usedTypes.map(id =>
-                    navRow(
-                      typeOf(id).label,
-                      <Icon name={typeOf(id).icon} />,
-                      { kind: 'type', id },
-                      count({ kind: 'type', id })
-                    )
-                  )}
-                </div>
-              )}
-            </>
-          )}
           {tags.length > 0 && (
             <>
               <div className="nav-head nav-section--optional">
@@ -1293,53 +1265,57 @@ export function Vault({
               </div>
               <div className="nav-list nav-section--optional">
                 {tags.map(tag =>
-                  navRow(tag, <Icon name="nav.tags" />, { kind: 'tag', id: tag }, count({ kind: 'tag', id: tag }))
+                  navRow(
+                    tag,
+                    <Icon name="nav.tags" size={20} />,
+                    { kind: 'tag', id: tag },
+                    count({ kind: 'tag', id: tag })
+                  )
                 )}
               </div>
             </>
           )}
+          <div className="nav-list nav-list--more">
+            <button
+              type="button"
+              className="nav-row"
+              title={rail ? 'Shared links' : undefined}
+              aria-label="Shared links"
+              aria-current={page?.kind === 'shared' ? 'true' : undefined}
+              onClick={() =>
+                guard(() => {
+                  setPage({ kind: 'shared' });
+                  setView({ kind: 'item' });
+                })
+              }
+            >
+              <Icon name="action.share-link" size={20} />
+              <span className="nav-row__label">Shared links</span>
+            </button>
+            {navRow('Trash', <Icon name="nav.trash" size={20} />, { kind: 'trash' }, count({ kind: 'trash' }))}
+          </div>
         </div>
         <div className="sidebar__foot">
           <button
             type="button"
             className="nav-row"
-            data-tip="right"
-            data-label="Security Center"
-            aria-label="Security Center"
-            aria-current={page?.kind === 'security' ? 'true' : undefined}
-            onClick={showSecurity}
-          >
-            <Icon name="nav.security" />
-            <span className="nav-row__label">Security Center</span>
-          </button>
-          <button
-            type="button"
-            className="nav-row"
-            data-tip="right"
-            aria-label="Shared links"
-            aria-current={page?.kind === 'shared' ? 'true' : undefined}
-            onClick={() =>
-              guard(() => {
-                setPage({ kind: 'shared' });
-                setView({ kind: 'item' });
-              })
-            }
-          >
-            <Icon name="action.share-link" />
-            <span className="nav-row__label">Shared links</span>
-          </button>
-          {navRow('Trash', <Icon name="nav.trash" />, { kind: 'trash' }, count({ kind: 'trash' }))}
-          <button
-            type="button"
-            className="nav-row"
-            data-tip="right"
-            data-label="Settings"
+            title={rail ? 'Settings' : undefined}
             aria-label="Settings"
             aria-current={page && ['settings', 'import', 'restore'].includes(page.kind) ? 'true' : undefined}
             onClick={() => showSettings('security')}
           >
-            <Icon name="nav.settings" />
+            <Icon name="nav.settings" size={20} />
             <span className="nav-row__label">Settings</span>
+          </button>
+          <button
+            type="button"
+            className="nav-row"
+            title={rail ? 'Lock vault' : undefined}
+            aria-label="Lock vault"
+            onClick={lock}
+          >
+            <Icon name="action.lock" size={20} />
+            <span className="nav-row__label">Lock vault</span>
           </button>
           <div className="account">
             <button
@@ -1375,15 +1351,6 @@ export function Vault({
                   {syncLabel}
                 </span>
               </span>
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Lock"
-              data-tip={rail ? 'right' : 'top'}
-              onClick={lock}
-            >
-              <Icon name="action.lock" />
             </button>
             {layout === 'wide' && (
               <button
@@ -1467,11 +1434,76 @@ export function Vault({
                   aria-expanded="false"
                   onClick={event => scopeMenu(event.currentTarget)}
                 >
-                  {scopeGlyph(scope)}
                   <span className="truncate">{label}</span>
-                  <Icon name="chevron.updown" size={14} />
+                  <Icon name="chevron.down" size={20} />
                 </button>
               </h1>
+              <div className="list-pane__filters">
+                {layout === 'narrow' && multi ? (
+                  <button
+                    type="button"
+                    className="btn btn--quiet"
+                    onClick={() => {
+                      setShowItem(true);
+                      requestAnimationFrame(() => detailEl.current?.focus());
+                    }}
+                  >
+                    {checked.size} selected
+                  </button>
+                ) : (
+                  <span className={multi ? 'count' : 'sr-only'}>
+                    {!snapshot ? '' : multi ? `${checked.size} selected` : plural(visible.length, 'item')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Filter: ${typeFilter ? typeOf(typeFilter).label : 'All types'}`}
+                  aria-pressed={Boolean(typeFilter)}
+                  data-tip="end"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  onClick={event => {
+                    const present = Object.keys(TYPES).filter(id =>
+                      items.some(item => inScope(item, scope) && item.kind === id)
+                    );
+                    openMenu(
+                      event.currentTarget,
+                      [
+                        { label: 'All types', checked: !typeFilter, onSelect: () => setTypeFilter(null) },
+                        { sep: true },
+                        ...present.map(id => ({
+                          label: typeOf(id).label,
+                          icon: typeOf(id).icon,
+                          checked: typeFilter === id,
+                          count: items.filter(item => inScope(item, scope) && item.kind === id).length,
+                          onSelect: () => setTypeFilter(id)
+                        }))
+                      ],
+                      { label: 'Filter by type' }
+                    );
+                  }}
+                >
+                  <Icon name="action.filter" size={20} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  aria-label={`Sort: ${SORTS.find(([id]) => id === sort)?.[1]}`}
+                  data-tip="end"
+                  aria-haspopup="menu"
+                  aria-expanded="false"
+                  onClick={event =>
+                    openMenu(
+                      event.currentTarget,
+                      SORTS.map(([id, text]) => ({ label: text, checked: sort === id, onSelect: () => setSort(id) })),
+                      { label: 'Sort by' }
+                    )
+                  }
+                >
+                  <Icon name="action.sort" size={20} />
+                </button>
+              </div>
             </div>
             <div className="list-pane__tools">
               {notKept && (
@@ -1542,70 +1574,6 @@ export function Vault({
                   </button>
                 </div>
               )}
-              <div className="list-pane__filters">
-                <button
-                  type="button"
-                  className="btn btn--quiet"
-                  aria-haspopup="menu"
-                  aria-expanded="false"
-                  onClick={event => {
-                    const present = Object.keys(TYPES).filter(id =>
-                      items.some(item => inScope(item, scope) && item.kind === id)
-                    );
-                    openMenu(
-                      event.currentTarget,
-                      [
-                        { label: 'All types', checked: !typeFilter, onSelect: () => setTypeFilter(null) },
-                        { sep: true },
-                        ...present.map(id => ({
-                          label: typeOf(id).label,
-                          icon: typeOf(id).icon,
-                          checked: typeFilter === id,
-                          count: items.filter(item => inScope(item, scope) && item.kind === id).length,
-                          onSelect: () => setTypeFilter(id)
-                        }))
-                      ],
-                      { label: 'Filter by type' }
-                    );
-                  }}
-                >
-                  <Icon name="action.filter" size={14} />
-                  {typeFilter ? typeOf(typeFilter).label : 'All types'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--quiet"
-                  aria-haspopup="menu"
-                  aria-expanded="false"
-                  onClick={event =>
-                    openMenu(
-                      event.currentTarget,
-                      SORTS.map(([id, text]) => ({ label: text, checked: sort === id, onSelect: () => setSort(id) })),
-                      { label: 'Sort by' }
-                    )
-                  }
-                >
-                  <Icon name="action.sort" size={14} />
-                  {SORTS.find(([id]) => id === sort)?.[1]}
-                </button>
-                <span className="grow" />
-                {layout === 'narrow' && multi ? (
-                  <button
-                    type="button"
-                    className="btn btn--quiet"
-                    onClick={() => {
-                      setShowItem(true);
-                      requestAnimationFrame(() => detailEl.current?.focus());
-                    }}
-                  >
-                    {checked.size} selected
-                  </button>
-                ) : (
-                  <span className="count">
-                    {!snapshot ? '' : multi ? `${checked.size} selected` : plural(visible.length, 'item')}
-                  </span>
-                )}
-              </div>
             </div>
           </div>
           <div className="list-pane__scroll">
@@ -1630,9 +1598,11 @@ export function Vault({
             >
               {groups.map(([name, rows]) => (
                 <div key={name} role="group" aria-label={name}>
-                  <div className="group-head" role="presentation">
-                    {name}
-                  </div>
+                  {sort === 'title' && (
+                    <div className="group-head" role="presentation">
+                      {name}
+                    </div>
+                  )}
                   {rows.map(item => (
                     <Row
                       key={item.handle}
@@ -1672,7 +1642,7 @@ export function Vault({
           tabIndex={-1}
           aria-label={
             page?.kind === 'security'
-              ? 'Security Center'
+              ? 'Security check'
               : page?.kind === 'import'
                 ? 'Import'
                 : page?.kind === 'restore'

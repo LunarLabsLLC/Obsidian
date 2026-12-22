@@ -188,7 +188,7 @@ test('navigation waits for a running restore but locking does not', async ({ pag
   await expect(primary(page, 'Adding items…')).toHaveAttribute('aria-busy', 'true');
   await expect(primary(page, 'Cancel')).toBeDisabled();
   await page.keyboard.press('Escape');
-  await page.getByRole('button', { name: 'Security Center' }).click();
+  await page.getByRole('button', { name: 'Security check' }).click();
   await expect(page.getByRole('heading', { name: 'Review the backup' })).toBeVisible();
 
   await page.keyboard.press('Control+Shift+L');

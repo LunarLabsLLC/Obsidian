@@ -1,10 +1,12 @@
 import '../../design/tokens/tokens.css';
+import './theme.css';
 import '../../design/prototypes/shared/base.css';
 import '../../design/prototypes/shared/vault.css';
 import '../../design/prototypes/shared/flows.css';
 import '../../design/prototypes/shared/security.css';
 import '../../design/prototypes/shared/share.css';
 import './app.css';
+import './vault/vault.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App';

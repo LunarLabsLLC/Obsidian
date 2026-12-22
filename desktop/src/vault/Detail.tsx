@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import { api, errorText, type FieldView, type Detail as ItemDetail, type ItemSummary, type VaultView } from '../api';
 import { CopyButton, Totp } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
@@ -6,14 +6,14 @@ import { Icon, Secret, Status, Strength } from '../kit/visual';
 import { type Finding, findingSummary, isFair, label, severity } from '../security/model';
 import { fieldLabel, formatDate, typeOf, versionText } from './model';
 import { ItemTile } from './Row';
-import { VaultTile } from './VaultTile';
+import { vaultIcon } from './VaultTile';
 
 function UrlValue({ value }: { value: string }) {
   try {
     const url = new URL(value);
     return (
       <span className="ident">
-        <span className="url__rest">{`${url.protocol}//`}</span>
+        {url.protocol !== 'https:' && <span className="url__rest">{`${url.protocol}//`}</span>}
         {url.host}
         <span className="url__rest">{url.pathname === '/' ? '' : url.pathname + url.search}</span>
       </span>
@@ -74,7 +74,7 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
     <>
       <dd className="field-row__value">
         <Secret value={value} id={id} />
-        {field.strength !== null && <Strength score={field.strength} />}
+        {field.strength !== null && (value !== null || field.strength < 4) && <Strength score={field.strength} />}
       </dd>
       <dd className="field-row__actions">
         <button
@@ -93,11 +93,63 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
             }
           }}
         >
-          <Icon name={value === null ? 'action.reveal' : 'action.conceal'} />
+          <Icon name={value === null ? 'action.reveal' : 'action.conceal'} size={20} />
         </button>
-        <CopyButton label={`Copy ${noun}`} what={label} tip="top-end" copy={() => api.copy(handle, field.name)} />
+        {field.name === 'password' ? (
+          <CopyButton
+            label="Copy password"
+            what="Password"
+            className="btn btn--primary copy-key"
+            copied="Password copied"
+            size={20}
+            copy={() => api.copy(handle, field.name)}
+          >
+            Copy password
+          </CopyButton>
+        ) : (
+          <CopyButton
+            label={`Copy ${noun}`}
+            what={label}
+            tip="top-end"
+            size={20}
+            copy={() => api.copy(handle, field.name)}
+          />
+        )}
       </dd>
     </>
+  );
+}
+
+function CodeRow({ handle, label, copy }: { handle: number; label: string; copy: ReactNode }) {
+  const [shown, setShown] = useState(false);
+  const noun = label.toLowerCase();
+  return (
+    <div className="field-row">
+      <dt className="field-row__label">{label}</dt>
+      <dd className="field-row__value">
+        {shown ? (
+          <Totp handle={handle} />
+        ) : (
+          <span className="secret secret--masked">
+            <span aria-hidden="true">••• •••</span>
+            <span className="sr-only">Hidden</span>
+          </span>
+        )}
+      </dd>
+      <dd className="field-row__actions">
+        <button
+          type="button"
+          className="icon-btn"
+          aria-label={`${shown ? 'Hide' : 'Show'} ${noun}`}
+          aria-pressed={shown}
+          data-tip="top-end"
+          onClick={() => setShown(!shown)}
+        >
+          <Icon name={shown ? 'action.conceal' : 'action.reveal'} size={20} />
+        </button>
+        {copy}
+      </dd>
+    </div>
   );
 }
 
@@ -116,19 +168,12 @@ function FieldRow({
       label={`Copy ${label.toLowerCase()}`}
       what={label}
       tip="top-end"
+      size={20}
       copy={() => api.copy(detail.handle, field.name)}
     />
   );
   if (field.kind === 'totp') {
-    return (
-      <div className="field-row">
-        <dt className="field-row__label">{label}</dt>
-        <dd className="field-row__value">
-          <Totp handle={detail.handle} />
-        </dd>
-        <dd className="field-row__actions">{copy}</dd>
-      </div>
-    );
+    return <CodeRow key={detail.handle} handle={detail.handle} label={label} copy={copy} />;
   }
   if (field.concealed) {
     return (
@@ -162,7 +207,7 @@ function FieldRow({
             data-tip="top-end"
             onClick={() => onOpen(field.name)}
           >
-            <Icon name="action.open" />
+            <Icon name="action.open" size={20} />
           </button>
         )}
         {field.kind !== 'boolean' && field.value !== null && copy}
@@ -208,86 +253,93 @@ export function DetailView({
   }
   return (
     <>
-      <header className="detail__head">
-        <ItemTile item={detail} size={40} />
-        <div className="detail__titles">
-          <h2 className="t-heading">{detail.title}</h2>
-          <div className="detail__meta">
+      <header className="detail__head detail__head--item">
+        <div className="detail__bar">
+          <p className="detail__path">
             {vault && (
-              <span>
-                <VaultTile vault={vault} />
-                {vault.name}
-              </span>
+              <>
+                <Icon name={vaultIcon(vault)} size={20} />
+                <span className="truncate">{vault.name}</span>
+                <Icon name="chevron.right" size={18} />
+              </>
             )}
             <span>{type.label}</span>
-            {detail.trashed && <span>In trash</span>}
-            {first && (
-              <Status
-                kind={kind}
-                icon={kind === 'info' ? undefined : `finding.${first.check}`}
-                label={first.check === 'breached' ? 'Password found in a breach list' : label(first)}
-              />
-            )}
-          </div>
-        </div>
-        {detail.trashed ? (
-          editable && (
-            <div className="cluster cluster--4">
-              <button type="button" className="btn" onClick={onRestore}>
-                <Icon name="action.restore" />
-                Restore
-              </button>
-              <button type="button" className="btn btn--danger" onClick={onDelete}>
-                <Icon name="action.delete" />
-                Delete forever
-              </button>
-            </div>
-          )
-        ) : (
-          <div className="cluster cluster--4">
-            {editable && (
-              <>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  aria-label="Favourite"
-                  aria-pressed={detail.favourite}
-                  data-tip=""
-                  onClick={onFavourite}
-                >
-                  <Icon name="action.favourite" className="icon--fillable" />
+          </p>
+          {detail.trashed ? (
+            editable && (
+              <div className="cluster cluster--4">
+                <button type="button" className="btn" onClick={onRestore}>
+                  <Icon name="action.restore" />
+                  Restore
                 </button>
-                {onShare && (
+                <button type="button" className="btn btn--danger" onClick={onDelete}>
+                  <Icon name="action.delete" />
+                  Delete forever
+                </button>
+              </div>
+            )
+          ) : (
+            <div className="cluster cluster--4">
+              {editable && (
+                <>
                   <button
                     type="button"
                     className="icon-btn"
-                    aria-label="Share by link"
-                    aria-haspopup="dialog"
+                    aria-label="Favorite"
+                    aria-pressed={detail.favourite}
                     data-tip=""
-                    onClick={onShare}
+                    onClick={onFavourite}
                   >
-                    <Icon name="action.share-link" />
+                    <Icon name="action.favourite" size={20} className="icon--fillable" />
                   </button>
-                )}
-                <button type="button" className="btn" onClick={onEdit}>
-                  <Icon name="action.edit" />
-                  Edit
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="More actions"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              data-tip="end"
-              onClick={event => onMore(event.currentTarget)}
-            >
-              <Icon name="action.more" />
-            </button>
+                  {onShare && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label="Share by link"
+                      aria-haspopup="dialog"
+                      data-tip=""
+                      onClick={onShare}
+                    >
+                      <Icon name="action.share-link" size={20} />
+                    </button>
+                  )}
+                  <button type="button" className="btn" onClick={onEdit}>
+                    Edit
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="More actions"
+                aria-haspopup="menu"
+                aria-expanded="false"
+                data-tip="end"
+                onClick={event => onMore(event.currentTarget)}
+              >
+                <Icon name="action.more" size={20} />
+              </button>
+            </div>
+          )}
+        </div>
+        <div className="detail__identity">
+          <ItemTile item={detail} size={76} />
+          <div className="detail__titles">
+            <h2>{detail.title}</h2>
+            <div className="detail__meta">
+              <span className="ident">{detail.host ?? detail.sub}</span>
+              {detail.trashed && <span>In trash</span>}
+              {first && (
+                <Status
+                  kind={kind}
+                  icon={kind === 'info' ? undefined : `finding.${first.check}`}
+                  label={first.check === 'breached' ? 'Password found in a breach list' : label(first)}
+                />
+              )}
+            </div>
           </div>
-        )}
+        </div>
       </header>
       <div className="detail__scroll">
         <div className="detail__col">
@@ -313,16 +365,17 @@ export function DetailView({
             </section>
           ))}
           <footer className="detail__foot">
-            <span>Modified {formatDate(detail.updated)}</span>
-            <span>Created {formatDate(detail.created, false)}</span>
+            <time title={formatDate(detail.updated)}>
+              Modified {new Date(detail.updated * 1000).toLocaleDateString('sv-SE')}
+            </time>
             <button
               type="button"
               className="btn btn--quiet"
               aria-haspopup="dialog"
               onClick={() => void showHistory(detail)}
             >
-              <Icon name="action.history" size={14} />
-              History · {plural(detail.versions)}
+              <Icon name="action.history" size={18} />
+              History
             </button>
           </footer>
         </div>

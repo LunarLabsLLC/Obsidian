@@ -55,7 +55,7 @@ test('a dialog body that overflows is focusable and scrolls from the keyboard', 
   await page.goto('/');
   await page.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
   await page.getByRole('button', { name: 'Unlock' }).click();
-  await page.getByRole('button', { name: 'Security Center' }).click();
+  await page.getByRole('button', { name: 'Security check' }).click();
   await page.getByRole('button', { name: 'How it works' }).first().click();
 
   const dialog = page.getByRole('dialog', { name: 'How the breach check works' });

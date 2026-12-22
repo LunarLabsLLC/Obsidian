@@ -94,7 +94,7 @@ export const TYPES: Record<string, ItemType> = {
   'ssh-key': {
     label: 'SSH key',
     icon: 'item.ssh-key',
-    color: 'orange',
+    color: 'neutral',
     group: 'Developer',
     creatable: true,
     fields: [
@@ -108,7 +108,7 @@ export const TYPES: Record<string, ItemType> = {
   'api-credential': {
     label: 'API credential',
     icon: 'item.api-credential',
-    color: 'pink',
+    color: 'neutral',
     group: 'Developer',
     creatable: true,
     fields: [['key-id', 'text'], ['secret', 'hidden'], ['url', 'url'], ['expires', 'date'], NOTE]
@@ -116,7 +116,7 @@ export const TYPES: Record<string, ItemType> = {
   database: {
     label: 'Database',
     icon: 'item.database',
-    color: 'teal',
+    color: 'blue',
     group: 'Developer',
     creatable: true,
     fields: [
@@ -132,7 +132,7 @@ export const TYPES: Record<string, ItemType> = {
   server: {
     label: 'Server',
     icon: 'item.server',
-    color: 'orange',
+    color: 'neutral',
     group: 'Developer',
     creatable: true,
     fields: [

@@ -126,6 +126,7 @@ export function CopyButton({
   className = 'icon-btn',
   tip = 'top',
   children,
+  copied = 'Copied',
   ref
 }: {
   label: string;
@@ -135,6 +136,7 @@ export function CopyButton({
   className?: string;
   tip?: string;
   children?: ReactNode;
+  copied?: string;
   ref?: Ref<HTMLButtonElement>;
 }) {
   const [done, confirm] = useConfirm();
@@ -145,6 +147,7 @@ export function CopyButton({
       className={className}
       aria-label={children ? undefined : done ? 'Copied' : label}
       data-tip={children ? undefined : tip}
+      data-copied={done || undefined}
       onClick={async () => {
         if (done) return;
         try {
@@ -157,7 +160,7 @@ export function CopyButton({
       }}
     >
       <Icon name={done ? 'action.confirm' : 'action.copy'} size={size} />
-      {children && <span className="btn__label">{done ? 'Copied' : children}</span>}
+      {children && <span className="btn__label">{done ? copied : children}</span>}
     </button>
   );
 }

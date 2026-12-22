@@ -728,7 +728,7 @@ export function SecurityCenter({
     <div className="sc">
       {createPortal(<div className="sr-only" role="status" aria-live="polite" ref={liveRegion} />, document.body)}
       <header className="sc__head">
-        <h1 tabIndex={-1}>Security Center</h1>
+        <h1 tabIndex={-1}>Security check</h1>
         <p className="sc__checked">
           {summary()}
           {!reportFailure && (
