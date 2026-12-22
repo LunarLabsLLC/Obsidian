@@ -2,8 +2,8 @@ import { type ReactNode, useEffect, useState } from 'react';
 import { api, errorText, type FieldView, type Detail as ItemDetail, type ItemSummary, type VaultView } from '../api';
 import { CopyButton, Totp } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
-import { Icon, Secret, Status, Strength } from '../kit/visual';
-import { type Finding, findingSummary, isFair, label, severity } from '../security/model';
+import { Icon, Secret, Strength } from '../kit/visual';
+import { type Finding, findingSummary, isFair, severity } from '../security/model';
 import { fieldLabel, formatDate, typeOf, versionText } from './model';
 import { ItemTile } from './Row';
 import { vaultIcon } from './VaultTile';
@@ -330,13 +330,6 @@ export function DetailView({
             <div className="detail__meta">
               <span className="ident">{detail.host ?? detail.sub}</span>
               {detail.trashed && <span>In trash</span>}
-              {first && (
-                <Status
-                  kind={kind}
-                  icon={kind === 'info' ? undefined : `finding.${first.check}`}
-                  label={first.check === 'breached' ? 'Password found in a breach list' : label(first)}
-                />
-              )}
             </div>
           </div>
         </div>
@@ -345,9 +338,9 @@ export function DetailView({
         <div className="detail__col">
           {first && (
             <div className={`banner status--${kind}`} role="note">
-              <Icon name={`status.${kind}`} />
+              <Icon name={`status.${kind}`} size={20} />
               <span>
-                <strong>{findingSummary(findings)}</strong>{' '}
+                {findingSummary(findings)}{' '}
                 {editable
                   ? `Change it ${first.subject.host ? `on ${first.subject.host}` : 'where it is used'}, then save the new one here with Edit.`
                   : `You can view this item but not edit it. Ask someone who can edit ${first.subject.vaultName || 'this vault'} to change it.`}

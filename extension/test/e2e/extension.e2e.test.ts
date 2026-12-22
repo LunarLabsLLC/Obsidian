@@ -269,7 +269,9 @@ for (const name of browsers) {
         (count) => count === 1,
       );
       await popup.click(".popup__foot .btn");
-      await popup.waitForSelector(".generator__value span");
+      await popup.waitForSelector(".generator__value.secret--masked");
+      await popup.click("button[aria-label='Show generated password']");
+      await popup.waitForSelector(".generator__value:not(.secret--masked) span");
       const generated = await popup.evaluate<string>("document.querySelector('.generator__value').textContent");
       expect(generated.length).toBe(20);
       expect(await popup.evaluate<string>("document.querySelector('.strength').textContent")).toBe("Strong");

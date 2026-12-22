@@ -88,6 +88,8 @@
   --color-status-warning-bg: #fff4d6;
   --color-status-warning-border: #f0d79a;
   --color-status-warning-solid: #8a5200;
+  --color-status-danger-fg: #952204;
+  --color-status-danger-solid: #952204;
   --color-status-info-fg: #5520a6;
   --color-status-info-bg: #f1e9ff;
   --color-status-info-border: #d9c6ff;
@@ -95,4 +97,6 @@
   --color-status-neutral-fg: #4f4b5c;
   --color-status-neutral-bg: #efedf4;
   --color-status-neutral-border: #e9e7ed;
+  --color-category-blue-fg: #244787;
+  --color-category-blue-bg: #dce9ff;
 }

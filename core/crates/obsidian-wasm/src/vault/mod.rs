@@ -165,6 +165,7 @@ impl Vault {
         Ok(json!({
             "code": code,
             "secondsRemaining": obsidian_otp::seconds_remaining(now, period),
+            "period": period.seconds(),
         })
         .to_string())
     }
