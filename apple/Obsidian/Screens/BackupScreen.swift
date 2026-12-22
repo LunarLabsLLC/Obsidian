@@ -120,17 +120,14 @@ struct BackupFlow<Content: View, Actions: View>: View {
             .padding(.vertical, Space.x32)
             .frame(maxWidth: Size.flowColumnWide, alignment: .leading)
             .frame(maxWidth: .infinity)
-        }
-        .safeAreaInset(edge: .bottom) {
-            ActionBar {
-                if slow {
-                    Text(Messages.backupStillWorking)
-                        .textStyle(.support)
-                        .foregroundStyle(palette.textSecondary)
-                        .task { await announce(Messages.backupStillWorking) }
-                }
-                actions
+        } actions: {
+            if slow {
+                Text(Messages.backupStillWorking)
+                    .textStyle(.support)
+                    .foregroundStyle(palette.textSecondary)
+                    .task { await announce(Messages.backupStillWorking) }
             }
+            actions
         }
         .background(palette.surface)
         .navigationTitle("Backup")

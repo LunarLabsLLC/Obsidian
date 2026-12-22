@@ -92,8 +92,10 @@ final class AppModel: ObservableObject {
             detailRequest += 1
             detail = nil
             revealed = [:]
+            copied = nil
         }
     }
+    @Published var copied: String?
     @Published var detail: ItemView?
     @Published var editing: LoginDraft? {
         didSet { editorRevision += 1 }
@@ -599,6 +601,7 @@ final class AppModel: ObservableObject {
         } then: { [weak self] value in
             guard let self else { return }
             Clipboard.copy(value)
+            copied = field
             show(Messages.copied(label))
         } whileCurrent: {
             self.detailRequest == request
