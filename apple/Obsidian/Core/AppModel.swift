@@ -12,8 +12,10 @@ struct ToastMessage: Equatable, Identifiable {
 }
 
 struct LoginDraft: Equatable, Identifiable {
-    var id: String { itemId ?? "new-login" }
+    let id = UUID()
+    let vaultId: String
     var itemId: String?
+
     var title = ""
     var username = ""
     var password = ""
@@ -21,7 +23,7 @@ struct LoginDraft: Equatable, Identifiable {
     var note = ""
 
     static func from(_ detail: ItemView) -> LoginDraft {
-        var draft = LoginDraft(itemId: detail.summary.itemId)
+        var draft = LoginDraft(vaultId: detail.summary.vaultId, itemId: detail.summary.itemId)
         draft.title = detail.summary.title
         for field in detail.fields where !field.concealed {
             switch field.name {
@@ -32,6 +34,12 @@ struct LoginDraft: Equatable, Identifiable {
             }
         }
         return draft
+    }
+}
+
+private extension ItemSummary {
+    func matchesDestination(of other: ItemSummary?) -> Bool {
+        vaultId == other?.vaultId && itemId == other?.itemId
     }
 }
 
@@ -46,12 +54,50 @@ final class AppModel: ObservableObject {
         case open
     }
 
+    enum SyncState: Equatable {
+        case ready
+        case synced
+        case maintenance(String?)
+        case failed
+
+        var isMaintenance: Bool {
+            if case .maintenance = self { return true }
+            return false
+        }
+    }
+
+    private struct SyncLink: Equatable {
+        let account: String
+        let server: String
+
+        init?(_ status: SyncStatus) {
+            guard status.registered, let server = status.serverUrl,
+                  !server.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            account = status.accountId
+            self.server = server
+        }
+    }
+
     @Published var phase: Phase = .welcome
+    @Published private(set) var vaults: [VaultView] = []
+    @Published private(set) var selectedVaultId: String?
     @Published var items: [ItemSummary] = []
-    @Published var query = ""
-    @Published var selected: ItemSummary?
+    @Published var query = "" {
+        didSet {
+            if query != oldValue { itemsRequest += 1 }
+        }
+    }
+    @Published var selected: ItemSummary? {
+        didSet {
+            detailRequest += 1
+            detail = nil
+            revealed = [:]
+        }
+    }
     @Published var detail: ItemView?
-    @Published var editing: LoginDraft?
+    @Published var editing: LoginDraft? {
+        didSet { editorRevision += 1 }
+    }
     @Published var toast: ToastMessage?
     @Published var failure: String?
     @Published var fieldFailure: String?
@@ -59,6 +105,14 @@ final class AppModel: ObservableObject {
     @Published var busy = false
     @Published var revealed: [String: String] = [:]
     @Published var loaded = false
+    @Published private(set) var syncState: SyncState?
+    @Published private(set) var syncing = false
+
+    private var syncLink: SyncLink?
+    private var syncWork: Task<Bool, Never>?
+    private var syncRequest = 0
+    private var maintenanceAnnouncementPending = false
+    private var editorRevision = 0
 
     let session: any Vault
     private let currentBiometry: () -> Biometry?
@@ -76,6 +130,10 @@ final class AppModel: ObservableObject {
     private var offered = false
     private var locking: AnyCancellable?
     private var biometricChangeError: String?
+    private var itemsRequest = 0
+    private var detailRequest = 0
+    private var pendingWork = 0
+    private var savingLogin = false
 
     init(
         session: any Vault,
@@ -106,7 +164,7 @@ final class AppModel: ObservableObject {
     func createVault(password: String, withBiometrics: Bool) async {
         failure = nil
         let era = generation
-        await work(era) { [session] in
+        await work(era, opensVault: true) { [session] in
             try session.create(password: password)
         } then: { [weak self] recoveryKey in
             guard let self else { return }
@@ -125,14 +183,15 @@ final class AppModel: ObservableObject {
             try session.confirmRecoveryKey()
         } then: { [weak self] _ in
             guard let self, era == generation else { return }
-            await enter()
+            await enterVault(era)
         }
     }
 
     func unlock(password: String) async {
+        guard !busy else { return }
         clearFailures()
         let era = generation
-        await work(era) { [session] in
+        await work(era, opensVault: true) { [session] in
             try session.unlock(password: password)
         } then: { [weak self] _ in
             guard let self else { return }
@@ -158,7 +217,7 @@ final class AppModel: ObservableObject {
         clearFailures()
         let key = SymmetricKey(data: Data(typed.utf8))
         let era = generation
-        await work(era) { [session] in
+        await work(era, opensVault: true) { [session] in
             try key.withUnsafeBytes { try session.unlock(recoveryKey: Data($0)) }
         } then: { [weak self] _ in
             guard let self else { return }
@@ -246,7 +305,7 @@ final class AppModel: ObservableObject {
         recoveryKey = nil
         biometricsOff = nil
         clearFailures()
-        await enter()
+        await enterVault(generation)
     }
 
     private func clearFailures() {
@@ -261,25 +320,27 @@ final class AppModel: ObservableObject {
     }
 
     func unlockWithBiometrics() async {
-        guard let biometry else { return }
+        guard let biometry, !busy, !authenticating else { return }
         clearFailures()
         let era = generation
-        authenticating = true
-        defer { authenticating = false }
         do {
+            authenticating = true
+            defer { authenticating = false }
+            guard await waitForSyncToDrain(era) else { return }
             try await session.unlockWithBiometrics(reason: "Unlock your Obsidian vault")
-            guard era == generation else {
-                release()
-                return
-            }
-            claim(era)
-            await opened(era)
         } catch DeviceKeyError.Cancelled {
             return
         } catch {
             guard era == generation else { return }
             failure = Messages.describe(error, biometry: biometry)
+            return
         }
+        guard era == generation else {
+            release()
+            return
+        }
+        claim(era)
+        await opened(era)
     }
 
     private func opened(_ era: Int) async {
@@ -297,13 +358,137 @@ final class AppModel: ObservableObject {
             phase = .recoveryKey(pending)
             return
         }
-        await enter()
+        await enterVault(era)
     }
 
-    private func enter() async {
+    private func enterVault(_ era: Int) async {
         phase = .open
         if let notice = restoreNotice() { show(notice, stays: true) }
         await refresh()
+        guard era == generation else { return }
+        await syncNow()
+    }
+
+    func syncNow() async {
+        await sync()
+    }
+
+    func turnOnSync(serverUrl: String, invite: Data? = nil) async {
+        await sync(serverUrl: serverUrl, invite: invite)
+    }
+
+    private func sync(serverUrl: String? = nil, invite: Data? = nil) async {
+        let era = generation
+        guard phase == .open, !Task.isCancelled else { return }
+        let previous = syncWork
+        guard previous == nil || serverUrl != nil else { return }
+        syncRequest += 1
+        let request = syncRequest
+        let task = Task {
+            defer {
+                if request == syncRequest {
+                    syncWork = nil
+                    if era == generation { syncing = false }
+                }
+            }
+            if let previous { _ = await previous.value }
+            guard !Task.isCancelled else { return false }
+            return await performSync(serverUrl: serverUrl, invite: invite, era: era, request: request)
+        }
+        syncWork = task
+        syncing = true
+        let refreshNeeded = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        if refreshNeeded, era == generation { await refresh() }
+    }
+
+    private func performSync(serverUrl: String?, invite: Data?, era: Int, request: Int) async -> Bool {
+        guard era == generation else { return false }
+        let before: SyncStatus
+        do {
+            before = try await Task.detached { [session] in try session.syncStatus() }.value
+        } catch {
+            guard era == generation else { return false }
+            if session.isLocked {
+                lock()
+            } else if serverUrl != nil {
+                show(Messages.syncLinkFailure(error), failure: true)
+            }
+            return false
+        }
+        guard era == generation, !Task.isCancelled else { return false }
+        let link = SyncLink(before)
+        setSyncLink(link)
+        guard serverUrl != nil || link != nil else { return false }
+
+        let result = await Task.detached { [session] in
+            Result<SyncNowOutcome, Error> {
+                if let serverUrl {
+                    return try session.turnOnSync(serverUrl: serverUrl, invite: invite)
+                }
+                return try session.syncNow()
+            }
+        }.value
+        guard era == generation else { return false }
+        if session.isLocked {
+            lock()
+            return false
+        }
+        if let serverUrl, case .failure(let error) = result {
+            let differentServer = before.serverUrl.map { $0 != serverUrl } ?? false
+            show(Messages.syncLinkFailure(error, differentServer: differentServer), failure: true)
+        }
+
+        let after: SyncStatus
+        do {
+            after = try await Task.detached { [session] in try session.syncStatus() }.value
+        } catch {
+            guard era == generation else { return false }
+            if session.isLocked {
+                lock()
+            } else if serverUrl != nil, case .success = result {
+                show(Messages.syncLinkFailure(error), failure: true)
+            }
+            return false
+        }
+        guard era == generation else { return false }
+        let current = SyncLink(after)
+        setSyncLink(current)
+        guard let current, current.account == before.accountId,
+              current.server == (serverUrl ?? link?.server) else { return false }
+        guard serverUrl != nil || request == syncRequest else { return true }
+
+        switch result {
+        case .success(.maintenance(let banner)):
+            if syncState?.isMaintenance != true { maintenanceAnnouncementPending = true }
+            let message = banner.flatMap {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+            }
+            syncState = .maintenance(message)
+        case .success(.synced):
+            maintenanceAnnouncementPending = false
+            syncState = .synced
+        case .failure:
+            maintenanceAnnouncementPending = false
+            syncState = .failed
+        }
+        return true
+    }
+
+    private func setSyncLink(_ link: SyncLink?) {
+        guard syncLink != link else { return }
+        syncLink = link
+        maintenanceAnnouncementPending = false
+        syncState = link.map { _ in .ready }
+    }
+
+    func takeMaintenanceAnnouncement(era: Int) -> Bool {
+        guard era == generation, phase == .open, maintenanceAnnouncementPending else { return false }
+        maintenanceAnnouncementPending = false
+        return true
     }
 
     private func restoreNotice() -> String? {
@@ -314,6 +499,8 @@ final class AppModel: ObservableObject {
     func lock() {
         session.lock()
         generation += 1
+        setSyncLink(nil)
+        syncing = false
         if restoring {
             restoring = false
             restoreUnseen = true
@@ -321,13 +508,15 @@ final class AppModel: ObservableObject {
         dropRestore()
         holder = -1
         offered = false
+        vaults = []
+        selectedVaultId = nil
         items = []
-        detail = nil
         selected = nil
         query = ""
         editing = nil
-        revealed = [:]
         loaded = false
+        pendingWork = 0
+        savingLogin = false
         recoveryKey = nil
         biometricsOff = nil
         biometricChangeError = nil
@@ -346,72 +535,118 @@ final class AppModel: ObservableObject {
         await offerBiometrics()
     }
 
+    func selectVault(_ vaultId: String?, discardDraft: Bool = false) async {
+        guard phase == .open, !savingLogin, selectedVaultId != vaultId,
+              editing == nil || discardDraft else { return }
+        if let vaultId, !vaults.contains(where: { $0.id == vaultId }) { return }
+
+        itemsRequest += 1
+        selectedVaultId = vaultId
+        query = ""
+        items = []
+        selected = nil
+        editing = nil
+        loaded = false
+        toast = nil
+        clearFailures()
+        await refresh()
+    }
+
     func refresh() async {
-        let era = generation
+        guard phase == .open, !Task.isCancelled else { return }
+        itemsRequest += 1
+        let request = itemsRequest
         let query = query
-        await work(era) { [session] in
-            try session.items(query: query)
-        } then: { [weak self] items in
-            guard let self, era == generation else { return }
-            self.items = items
+        let vaultId = selectedVaultId
+        await work(generation, tracksBusy: !loaded) { [session] in
+            let vaults = try session.vaults()
+            let matches = try session.items(query: query)
+            let items = vaultId.map { id in matches.filter { $0.vaultId == id } } ?? matches
+            return (vaults: vaults, items: items)
+        } then: { [weak self] result in
+            guard let self else { return }
+            if vaults != result.vaults { vaults = result.vaults }
+            items = result.items
             loaded = true
-            if let selected, !items.contains(where: { $0.itemId == selected.itemId }) {
+            if let selected, !items.contains(where: { $0.matchesDestination(of: selected) }) {
                 self.selected = nil
-                detail = nil
-                revealed = [:]
             }
+        } whileCurrent: {
+            self.itemsRequest == request && !Task.isCancelled
         }
     }
 
     func open(_ item: ItemSummary) async {
+        guard phase == .open, items.contains(where: { $0.matchesDestination(of: item) }) else { return }
         selected = item
-        revealed = [:]
-        let era = generation
-        await work(era) { [session] in
+        let request = detailRequest
+        await work(generation) { [session] in
             try session.item(vaultId: item.vaultId, itemId: item.itemId)
         } then: { [weak self] detail in
-            guard let self, era == generation, selected?.itemId == item.itemId else { return }
-            self.detail = detail
+            guard detail.summary.matchesDestination(of: item) else { return }
+            self?.detail = detail
+        } whileCurrent: {
+            self.detailRequest == request
         }
     }
 
     func copy(field: String, of item: ItemSummary, label: String) async {
-        let era = generation
-        await work(era) { [session] in
+        guard phase == .open, item.matchesDestination(of: detail?.summary) else { return }
+        let request = detailRequest
+        await work(generation) { [session] in
             try session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
         } then: { [weak self] value in
-            guard let self, era == generation else { return }
+            guard let self else { return }
             Clipboard.copy(value)
             show(Messages.copied(label))
+        } whileCurrent: {
+            self.detailRequest == request
         }
     }
 
     func toggleReveal(field: String, of item: ItemSummary) async {
+        guard phase == .open, item.matchesDestination(of: detail?.summary) else { return }
         if revealed.removeValue(forKey: field) != nil { return }
-        let era = generation
-        await work(era) { [session] in
+        let request = detailRequest
+        await work(generation) { [session] in
             try session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
         } then: { [weak self] value in
-            guard let self, era == generation, selected?.itemId == item.itemId else { return }
-            revealed[field] = value
+            self?.revealed[field] = value
+        } whileCurrent: {
+            self.detailRequest == request
         }
     }
 
     func newLogin() {
-        editing = LoginDraft()
+        guard phase == .open, editing == nil, !savingLogin else { return }
+        let destination = vaults.first { vault in
+            selectedVaultId.map { vault.id == $0 } ?? vault.personal
+        }
+        guard let destination else { return }
+        revealed = [:]
+        editing = LoginDraft(vaultId: destination.id, itemId: nil)
     }
 
     func editSelected() {
-        guard let detail else { return }
+        guard phase == .open, editing == nil, !savingLogin, let detail else { return }
+        revealed = [:]
         editing = LoginDraft.from(detail)
     }
 
     func save(_ draft: LoginDraft) async {
+        guard phase == .open, !savingLogin, !Task.isCancelled, editing == draft,
+              vaults.contains(where: { $0.id == draft.vaultId }) else { return }
+        savingLogin = true
         failure = nil
         let era = generation
-        await work(era) { [session] in
+        let selection = detailRequest
+        let revision = editorRevision
+        defer {
+            if era == generation { savingLogin = false }
+        }
+        await work(era, finishWhenStale: true) { [session] in
             let input = LoginInput(
-                vaultId: try session.personalVaultId(),
+                vaultId: draft.vaultId,
                 itemId: draft.itemId,
                 title: draft.title,
                 username: draft.username,
@@ -421,15 +656,25 @@ final class AppModel: ObservableObject {
             )
             return try session.saveLogin(input)
         } then: { [weak self] itemId in
-            guard let self, era == generation else { return }
-            editing = nil
+            guard let self else { return }
+            let closesEditor = revision == editorRevision && !Task.isCancelled
+            if closesEditor {
+                editing = nil
+            } else if draft.itemId == nil, editing?.id == draft.id, editing?.itemId == nil {
+                editing?.itemId = itemId
+            }
+            let closedRevision = editorRevision
             await refresh()
-            guard era == generation else { return }
-            if draft.itemId != nil, let saved = items.first(where: { $0.itemId == itemId }) {
+            guard closesEditor, era == generation, closedRevision == editorRevision else { return }
+            if draft.itemId != nil, selection == detailRequest,
+               let saved = items.first(where: { $0.vaultId == draft.vaultId && $0.itemId == itemId }) {
                 await open(saved)
             }
-            guard era == generation else { return }
+            guard era == generation, closedRevision == editorRevision else { return }
             show(Messages.saved(draft.title))
+        } whileCurrent: {
+            self.editorRevision == revision && !Task.isCancelled &&
+                self.vaults.contains(where: { $0.id == draft.vaultId })
         }
     }
 
@@ -634,24 +879,60 @@ final class AppModel: ObservableObject {
         session.lock()
     }
 
+    private func waitForSyncToDrain(_ era: Int) async -> Bool {
+        if let syncWork { _ = await syncWork.value }
+        return era == generation && !Task.isCancelled
+    }
+
     private func work<Value: Sendable>(
         _ era: Int,
+        tracksBusy: Bool = true,
+        opensVault: Bool = false,
+        finishWhenStale: Bool = false,
         _ run: @escaping @Sendable () throws -> Value,
         then finish: @escaping (Value) async -> Void,
-        failed: ((Error) -> Void)? = nil
+        failed: ((Error) -> Void)? = nil,
+        whileCurrent: () -> Bool = { true }
     ) async {
-        busy = true
-        let biometry = biometry
-        let result = await Task.detached { Result { try run() } }.value
-        guard era == generation else {
-            release()
+        guard era == generation, whileCurrent() else { return }
+        if tracksBusy {
+            pendingWork += 1
+            busy = true
+        }
+        func finishTracking() {
+            guard era == generation, tracksBusy else { return }
+            pendingWork -= 1
+            busy = pendingWork > 0
+        }
+        if opensVault, !(await waitForSyncToDrain(era)) {
+            finishTracking()
             return
         }
-        busy = false
+
+        let biometry = biometry
+        var result: Result<Value, Error>
+        while true {
+            let active = syncWork
+            result = await Task.detached { Result { try run() } }.value
+            guard era == generation else {
+                if opensVault { release() }
+                return
+            }
+            guard case .failure(let error) = result, case ObsidianError.Busy = error,
+                  let active = syncWork ?? active, whileCurrent() else { break }
+            _ = await active.value
+            guard era == generation, whileCurrent(), !Task.isCancelled else {
+                finishTracking()
+                return
+            }
+        }
+
+        finishTracking()
         switch result {
         case .success(let value):
-            await finish(value)
+            if finishWhenStale || whileCurrent() { await finish(value) }
         case .failure(let error):
+            guard whileCurrent() else { return }
             if let failed {
                 failed(error)
                 return

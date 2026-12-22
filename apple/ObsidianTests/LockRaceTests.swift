@@ -182,6 +182,7 @@ final class LockRaceTests: XCTestCase {
         let model = model(fake)
         await model.unlock(password: "long master password")
         let item = model.items[0]
+        await model.open(item)
         fake.during = lockWhileWorking(model)
 
         await model.copy(field: "password", of: item, label: "Password")

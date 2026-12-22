@@ -166,8 +166,12 @@ public final class VaultSession: Vault, @unchecked Sendable {
         store.lock()
     }
 
+    public func vaults() throws -> [VaultView] {
+        try store.vaults()
+    }
+
     public func personalVaultId() throws -> String {
-        guard let personal = try store.vaults().first(where: { $0.personal }) else {
+        guard let personal = try vaults().first(where: { $0.personal }) else {
             throw VaultSessionError.noPersonalVault
         }
         return personal.id

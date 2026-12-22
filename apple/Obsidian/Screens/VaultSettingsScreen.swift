@@ -45,6 +45,12 @@ struct VaultSettingsScreen: View {
     private var content: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: Space.x16) {
+                if let state = model.syncState {
+                    syncRow(state)
+                        .accessibilityHidden(PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase))
+                    Divider()
+                }
+
                 Toggle(isOn: Binding(
                     get: { model.biometricUnlockConfigured },
                     set: { enabled in
@@ -103,6 +109,48 @@ struct VaultSettingsScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { password = "" }
         }
+    }
+
+    private func syncRow(_ state: AppModel.SyncState) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Space.x16) {
+                syncStatus(state)
+                Spacer(minLength: 0)
+                syncButton.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: Space.x4) {
+                syncStatus(state)
+                syncButton.fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func syncStatus(_ state: AppModel.SyncState) -> some View {
+        let label: String
+        switch state {
+        case .ready, .failed: label = "Not synced"
+        case .synced: label = "Synced"
+        case .maintenance: label = "Maintenance"
+        }
+
+        return VStack(alignment: .leading, spacing: Space.x4) {
+            Text("Sync")
+                .textStyle(.body)
+                .foregroundStyle(palette.textPrimary)
+            Text(label)
+                .textStyle(.bodySmall)
+                .foregroundStyle(palette.textSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var syncButton: some View {
+        Button(model.syncing ? "Syncing…" : "Sync now") {
+            Task { await model.syncNow() }
+        }
+        .buttonStyle(TextButtonStyle(inset: Space.x8))
+        .disabled(model.syncing)
     }
 
     private func confirmation(enabled: Bool) -> some View {

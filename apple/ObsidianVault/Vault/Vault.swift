@@ -23,6 +23,7 @@ public protocol Vault: Sendable {
     func enrolBiometrics(password: String) throws -> ProtectionLevel?
     func forgetBiometrics()
     func lock()
+    func vaults() throws -> [VaultView]
     func personalVaultId() throws -> String
     func items(query: String) throws -> [ItemSummary]
     func item(vaultId: String, itemId: String) throws -> ItemView

@@ -5,6 +5,7 @@ struct ItemDetailScreen: View {
     let detail: ItemView
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
+    @Environment(\.isEnabled) private var enabled
 
     var body: some View {
         ScrollView {
@@ -16,7 +17,7 @@ struct ItemDetailScreen: View {
                             .textStyle(.heading)
                             .foregroundStyle(palette.textPrimary)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Personal · Login")
+                        Text("\(model.scope(for: detail.summary.vaultId).name) · Login")
                             .textStyle(.bodySmall)
                             .foregroundStyle(palette.textSecondary)
                     }
@@ -63,11 +64,13 @@ struct ItemDetailScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Edit") {
-                    model.editSelected()
+            if enabled {
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Edit") {
+                        model.editSelected()
+                    }
+                    .accessibilityIdentifier("edit-login")
                 }
-                .accessibilityIdentifier("edit-login")
             }
         }
     }

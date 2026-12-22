@@ -122,11 +122,12 @@ struct TextButtonStyle: ButtonStyle {
 }
 
 struct IconButtonStyle: ButtonStyle {
+    var size: CGFloat = Size.touch
     @Environment(\.palette) private var palette
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(width: Size.touch, height: Size.touch)
+            .frame(width: size, height: size)
             .background(configuration.isPressed ? palette.selected : .clear, in: .rect(cornerRadius: Radius.md))
             .foregroundStyle(palette.textSecondary)
             .contentShape(.rect)
@@ -330,7 +331,13 @@ struct FlowScroll<Content: View>: View {
 
 func announce(_ text: String) async {
     try? await Task.sleep(for: .milliseconds(120))
-    AccessibilityNotification.Announcement(text).post()
+    postAnnouncement(text)
+}
+
+func postAnnouncement(_ text: String, politely: Bool = false) {
+    var announcement = AttributedString(text)
+    if politely { announcement.accessibilitySpeechAnnouncementPriority = .low }
+    AccessibilityNotification.Announcement(announcement).post()
 }
 
 struct InputBox<Content: View>: View {
@@ -595,18 +602,47 @@ struct ValueRow: View {
 
 struct Banner: View {
     let text: String
+    var title: String?
+    var message: String?
+    var warning = false
     var failure = false
     var dismiss: (() -> Void)?
     @Environment(\.palette) private var palette
 
+    private var icon: (glyph: IconGlyph, color: Color) {
+        if failure { return (.statusDanger, palette.danger) }
+        if warning { return (.statusWarning, palette.warning) }
+        return (.statusInfo, palette.textSecondary)
+    }
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Space.x12) {
-            Icon(failure ? .statusDanger : .statusInfo, size: Size.iconError)
-                .foregroundStyle(failure ? palette.danger : palette.textSecondary)
-            Text(text)
-                .textStyle(.support)
-                .foregroundStyle(failure ? palette.danger : palette.textPrimary)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            Icon(icon.glyph, size: Size.iconError)
+                .foregroundStyle(icon.color)
+            VStack(alignment: .leading, spacing: Space.x4) {
+                if let title {
+                    Text(title)
+                        .textStyle(.label)
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Text(text)
+                    .textStyle(.support)
+                if let message {
+                    VStack(alignment: .leading, spacing: Space.x4) {
+                        Text("Server message")
+                            .textStyle(.label)
+                        Text(verbatim: "\u{2068}\(message)\u{2069}")
+                            .textStyle(.support)
+                            .accessibilityLabel(Text(verbatim: message))
+                    }
+                    .padding(.top, Space.x4)
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .foregroundStyle(failure ? palette.danger : palette.textPrimary)
+            .lineLimit(nil)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
             if let dismiss {
                 Button(action: dismiss) {
                     Icon(.actionClose, size: Size.iconSm)
