@@ -31,12 +31,6 @@ struct VaultScreen: View {
         #endif
     }
 
-    private var gapAboveSearch: CGFloat {
-        let systemInsetAboveSearch: CGFloat = 10
-        guard #available(iOS 26, *) else { return Space.x32 }
-        return Space.x8 - systemInsetAboveSearch
-    }
-
     private var showingDetail: Binding<Bool> {
         Binding(
             get: { model.selected != nil },
@@ -152,7 +146,7 @@ struct VaultScreen: View {
     }
 
     private var gapAboveCopy: CGFloat {
-        model.detail?.password == nil ? Space.x32 : Size.actionBar + Space.x12
+        (tablet && wide) || model.detail?.password != nil ? Size.actionBar + Space.x12 : Space.x32
     }
 
     @ViewBuilder
@@ -177,7 +171,6 @@ struct VaultScreen: View {
         } else {
             NavigationStack {
                 list(mode: mode)
-                    .modifier(ToastLayer(active: model.editing == nil && model.selected == nil, gap: gapAboveSearch))
                     .navigationDestination(isPresented: $showingSettings) {
                         VaultSettingsScreen()
                     }
@@ -239,10 +232,12 @@ struct ItemListView: View {
         return order.map { ($0, found[$0] ?? []) }
     }
 
+    #if os(macOS)
     private var removedSearch: ToolbarDefaultItemKind? {
-        guard #available(iOS 26, macOS 26, *), drawerOpen else { return nil }
+        guard #available(macOS 26, *), drawerOpen else { return nil }
         return .search
     }
+    #endif
 
     var body: some View {
         ScrollView {
@@ -300,9 +295,17 @@ struct ItemListView: View {
             .padding(.bottom, Space.x24)
         }
         .background(palette.surface)
+        #if os(iOS)
+        .scrollDismissesKeyboard(.immediately)
+        .modifier(ToastLayer(active: pushes && model.editing == nil && model.selected == nil, gap: Space.x8))
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SearchAdd(query: $model.query, focus: searchFocused) { model.newLogin() }
+        }
+        #else
         .searchable(text: $model.query, prompt: "Search")
         .searchFocused(searchFocused)
         .toolbar(removing: removedSearch)
+        #endif
         .disabled(drawerOpen)
         .accessibilityHidden(drawerOpen)
         .navigationTitle(model.scope(for: model.selectedVaultId).name)
@@ -320,6 +323,7 @@ struct ItemListView: View {
                     .accessibilityLabel("Settings")
                     .accessibilityIdentifier("vault-settings")
                 }
+                #if os(macOS)
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         model.newLogin()
@@ -329,6 +333,7 @@ struct ItemListView: View {
                     .accessibilityLabel("New login")
                     .accessibilityIdentifier("new-login")
                 }
+                #endif
                 if let openSidebar {
                     ToolbarItem(placement: .navigation) {
                         Button(action: openSidebar) {
