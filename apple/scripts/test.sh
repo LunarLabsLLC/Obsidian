@@ -6,11 +6,12 @@ build="$apple/build"
 phone="${OBSIDIAN_PHONE:-iPhone 17}"
 tablet="${OBSIDIAN_TABLET:-iPad Pro 11-inch (M4)}"
 bound=""
+action=test
 mkdir -p "$build"
 sh "$apple/scripts/check-core.sh"
 
 run() {
-  $bound xcodebuild test -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+  $bound xcodebuild "$action" -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
     -derivedDataPath "$build/DerivedData" -parallel-testing-enabled NO "$@"
 }
 
@@ -63,9 +64,11 @@ tablet_ready() {
 }
 
 if [ "${1:-}" = "--tour" ]; then
-  bound="perl -e alarm(shift);exec(@ARGV)||die 1200"
   prepare "$phone_udid"
-  tablet_ready
+  xcodebuild build-for-testing -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+    -destination "id=$phone_udid" -derivedDataPath "$build/DerivedData"
+  action=test-without-building
+  bound="perl -e alarm(shift);exec(@ARGV)||die 1500"
 else
   rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
   prepare "$phone_udid"
@@ -101,39 +104,33 @@ else
   fi
 fi
 
+shoot() {
+  udid=$1 appearance=$2 name=$3
+  shift 3
+  xcrun simctl ui "$udid" appearance "$appearance"
+  rm -rf "$build/screenshots/$name"
+  mkdir -p "$build/screenshots/$name"
+  TEST_RUNNER_OBSIDIAN_APPEARANCE="$appearance" TEST_RUNNER_OBSIDIAN_SHOTS="$build/screenshots/$name" \
+    run -destination "id=$udid" -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour "$@" ||
+    note "tour-$name"
+}
+
 if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
-  for appearance in light dark; do
-    for device in phone tablet; do
-      udid=$phone_udid
-      [ "$device" = tablet ] && udid=$tablet_udid
-      xcrun simctl ui "$udid" appearance "$appearance"
-      rm -rf "$build/tour-$device-$appearance.xcresult" "$build/screenshots/$device-$appearance"
-      mkdir -p "$build/screenshots/$device-$appearance"
-      OBSIDIAN_APPEARANCE="$appearance" TEST_RUNNER_OBSIDIAN_APPEARANCE="$appearance" \
-        run -destination "id=$udid" -resultBundlePath "$build/tour-$device-$appearance.xcresult" \
-        -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour ||
-        note "tour-$device-$appearance"
-      xcrun xcresulttool export attachments \
-        --path "$build/tour-$device-$appearance.xcresult" \
-        --output-path "$build/screenshots/$device-$appearance"
-      sh "$apple/scripts/name-shots.sh" "$build/screenshots/$device-$appearance"
-    done
-  done
-  xcrun simctl ui "$phone_udid" appearance light
+  shoot "$phone_udid" light phone-light
+  shoot "$phone_udid" dark phone-dark
   xcrun simctl ui "$phone_udid" content_size accessibility-extra-extra-extra-large
-  rm -rf "$build/tour-phone-large.xcresult" "$build/screenshots/phone-large-text"
-  mkdir -p "$build/screenshots/phone-large-text"
-  OBSIDIAN_APPEARANCE=light TEST_RUNNER_OBSIDIAN_APPEARANCE=light \
-    run -destination "id=$phone_udid" -resultBundlePath "$build/tour-phone-large.xcresult" \
-    -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour \
+  [ -z "$bound" ] || bound="${bound% *} 2100"
+  shoot "$phone_udid" light phone-large-text \
     -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
-    -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff ||
-    note tour-phone-large-text
-  xcrun xcresulttool export attachments \
-    --path "$build/tour-phone-large.xcresult" \
-    --output-path "$build/screenshots/phone-large-text"
-  sh "$apple/scripts/name-shots.sh" "$build/screenshots/phone-large-text"
+    -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff
+  [ -z "$bound" ] || bound="${bound% *} 1500"
   xcrun simctl ui "$phone_udid" content_size medium
+  if [ -z "$tablet_udid" ]; then
+    xcrun simctl shutdown "$phone_udid"
+    tablet_ready
+  fi
+  shoot "$tablet_udid" light tablet-light
+  shoot "$tablet_udid" dark tablet-dark
 fi
 
 if [ -n "$failed" ]; then

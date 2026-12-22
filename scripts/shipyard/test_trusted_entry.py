@@ -264,13 +264,14 @@ class PipelineContractTests(unittest.TestCase):
                 self.assertIn("events:\n      - schedule\n      - manual\n", body)
                 self.assertIn("branches:\n      - main\n", body)
                 self.assertNotIn("pull_request", body)
-                self.assertIn("timeout_minutes: 120\n", body)
                 self.assertIn("os: darwin", body)
                 self.assertIn("labels:\n        - obsidian-mac-ui\n", body)
                 if name == "apple-ui":
+                    self.assertIn("timeout_minutes: 120\n", body)
                     self.assertIn("needs:\n      - secrets\n", body)
                     self.assertIn("run: .shipyard/jobs/apple-ui.sh\n", body)
                 else:
+                    self.assertIn("timeout_minutes: 180\n", body)
                     self.assertIn(".shipyard/jobs/apple-ui.sh --tour || result=failed\n", body)
                     self.assertIn('[ "$(cat apple/build/screenshots/result)" = passed ]', body)
                 continue
