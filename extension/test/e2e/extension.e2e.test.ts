@@ -432,12 +432,16 @@ for (const name of browsers) {
       await popup.typeInto("#new-name", "Popup Login");
       await popup.click("button[type=submit]");
       await popup.waitForSelector("#new-password-error:not([hidden])");
+      expect(await popup.evaluate<string>("document.getElementById('new-password').getAttribute('aria-describedby')")).toBe(
+        "new-password-error",
+      );
       await popup.typeInto("#new-username", "pat@popup.example");
       await clickText(popup, ".input-box .btn", "Generate");
       await until(
         () => popup.evaluate<number>("document.getElementById('new-password').value.length"),
         (length) => length === 20,
       );
+      expect(await popup.evaluate("document.getElementById('new-password').getAttribute('aria-describedby')")).toBeNull();
       await popup.typeInto("#new-url", "http://popup.example/login");
       await popup.click("button[type=submit]");
       await popup.waitForSelector(".popup__notice");
@@ -512,11 +516,13 @@ for (const name of browsers) {
       );
       await popup.click("button[type=submit]");
       await popup.waitForSelector("#new-url-error:not([hidden])");
+      expect(await popup.evaluate<string>("document.getElementById('new-url').getAttribute('aria-describedby')")).toBe("new-url-error");
       expect(await popup.evaluate<string>("document.getElementById('new-url-error').textContent")).toBe(
         "Enter a website address, such as example.com, or leave this empty.",
       );
       expect(await hint()).toBe("");
       await setValue(popup, "#new-url", "http://new.example");
+      expect(await popup.evaluate<string>("document.getElementById('new-url').getAttribute('aria-describedby')")).toBe("new-url-hint");
       await popup.click("button[type=submit]");
       await popup.waitForSelector(".popup__notice");
       const text = await popup.evaluate<string>("document.body.innerText");

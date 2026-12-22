@@ -1006,7 +1006,6 @@ async function renderNew(): Promise<void> {
     class: "t-secret",
     autocomplete: "off",
     spellcheck: "false",
-    "aria-describedby": "new-password-error",
   });
   const error = h(
     "p",
@@ -1014,6 +1013,14 @@ async function renderNew(): Promise<void> {
     icon("status.danger", 14),
     h("span", { text: "Enter a password, or generate one." }),
   );
+  const clearPasswordError = () => {
+    password.removeAttribute("aria-invalid");
+    password.removeAttribute("aria-describedby");
+    error.hidden = true;
+  };
+  password.addEventListener("input", () => {
+    if (password.value) clearPasswordError();
+  });
   const reveal = h(
     "button",
     {
@@ -1042,8 +1049,7 @@ async function renderNew(): Promise<void> {
       password.value = result.value;
       dirty = true;
       showPassword(true);
-      password.removeAttribute("aria-invalid");
-      error.hidden = true;
+      clearPasswordError();
       announce(`Password generated, ${result.value.length} characters`);
     },
   });
@@ -1055,15 +1061,33 @@ async function renderNew(): Promise<void> {
   );
   const hint = h("p", { class: "field__hint t-label", id: "new-url-hint" });
   const paintHint = () => {
-    const typed = (form.querySelector("#new-url") as HTMLInputElement).value.trim();
+    const typed = website.value.trim();
     const site = parseSiteUrl(typed);
     hint.hidden = !urlError.hidden || Boolean(typed && !site);
+    if (!urlError.hidden) website.setAttribute("aria-describedby", urlError.id);
+    else if (!hint.hidden) website.setAttribute("aria-describedby", hint.id);
+    else website.removeAttribute("aria-describedby");
     hint.replaceChildren(
       ...(site
         ? parts(reach({ host: site.host, port: site.port || null }, false))
         : ["Without a website, this login is never suggested for filling."]),
     );
   };
+  const website = h("input", {
+    class: "input ident",
+    id: "new-url",
+    type: "url",
+    value: host ? `${response.scheme}//${host}${response.port ? `:${response.port}` : ""}` : "",
+    autocomplete: "off",
+    spellcheck: "false",
+    oninput: () => {
+      if (!website.value.trim() || parseSiteUrl(website.value.trim())) {
+        urlError.hidden = true;
+        website.removeAttribute("aria-invalid");
+      }
+      paintHint();
+    },
+  });
   const picker = h("button", { type: "button", class: "btn btn--start btn--block", "aria-haspopup": "menu", "aria-expanded": "false" });
   const paintVault = () =>
     picker.replaceChildren(h("span", { class: "grow", text: `Save to ${vault?.name ?? ""}` }), icon("chevron.updown", 14));
@@ -1097,6 +1121,7 @@ async function renderNew(): Promise<void> {
         if (!password.value) {
           error.hidden = false;
           password.setAttribute("aria-invalid", "true");
+          password.setAttribute("aria-describedby", error.id);
           return password.focus();
         }
         submit.disabled = true;
@@ -1112,11 +1137,10 @@ async function renderNew(): Promise<void> {
         submit.disabled = false;
         submit.removeAttribute("aria-busy");
         if (ok) return void show("list");
-        const url = form.querySelector<HTMLElement>("#new-url");
         urlError.hidden = false;
-        url?.setAttribute("aria-invalid", "true");
+        website.setAttribute("aria-invalid", "true");
         paintHint();
-        url?.focus();
+        website.focus();
       },
     },
     h(
@@ -1131,23 +1155,7 @@ async function renderNew(): Promise<void> {
         h("div", { class: "input-box" }, password, reveal, generate),
         error,
       ),
-      h(
-        "div",
-        { class: "field" },
-        h("label", { class: "field__label", for: "new-url", text: "Website" }),
-        h("input", {
-          class: "input ident",
-          id: "new-url",
-          type: "url",
-          value: host ? `${response.scheme}//${host}${response.port ? `:${response.port}` : ""}` : "",
-          autocomplete: "off",
-          spellcheck: "false",
-          "aria-describedby": "new-url-hint new-url-error",
-          oninput: paintHint,
-        }),
-        hint,
-        urlError,
-      ),
+      h("div", { class: "field" }, h("label", { class: "field__label", for: "new-url", text: "Website" }), website, hint, urlError),
       response.vaults.length > 1 && picker,
     ),
     h("footer", { class: "popup__actions" }, h("button", { type: "button", class: "btn", text: "Cancel", onclick: leave }), submit),
