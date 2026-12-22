@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.Field
 import gg.scala.obsidian.android.GeneratorOptions
 import gg.scala.obsidian.android.LoginDraft
@@ -53,6 +54,7 @@ import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RestoreStep
+import gg.scala.obsidian.android.password
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.BottomNavigation
 import gg.scala.obsidian.android.ui.component.DiscardGuard
@@ -73,6 +75,7 @@ import gg.scala.obsidian.android.ui.screen.SecurityCheckScreen
 import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
+import gg.scala.obsidian.android.ui.screen.copyBarHeight
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -157,6 +160,7 @@ class VaultActions(
     val addRestored: () -> Unit = {},
     val finishRestore: () -> Unit = {},
     val syncNow: () -> Unit = {},
+    val copyPassword: (ItemSummary) -> Unit = {},
 )
 
 @Composable
@@ -374,9 +378,12 @@ private fun VaultContent(
                 }
             }
             if (alert == null) {
+                val copyBar = state.route == Route.LIST && state.detail?.password != null
                 Toast(
                     message = state.notice,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = if (copyBar) copyBarHeight() else 0.dp),
                 )
             }
         }
@@ -575,6 +582,8 @@ private fun VaultPanes(
             onSelectVault = { id -> leaveEditor { actions.selectVault(id) } },
             onSearch = actions.search,
             onOpen = { item -> leaveEditor { actions.open(item) } },
+            onCopyPassword = actions.copyPassword,
+            onCopyShown = actions.clearCopied,
             onNewLogin = {
                 if (!twoPane || draft != null || !state.busy) leaveEditor(actions.newLogin)
             },

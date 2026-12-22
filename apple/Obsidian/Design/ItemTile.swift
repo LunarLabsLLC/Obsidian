@@ -30,29 +30,39 @@ struct TileFold: Shape {
     }
 }
 
+struct ToneTile: View {
+    let title: String
+    let key: String?
+    let size: CGFloat
+
+    private var initial: String {
+        title.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
+    }
+
+    var body: some View {
+        let tone = LoginTone.pairs[LoginTone.index(host: key, title: title)]
+        ZStack {
+            tone.back
+            TileFold().fill(tone.front)
+            Text(initial)
+                .font(.system(size: size * 36 / 64, weight: .bold))
+                .foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: size * 0.28))
+        .accessibilityHidden(true)
+    }
+}
+
 struct ItemTile: View {
     let item: ItemSummary
     let size: CGFloat
 
-    private var initial: String {
-        item.title.trimmingCharacters(in: .whitespacesAndNewlines).first.map { String($0).uppercased() } ?? "?"
-    }
-
     var body: some View {
         if item.kind == "login" {
-            let tone = LoginTone.pairs[LoginTone.index(host: item.host, title: item.title)]
-            ZStack {
-                tone.back
-                TileFold().fill(tone.front)
-                Text(initial)
-                    .font(.system(size: size * 36 / 64, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: size, height: size)
-            .clipShape(.rect(cornerRadius: size * 0.28))
-            .accessibilityHidden(true)
+            ToneTile(title: item.title, key: item.host, size: size)
         } else {
-            Tile(text: initial, size: size)
+            Tile(text: String(item.title.prefix(1)), size: size)
         }
     }
 }

@@ -35,11 +35,14 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.password
 import gg.scala.obsidian.android.REVEAL_MILLIS
 import gg.scala.obsidian.android.changedAt
 import gg.scala.obsidian.android.ui.component.Divider
@@ -60,7 +63,7 @@ import gg.scala.obsidian.ffi.ItemView
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
-private const val COPIED_MILLIS = 1_500L
+internal const val COPIED_MILLIS = 1_500L
 
 private val labels = mapOf(
     "username" to "Username",
@@ -70,6 +73,12 @@ private val labels = mapOf(
     "email" to "Email",
     "totp" to "One-time code",
 )
+
+@Composable
+internal fun copyBarHeight(): Dp {
+    val line = with(LocalDensity.current) { text.action.lineHeight.toDp() }
+    return maxOf(Sizes.key, line + Space.small * 2) + Space.snug * 2
+}
 
 @Composable
 fun ItemDetailScreen(
@@ -112,7 +121,7 @@ fun ItemDetailScreen(
             }
         }
     }
-    val password = view.fields.singleOrNull { it.name == "password" && it.concealed }
+    val password = view.password
     val hasActions = actionsAvailable && (copyFields.isNotEmpty() || onEdit != null)
     var open by remember(item.vaultId, item.itemId, hasActions, onEdit != null) { mutableStateOf(false) }
     var restoreMore by remember(item.vaultId, item.itemId) { mutableStateOf(false) }

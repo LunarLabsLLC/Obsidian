@@ -607,6 +607,53 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aRowCopiesItsPasswordWithoutOpeningTheItem() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val mail = vault.seedLogin("Mail")
+        val model = unlocked(vault)
+        val row = model.ui.value.items.single { it.itemId == mail }
+
+        model.copyPassword(row)
+        advanceUntilIdle()
+        assertTrue(copied.isEmpty())
+        assertEquals("Mail has no password", model.ui.value.notice)
+
+        model.newLogin()
+        model.draft { it.copy(title = "Forge", password = "fixture") }
+        model.saveDraft()
+        advanceUntilIdle()
+        model.closeDetail()
+        val forge = model.ui.value.items.single { it.title == "Forge" }
+        model.copyPassword(forge)
+        advanceUntilIdle()
+        assertEquals(listOf("Password" to "revealed-password"), copied)
+        assertEquals(forge, model.ui.value.copiedRow)
+        assertNull(model.ui.value.detail)
+        assertNull(model.ui.value.copied)
+        assertTrue(vault.handed.last().all { it == 0.toByte() })
+        model.clearCopied()
+        assertNull(model.ui.value.copiedRow)
+    }
+
+    @Test
+    fun aRowCopyIsDroppedWhenTheVaultLocksOrTheRowIsGone() = runTest(dispatcher) {
+        for (leave in listOf<(VaultViewModel) -> Unit>({ it.lock() }, { it.search("nothing") }, { it.openSettings() })) {
+            val vault = FakeVault(created = true)
+            val model = unlocked(vault)
+            model.newLogin()
+            model.draft { it.copy(title = "Forge", password = "fixture") }
+            model.saveDraft()
+            advanceUntilIdle()
+            val forge = model.ui.value.items.single()
+            vault.duringItem = { leave(model) }
+            model.copyPassword(forge)
+            advanceUntilIdle()
+            assertTrue(copied.isEmpty())
+            assertNull(model.ui.value.copiedRow)
+        }
+    }
+
+    @Test
     fun aCopyWaitingForMainIsDroppedAfterNavigationOrNativeRelock() = runTest(dispatcher) {
         fun assertCopyDropped(scenario: String, invalidate: (VaultViewModel, FakeVault) -> Unit) {
             val vault = FakeVault(created = true)

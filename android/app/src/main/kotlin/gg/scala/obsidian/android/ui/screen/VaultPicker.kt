@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.window.Dialog
@@ -39,7 +38,7 @@ import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
-import gg.scala.obsidian.android.ui.component.Tile
+import gg.scala.obsidian.android.ui.component.LoginTile
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -141,7 +140,6 @@ private fun VaultChoice(vault: VaultView?, selected: Boolean, onSelect: (String?
 
 @Composable
 private fun VaultTile(vault: VaultView) {
-    val style = text.titleSmall
-    val size = with(LocalDensity.current) { style.lineHeight.toDp() } + Space.tiny
-    Tile(vault.name, Modifier.clearAndSetSemantics {}, size = size, style = style)
+    val size = with(LocalDensity.current) { text.titleSmall.lineHeight.toDp() } + Space.tiny
+    LoginTile(vault.name, vault.id, size = size)
 }

@@ -192,6 +192,34 @@ final class LockRaceTests: XCTestCase {
         XCTAssertTrue(fake.locked)
     }
 
+    func testARowCopiesItsPasswordWithoutOpeningTheItem() async {
+        let fake = FakeVault(created: true)
+        fake.seed(["Example Mail"])
+        let model = model(fake)
+        await model.unlock(password: "long master password")
+
+        await model.copyPassword(of: model.items[0])
+
+        XCTAssertEqual(model.toast?.text, Messages.copied("Example Mail password"))
+        XCTAssertNil(model.selected)
+        XCTAssertNil(model.detail)
+    }
+
+    func testALockDuringARowCopyDropsTheValue() async {
+        let fake = FakeVault(created: true)
+        fake.seed(["Example Mail"])
+        let model = model(fake)
+        await model.unlock(password: "long master password")
+        let item = model.items[0]
+        fake.during = lockWhileWorking(model)
+
+        await model.copyPassword(of: item)
+
+        XCTAssertNil(model.toast, "the copy announced a value after the lock")
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(fake.locked)
+    }
+
     func testARevealOfOneItemNeverShowsUnderAnother() async {
         let fake = FakeVault(created: true)
         fake.seed(["Example Mail", "Calder Works"])
