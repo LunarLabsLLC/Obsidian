@@ -42,13 +42,15 @@ Object.assign(globalThis, {
 class FakeVault {
   private key: string | null = VAULT_KEY;
 
+  constructor(private readonly storage: { replace(bytes: Uint8Array): void }) {}
+
   static describe(): string {
     return JSON.stringify({ needsSecretKey: true, account: null });
   }
 
   static unlockWithSecretKey(storage: { replace(bytes: Uint8Array): void }, password: string, secretKey: string): FakeVault {
     if (password !== PASSWORD || secretKey !== SECRET_KEY) throw new Error("refused");
-    const vault = new FakeVault();
+    const vault = new FakeVault(storage);
     storage.replace(new TextEncoder().encode(CIPHERTEXT));
     return vault;
   }
@@ -66,6 +68,10 @@ class FakeVault {
     return "[]";
   }
 
+  setField(): void {
+    this.storage.replace(new TextEncoder().encode(`${CIPHERTEXT}-edited`));
+  }
+
   lock(): void {
     this.key = null;
   }
@@ -80,7 +86,7 @@ mock.module("obsidian-vault", () => ({
   passphraseEntropy: () => 0,
 }));
 
-const { indexed } = mockIndexedDb();
+const { indexed, failWrites } = mockIndexedDb();
 indexed.set("vault", new TextEncoder().encode(`${CIPHERTEXT}-before`));
 indexed.set("secretKey", { key: SECRET_KEY, kept: 1 });
 const keptBefore = structuredClone(indexed.get("secretKey"));
@@ -117,4 +123,21 @@ test("a restarted background starts locked because unlock state lives only in it
   expect(restarted.lockEpoch()).toBe(0);
   expect(touched).toEqual([]);
   vault.lock();
+});
+
+test("a failed vault write during lock is visible to copy requests", async () => {
+  const session = await freshVault("lock-write-failure");
+  expect(await session.unlock(PASSWORD)).toBe("unlocked");
+  failWrites(true);
+  try {
+    const update = session.setPassword("fixture", "item", "edited").catch((error: unknown) => error);
+    session.lock();
+    expect(await update).toBeInstanceOf(Error);
+    await expect(session.flushForCopy()).rejects.toThrow("fixture write failed");
+  } finally {
+    failWrites(false);
+  }
+  expect(await session.unlock(PASSWORD)).toBe("unlocked");
+  session.lock();
+  await expect(session.flushForCopy()).resolves.toBeUndefined();
 });

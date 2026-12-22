@@ -1693,13 +1693,41 @@ for (const name of browsers) {
       await settings.evaluate(
         "(() => { const Real = Date; window.Date = class extends Real { constructor(...args) { super(...(args.length ? args : [2026, 11, 3, 0, 30])); } }; HTMLAnchorElement.prototype.click = () => undefined; })()",
       );
+      await settings.evaluate(`
+        (() => {
+          const sendMessage = chrome.runtime.sendMessage.bind(chrome.runtime);
+          const click = HTMLAnchorElement.prototype.click;
+          let rejectNextFlush = true;
+          window.copyDownloads = 0;
+          HTMLAnchorElement.prototype.click = function () {
+            window.copyDownloads++;
+            return click.call(this);
+          };
+          chrome.runtime.sendMessage = (message, ...args) => {
+            if (message?.kind === "settings:flush" && rejectNextFlush) {
+              rejectNextFlush = false;
+              return Promise.resolve(null);
+            }
+            return sendMessage(message, ...args);
+          };
+        })()
+      `);
       await clickText(settings, ".setting .btn", "Save a copy");
       expect(
         await until(
           () => settings.evaluate<string>("document.getElementById('live')?.textContent ?? ''"),
-          (text) => text !== "",
+          (text) => text === "Couldn’t save a copy. Try again.",
+        ),
+      ).toBe("Couldn’t save a copy. Try again.");
+      expect(await settings.evaluate<number>("window.copyDownloads")).toBe(0);
+      await clickText(settings, ".setting .btn", "Save a copy");
+      expect(
+        await until(
+          () => settings.evaluate<string>("document.getElementById('live')?.textContent ?? ''"),
+          (text) => text.startsWith("Download started:"),
         ),
       ).toBe("Download started: obsidian-vault-2026-12-03.sqlite");
+      expect(await settings.evaluate<number>("window.copyDownloads")).toBe(1);
       await settings.click("#remove");
       await settings.waitForSelector("dialog[open]");
       await clickText(settings, "dialog .btn", "Remove the vault");
