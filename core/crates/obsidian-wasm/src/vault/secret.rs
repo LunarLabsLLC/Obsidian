@@ -5,7 +5,7 @@ use serde_json::json;
 use wasm_bindgen::prelude::*;
 
 use super::item;
-use crate::platform::Storage;
+use crate::platform::{Storage, js_error};
 
 const REFUSED: &str = "refused";
 const UNSUPPORTED: &str = "unsupported";
@@ -17,6 +17,17 @@ pub(crate) fn unlock_error(error: VaultError) -> JsError {
         VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => UNSUPPORTED,
         _ => UNREADABLE,
     })
+}
+
+pub(crate) fn backup_error(error: VaultError) -> JsError {
+    match error {
+        VaultError::Crypto(CryptoError::Decrypt) => JsError::new(REFUSED),
+        VaultError::NoRecoveryKey => JsError::new("no-recovery-key"),
+        VaultError::RecoveryKeyUnconfirmed
+        | VaultError::RecoveryKeyPending
+        | VaultError::RecoveryKeyUnconfirmedElsewhere => JsError::new("recovery-key-unconfirmed"),
+        other => js_error(other),
+    }
 }
 
 pub(crate) fn describe(storage: &Storage) -> Result<String, JsError> {
