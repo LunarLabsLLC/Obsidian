@@ -2130,3 +2130,83 @@ fn an_emergency_snapshot_page_needs_one_signed_head_for_the_requested_vault_and_
         assert_eq!(page(jti, vaults, next_page), Err(SyncError::Tampered));
     }
 }
+
+#[test]
+fn only_a_confirmed_answer_cancels_a_recovery_or_denies_an_emergency_request() {
+    use obsidian_sync::SyncErrorCode;
+    use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError};
+
+    let (_dir, store, client, _server, _vault) = fixture();
+    let claim = [0xc1; 16];
+    let refusal = |status, error| HttpResponse {
+        status,
+        body: SyncErrorBody {
+            error,
+            head: None,
+            retry_after: None,
+        }
+        .to_cbor()
+        .unwrap(),
+    };
+    let plain = |status, body: &[u8]| HttpResponse {
+        status,
+        body: body.to_vec(),
+    };
+    let cancel = |answer: &HttpResponse, listed: &[[u8; 16]]| {
+        Session::new(TestTransport(|request: HttpRequest| {
+            assert_eq!(request.method, HttpMethod::Delete);
+            assert_eq!(
+                request.url,
+                format!("{SERVER}/v1/recovery/claims/{}", "c1".repeat(16))
+            );
+            answer.clone()
+        }))
+        .cancel_recovery(&client, &store, &listed.iter().copied().collect(), claim)
+    };
+    let deny = |answer: &HttpResponse| {
+        Session::new(TestTransport(|request: HttpRequest| {
+            assert_eq!(request.method, HttpMethod::Post);
+            assert_eq!(
+                request.url,
+                format!("{SERVER}/v1/emergency/grants/{}/deny", "c1".repeat(16))
+            );
+            answer.clone()
+        }))
+        .deny_emergency_request(&client, &store, EmergencyGrantId(claim))
+    };
+
+    let done = plain(204, b"");
+    assert_eq!(cancel(&done, &[]), Ok(()));
+    assert_eq!(deny(&done), Ok(()));
+
+    let gone = refusal(404, SyncErrorCode::NotFound);
+    let not_found = Err(SessionError::Refused {
+        status: 404,
+        code: Some(SyncErrorCode::NotFound),
+    });
+    assert_eq!(cancel(&gone, &[claim]), Ok(()));
+    assert_eq!(cancel(&gone, &[]), not_found);
+    assert_eq!(cancel(&gone, &[[0xc2; 16]]), not_found);
+    assert_eq!(deny(&gone), not_found);
+
+    for answer in [
+        plain(200, b""),
+        plain(202, b""),
+        plain(404, b""),
+        plain(404, b"<html>Not Found</html>"),
+        plain(502, b"<html>Bad Gateway</html>"),
+        refusal(401, SyncErrorCode::Proof),
+        refusal(404, SyncErrorCode::Proof),
+        refusal(409, SyncErrorCode::Conflict),
+        refusal(410, SyncErrorCode::AccountGone),
+        refusal(410, SyncErrorCode::NotFound),
+        refusal(503, SyncErrorCode::Maintenance),
+    ] {
+        for outcome in [cancel(&answer, &[claim]), deny(&answer)] {
+            assert!(
+                matches!(outcome, Err(SessionError::Refused { status, .. }) if status == answer.status),
+                "{answer:?}: {outcome:?}"
+            );
+        }
+    }
+}

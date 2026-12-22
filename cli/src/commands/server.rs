@@ -401,20 +401,26 @@ pub fn delete_vault(
 
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
-    if let SyncOutcome::Maintenance { banner } =
-        Session::new(&http).sync_unless_maintenance(&mut client, store)?
-    {
+    let mut session = Session::new(&http);
+    let outcome = session.sync_unless_maintenance(&mut client, store)?;
+    let requests = session.emergency_requests(&client, store);
+    let emergency_notice = match &requests {
+        Ok(requests) => super::emergency::warning(requests),
+        Err(_) => "Could not check for open emergency access requests. Run `obsidian emergency requests` to try again.\n".to_owned(),
+    };
+    let emergency_requests = requests.ok().map(|requests| requests.len());
+    if let SyncOutcome::Maintenance { banner } = outcome {
         let notice = banner.as_deref().map(super::share::printable);
         return Ok(Reply::new(
             format!(
                 "Pulled from {}. The server is in maintenance; local changes stay on this device \
-                 until `obsidian sync` runs after it ends.\n{}",
+                 until `obsidian sync` runs after it ends.\n{}{emergency_notice}",
                 http.server,
                 notice
                     .as_ref()
                     .map_or(String::new(), |text| format!("{}\n", text.as_str()))
             ),
-            json!({"server": http.server, "maintenance": true, "banner": banner}),
+            json!({"server": http.server, "maintenance": true, "banner": banner, "emergency_requests": emergency_requests}),
         ));
     }
     let resealed = super::attachment::reseal_with(&mut client, store, &http);
@@ -432,11 +438,11 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
         .sum();
     Ok(Reply::new(
         format!(
-            "Synced with {}. {items} items.\n{note}{swept}{}{}",
+            "Synced with {}. {items} items.\n{note}{swept}{}{}{emergency_notice}",
             http.server,
             super::account::deletion_warning(&http.server, deletion_due_at),
             super::recovery::warning(&held)
         ),
-        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "deletion_due_at": deletion_due_at, "attachments": resealed.json()}),
+        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "emergency_requests": emergency_requests, "deletion_due_at": deletion_due_at, "attachments": resealed.json()}),
     ))
 }

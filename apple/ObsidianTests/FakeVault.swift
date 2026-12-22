@@ -322,6 +322,25 @@ final class FakeVault: Vault, @unchecked Sendable {
         )
     }
 
+    var recoveries: [RecoveryClaimView] = []
+    var emergencies: [EmergencyRequestView] = []
+
+    func recoveryClaims() throws -> [RecoveryClaimView] {
+        recoveries
+    }
+
+    func cancelRecovery(claimId: String) throws {
+        recoveries.removeAll { $0.id == claimId }
+    }
+
+    func emergencyRequests() throws -> [EmergencyRequestView] {
+        emergencies
+    }
+
+    func denyEmergencyRequest(grantId: String) throws {
+        emergencies.removeAll { $0.grantId == grantId }
+    }
+
     private func interrupted() {
         guard let hook = during else { return }
         during = nil

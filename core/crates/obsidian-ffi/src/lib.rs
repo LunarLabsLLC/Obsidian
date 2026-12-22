@@ -13,9 +13,9 @@ pub use error::{ImportFailure, ObsidianError};
 pub use kit::{RecoveryKitView, format_recovery_kit_qr, parse_recovery_kit_qr, verify_secret_key};
 pub use model::{
     AccountCreated, AccountDeletionStatusView, AccountSignUpResult, BackupInfo, Credential,
-    FolderView, NewProtection, PasswordProfile, PasswordStrength, RecoveryKeyDisplay,
-    RestoreItemView, RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, UnlockMethods,
-    VaultView,
+    EmergencyRequestView, FolderView, NewProtection, PasswordProfile, PasswordStrength,
+    RecoveryClaimView, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview,
+    RestoreSummary, SecretBytes, UnlockMethods, VaultView,
 };
 pub use store::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,

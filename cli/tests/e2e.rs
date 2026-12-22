@@ -1992,6 +1992,7 @@ fn sync_waits_out_maintenance(server: &Server) {
     let held = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert_eq!(held["maintenance"], true, "{held}");
     assert_eq!(held["banner"], banner);
+    assert_eq!(held["emergency_requests"], 0, "{held}");
     let shown = a.with_password(&["sync"], "");
     assert!(
         shown.contains("in maintenance") && shown.contains(banner),
@@ -2013,6 +2014,7 @@ fn sync_waits_out_maintenance(server: &Server) {
     server.maintenance(&["off"]);
     let synced = a.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
     assert_eq!(synced["maintenance"], false, "{synced}");
+    assert_eq!(synced["emergency_requests"], 0, "{synced}");
     b.with_password(&["sync"], "");
     assert_eq!(titles(&b), titles(&a));
     assert!(titles(&b).contains(&"canary-held-5b31".to_owned()));

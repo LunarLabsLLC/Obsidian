@@ -129,6 +129,18 @@ class VaultSessionSyncTest {
         assertThrows(ObsidianException.NotAllowed::class.java) {
             session.cancelAccountDeletion()
         }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.recoveryClaims()
+        }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.cancelRecovery("ab".repeat(16))
+        }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.emergencyRequests()
+        }
+        assertThrows(ObsidianException.NotAllowed::class.java) {
+            session.denyEmergencyRequest("ab".repeat(16))
+        }
     }
 
     @Test

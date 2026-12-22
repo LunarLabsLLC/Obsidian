@@ -1194,6 +1194,31 @@ fn only_the_owner_lists_or_cancels_a_recovery_claim_and_a_repeated_cancel_is_not
         assert_eq!(cancel(&mut session, &device), 204);
         assert_eq!(cancel(&mut session, &device), 404);
         assert!(list(&mut session, &device).is_empty());
+
+        let restarted = claim(
+            &mut session,
+            account,
+            &recovery.signing_key(),
+            recovery.recovery_id(),
+        );
+        assert_eq!(restarted.status, 200);
+        let open = session
+            .recovery_claims(&device.client, &device.store)
+            .unwrap();
+        let ids = open.iter().map(|claim| claim.claim).collect();
+        for _ in 0..2 {
+            session
+                .cancel_recovery(&device.client, &device.store, &ids, open[0].claim)
+                .unwrap();
+        }
+        assert!(list(&mut session, &device).is_empty());
+        assert_eq!(
+            session.cancel_recovery(&device.client, &device.store, &ids, id),
+            Err(SessionError::Refused {
+                status: 404,
+                code: Some(SyncErrorCode::NotFound),
+            })
+        );
     };
     check(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {

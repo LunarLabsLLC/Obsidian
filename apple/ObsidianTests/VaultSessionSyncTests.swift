@@ -159,6 +159,19 @@ final class VaultSessionSyncTests: XCTestCase {
         XCTAssertThrowsError(try session.cancelAccountDeletion()) { error in
             XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
         }
+        XCTAssertThrowsError(try session.recoveryClaims()) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
+        let id = String(repeating: "ab", count: 16)
+        XCTAssertThrowsError(try session.cancelRecovery(claimId: id)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
+        XCTAssertThrowsError(try session.emergencyRequests()) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
+        XCTAssertThrowsError(try session.denyEmergencyRequest(grantId: id)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotAllowed)
+        }
     }
 
     func testAccountSignsUpAndSyncsAcrossTwoSessionsAgainstLiveServer() throws {
