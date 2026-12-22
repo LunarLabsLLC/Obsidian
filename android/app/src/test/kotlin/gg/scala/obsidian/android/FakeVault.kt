@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.EmergencyRequestView
 import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
@@ -15,6 +16,7 @@ import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.RecoveryClaimView
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -353,6 +355,21 @@ class FakeVault(
     override fun applyRestore(ticket: String): RestoreSummary {
         restoreCalls += "apply $ticket"
         return restoreApply()
+    }
+
+    var recoveries = listOf<RecoveryClaimView>()
+    var emergencies = listOf<EmergencyRequestView>()
+
+    override fun recoveryClaims(): List<RecoveryClaimView> = recoveries
+
+    override fun cancelRecovery(claimId: String) {
+        recoveries = recoveries.filterNot { it.id == claimId }
+    }
+
+    override fun emergencyRequests(): List<EmergencyRequestView> = emergencies
+
+    override fun denyEmergencyRequest(grantId: String) {
+        emergencies = emergencies.filterNot { it.grantId == grantId }
     }
 
     override fun close() {

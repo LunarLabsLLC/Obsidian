@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
 use crate::platform::{clipboard, files};
+use crate::sync::releases::{EmergencyRequest, RecoveryClaim};
 use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
 use crate::transfer::restore::{PickedBackup, RestoreReview, RestoreSummary};
@@ -467,6 +468,29 @@ pub async fn sign_in(
         #[cfg(unix)]
         resume_ssh_agent(app);
         Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn recovery_claims(app: AppHandle) -> AppResult<Vec<RecoveryClaim>> {
+    observe(app, |_, session| session.recovery_claims()).await
+}
+
+#[tauri::command]
+pub async fn cancel_recovery(app: AppHandle, id: String) -> AppResult<()> {
+    run(app, move |_, session| session.cancel_recovery(&id)).await
+}
+
+#[tauri::command]
+pub async fn emergency_requests(app: AppHandle) -> AppResult<Vec<EmergencyRequest>> {
+    observe(app, |_, session| session.emergency_requests()).await
+}
+
+#[tauri::command]
+pub async fn deny_emergency_request(app: AppHandle, grant: String) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.deny_emergency_request(&grant)
     })
     .await
 }

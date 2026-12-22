@@ -9,7 +9,7 @@ pub mod share;
 pub mod ssh_agent;
 pub mod ssh_approval;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
@@ -27,6 +27,7 @@ pub struct Open {
     pub store: VaultStore,
     pub handles: Handles,
     pub restore: Option<PendingRestore>,
+    pub listed_recoveries: BTreeSet<[u8; 16]>,
     generation: u64,
 }
 
@@ -36,6 +37,7 @@ impl Open {
             store,
             handles: Handles::default(),
             restore: None,
+            listed_recoveries: BTreeSet::new(),
             generation: 0,
         }
     }

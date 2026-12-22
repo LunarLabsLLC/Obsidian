@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use obsidian_account::SESSION_KEY_LEN;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -8,7 +10,10 @@ use obsidian_vault::{Hash, RecoverySetter, VaultStore};
 use crate::api::WIRE_VERSION;
 use crate::cbor::{SecretArray, decode_canonical, encode, encode_secret};
 use crate::client::Operation;
-use crate::{Client, ClientRequest, HttpMethod, RequestProof, RequestStamp, SyncError};
+use crate::session::{HttpRequest, Session, SessionError, Transport, refused, stamp};
+use crate::{
+    Client, ClientRequest, HttpMethod, RequestProof, RequestStamp, SyncError, SyncErrorCode,
+};
 
 pub const RECOVERY_HOLD_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const CLAIM_ID_LEN: usize = 16;
@@ -325,4 +330,37 @@ pub fn cancel_request(
         stamp,
         Vec::new(),
     )
+}
+
+impl<T: Transport> Session<T> {
+    pub fn recovery_claims(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+    ) -> Result<Vec<RecoveryClaim>, SessionError> {
+        let request = claims_request(client, store, stamp()?)?;
+        let body = self.expect_ok(HttpRequest::from_client(&request))?;
+        Ok(RecoveryClaims::from_cbor(&body)?.claims)
+    }
+
+    pub fn cancel_recovery(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+        listed: &BTreeSet<[u8; CLAIM_ID_LEN]>,
+        claim: [u8; CLAIM_ID_LEN],
+    ) -> Result<(), SessionError> {
+        let request = cancel_request(client, store, claim, stamp()?)?;
+        let response = self.send(HttpRequest::from_client(&request))?;
+        if response.status == 204 {
+            return Ok(());
+        }
+        match refused(&response) {
+            SessionError::Refused {
+                status: 404,
+                code: Some(SyncErrorCode::NotFound),
+            } if listed.contains(&claim) => Ok(()),
+            error => Err(error),
+        }
+    }
 }

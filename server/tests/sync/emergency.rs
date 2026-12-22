@@ -2104,9 +2104,17 @@ fn owner_lists_only_its_open_requests_and_nobody_else_sees_or_denies_them() {
         );
         assert_eq!(listed(&mut session, &owner_dev).len(), 1);
 
-        assert_eq!(deny_access(&mut session, &owner_dev, open).status, 204);
-        assert_eq!(deny_access(&mut session, &owner_dev, open).status, 204);
-        assert!(listed(&mut session, &owner_dev).is_empty());
+        for _ in 0..2 {
+            session
+                .deny_emergency_request(&owner_dev.client, &owner_dev.store, open)
+                .unwrap();
+        }
+        assert!(
+            session
+                .emergency_requests(&owner_dev.client, &owner_dev.store)
+                .unwrap()
+                .is_empty()
+        );
 
         let with_body = session
             .send(signed(

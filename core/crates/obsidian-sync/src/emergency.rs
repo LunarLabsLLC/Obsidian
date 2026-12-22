@@ -1,5 +1,6 @@
 use data_encoding::HEXLOWER;
-use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
+use obsidian_keys::EmergencyGrant;
+pub use obsidian_keys::EmergencyGrantId;
 use obsidian_vault::{VaultId, VaultStore};
 use percent_encoding::utf8_percent_encode;
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use crate::api::WIRE_VERSION;
 use crate::cbor::{decode_canonical, encode};
 use crate::client::{Operation, vault_path};
 use crate::pairing_session::QUERY_VALUE;
+use crate::session::{HttpRequest, Session, SessionError, Transport, refused, stamp};
 use crate::{
     Client, ClientRequest, Hash, RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError,
 };
@@ -245,4 +247,31 @@ pub fn verify_snapshot_page(
     }
     let head = (head.seq, head.hash);
     Ok((response, head))
+}
+
+impl<T: Transport> Session<T> {
+    pub fn emergency_requests(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+    ) -> Result<Vec<EmergencyRequest>, SessionError> {
+        let request = list_requests(client, store, stamp()?)?;
+        let body = self.expect_ok(HttpRequest::from_client(&request))?;
+        Ok(EmergencyRequests::from_cbor(&body)?.requests)
+    }
+
+    pub fn deny_emergency_request(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+        grant: EmergencyGrantId,
+    ) -> Result<(), SessionError> {
+        let request = deny_access(client, store, grant, stamp()?)?;
+        let response = self.send(HttpRequest::from_client(&request))?;
+        if response.status == 204 {
+            Ok(())
+        } else {
+            Err(refused(&response))
+        }
+    }
 }

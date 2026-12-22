@@ -1132,6 +1132,14 @@ fn emergency_grant_create_seals_chosen_vaults_to_a_verified_contact() {
     let open = owner.json_with_password(&["emergency", "requests"]);
     assert_eq!(open["requests"][0]["grant_id"], grant_id.as_str());
     assert_eq!(open["requests"].as_array().unwrap().len(), 1);
+    let synced = owner.with_password(&["sync"]);
+    assert!(synced.contains("your emergency contact requested access"));
+    assert!(synced.contains(&format!("obsidian emergency deny {grant_id}")));
+    assert!(
+        !contact
+            .with_password(&["sync"])
+            .contains("requested access")
+    );
     assert_eq!(
         contact.json_with_password(&["emergency", "requests"])["requests"],
         serde_json::json!([])
@@ -1140,6 +1148,7 @@ fn emergency_grant_create_seals_chosen_vaults_to_a_verified_contact() {
     assert_eq!(denied["state"], "denied");
     let closed = owner.json_with_password(&["emergency", "requests"]);
     assert_eq!(closed["requests"], serde_json::json!([]));
+    assert!(!owner.with_password(&["sync"]).contains("requested access"));
     let revoked = owner.json_with_password(&["emergency", "revoke", &grant_id]);
     assert_eq!(revoked["state"], "revoked");
 }

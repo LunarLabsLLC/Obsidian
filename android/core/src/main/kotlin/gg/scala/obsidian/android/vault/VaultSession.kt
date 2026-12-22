@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.Credential
 import gg.scala.obsidian.ffi.DeviceKey
+import gg.scala.obsidian.ffi.EmergencyRequestView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
@@ -17,6 +18,7 @@ import gg.scala.obsidian.ffi.ObsidianStore
 import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.RecoveryClaimView
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -212,6 +214,14 @@ class VaultSession(
     override fun cancelRestore() = store.cancelRestore()
 
     override fun applyRestore(ticket: String): RestoreSummary = store.applyRestore(ticket, transport)
+
+    override fun recoveryClaims(): List<RecoveryClaimView> = store.recoveryClaims(transport)
+
+    override fun cancelRecovery(claimId: String) = store.cancelRecovery(claimId, transport)
+
+    override fun emergencyRequests(): List<EmergencyRequestView> = store.emergencyRequests(transport)
+
+    override fun denyEmergencyRequest(grantId: String) = store.denyEmergencyRequest(grantId, transport)
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {

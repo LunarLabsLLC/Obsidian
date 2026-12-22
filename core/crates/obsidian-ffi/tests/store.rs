@@ -5023,3 +5023,198 @@ fn a_linked_breach_check_follows_the_account_policy() {
     assert_eq!((result.lookups, result.answered), (1, 0));
     assert!(seen.lock().unwrap().is_empty());
 }
+
+#[test]
+fn recoveries_and_emergency_requests_end_only_when_the_server_confirms() {
+    use obsidian_ffi::{EmergencyRequestView, RecoveryClaimView, SyncMethod, SyncTransportError};
+    use obsidian_sync::emergency::{EmergencyGrantId, EmergencyRequest, EmergencyRequests};
+    use obsidian_sync::recovery::{RecoveryClaim, RecoveryClaims};
+    use obsidian_sync::{SyncErrorBody, SyncErrorCode};
+
+    type Answer = Result<(u16, Vec<u8>), SyncTransportError>;
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let answer: Arc<Mutex<Answer>> = Arc::new(Mutex::new(Ok((204, Vec::new()))));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let transport: Arc<dyn obsidian_ffi::SyncTransport> = {
+        let (answer, sent) = (answer.clone(), sent.clone());
+        Arc::new(SyncCallback(move |request: obsidian_ffi::SyncRequest| {
+            assert!(request.proof.is_some());
+            let method = match request.method {
+                SyncMethod::Get => "GET",
+                SyncMethod::Post => "POST",
+                SyncMethod::Delete => "DELETE",
+            };
+            let path = request.url.strip_prefix(SYNC_SERVER).unwrap();
+            sent.lock().unwrap().push(format!("{method} {path}"));
+            let (status, body) = answer.lock().unwrap().clone()?;
+            Ok(relay_response(status, body))
+        }))
+    };
+    let next = |value: Answer| *answer.lock().unwrap() = value;
+    let (claim, grant) = ("c1".repeat(16), "e1".repeat(16));
+
+    let local = directory.store("local.sqlite");
+    create(&local, master_protection());
+    assert_eq!(
+        local.recovery_claims(transport.clone()),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        local.cancel_recovery(claim.clone(), transport.clone()),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        local.emergency_requests(transport.clone()),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        local.deny_emergency_request(grant.clone(), transport.clone()),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert!(sent.lock().unwrap().is_empty());
+
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    assert_eq!(
+        store.cancel_recovery("C1".repeat(16), transport.clone()),
+        Err(ObsidianError::InvalidInput)
+    );
+    assert_eq!(
+        store.deny_emergency_request("e1".to_owned(), transport.clone()),
+        Err(ObsidianError::InvalidInput)
+    );
+    assert!(sent.lock().unwrap().is_empty());
+
+    let refusal = |status, error| -> Answer {
+        Ok((
+            status,
+            SyncErrorBody {
+                error,
+                head: None,
+                retry_after: None,
+            }
+            .to_cbor()
+            .unwrap(),
+        ))
+    };
+    assert_eq!(
+        store.cancel_recovery(claim.clone(), transport.clone()),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert!(sent.lock().unwrap().is_empty());
+
+    next(Ok((
+        200,
+        RecoveryClaims {
+            claims: vec![RecoveryClaim {
+                claim: [0xc1; 16],
+                started_at: 1_765_000_000_000,
+                ready_at: 1_765_604_800_000,
+            }],
+        }
+        .to_cbor()
+        .unwrap(),
+    )));
+    assert_eq!(
+        store.recovery_claims(transport.clone()),
+        Ok(vec![RecoveryClaimView {
+            id: claim.clone(),
+            started_at_unix_seconds: 1_765_000_000,
+            ready_at_unix_seconds: 1_765_604_800,
+        }])
+    );
+    next(Ok((
+        200,
+        EmergencyRequests {
+            requests: vec![EmergencyRequest {
+                grant: EmergencyGrantId([0xe1; 16]),
+                requested_at: 1_765_000_000,
+                release_at: 1_765_086_400,
+            }],
+        }
+        .to_cbor()
+        .unwrap(),
+    )));
+    assert_eq!(
+        store.emergency_requests(transport.clone()),
+        Ok(vec![EmergencyRequestView {
+            grant_id: grant.clone(),
+            requested_at_unix_seconds: 1_765_000_000,
+            release_at_unix_seconds: 1_765_086_400,
+        }])
+    );
+
+    for (unconfirmed, error) in [
+        (
+            Err(SyncTransportError::Failed),
+            ObsidianError::SyncTransport,
+        ),
+        (
+            Ok((200, Vec::new())),
+            ObsidianError::SyncHttp { status: 200 },
+        ),
+        (
+            Ok((404, Vec::new())),
+            ObsidianError::SyncHttp { status: 404 },
+        ),
+        (
+            refusal(401, SyncErrorCode::Proof),
+            ObsidianError::SyncHttp { status: 401 },
+        ),
+        (
+            Ok((502, Vec::new())),
+            ObsidianError::SyncHttp { status: 502 },
+        ),
+    ] {
+        next(unconfirmed);
+        assert_eq!(
+            store.cancel_recovery(claim.clone(), transport.clone()),
+            Err(error)
+        );
+        assert_eq!(
+            store.deny_emergency_request(grant.clone(), transport.clone()),
+            Err(error)
+        );
+    }
+
+    next(refusal(404, SyncErrorCode::NotFound));
+    assert_eq!(
+        store.cancel_recovery(claim.clone(), transport.clone()),
+        Ok(())
+    );
+    assert_eq!(
+        store.deny_emergency_request(grant.clone(), transport.clone()),
+        Err(ObsidianError::SyncHttp { status: 404 })
+    );
+
+    next(Ok((204, Vec::new())));
+    sent.lock().unwrap().clear();
+    assert_eq!(
+        store.cancel_recovery(claim.clone(), transport.clone()),
+        Ok(())
+    );
+    assert_eq!(
+        store.deny_emergency_request(grant.clone(), transport.clone()),
+        Ok(())
+    );
+    assert_eq!(
+        *sent.lock().unwrap(),
+        [
+            format!("DELETE /v1/recovery/claims/{claim}"),
+            format!("POST /v1/emergency/grants/{grant}/deny"),
+        ]
+    );
+
+    let locking = {
+        let store = store.clone();
+        Arc::new(SyncCallback(move |_| {
+            store.lock();
+            Ok(relay_response(204, Vec::new()))
+        }))
+    };
+    assert_eq!(
+        store.cancel_recovery(claim, locking),
+        Err(ObsidianError::Locked)
+    );
+}

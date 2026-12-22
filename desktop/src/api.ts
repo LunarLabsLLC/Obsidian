@@ -300,6 +300,18 @@ export type SyncResult = {
   items: number;
 } & ({ state: 'synced' } | { state: 'maintenance'; banner: string | null });
 
+export interface RecoveryClaim {
+  id: string;
+  startedAt: number;
+  readyAt: number;
+}
+
+export interface EmergencyRequest {
+  grant: string;
+  requestedAt: number;
+  releaseAt: number;
+}
+
 export interface ImportPreview {
   file: string;
   format: string | null;
@@ -416,6 +428,10 @@ export const api = {
   restoreRecount: (ticket: string) => invoke<RestoreReview>('restore_recount', { ticket }),
   restoreCancel: (ticket: string) => invoke<void>('restore_cancel', { ticket }),
   restoreApply: (ticket: string) => invoke<RestoreSummary>('restore_apply', { ticket }),
+  recoveryClaims: () => invoke<RecoveryClaim[]>('recovery_claims'),
+  cancelRecovery: (id: string) => invoke<void>('cancel_recovery', { id }),
+  emergencyRequests: () => invoke<EmergencyRequest[]>('emergency_requests'),
+  denyEmergencyRequest: (grant: string) => invoke<void>('deny_emergency_request', { grant }),
   importPick: (password: string | null = null) => invoke<ImportPreview | null>('import_pick', { password }),
   importApply: (vault: string) => invoke<number>('import_apply', { vault }),
   exportVault: (password: string) => invoke<number | null>('export_vault', { password }),

@@ -1,5 +1,6 @@
 mod auth;
 mod items;
+mod releases;
 mod security;
 mod sync;
 
@@ -15,7 +16,7 @@ pub use sync::{
     VaultSyncStatus, pairing_accept, pairing_offer, sync_server_info,
 };
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -36,9 +37,9 @@ use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
 use crate::device::PlatformKey;
 use crate::{
     AccountCreated, AccountDeletionStatusView, AccountSignUpResult, BackupInfo, Credential,
-    DeviceKey, FolderView, NewProtection, ObsidianError, PasswordProfile, PasswordStrength,
-    ProtectionLevel, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview,
-    RestoreSummary, SecretBytes, UnlockMethods, VaultView,
+    DeviceKey, EmergencyRequestView, FolderView, NewProtection, ObsidianError, PasswordProfile,
+    PasswordStrength, ProtectionLevel, RecoveryClaimView, RecoveryKeyDisplay, RestoreItemView,
+    RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
 };
 
 struct Session {
@@ -49,6 +50,7 @@ struct Session {
     pending_recovery_key: Option<RecoveryKey>,
     pending_restore: Option<PendingRestore>,
     restore_request: Option<u64>,
+    listed_recoveries: BTreeSet<[u8; ID_LEN]>,
 }
 
 struct PendingRestore {
@@ -69,6 +71,7 @@ impl Session {
             pending_recovery_key: None,
             pending_restore: None,
             restore_request: None,
+            listed_recoveries: BTreeSet::new(),
         }
     }
 }

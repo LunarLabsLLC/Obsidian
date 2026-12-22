@@ -5,11 +5,13 @@ import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.EmergencyRequestView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.RecoveryClaimView
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -133,6 +135,14 @@ interface Vault {
     fun cancelRestore()
 
     fun applyRestore(ticket: String): RestoreSummary
+
+    fun recoveryClaims(): List<RecoveryClaimView>
+
+    fun cancelRecovery(claimId: String)
+
+    fun emergencyRequests(): List<EmergencyRequestView>
+
+    fun denyEmergencyRequest(grantId: String)
 
     fun close()
 }

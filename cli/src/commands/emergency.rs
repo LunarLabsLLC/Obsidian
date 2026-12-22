@@ -5,10 +5,10 @@ use obsidian_account::AccountId;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId};
 use obsidian_model::Item;
 use obsidian_sync::emergency::{
-    EmergencyRequests, create_grant, deny_access, list_requests, read_registry, read_snapshot,
-    release_grant, request_access, revoke_grant, verify_snapshot_page,
+    EmergencyRequest, create_grant, deny_access, read_registry, read_snapshot, release_grant,
+    request_access, revoke_grant, verify_snapshot_page,
 };
-use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{
     MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
     ensure_snapshot_capacity,
@@ -18,7 +18,7 @@ use obsidian_vault::{
 };
 use serde_json::json;
 
-use super::server::{expect_ok, linked};
+use super::server::linked;
 use super::service_account::{load_entry, load_identity, own_directory, parse_fingerprint};
 use super::{Reply, count, date_time, hex, item, same_name, unix_now, vault};
 use crate::args::EmergencyCommand;
@@ -513,14 +513,23 @@ fn run(store: &VaultStore, action: Action, raw: &str) -> Result<Reply, CliError>
 
 fn requests(store: &VaultStore) -> Result<Reply, CliError> {
     let (client, http) = linked(store)?;
-    let request = list_requests(&client, store, stamp()?)?;
-    let requests = EmergencyRequests::from_cbor(&expect_ok(
-        http.exchange(HttpRequest::from_client(&request))?,
-    )?)?
-    .requests;
-    let text = match requests.is_empty() {
-        true => "No emergency access request is open.\n".to_owned(),
-        false => requests
+    let requests = Session::new(&http).emergency_requests(&client, store)?;
+    let text = if requests.is_empty() {
+        "No emergency access request is open.\n".to_owned()
+    } else {
+        warning(&requests)
+    };
+    let listed: Vec<_> = requests
+        .iter()
+        .map(|request| {
+            json!({"grant_id": hex(request.grant.0), "requested_at": request.requested_at, "release_at": request.release_at})
+        })
+        .collect();
+    Ok(Reply::new(text, json!({"requests": listed})))
+}
+
+pub(super) fn warning(requests: &[EmergencyRequest]) -> String {
+    requests
             .iter()
             .map(|request| {
                 let grant = hex(request.grant.0);
@@ -530,15 +539,7 @@ fn requests(store: &VaultStore) -> Result<Reply, CliError> {
                     date_time(request.release_at)
                 )
             })
-            .collect(),
-    };
-    let listed: Vec<_> = requests
-        .iter()
-        .map(|request| {
-            json!({"grant_id": hex(request.grant.0), "requested_at": request.requested_at, "release_at": request.release_at})
-        })
-        .collect();
-    Ok(Reply::new(text, json!({"requests": listed})))
+            .collect()
 }
 
 fn reply(action: Action, grant: EmergencyGrantId) -> Reply {

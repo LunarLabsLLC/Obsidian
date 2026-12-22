@@ -2,10 +2,9 @@ use obsidian_account::{AccountId, RootKeySlot, SecretKey, SessionKey};
 use obsidian_crypto::RecoveryKey;
 use obsidian_generator::MASTER_PASSWORD_POLICY;
 use obsidian_sync::recovery::{
-    RecoveryClaim, RecoveryClaims, RecoveryRelease, RecoveryStartRequest, cancel_request,
-    claims_request,
+    RecoveryClaim, RecoveryClaims, RecoveryRelease, RecoveryStartRequest, claims_request,
 };
-use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, HttpMethod, RecoveryProof, SyncErrorBody, SyncErrorCode};
 use obsidian_vault::VaultStore;
 use serde_json::json;
@@ -300,13 +299,6 @@ pub fn warning(claims: &[RecoveryClaim]) -> String {
         .collect()
 }
 
-fn cancel_confirmed(response: &HttpResponse) -> bool {
-    response.status == 204
-        || response.status == 404
-            && SyncErrorBody::from_cbor(&response.body)
-                .is_ok_and(|body| body.error == SyncErrorCode::NotFound)
-}
-
 pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
     let (client, http) = linked(store)?;
     let claims = held(&client, store, &http)?;
@@ -323,12 +315,12 @@ pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
         };
         return Ok(Reply::new(text, json!({"claims": listed})));
     }
+    let ids = claims.iter().map(|claim| claim.claim).collect();
     for claim in &claims {
-        let request = cancel_request(&client, store, claim.claim, stamp()?)?;
-        let confirmed = http
-            .exchange(HttpRequest::from_client(&request))
-            .is_ok_and(|response| cancel_confirmed(&response));
-        if !confirmed {
+        if Session::new(&http)
+            .cancel_recovery(&client, store, &ids, claim.claim)
+            .is_err()
+        {
             return Err(CliError::Server(format!(
                 "{} did not confirm the cancel. The recovery may still be running. Try again.",
                 http.server
@@ -347,37 +339,4 @@ pub fn claims(store: &VaultStore, cancel: bool) -> Result<Reply, CliError> {
         ),
         json!({"cancelled": listed}),
     ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn reply(status: u16, error: Option<SyncErrorCode>) -> HttpResponse {
-        HttpResponse {
-            status,
-            body: error.map_or_else(Vec::new, |error| {
-                SyncErrorBody {
-                    error,
-                    head: None,
-                    retry_after: None,
-                }
-                .to_cbor()
-                .unwrap()
-            }),
-        }
-    }
-
-    #[test]
-    fn only_the_servers_own_not_found_confirms_a_cancel() {
-        assert!(cancel_confirmed(&reply(204, None)));
-        assert!(cancel_confirmed(&reply(404, Some(SyncErrorCode::NotFound))));
-        assert!(!cancel_confirmed(&reply(404, None)));
-        assert!(!cancel_confirmed(&HttpResponse {
-            status: 404,
-            body: b"<html>Not Found</html>".to_vec(),
-        }));
-        assert!(!cancel_confirmed(&reply(404, Some(SyncErrorCode::Proof))));
-        assert!(!cancel_confirmed(&reply(200, None)));
-    }
 }

@@ -67,6 +67,20 @@ pub struct AccountDeletionStatusView {
     pub blocking_orgs: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct RecoveryClaimView {
+    pub id: String,
+    pub started_at_unix_seconds: u64,
+    pub ready_at_unix_seconds: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EmergencyRequestView {
+    pub grant_id: String,
+    pub requested_at_unix_seconds: u64,
+    pub release_at_unix_seconds: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PasswordProfile {
     Standard,

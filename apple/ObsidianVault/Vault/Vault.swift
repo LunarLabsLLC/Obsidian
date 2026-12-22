@@ -53,4 +53,8 @@ public protocol Vault: Sendable {
     func accountDeletionStatus() throws -> AccountDeletionStatusView
     func scheduleAccountDeletion(secretKey: Data, password: String) throws -> AccountDeletionStatusView
     func cancelAccountDeletion() throws
+    func recoveryClaims() throws -> [RecoveryClaimView]
+    func cancelRecovery(claimId: String) throws
+    func emergencyRequests() throws -> [EmergencyRequestView]
+    func denyEmergencyRequest(grantId: String) throws
 }

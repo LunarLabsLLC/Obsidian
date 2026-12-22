@@ -149,7 +149,7 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    fn expect_ok(&mut self, request: HttpRequest) -> Result<Vec<u8>, SessionError> {
+    pub(crate) fn expect_ok(&mut self, request: HttpRequest) -> Result<Vec<u8>, SessionError> {
         let response = self.send(request)?;
         if matches!(response.status, 200 | 201) {
             Ok(response.body)
@@ -719,7 +719,7 @@ fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
         && local.vault_head(vault) == client.state().vault_head(vault)
 }
 
-fn refused(response: &HttpResponse) -> SessionError {
+pub(crate) fn refused(response: &HttpResponse) -> SessionError {
     SessionError::Refused {
         status: response.status,
         code: SyncErrorBody::from_cbor(&response.body)

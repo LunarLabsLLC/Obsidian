@@ -282,6 +282,22 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try store.cancelAccountDeletion(transport: transport)
     }
 
+    public func recoveryClaims() throws -> [RecoveryClaimView] {
+        try store.recoveryClaims(transport: transport)
+    }
+
+    public func cancelRecovery(claimId: String) throws {
+        try store.cancelRecovery(claimId: claimId, transport: transport)
+    }
+
+    public func emergencyRequests() throws -> [EmergencyRequestView] {
+        try store.emergencyRequests(transport: transport)
+    }
+
+    public func denyEmergencyRequest(grantId: String) throws {
+        try store.denyEmergencyRequest(grantId: grantId, transport: transport)
+    }
+
     private static func prepare(_ directory: URL) throws {
         let manager = FileManager.default
         if !manager.fileExists(atPath: directory.path) {
