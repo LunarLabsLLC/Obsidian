@@ -7,6 +7,8 @@ struct FocusedSecretTextField: UIViewRepresentable {
     @Binding var focused: Bool
     let label: String
     let prompt: String?
+    let promptFont: UIFont
+    let promptTracking: CGFloat
     let revealed: Bool
     let submit: (() -> Void)?
     @Environment(\.palette) private var palette
@@ -36,7 +38,11 @@ struct FocusedSecretTextField: UIViewRepresentable {
         view.textColor = UIColor(palette.textPrimary)
         view.accessibilityLabel = label
         view.attributedPlaceholder = prompt.map {
-            NSAttributedString(string: $0, attributes: [.foregroundColor: UIColor(palette.textSecondary)])
+            NSAttributedString(string: $0, attributes: [
+                .font: promptFont,
+                .kern: promptTracking,
+                .foregroundColor: UIColor(palette.textSecondary),
+            ])
         }
         if view.isSecureTextEntry == revealed {
             let selection = view.selectedTextRange

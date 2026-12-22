@@ -9,6 +9,7 @@ struct ObsidianApp: App {
     #endif
 
     init() {
+        AppFont.register()
         let directory = VaultSession.defaultDirectory()
         let service = "gg.scala.obsidian"
         #if DEBUG

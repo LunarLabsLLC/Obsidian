@@ -19,7 +19,9 @@ same code without pulling in the app.
 
 ## Typography and icons
 
-The app uses scalable Apple system fonts and system monospace for secrets. Shared controls use
+Text uses [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) from `Obsidian/Resources/Fonts`, under the
+[SIL Open Font License](../design/prototypes/shared/fonts/Inter-OFL.txt), scaled with Dynamic Type. Secrets use the system
+monospace font. Shared controls use
 [semantic icons](../design/icons/manifest.json) from [Iconsax Free Linear, Lucide and Obsidian](../design/icons/NOTICE).
 
 Run `python3 design/tools/icons_build.py` from the repository root to regenerate the Swift
