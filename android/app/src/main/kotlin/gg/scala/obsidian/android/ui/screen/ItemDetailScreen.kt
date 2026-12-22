@@ -268,16 +268,19 @@ fun ItemDetailScreen(
     }
     if (password != null) {
         val done = copied == password.name
+        val caption = if (done) "Password copied" else "Copy password"
         Divider()
         PrimaryButton(
-            value = if (done) "Password copied" else "Copy password",
+            value = caption,
             onClick = { onCopy(password.name, "Password") },
             modifier = Modifier
                 .padding(horizontal = if (wide) Space.xlarge else Space.medium, vertical = Space.snug)
                 .widthIn(max = Sizes.detailPane)
                 .fillMaxWidth()
-                .then(copyFocus[password.name]?.let { Modifier.focusRequester(it) } ?: Modifier),
+                .then(copyFocus[password.name]?.let { Modifier.focusRequester(it) } ?: Modifier)
+                .semantics { if (done) liveRegion = LiveRegionMode.Polite },
             icon = if (done) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
+            description = caption,
         )
     }
     if (open && hasActions) {
@@ -335,7 +338,8 @@ private fun DetailField(
                     icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
                     description = if (copied) "Copied" else copyLabel(field.name),
                     onClick = { onCopy(field.name, label) },
-                    modifier = if (copyFocus == null) Modifier else Modifier.focusRequester(copyFocus),
+                    modifier = (if (copyFocus == null) Modifier else Modifier.focusRequester(copyFocus))
+                        .semantics { if (copied) liveRegion = LiveRegionMode.Polite },
                     tint = if (copied) colors.statusSuccessFg else colors.textSecondary,
                 )
             }

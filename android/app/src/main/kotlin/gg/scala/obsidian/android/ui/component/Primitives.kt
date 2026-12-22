@@ -51,6 +51,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -145,6 +146,7 @@ fun PrimaryButton(
     danger: Boolean = false,
     busy: Boolean = false,
     @DrawableRes icon: Int = R.drawable.ic_key_enter,
+    description: String? = null,
 ) {
     if (danger) {
         DangerButton(value, onClick, modifier, enabled)
@@ -180,7 +182,8 @@ fun PrimaryButton(
                 indication = null,
                 enabled = enabled && !busy,
                 role = Role.Button,
-            ) { onClick() },
+            ) { onClick() }
+            .semantics { if (description != null) contentDescription = description },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val ink = if (live) colors.textOnAccent else colors.textSecondary
@@ -188,7 +191,8 @@ fun PrimaryButton(
             value = value,
             modifier = Modifier
                 .weight(1f)
-                .padding(start = Space.roomy, end = Space.small, top = Space.small, bottom = Space.small),
+                .padding(start = Space.roomy, end = Space.small, top = Space.small, bottom = Space.small)
+                .then(if (description == null) Modifier else Modifier.clearAndSetSemantics {}),
             style = text.action,
             color = ink,
         )

@@ -80,7 +80,7 @@ class ItemActionsTest {
         inSheet("Copy password").assertIsDisplayed().performClick()
 
         sheet().assertDoesNotExist()
-        compose.onNodeWithText("Password copied").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Password copied").assertIsDisplayed()
         compose.runOnIdle {
             val copy = Triple("password", "Password", summary)
             assertEquals(listOf(copy), copies)
