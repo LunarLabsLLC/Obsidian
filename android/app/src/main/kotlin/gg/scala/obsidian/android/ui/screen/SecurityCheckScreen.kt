@@ -75,7 +75,7 @@ internal fun SecurityCheckScreen(
     LazyColumn(state = listState) {
         if (report == null) {
             item {
-                if (state.busy) EmptyState("Checking passwords…")
+                if (state.securityBusy) EmptyState("Checking passwords…")
                 else EmptyState("Couldn’t check passwords") {
                     SecondaryButton("Try again", onRetry)
                 }
@@ -107,7 +107,7 @@ internal fun SecurityCheckScreen(
                     title = entry.title,
                     subtitle = entry.subtitle,
                     selected = selected === entry,
-                    enabled = !state.busy,
+                    enabled = !state.securityBusy,
                     onClick = { onOpen(entry) },
                 ) {
                     val tint = if (dismissed) colors.textSecondary else colors.statusWarningFg
@@ -137,7 +137,7 @@ private fun BreachCheck(
     val coverage = state.coverage
     val running = state.runningCheck != null
     val approved = plan?.consent == BreachConsentState.ON
-    val enabled = !state.busy && state.draft == null
+    val enabled = !state.securityBusy && state.draft == null
     val retry = state.breachNotice != null || coverage?.incomplete == true
     var reviewing by remember(plan) { mutableStateOf(false) }
     val status = when {
@@ -206,7 +206,7 @@ private fun BreachCheck(
                         reviewing = false
                         onTurnOff(plan)
                     },
-                    enabled = !state.busy && (state.draft == null || running),
+                    enabled = !state.securityBusy && (state.draft == null || running),
                 )
             }
         }
@@ -236,7 +236,7 @@ internal fun PasswordFindings(state: VaultUiState, onToggle: (SecurityFindingVie
                         action,
                         onClick = { onToggle(finding) },
                         modifier = Modifier.semantics { contentDescription = "$action: ${finding.label()} password" },
-                        enabled = !state.busy,
+                        enabled = !state.securityBusy,
                     )
                 }
             },

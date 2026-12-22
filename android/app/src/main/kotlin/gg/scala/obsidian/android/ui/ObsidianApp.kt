@@ -156,6 +156,7 @@ class VaultActions(
     val openRestoreFile: () -> Unit = {},
     val addRestored: () -> Unit = {},
     val finishRestore: () -> Unit = {},
+    val syncNow: () -> Unit = {},
 )
 
 @Composable
@@ -225,6 +226,8 @@ private fun VaultContent(
         else -> false
     }
     val listState = key(unlocked, state.selectedVaultId) { rememberLazyListState() }
+    var maintenanceShown by remember(unlocked) { mutableStateOf<Long?>(null) }
+    val maintenanceToAnnounce = state.maintenanceEntry?.takeUnless { it == maintenanceShown }
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val focus = LocalFocusManager.current
     var settingsCaller by remember { mutableStateOf<Route?>(null) }
@@ -301,6 +304,9 @@ private fun VaultContent(
                             onBackup = actions.openBackup,
                             onRestore = actions.openRestore,
                             returnedFrom = settingsCaller,
+                            onSync = actions.syncNow,
+                            maintenanceToAnnounce = maintenanceToAnnounce,
+                            onMaintenanceShown = { maintenanceShown = it },
                         )
                     }
                 }
@@ -359,7 +365,11 @@ private fun VaultContent(
                         BackHandler(onBack = actions.closeSecurity)
                         VaultPanes(state, actions, now, zone, rememberLazyListState(), twoPane = !compact)
                     } else {
-                        VaultPanes(state, actions, now, zone, listState, twoPane = !compact)
+                        VaultPanes(
+                            state, actions, now, zone, listState, twoPane = !compact,
+                            maintenanceToAnnounce = maintenanceToAnnounce,
+                            onMaintenanceShown = { maintenanceShown = it },
+                        )
                     }
                 }
             }
@@ -483,6 +493,8 @@ private fun VaultPanes(
     zone: ZoneId,
     listState: LazyListState,
     twoPane: Boolean,
+    maintenanceToAnnounce: Long? = null,
+    onMaintenanceShown: (Long) -> Unit = {},
 ) {
     val draft = state.draft
     val generating = state.generator?.editor == true && draft != null
@@ -572,6 +584,8 @@ private fun VaultPanes(
             onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
             modifier = modifier,
             listState = listState,
+            maintenanceToAnnounce = maintenanceToAnnounce,
+            onMaintenanceShown = onMaintenanceShown,
         )
     }
     val detail = @Composable { modifier: Modifier, onBack: (() -> Unit)? ->
@@ -589,7 +603,7 @@ private fun VaultPanes(
             onEdit = if (item != null && state.canEditDetail) {
                 { actions.editDetail(item) }
             } else null,
-            busy = state.busy,
+            busy = state.busy || state.detailLoading || (state.securityOpen && state.securityLoading),
             actionsAvailable = !state.securityOpen || state.securityEntry != null,
             findings = if (state.securityOpen) {
                 { PasswordFindings(state, actions.toggleFinding) }
@@ -603,15 +617,17 @@ private fun VaultPanes(
     if (twoPane) {
         if (state.securityOpen) {
             val first = state.report?.entries?.firstOrNull()
-            LaunchedEffect(first, state.detail == null, state.busy, state.error) {
-                if (draft == null && state.detail == null && first != null && !state.busy && state.error == null) {
+            LaunchedEffect(first, draft == null, state.detail == null, state.securityBusy, state.error) {
+                if (draft == null && state.detail == null && !state.detailLoading && first != null &&
+                    !state.securityBusy && state.error == null
+                ) {
                     actions.openFinding(first)
                 }
             }
         } else {
-            LaunchedEffect(state.selectedVaultId, state.items.firstOrNull()?.itemId, state.detail == null) {
+            LaunchedEffect(state.selectedVaultId, state.items.firstOrNull()?.itemId, draft == null, state.detail == null) {
                 val first = state.items.firstOrNull()
-                if (draft == null && state.detail == null && first != null) actions.open(first)
+                if (draft == null && state.detail == null && !state.detailLoading && first != null) actions.open(first)
             }
         }
     }

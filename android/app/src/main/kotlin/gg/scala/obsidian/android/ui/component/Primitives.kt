@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -314,6 +315,10 @@ fun Banner(
     modifier: Modifier = Modifier,
     error: Boolean = false,
     onDismiss: (() -> Unit)? = null,
+    title: String? = null,
+    message: String? = null,
+    warning: Boolean = false,
+    announce: Boolean = false,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
@@ -322,13 +327,36 @@ fun Banner(
         .padding(horizontal = Space.medium, vertical = Space.snug),
     horizontalArrangement = Arrangement.spacedBy(Space.snug),
 ) {
-    Glyph(icon, null, modifier = Modifier.padding(top = Space.hair), tint = if (error) colors.statusDangerFg else colors.textSecondary)
-    Label(
-        value = value,
-        modifier = Modifier.weight(1f),
-        style = text.support,
-        color = if (error) colors.statusDangerFg else colors.textPrimary,
+    Glyph(
+        icon,
+        null,
+        modifier = Modifier.padding(top = Space.hair),
+        tint = when {
+            error -> colors.statusDangerFg
+            warning -> colors.statusWarningFg
+            else -> colors.textSecondary
+        },
     )
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.small)) {
+        Column(
+            modifier = if (announce) Modifier.semantics(mergeDescendants = true) {
+                liveRegion = LiveRegionMode.Polite
+            } else Modifier,
+            verticalArrangement = Arrangement.spacedBy(Space.tiny),
+        ) {
+            if (title != null) Label(title, style = text.label)
+            Label(value, style = text.support, color = if (error) colors.statusDangerFg else colors.textPrimary)
+        }
+        if (!message.isNullOrBlank()) {
+            Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
+                Label("Server message", style = text.label)
+                BasicText(
+                    text = message,
+                    style = text.support.copy(color = colors.textPrimary, textDirection = TextDirection.Content),
+                )
+            }
+        }
+    }
     if (onDismiss != null) GlyphButton(R.drawable.ic_action_close, "Dismiss", onDismiss)
 }
 

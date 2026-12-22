@@ -46,6 +46,9 @@ class FakeVault(
     var catalog = listOf(VaultView(VAULT, "Personal", true))
     var readOnlyVaults = emptySet<String>()
     var queries = mutableListOf<String?>()
+    val itemReads = mutableListOf<String>()
+    val revealReads = mutableListOf<String>()
+    var breachPlanReads = 0
     var failUnlockWith: Exception? = null
     var failEnrolWith: Exception? = null
     var failRemoveWith: Exception? = null
@@ -54,7 +57,11 @@ class FakeVault(
     var masterPassword: String? = null
     var syncServerUrl: String? = null
     var syncRegistered = false
-    var syncOutcome: SyncNowOutcome = SyncNowOutcome.Synced
+    var syncAccountId = "00000000000000000000000000000000"
+    var syncStatusReads = 0
+    var syncCalls = 0
+    private var syncing = false
+    var syncResponse: () -> SyncNowOutcome = { SyncNowOutcome.Synced }
     var serverInfoResponse: SyncServerInfo = SyncServerInfo(SyncSignupMode.OPEN, null)
     val enrolledWith = mutableListOf<String>()
     var createdWith: String? = null
@@ -63,6 +70,7 @@ class FakeVault(
     var during: (() -> Unit)? = null
     var duringItems: (() -> Unit)? = null
     var duringItem: (() -> Unit)? = null
+    var itemFailure: ObsidianException? = null
     var whileLocking: (() -> Unit)? = null
     var whileEnrolling: (() -> Unit)? = null
     val handed = mutableListOf<ByteArray>()
@@ -112,12 +120,14 @@ class FakeVault(
 
     override fun unlockWithPassword(password: ByteArray) {
         handed += password
+        if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
         locked = false
     }
 
     override fun unlockWithDeviceKey() {
+        if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
         locked = false
@@ -125,6 +135,7 @@ class FakeVault(
 
     override fun unlockWithRecoveryKey(recoveryKey: ByteArray) {
         handed += recoveryKey
+        if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
         locked = false
@@ -172,14 +183,19 @@ class FakeVault(
 
     override fun items(query: String?): List<ItemSummary> {
         queries += query
+        if (syncing) throw ObsidianException.Busy()
         val wanted = query.orEmpty().trim().lowercase()
-        return stored.entries
+        val items = stored.entries
             .filter { (_, held) -> wanted.isEmpty() || held.first.title.lowercase().contains(wanted) }
             .map { (id, held) -> summary(id, held.first, held.second) }
-            .also { duringItems?.also { duringItems = null }?.invoke() }
+        duringItems?.also { duringItems = null }?.invoke()
+        return items
     }
 
     override fun item(vaultId: String, itemId: String): ItemView {
+        itemReads += itemId
+        itemFailure?.let { throw it }
+        if (syncing) throw ObsidianException.Busy()
         val held = stored.getValue(itemId)
         check(held.first.vaultId == vaultId)
         return ItemView(
@@ -205,11 +221,16 @@ class FakeVault(
     var check: (BreachPlanView) -> BreachRunView = { error("Unexpected breach check") }
 
     override fun securityReportWithBreachCoverage(): SecurityReportWithBreachView {
+        if (syncing) throw ObsidianException.Busy()
         interrupted()
         return SecurityReportWithBreachView(report, coverage)
     }
 
-    override fun breachPlan() = plan
+    override fun breachPlan(): BreachPlanView {
+        breachPlanReads++
+        if (syncing) throw ObsidianException.Busy()
+        return plan
+    }
 
     override fun setBreachConsent(plan: BreachPlanView, allow: Boolean): BreachPlanView {
         approvals += allow
@@ -228,44 +249,79 @@ class FakeVault(
         findingChanges += check to false
     }
 
-    override fun reveal(vaultId: String, itemId: String, field: String): ByteArray {
+    override fun reveal(vaultId: String, itemId: String, field: String): ByteArray =
+        revealField(field, null)
+
+    override fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray =
+        revealField(field, generation)
+
+    private fun revealField(field: String, expectedGeneration: ULong?): ByteArray {
+        revealReads += field
+        if (syncing) throw ObsidianException.Busy()
+        if (expectedGeneration != null && expectedGeneration != unlockGeneration()) throw ObsidianException.Locked()
         interrupted()
         return "revealed-$field".toByteArray().also { handed += it }
     }
 
-    override fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray {
-        if (generation != unlockGeneration()) throw ObsidianException.Locked()
-        return reveal(vaultId, itemId, field)
-    }
-
     override fun unlockGeneration(): ULong {
         if (locked) throw ObsidianException.Locked()
+        if (syncing) throw ObsidianException.Busy()
         return generation
     }
 
     override fun saveLogin(input: LoginInput, generation: ULong): String {
+        if (syncing) throw ObsidianException.Busy()
         input.password?.let { handed += it }
         interrupted()
         if (generation != unlockGeneration()) throw ObsidianException.Locked()
+        return storeLogin(input)
+    }
+
+    fun seedLogin(title: String): String = storeLogin(LoginInput(VAULT, null, title, "", null, "", ""))
+
+    fun receiveLogin(title: String) {
+        check(syncing)
+        seedLogin(title)
+    }
+
+    private fun storeLogin(input: LoginInput): String {
         val id = input.itemId ?: "item-${next++}"
         val carried = input.password?.copyOf() ?: stored[id]?.first?.password
         stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L
         return id
     }
 
-    override fun syncStatus(): SyncStatus = SyncStatus(
-        accountId = "00000000000000000000000000000000",
-        serverUrl = syncServerUrl,
-        registered = syncRegistered,
-        vaults = emptyList(),
-    )
+    override fun syncStatus(): SyncStatus {
+        syncStatusReads++
+        return SyncStatus(
+            accountId = syncAccountId,
+            serverUrl = syncServerUrl,
+            registered = syncRegistered,
+            vaults = emptyList(),
+        )
+    }
 
-    override fun syncNow(): SyncNowOutcome = syncOutcome
+    override fun syncNow(): SyncNowOutcome = runSync {
+        syncCalls++
+        syncResponse()
+    }
 
-    override fun turnOnSync(serverUrl: String, invite: ByteArray?): SyncNowOutcome {
+    override fun turnOnSync(serverUrl: String, invite: ByteArray?): SyncNowOutcome = runSync {
+        if (syncServerUrl != null && syncServerUrl != serverUrl) throw ObsidianException.NotAllowed()
         syncServerUrl = serverUrl
         syncRegistered = true
-        return syncOutcome
+        syncResponse()
+    }
+
+    private fun runSync(perform: () -> SyncNowOutcome): SyncNowOutcome {
+        if (locked) throw ObsidianException.Locked()
+        if (syncing) throw ObsidianException.Busy()
+        syncing = true
+        return try {
+            perform()
+        } finally {
+            syncing = false
+        }
     }
 
     override fun serverInfo(serverUrl: String): SyncServerInfo = serverInfoResponse

@@ -13,6 +13,7 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -607,53 +608,58 @@ class VaultViewModelTest {
 
     @Test
     fun aCopyWaitingForMainIsDroppedAfterNavigationOrNativeRelock() = runTest(dispatcher) {
-        val vault = FakeVault(created = true)
-        val worker = StandardTestDispatcher(TestCoroutineScheduler())
-        val model = VaultViewModel(
-            session = vault,
-            biometricsReady = { false },
-            copyToClipboard = { label, value -> copied += label to String(value) },
-            worker = worker,
-        )
-        model.password(PASSWORD)
-        model.unlockWithPassword()
-        runCurrent()
-        worker.scheduler.runCurrent()
-        runCurrent()
-        model.newLogin()
-        model.draft { it.copy(title = "Mail", password = "fixture") }
-        model.saveDraft()
-        runCurrent()
-        worker.scheduler.runCurrent()
-        runCurrent()
-        val item = model.ui.value.detail!!.summary
+        fun assertCopyDropped(scenario: String, invalidate: (VaultViewModel, FakeVault) -> Unit) {
+            val vault = FakeVault(created = true)
+            val worker = StandardTestDispatcher(TestCoroutineScheduler())
+            val model = VaultViewModel(
+                session = vault,
+                biometricsReady = { false },
+                copyToClipboard = { label, value -> copied += label to String(value) },
+                worker = worker,
+            )
+            model.password(PASSWORD)
+            model.unlockWithPassword()
+            runCurrent()
+            worker.scheduler.runCurrent()
+            runCurrent()
+            model.newLogin()
+            model.draft { it.copy(title = "Mail", password = "fixture") }
+            model.saveDraft()
+            runCurrent()
+            worker.scheduler.runCurrent()
+            runCurrent()
+            val item = requireNotNull(model.ui.value.detail) { "$scenario: detail was not loaded" }.summary
 
-        val invalidate = listOf<() -> Unit>(
-            {
-                model.openSettings()
-                model.closeSettings()
-            },
-            {
-                vault.lock()
-                vault.unlockWithPassword(PASSWORD.toByteArray())
-            },
-            { model.closeDetail() },
-        )
-        for (change in invalidate) {
             val handed = vault.handed.size
             model.copy("password", "Password", item)
             runCurrent()
             worker.scheduler.runCurrent()
-            assertEquals(handed + 1, vault.handed.size)
+            assertEquals(handed + 1, vault.handed.size, "$scenario: worker did not return the secret")
             val revealed = vault.handed.last()
-            change()
+            assertTrue(revealed.any { it != 0.toByte() }, "$scenario: secret was already wiped")
+            assertTrue(copied.isEmpty(), "$scenario: clipboard was written before invalidation")
+
+            invalidate(model, vault)
             runCurrent()
             worker.scheduler.runCurrent()
             runCurrent()
 
-            assertTrue(copied.isEmpty())
-            assertNull(model.ui.value.copied)
-            assertTrue(revealed.all { it == 0.toByte() })
+            assertTrue(copied.isEmpty(), "$scenario: clipboard was written after invalidation")
+            assertNull(model.ui.value.copied, "$scenario: copy feedback was shown")
+            assertTrue(revealed.all { it == 0.toByte() }, "$scenario: secret was not wiped")
+        }
+
+        assertCopyDropped("settings round trip") { model, _ ->
+            model.openSettings()
+            assertEquals(Route.SETTINGS, model.ui.value.route)
+            model.closeSettings()
+        }
+        assertCopyDropped("native relock") { _, vault ->
+            vault.lock()
+            vault.locked = false
+        }
+        assertCopyDropped("detail close") { model, _ ->
+            model.closeDetail()
         }
     }
 
@@ -1582,6 +1588,576 @@ class VaultViewModelTest {
         assertNull(model.ui.value.generator)
     }
 
+    @Test
+    fun unlockChecksTheLinkBeforeSyncing() = runTest(dispatcher) {
+        for ((server, registered) in listOf(null to false, SYNC_SERVER to false, null to true, "" to true)) {
+            val vault = FakeVault(created = true).apply {
+                syncServerUrl = server
+                syncRegistered = registered
+            }
+            val model = unlocked(vault)
+            assertEquals(Route.LIST, model.ui.value.route)
+            assertEquals(1, vault.syncStatusReads)
+            assertEquals(0, vault.syncCalls)
+            assertFalse(model.ui.value.syncLinked)
+            assertFalse(model.ui.value.syncing)
+        }
+
+        val vault = linkedVault()
+        val model = model(vault)
+        vault.seedLogin("Local")
+        vault.syncResponse = {
+            assertEquals(Route.LIST, model.ui.value.route)
+            assertEquals(listOf("Local"), model.ui.value.items.map { it.title })
+            maintenance("Scheduled work")
+        }
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(1, vault.syncCalls)
+        assertEquals(maintenance("Scheduled work"), model.ui.value.syncOutcome)
+    }
+
+    @Test
+    fun retriesKeepMaintenanceUntilTheOutcomeAndReplaceEvenWithBlankMessages() = runTest(dispatcher) {
+        val vault = linkedVault().apply { syncResponse = { maintenance("First message") } }
+        val model = unlocked(vault)
+        model.openSettings()
+        advanceUntilIdle()
+        val entry = model.ui.value.maintenanceEntry
+        assertTrue(entry != null)
+
+        for (banner in listOf("Another message", " \n ", null)) {
+            val previous = model.ui.value.syncOutcome
+            val calls = vault.syncCalls
+            vault.syncResponse = { maintenance(banner) }
+            model.syncNow()
+            model.syncNow()
+            assertTrue(model.ui.value.syncing)
+            assertFalse(model.ui.value.busy)
+            assertEquals(previous, model.ui.value.syncOutcome)
+            advanceUntilIdle()
+            assertEquals(calls + 1, vault.syncCalls)
+            assertEquals(entry, model.ui.value.maintenanceEntry)
+            assertEquals(maintenance(banner?.takeUnless(String::isBlank)), model.ui.value.syncOutcome)
+        }
+
+        vault.syncResponse = { SyncNowOutcome.Synced }
+        model.syncNow()
+        advanceUntilIdle()
+        assertEquals(SyncNowOutcome.Synced, model.ui.value.syncOutcome)
+        assertFalse(model.ui.value.syncing)
+        assertNull(model.ui.value.maintenanceEntry)
+    }
+
+    @Test
+    fun syncRefreshesTheVaultCatalogWithoutRetargetingADraft() = runTest(dispatcher) {
+        val original = VaultView("original", "Original", true)
+        val added = VaultView("added", "Added", true)
+        val vault = linkedVault().apply { catalog = catalog + original }
+        val model = unlocked(vault)
+        model.selectVault(original.id)
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Draft") }
+
+        vault.syncResponse = {
+            vault.catalog = vault.catalog - original + added
+            SyncNowOutcome.Synced
+        }
+        model.syncNow()
+        advanceUntilIdle()
+
+        assertNull(model.ui.value.selectedVaultId)
+        assertTrue(added in model.ui.value.vaults)
+        assertFalse(original in model.ui.value.vaults)
+        assertEquals(original.id, model.ui.value.draft?.vaultId)
+    }
+
+    @Test
+    fun aFailedDetailReadAfterCreateKeepsTheCommittedId() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Saved once") }
+        vault.itemFailure = ObsidianException.NotAllowed()
+        model.saveDraft()
+        advanceUntilIdle()
+
+        val committed = vault.items(null).single().itemId
+        assertEquals(committed, model.ui.value.draft?.itemId)
+        vault.itemFailure = null
+        model.saveDraft()
+        advanceUntilIdle()
+
+        assertEquals(committed, vault.items(null).single().itemId)
+        assertNull(model.ui.value.draft)
+    }
+
+    @Test
+    fun failedSyncRefreshesTheCurrentQueryWithoutDiscardingDrafts() = runTest(dispatcher) {
+        val vault = linkedVault().apply { syncResponse = { maintenance("Scheduled work") } }
+        val model = unlocked(vault)
+        model.search("match")
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Local match") }
+        val draft = model.ui.value.draft
+        val failures = listOf(ObsidianException.SyncTransport(), ObsidianException.SyncHttp(503u.toUShort()))
+
+        for ((index, failure) in failures.withIndex()) {
+            vault.syncResponse = {
+                vault.receiveLogin("Remote match $index")
+                vault.receiveLogin("Other")
+                throw failure
+            }
+            model.syncNow()
+            advanceUntilIdle()
+
+            assertTrue(model.ui.value.syncLinked)
+            assertFalse(model.ui.value.syncing)
+            assertNull(model.ui.value.syncOutcome)
+            assertNull(model.ui.value.maintenanceEntry)
+            assertNull(model.ui.value.error)
+            assertEquals(draft, model.ui.value.draft)
+            assertEquals("match", vault.queries.last())
+            assertEquals(index + 1, model.ui.value.items.size)
+            assertTrue(model.ui.value.items.all { it.title.startsWith("Remote match") })
+
+            vault.syncResponse = { maintenance("Still working") }
+            model.syncNow()
+            advanceUntilIdle()
+        }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.items.any { it.title == "Local match" })
+        assertEquals(maintenance("Still working"), model.ui.value.syncOutcome)
+    }
+
+    @Test
+    fun aSaveRequestedDuringRetryKeepsTheSelectedVault() = runTest(dispatcher) {
+        val work = VaultView("work", "Work", false)
+        val vault = linkedVault().apply {
+            catalog += work
+            syncResponse = { maintenance("Scheduled work") }
+        }
+        val model = unlocked(vault)
+        val testScheduler = testScheduler
+        model.selectVault(work.id)
+        advanceUntilIdle()
+        model.newLogin()
+        model.draft { it.copy(title = "Queued") }
+        vault.syncResponse = {
+            model.saveDraft()
+            testScheduler.runCurrent()
+            assertTrue(model.ui.value.draftSaving)
+            assertTrue(model.ui.value.items.isEmpty())
+            vault.receiveLogin("Personal update")
+            maintenance(null)
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertEquals("Queued", model.ui.value.items.single().title)
+        assertEquals(work.id, model.ui.value.items.single().vaultId)
+        assertEquals(setOf("Personal update", "Queued"), vault.items(null).map { it.title }.toSet())
+        assertFalse(model.ui.value.draftSaving)
+        assertEquals(maintenance(null), model.ui.value.syncOutcome)
+    }
+
+    @Test
+    fun aQueuedSaveLeavesNewerAndReplacementDraftsInTheEditor() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val scheduler = testScheduler
+        for (replace in listOf(false, true)) {
+            model.newLogin()
+            model.draft { it.copy(title = "Queued") }
+            vault.syncResponse = {
+                model.saveDraft()
+                scheduler.runCurrent()
+                assertTrue(model.ui.value.draftSaving)
+                if (replace) {
+                    model.cancelDraft()
+                    model.newLogin()
+                }
+                model.draft { it.copy(title = "Keep editing") }
+                SyncNowOutcome.Synced
+            }
+            model.syncNow()
+            advanceUntilIdle()
+
+            assertEquals(Route.EDIT, model.ui.value.route)
+            assertEquals("Keep editing", model.ui.value.draft?.title)
+            assertTrue(model.ui.value.draftDirty)
+            assertFalse(model.ui.value.draftSaving)
+            assertTrue(vault.items(null).isEmpty())
+        }
+
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(listOf("Keep editing"), model.ui.value.items.map { it.title })
+        assertNull(model.ui.value.draft)
+    }
+
+    @Test
+    fun aRejectedServerChangeKeepsTheCurrentLinkAndShowsTheRefusal() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).apply { syncResponse = { maintenance("First server") } }
+        val model = unlocked(vault)
+        model.turnOnSync(SYNC_SERVER)
+        advanceUntilIdle()
+        val entry = model.ui.value.maintenanceEntry
+        assertTrue(entry != null)
+        assertEquals(maintenance("First server"), model.ui.value.syncOutcome)
+        assertEquals(0, vault.syncCalls)
+
+        vault.syncResponse = {
+            model.turnOnSync("https://other.example")
+            assertEquals(maintenance("First server"), model.ui.value.syncOutcome)
+            assertEquals(entry, model.ui.value.maintenanceEntry)
+            assertTrue(model.ui.value.syncLinked)
+            maintenance("Late reply from first server")
+        }
+        model.syncNow()
+        advanceUntilIdle()
+
+        assertEquals(SYNC_SERVER, vault.syncServerUrl)
+        assertTrue(model.ui.value.syncLinked)
+        assertFalse(model.ui.value.syncing)
+        assertEquals(maintenance("First server"), model.ui.value.syncOutcome)
+        assertEquals(entry, model.ui.value.maintenanceEntry)
+        assertEquals("This vault is already linked to a different sync server.", model.ui.value.error)
+    }
+
+    @Test
+    fun syncBusyDefersSearchAndCopyWhileTheQueryChangesImmediately() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val id = vault.seedLogin("First")
+        model.open(vault.item(vault.personalVault(), id).summary)
+        advanceUntilIdle()
+        val scheduler = testScheduler
+        vault.syncResponse = {
+            model.search("other")
+            assertEquals("other", model.ui.value.query)
+            model.copy("password", "Password")
+            scheduler.runCurrent()
+            assertEquals("other", vault.queries.last())
+            assertTrue(copied.isEmpty())
+            assertNull(model.ui.value.error)
+            vault.receiveLogin("Other")
+            SyncNowOutcome.Synced
+        }
+
+        model.syncNow()
+        advanceUntilIdle()
+        assertEquals(listOf("Other"), model.ui.value.items.map { it.title })
+        assertEquals(listOf("Password" to "revealed-password"), copied)
+        assertEquals("password", model.ui.value.copied)
+        assertWiped(vault)
+    }
+
+    @Test
+    fun firstTabletSelectionWaitsForNativeBusyAndANewerSelectionWins() = runTest(dispatcher) {
+        val vault = linkedVault()
+        for (title in listOf("First", "Second")) {
+            vault.seedLogin(title)
+        }
+        val model = unlocked(vault)
+        val (first, second) = model.ui.value.items
+        val scheduler = testScheduler
+
+        for (replacement in listOf(null, second)) {
+            model.closeDetail()
+            vault.itemReads.clear()
+            vault.syncResponse = {
+                model.open(first)
+                scheduler.runCurrent()
+                assertEquals(listOf(first.itemId), vault.itemReads)
+                assertTrue(model.ui.value.detailLoading)
+                assertNull(model.ui.value.detail)
+                assertNull(model.ui.value.error)
+                if (replacement != null) {
+                    model.open(replacement)
+                    scheduler.runCurrent()
+                }
+                SyncNowOutcome.Synced
+            }
+
+            model.syncNow()
+            advanceUntilIdle()
+
+            val selected = replacement ?: first
+            assertEquals(selected, model.ui.value.detail?.summary)
+            assertEquals(listOf(first.itemId, selected.itemId) + listOfNotNull(replacement?.itemId), vault.itemReads)
+            assertFalse(model.ui.value.detailLoading)
+            assertNull(model.ui.value.error)
+        }
+    }
+
+    @Test
+    fun nativeSyncBusyDefersRevealAndOnlyTheLatestFieldIsShown() = runTest(dispatcher) {
+        val vault = linkedVault()
+        vault.seedLogin("First")
+        val model = unlocked(vault)
+        model.open(model.ui.value.items.single())
+        advanceUntilIdle()
+        val scheduler = testScheduler
+        vault.syncResponse = {
+            model.reveal("password")
+            scheduler.runCurrent()
+            model.reveal("note")
+            scheduler.runCurrent()
+            assertEquals(listOf("password", "note"), vault.revealReads)
+            assertNull(model.ui.value.revealedValue)
+            assertNull(model.ui.value.error)
+            SyncNowOutcome.Synced
+        }
+
+        model.syncNow()
+        runCurrent()
+
+        assertEquals("note", model.ui.value.revealedField)
+        assertEquals("revealed-note", model.ui.value.revealedValue)
+        assertEquals(listOf("password", "note", "note"), vault.revealReads)
+        assertWiped(vault)
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun securityCheckWaitsForNativeBusyAndOnlyTheReopenedScreenReadsAgain() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val scheduler = testScheduler
+        vault.syncResponse = {
+            model.openSecurity()
+            scheduler.runCurrent()
+            assertTrue(model.ui.value.securityLoading)
+            assertNull(model.ui.value.report)
+            assertNull(model.ui.value.error)
+            model.closeSecurity()
+            model.openSecurity()
+            scheduler.runCurrent()
+            assertEquals(2, vault.breachPlanReads)
+            vault.report = SecurityReportView(2u, emptyList())
+            SyncNowOutcome.Synced
+        }
+
+        model.syncNow()
+        advanceUntilIdle()
+
+        assertTrue(model.ui.value.securityOpen)
+        assertFalse(model.ui.value.securityLoading)
+        assertEquals(vault.report, model.ui.value.report)
+        assertEquals(vault.plan, model.ui.value.breachPlan)
+        assertEquals(3, vault.breachPlanReads)
+        assertNull(model.ui.value.error)
+    }
+
+    @Test
+    fun leavingAndReturningToTheRetainedDetailDoesNotReviveADeferredCopy() = runTest(dispatcher) {
+        val vault = linkedVault()
+        vault.seedLogin("First")
+        val model = unlocked(vault)
+        model.open(model.ui.value.items.single())
+        advanceUntilIdle()
+        val detail = requireNotNull(model.ui.value.detail)
+        val scheduler = testScheduler
+        val visits: List<() -> Unit> = listOf(
+            {
+                model.openSettings()
+                assertEquals(Route.SETTINGS, model.ui.value.route)
+                model.closeSettings()
+            },
+            {
+                model.openGenerator(false)
+                assertEquals(Route.GENERATOR, model.ui.value.route)
+                model.closeGenerator()
+            },
+            {
+                model.editDetail()
+                assertEquals(Route.EDIT, model.ui.value.route)
+                model.cancelDraft()
+            },
+        )
+
+        for (visit in visits) {
+            vault.revealReads.clear()
+            vault.syncResponse = {
+                model.copy("password", "Password")
+                scheduler.runCurrent()
+                assertEquals(listOf("password"), vault.revealReads)
+                visit()
+                assertEquals(Route.LIST, model.ui.value.route)
+                assertTrue(model.ui.value.detail === detail)
+                SyncNowOutcome.Synced
+            }
+
+            model.syncNow()
+            advanceUntilIdle()
+
+            assertEquals(listOf("password"), vault.revealReads)
+            assertTrue(copied.isEmpty())
+            assertNull(model.ui.value.copied)
+        }
+
+        model.copy("password", "Password")
+        advanceUntilIdle()
+        assertEquals(listOf("Password" to "revealed-password"), copied)
+        assertWiped(vault)
+    }
+
+    @Test
+    fun aDeferredCopyIsDroppedWhenTheDetailClosesOrTheVaultLocks() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val id = vault.seedLogin("First")
+        val scheduler = testScheduler
+        for (lock in listOf(false, true)) {
+            model.open(vault.item(vault.personalVault(), id).summary)
+            advanceUntilIdle()
+            vault.syncResponse = {
+                model.copy("password", "Password")
+                scheduler.runCurrent()
+                if (lock) model.lock() else model.closeDetail()
+                SyncNowOutcome.Synced
+            }
+
+            model.syncNow()
+            advanceUntilIdle()
+            assertNull(model.ui.value.detail)
+            assertNull(model.ui.value.copied)
+            assertTrue(copied.isEmpty())
+        }
+    }
+
+    @Test
+    fun aDeferredCopyCannotReadFromANewerNativeUnlock() = runTest(dispatcher) {
+        val vault = linkedVault()
+        vault.seedLogin("First")
+        val model = unlocked(vault)
+        model.open(model.ui.value.items.single())
+        advanceUntilIdle()
+        val detail = requireNotNull(model.ui.value.detail)
+        val handed = vault.handed.size
+        val scheduler = testScheduler
+        vault.syncResponse = {
+            model.copy("password", "Password", detail.summary)
+            scheduler.runCurrent()
+            assertEquals(listOf("password"), vault.revealReads)
+            vault.duringItems = {
+                vault.lock()
+                vault.locked = false
+            }
+            SyncNowOutcome.Synced
+        }
+
+        model.syncNow()
+        advanceUntilIdle()
+
+        assertTrue(model.ui.value.detail === detail)
+        assertEquals(listOf("password", "password"), vault.revealReads)
+        assertEquals(handed, vault.handed.size)
+        assertTrue(copied.isEmpty())
+        assertNull(model.ui.value.copied)
+    }
+
+    @Test
+    fun aCopyThatOutlivesItsDetailDuringTheNativeReadIsWiped() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val id = vault.seedLogin("First")
+        model.open(vault.item(vault.personalVault(), id).summary)
+        advanceUntilIdle()
+        vault.during = model::closeDetail
+        model.copy("password", "Password")
+        advanceUntilIdle()
+        assertNull(model.ui.value.copied)
+        assertTrue(copied.isEmpty())
+        assertWiped(vault)
+    }
+
+    @Test
+    fun anOldSearchSuccessOrFailureCannotReplaceTheLatestSameQuery() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val scheduler = testScheduler
+        for (fail in listOf(false, true)) {
+            vault.duringItems = {
+                vault.seedLogin("Match $fail")
+                model.search("other")
+                model.search("match")
+                scheduler.runCurrent()
+                if (fail) throw ObsidianException.InvalidInput()
+            }
+            model.search("match")
+            advanceUntilIdle()
+            assertNull(model.ui.value.error)
+            assertTrue(model.ui.value.items.any { it.title == "Match $fail" })
+        }
+    }
+
+    @Test
+    fun aReplyAfterTheLinkChangesCannotRestoreTheNotice() = runTest(dispatcher) {
+        val vault = linkedVault().apply { syncResponse = { maintenance("First account") } }
+        val model = unlocked(vault)
+        vault.syncResponse = {
+            vault.syncAccountId = "new account"
+            maintenance("Late reply from first account")
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.syncLinked)
+        assertNull(model.ui.value.syncOutcome)
+        assertNull(model.ui.value.maintenanceEntry)
+
+        vault.syncResponse = {
+            vault.syncRegistered = false
+            maintenance("Late reply after unlink")
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertFalse(model.ui.value.syncLinked)
+        assertFalse(model.ui.value.syncing)
+        assertNull(model.ui.value.syncOutcome)
+        assertNull(model.ui.value.maintenanceEntry)
+    }
+
+    @Test
+    fun lockingClearsMaintenanceAndAnOldReplyCannotOverwriteTheReopenedVault() = runTest(dispatcher) {
+        val vault = linkedVault().apply { syncResponse = { maintenance("Scheduled work") } }
+        val model = unlocked(vault)
+        val testScheduler = testScheduler
+        vault.syncResponse = {
+            model.lock()
+            assertFalse(model.ui.value.syncLinked)
+            assertFalse(model.ui.value.syncing)
+            assertNull(model.ui.value.syncOutcome)
+            assertNull(model.ui.value.maintenanceEntry)
+
+            vault.syncResponse = { SyncNowOutcome.Synced }
+            model.password(PASSWORD)
+            model.unlockWithPassword()
+            testScheduler.runCurrent()
+            assertEquals(Route.UNLOCK, model.ui.value.route)
+            assertTrue(model.ui.value.busy)
+            assertTrue(vault.locked)
+            assertNull(model.ui.value.syncOutcome)
+            maintenance("Reply from the previous unlock")
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals(SyncNowOutcome.Synced, model.ui.value.syncOutcome)
+        assertNull(model.ui.value.maintenanceEntry)
+    }
+
+    private fun linkedVault() = FakeVault(created = true).apply {
+        syncServerUrl = SYNC_SERVER
+        syncRegistered = true
+    }
+
+    private fun maintenance(banner: String?) = SyncNowOutcome.Maintenance(banner)
+
     private fun TestScope.unlocked(vault: FakeVault): VaultViewModel {
         val model = model(vault)
         model.start()
@@ -1632,6 +2208,7 @@ class VaultViewModelTest {
     }
 
     private companion object {
+        const val SYNC_SERVER = "https://vault.example"
         const val STEPS = 4
         const val PASSWORD = "correct horse battery"
     }
