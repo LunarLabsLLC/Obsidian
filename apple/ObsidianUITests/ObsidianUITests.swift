@@ -842,11 +842,46 @@ final class ObsidianUITests: XCTestCase {
         #endif
     }
 
+    private func addTourLogins() {
+        addLogin(
+            title: "Example Mail",
+            username: "mara@example.com",
+            secret: "a long mail password",
+            website: "https://mail.example.com"
+        )
+        addLogin(
+            title: "Calder Works",
+            username: "mara",
+            secret: "another long password",
+            website: "https://calder.example.org"
+        )
+    }
+
     func testScreenshotTour() {
-        let appearance = ProcessInfo.processInfo.environment["OBSIDIAN_APPEARANCE"] ?? "light"
-        let tour = Tour(app: app, scheme: appearance)
-        let foreignKey = createVault(biometrics: false)
-        app.terminate()
+        let environment = ProcessInfo.processInfo.environment
+        let tour = Tour(app: app, scheme: environment["OBSIDIAN_APPEARANCE"] ?? "light")
+        switch environment["OBSIDIAN_TOUR_PART"] {
+        case "first":
+            tourToMistypedKey(tour)
+        case "second":
+            let foreignKey = createVault(biometrics: false)
+            app.terminate()
+            let savedKey = createVault(biometrics: false)
+            addTourLogins()
+            app.terminate()
+            launch()
+            tap("use-recovery-key")
+            tourFromForeignKey(tour, savedKey: savedKey, foreignKey: foreignKey)
+        default:
+            let foreignKey = createVault(biometrics: false)
+            app.terminate()
+            let savedKey = tourToMistypedKey(tour)
+            tourFromForeignKey(tour, savedKey: savedKey, foreignKey: foreignKey)
+        }
+    }
+
+    @discardableResult
+    private func tourToMistypedKey(_ tour: Tour) -> String {
         launch(["-obsidian-reset"])
         tour.shot("01-welcome")
         tap("create-vault")
@@ -891,18 +926,7 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 20))
         tour.shot("05-empty-vault")
 
-        addLogin(
-            title: "Example Mail",
-            username: "mara@example.com",
-            secret: "a long mail password",
-            website: "https://mail.example.com"
-        )
-        addLogin(
-            title: "Calder Works",
-            username: "mara",
-            secret: "another long password",
-            website: "https://calder.example.org"
-        )
+        addTourLogins()
         if app.buttons["item-Example Mail"].exists {
             app.buttons["item-Example Mail"].firstMatch.tap()
         }
@@ -946,6 +970,10 @@ final class ObsidianUITests: XCTestCase {
         tap("unlock-key")
         assertReadable("mistyped character", above: "unlock-key")
         tour.screen("18-key-mistyped")
+        return savedKey
+    }
+
+    private func tourFromForeignKey(_ tour: Tour, savedKey: String, foreignKey: String) {
         eraseKey()
         keyField.typeText(symbols(foreignKey))
         tap("unlock-key")

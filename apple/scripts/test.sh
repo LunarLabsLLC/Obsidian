@@ -104,15 +104,16 @@ else
   fi
 fi
 
+part=""
 shoot() {
   udid=$1 appearance=$2 name=$3
   shift 3
   xcrun simctl ui "$udid" appearance "$appearance"
-  rm -rf "$build/screenshots/$name"
+  [ "$part" = second ] || rm -rf "$build/screenshots/$name"
   mkdir -p "$build/screenshots/$name"
-  TEST_RUNNER_OBSIDIAN_APPEARANCE="$appearance" TEST_RUNNER_OBSIDIAN_SHOTS="$build/screenshots/$name" \
+  TEST_RUNNER_OBSIDIAN_TOUR_PART="$part" TEST_RUNNER_OBSIDIAN_APPEARANCE="$appearance" TEST_RUNNER_OBSIDIAN_SHOTS="$build/screenshots/$name" \
     run -destination "id=$udid" -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour "$@" ||
-    note "tour-$name"
+    note "tour-$name${part:+-$part}"
 }
 
 if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
@@ -129,8 +130,10 @@ if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
     xcrun simctl shutdown "$phone_udid"
     tablet_ready
   fi
-  shoot "$tablet_udid" light tablet-light
-  shoot "$tablet_udid" dark tablet-dark
+  for part in first second; do
+    shoot "$tablet_udid" light tablet-light
+    shoot "$tablet_udid" dark tablet-dark
+  done
 fi
 
 if [ -n "$failed" ]; then
