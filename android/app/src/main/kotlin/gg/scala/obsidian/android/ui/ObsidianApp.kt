@@ -574,7 +574,6 @@ private fun VaultPanes(
             revealStartedAtNanos = state.revealStartedAtNanos,
             expiredReveal = state.expiredReveal,
             copied = state.copied,
-            zone = zone,
             wide = twoPane,
             vault = state.vaults.firstOrNull { it.id == item?.vaultId },
             back = if (state.securityOpen) "Security check" else state.itemsBackLabel,

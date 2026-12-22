@@ -181,7 +181,7 @@ fun VaultListScreen(
                         host = summary.host,
                         selected = selectedVault == summary.vaultId && selectedItem == summary.itemId,
                         onClick = { onOpen(summary) },
-                        onCopyPassword = if (summary.kind == "login" && state.draft == null) {
+                        onCopyPassword = if (summary.kind == "login") {
                             { onCopyPassword(summary) }
                         } else null,
                         copied = state.copiedRow == summary,

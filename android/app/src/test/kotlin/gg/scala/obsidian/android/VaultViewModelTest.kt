@@ -661,8 +661,46 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aRowCopiesItsPasswordWhileADraftIsOpen() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Forge", password = "fixture") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val forge = model.ui.value.items.single()
+        model.newLogin()
+        model.draft { it.copy(title = "Unsaved", password = "typed") }
+        val draft = model.ui.value.draft
+
+        for (open in listOf({}, { model.openGenerator() })) {
+            open()
+            advanceUntilIdle()
+            val generator = model.ui.value.generator
+            copied.clear()
+            model.clearCopied()
+            model.copyPassword(forge)
+            advanceUntilIdle()
+            assertEquals(listOf("Password" to "revealed-password"), copied)
+            assertEquals(forge, model.ui.value.copiedRow)
+            assertEquals(Route.EDIT, model.ui.value.route)
+            assertEquals(draft, model.ui.value.draft)
+            assertTrue(model.ui.value.draftDirty)
+            assertEquals(generator, model.ui.value.generator)
+        }
+
+        copied.clear()
+        vault.duringItem = { model.lock() }
+        model.copyPassword(forge)
+        advanceUntilIdle()
+        assertTrue(copied.isEmpty())
+    }
+
+    @Test
     fun aRowCopyIsDroppedWhenTheVaultLocksOrTheRowIsGone() = runTest(dispatcher) {
-        for (leave in listOf<(VaultViewModel) -> Unit>({ it.lock() }, { it.search("nothing") }, { it.openSettings() })) {
+        for (leave in listOf<(VaultViewModel) -> Unit>(
+            { it.lock() }, { it.search("nothing") }, { it.openSettings() }, { it.newLogin() },
+        )) {
             val vault = FakeVault(created = true)
             val model = unlocked(vault)
             model.newLogin()

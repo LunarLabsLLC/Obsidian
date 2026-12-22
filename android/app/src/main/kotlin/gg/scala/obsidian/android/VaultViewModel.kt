@@ -1397,9 +1397,10 @@ class VaultViewModel(
     fun copyPassword(target: ItemSummary) = synchronized(gate) {
         val nativeGeneration = nativeUnlockGeneration ?: return@synchronized
         val request = ++rowCopyRequest
+        val editing = state.value.route == Route.EDIT
         val wanted: (VaultUiState) -> Boolean = {
-            request == rowCopyRequest && it.route == Route.LIST && !it.securityOpen && it.draft == null &&
-                target in it.items
+            request == rowCopyRequest && !it.securityOpen && target in it.items &&
+                (it.route == Route.LIST || (editing && it.route == Route.EDIT))
         }
         if (target.kind != "login" || !wanted(state.value)) return@synchronized
         read(wanted) {

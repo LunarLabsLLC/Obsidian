@@ -65,7 +65,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.password
 import gg.scala.obsidian.android.REVEAL_MILLIS
-import gg.scala.obsidian.android.changedAt
 import gg.scala.obsidian.android.codeMillisLeft
 import gg.scala.obsidian.android.ui.brand.Padlock
 import gg.scala.obsidian.android.ui.component.BackButton
@@ -88,7 +87,6 @@ import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.delay
-import java.time.ZoneId
 
 internal const val COPIED_MILLIS = 1_500L
 
@@ -127,7 +125,6 @@ fun ItemDetailScreen(
     revealStartedAtNanos: Long?,
     expiredReveal: String?,
     copied: String?,
-    zone: ZoneId,
     wide: Boolean,
     vault: VaultView?,
     back: String,
@@ -274,12 +271,6 @@ fun ItemDetailScreen(
                     copyFocus = copyFocus[field.name],
                 )
             }
-            Label(
-                value = "Changed ${changedAt(view.summary.updatedUnixSeconds, zone)}",
-                modifier = Modifier.padding(top = Space.large),
-                style = text.support,
-                color = colors.textSecondary,
-            )
         }
     }
     if (password != null) {

@@ -36,6 +36,7 @@ fun inertActions(
     editDetail: (ItemSummary) -> Unit = {},
     reveal: (String) -> Unit = {},
     copy: (String, String, ItemSummary) -> Unit = { _, _, _ -> },
+    copyPassword: (ItemSummary) -> Unit = {},
 ) = VaultActions(
     password = {},
     repeat = {},
@@ -69,6 +70,7 @@ fun inertActions(
     saveDraft = saveDraft,
     reveal = reveal,
     copy = copy,
+    copyPassword = copyPassword,
     clearCopied = {},
     clearNotice = {},
     dismissDeviceUnlockOff = {},

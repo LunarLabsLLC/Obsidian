@@ -236,7 +236,7 @@ fun LineInput(
     }
     var focused by remember { mutableStateOf(false) }
     Row(
-        modifier = Modifier.underline(focused),
+        modifier = Modifier.underline(focused, resting = singleLine),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         EditableText(
@@ -298,7 +298,7 @@ fun TitleInput(
             modifier = Modifier.heightIn(min = Sizes.touchTarget),
             verticalArrangement = Arrangement.spacedBy(Space.hair, Alignment.CenterVertically),
         ) {
-            Box(Modifier.fillMaxWidth().underline(focused, error != null).padding(bottom = Space.hair)) {
+            Box(Modifier.fillMaxWidth().underline(focused, invalid = error != null).padding(bottom = Space.hair)) {
                 if (value.isEmpty()) Label("Title", style = text.itemTitle, color = colors.textTertiary)
                 field()
             }
@@ -308,11 +308,12 @@ fun TitleInput(
 }
 
 @Composable
-private fun Modifier.underline(focused: Boolean, invalid: Boolean = false): Modifier {
+private fun Modifier.underline(focused: Boolean, resting: Boolean = false, invalid: Boolean = false): Modifier {
     val color = when {
         invalid -> colors.statusDangerFg
         focused -> colors.textLink
-        else -> colors.borderStrong
+        resting -> colors.borderStrong
+        else -> Color.Transparent
     }
     val thickness = if (focused) 2.dp else 1.dp
     return drawBehind {
