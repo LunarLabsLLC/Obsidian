@@ -2,17 +2,14 @@ import ObsidianVault
 import SwiftUI
 
 enum VaultSidebarMode: Equatable {
-    case hidden, expanded, rail, drawer
+    case expanded, rail, drawer
 
     static let expandedWidth: CGFloat = 1100
+    static let collapsedKey = "vaultSidebarCollapsed"
 
-    static func resolve(
-        size: CGSize, tablet: Bool, compact: Bool, collapsed: Bool, vaultCount: Int
-    ) -> Self {
-        guard vaultCount > 1 else { return .hidden }
-        if compact || size.width < 800 { return .drawer }
-        if tablet && (size.width < expandedWidth || size.height > size.width) { return .drawer }
-        return collapsed || size.width < expandedWidth ? .rail : .expanded
+    static func resolve(width: CGFloat, collapsed: Bool) -> Self {
+        if width < 800 { return .drawer }
+        return collapsed || width < expandedWidth ? .rail : .expanded
     }
 }
 
@@ -27,5 +24,9 @@ extension AppModel {
     func scope(for id: String?) -> VaultScope {
         guard let id else { return .all }
         return VaultScope(id: id, name: vaults.first { $0.id == id }?.name ?? "Vault")
+    }
+
+    func glyph(for vaultId: String) -> IconGlyph {
+        vaults.first { $0.id == vaultId }?.personal == false ? .navVault : .vaultHome
     }
 }

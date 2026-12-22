@@ -8,23 +8,24 @@ import AppKit
 @testable import Obsidian
 
 final class PresentationTests: XCTestCase {
-    private let now = Date(timeIntervalSince1970: 1_765_000_000)
-
-    private func seconds(ago days: Double) -> UInt64 {
-        UInt64(now.timeIntervalSince1970 - days * 86400)
-    }
-
-    func testRecencyGroupsFollowTheVaultList() {
-        XCTAssertEqual(Recency.of(UInt64(now.timeIntervalSince1970), now: now), "Today")
-        XCTAssertEqual(Recency.of(seconds(ago: 3), now: now), "Last 7 days")
-        XCTAssertEqual(Recency.of(seconds(ago: 20), now: now), "Last 30 days")
-        XCTAssertEqual(Recency.of(seconds(ago: 2000), now: now), "Older")
+    func testTheModifiedDayIsShort() {
+        let noon = Calendar(identifier: .gregorian).date(
+            from: DateComponents(timeZone: .current, year: 2026, month: 12, day: 2, hour: 12)
+        )
+        XCTAssertEqual(Recency.day(UInt64(noon?.timeIntervalSince1970 ?? 0)), "2026-12-02")
     }
 
     func testFieldLabelsMatchTheDesktopNames() {
         XCTAssertEqual(Messages.label(for: "url"), "Website")
         XCTAssertEqual(Messages.label(for: "totp"), "One-time code")
         XCTAssertEqual(Messages.label(for: "security-code"), "Security Code")
+    }
+
+    func testKindLabelsMatchTheDesktopNames() {
+        XCTAssertEqual(Messages.kind("login"), "Login")
+        XCTAssertEqual(Messages.kind("note"), "Secure note")
+        XCTAssertEqual(Messages.kind("license"), "Software licence")
+        XCTAssertEqual(Messages.kind("something-new"), "Custom item")
     }
 
     func testTheMacPasteboardTakesTheCopyAndMarksItConcealed() throws {

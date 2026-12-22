@@ -17,7 +17,6 @@ struct UnlockScreen: View {
     #else
     @FocusState private var passwordFocused: Bool
     #endif
-    @State private var usePassword = false
 
     private var inlineError: String? {
         model.fieldFailure ?? (model.enteringKey ? nil : model.failure)
@@ -25,10 +24,6 @@ struct UnlockScreen: View {
 
     private var keyReady: Bool {
         RecoveryKeyText.symbols(recoveryKey).count == RecoveryKeyText.length && !model.busy
-    }
-
-    private var deviceFirst: Bool {
-        model.biometricUnlockReady && !usePassword && inlineError == nil
     }
 
     private var typing: Bool {
@@ -48,27 +43,11 @@ struct UnlockScreen: View {
             if model.enteringKey {
                 keyScreen
             } else {
-                Stage(
-                    tagline: "This device only",
-                    padlock: (phone: 120, wide: landscapePhone ? 96 : 112),
-                    wordmark: (phone: 184, wide: 184),
-                    column: Size.flowColumnWide,
-                    title: "Unlock Obsidian",
-                    error: inlineError,
-                    compact: typing,
-                    sideBySide: landscapePhone
-                ) { wide, compactLandscape in
-                    if deviceFirst {
-                        deviceActions(wide: wide)
-                    } else {
-                        passwordActions(row: typing && (!wide || compactLandscape), compactLandscape: compactLandscape)
-                    }
-                }
+                stage
             }
         }
         .onChange(of: inlineError) { _, error in
             guard error != nil else { return }
-            usePassword = true
             if typeSize.isAccessibilitySize {
                 keyFocused = false
                 passwordFocused = false
@@ -77,10 +56,49 @@ struct UnlockScreen: View {
                 passwordFocused = !model.enteringKey
             }
         }
-        .onChange(of: model.authenticating) { _, authenticating in
-            if !authenticating, model.phase == .locked { usePassword = true }
-        }
     }
+
+    private var stage: some View {
+        #if os(iOS)
+        Stage(
+            tagline: "This device only",
+            padlock: (phone: 104, wide: landscapePhone ? 96 : 104),
+            wordmark: (phone: 168, wide: 168),
+            gap: (phone: Space.x20, wide: Space.x20),
+            taglineStyle: .support,
+            lead: 0.28,
+            foot: Space.x4,
+            anchored: true,
+            wave: (width: 1.56, shift: -0.0392),
+            title: "Unlock Obsidian",
+            error: inlineError,
+            compact: typing,
+            sideBySide: landscapePhone
+        ) { _, compactLandscape in
+            passwordActions(compactLandscape: compactLandscape)
+        }
+        #else
+        Stage(
+            tagline: "This device only",
+            padlock: (phone: 112, wide: 112),
+            wordmark: (phone: 184, wide: 184),
+            gap: (phone: Space.x20, wide: Space.x20),
+            title: "Unlock Obsidian",
+            error: inlineError,
+            compact: typing
+        ) { _, compactLandscape in
+            passwordActions(compactLandscape: compactLandscape)
+        }
+        #endif
+    }
+
+    #if os(macOS)
+    private let actionGap = Space.x16
+    private let linkStyle = TypeStyle.titleSmall
+    #else
+    private let actionGap = Space.x8
+    private let linkStyle = TypeStyle.linkAction
+    #endif
 
     private var keyScreen: some View {
         FlowScroll(error: inlineError) {
@@ -132,8 +150,8 @@ struct UnlockScreen: View {
         return field
     }
 
-    private func passwordActions(row: Bool, compactLandscape: Bool) -> some View {
-        VStack(spacing: Space.x16) {
+    private func passwordActions(compactLandscape: Bool) -> some View {
+        VStack(spacing: actionGap) {
             VStack(alignment: .leading, spacing: Space.x8) {
                 if typeSize.isAccessibilitySize {
                     FieldLabel(text: "Master password")
@@ -160,8 +178,15 @@ struct UnlockScreen: View {
                     }
                 }
                 biometryAction()
-            } else if row {
+            } else {
                 unlockAction
+                #if os(macOS)
+                VStack(spacing: 0) {
+                    biometryAction()
+                    recoveryAction()
+                }
+                .padding(.top, -Space.x4)
+                #else
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 0) {
                         biometryAction(inset: Space.x8)
@@ -169,15 +194,12 @@ struct UnlockScreen: View {
                         recoveryAction(inset: Space.x8)
                             .fixedSize()
                     }
-                    VStack(spacing: Space.x16) {
+                    VStack(spacing: Space.x8) {
                         biometryAction()
                         recoveryAction()
                     }
                 }
-            } else {
-                unlockAction
-                biometryAction()
-                recoveryAction()
+                #endif
             }
         }
     }
@@ -196,44 +218,22 @@ struct UnlockScreen: View {
     @ViewBuilder
     private func biometryAction(inset: CGFloat = Space.x16) -> some View {
         if model.biometricUnlockReady, let biometry = model.biometry {
-            Button("Unlock with \(biometry.name)") {
+            Button {
                 Task { await model.unlockWithBiometrics() }
+            } label: {
+                #if os(macOS)
+                HStack(spacing: Space.x8) {
+                    Icon(.stateBiometric, size: Size.iconRow)
+                    Text("Unlock with \(biometry.name)")
+                }
+                #else
+                Text("Use \(biometry.name)")
+                #endif
             }
-            .buttonStyle(TextButtonStyle(inset: inset))
+            .buttonStyle(TextButtonStyle(inset: inset, style: linkStyle))
             .disabled(model.busy)
             .accessibilityIdentifier("unlock-biometry")
         }
-    }
-
-    @ViewBuilder
-    private func deviceActions(wide: Bool) -> some View {
-        VStack(spacing: Space.x16) {
-            if !wide { deviceChoices }
-            if let biometry = model.biometry {
-                Button {
-                    Task { await model.unlockWithBiometrics() }
-                } label: {
-                    BusyLabel(text: "Unlock with \(biometry.name)", busyText: "Unlocking", busy: model.busy)
-                }
-                .buttonStyle(PrimaryButtonStyle(icon: .system(biometry.symbol), busy: model.busy))
-                .disabled(model.busy)
-                .accessibilityIdentifier("unlock-biometry")
-            }
-            if wide { deviceChoices }
-        }
-    }
-
-    @ViewBuilder
-    private var deviceChoices: some View {
-        Button("Use master password") {
-            usePassword = true
-            Task { passwordFocused = true }
-        }
-        .buttonStyle(TextButtonStyle())
-        .disabled(model.busy)
-        .accessibilityIdentifier("use-password")
-
-        recoveryAction()
     }
 
     @ViewBuilder
@@ -242,7 +242,7 @@ struct UnlockScreen: View {
             Button("Use Recovery Key") {
                 model.useRecoveryKey(true)
             }
-            .buttonStyle(TextButtonStyle(inset: inset))
+            .buttonStyle(TextButtonStyle(inset: inset, style: linkStyle))
             .disabled(model.busy)
             .accessibilityIdentifier("use-recovery-key")
         }
@@ -264,7 +264,6 @@ struct UnlockScreen: View {
 
         Button("Use master password") {
             model.useRecoveryKey(false)
-            usePassword = true
             passwordFocused = true
         }
         .buttonStyle(TextButtonStyle())
@@ -286,15 +285,5 @@ struct UnlockScreen: View {
         guard keyReady else { return }
         let key = RecoveryKeyText.symbols(recoveryKey)
         Task { await model.unlock(recoveryKey: key) }
-    }
-}
-
-private extension Biometry {
-    var symbol: String {
-        switch self {
-        case .faceID: return "faceid"
-        case .touchID: return "touchid"
-        case .opticID: return "opticid"
-        }
     }
 }

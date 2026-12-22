@@ -302,23 +302,6 @@ fun QuietButton(
 }
 
 @Composable
-fun Tile(
-    initial: String,
-    modifier: Modifier = Modifier,
-    size: Dp = Sizes.tile,
-    style: TextStyle = text.title,
-) = Box(
-    modifier = modifier
-        .size(size)
-        .clip(RoundedCornerShape(Radius.large))
-        .background(colors.statusNeutralBg)
-        .border(1.dp, colors.statusNeutralBorder, RoundedCornerShape(Radius.large)),
-    contentAlignment = Alignment.Center,
-) {
-    Label(initial.take(1).uppercase(), style = style, color = colors.statusNeutralFg)
-}
-
-@Composable
 fun Banner(
     @DrawableRes icon: Int,
     value: String,

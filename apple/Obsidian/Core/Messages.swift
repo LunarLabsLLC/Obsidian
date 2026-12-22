@@ -84,10 +84,34 @@ enum Messages {
         case "username": return "Username"
         case "password": return "Password"
         case "url": return "Website"
-        case "note": return "Note"
+        case "note": return "Notes"
         case "email": return "Email"
         case "totp": return "One-time code"
         default: return field.replacingOccurrences(of: "-", with: " ").capitalized
+        }
+    }
+
+    static func kind(_ kind: String) -> String {
+        switch kind {
+        case "login": return "Login"
+        case "password": return "Password"
+        case "note": return "Secure note"
+        case "card": return "Card"
+        case "identity": return "Identity"
+        case "wifi": return "Wi-Fi"
+        case "alias": return "Email alias"
+        case "passkey": return "Passkey"
+        case "document": return "Document"
+        case "ssh-key": return "SSH key"
+        case "api-credential": return "API credential"
+        case "database": return "Database"
+        case "server": return "Server"
+        case "env-file": return ".env file"
+        case "certificate": return "Certificate"
+        case "license": return "Software licence"
+        case "recovery-codes": return "Recovery codes"
+        case "crypto-wallet": return "Crypto recovery phrase"
+        default: return "Custom item"
         }
     }
 
