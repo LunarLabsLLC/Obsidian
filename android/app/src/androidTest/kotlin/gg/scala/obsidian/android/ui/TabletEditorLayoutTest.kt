@@ -1,9 +1,15 @@
 package gg.scala.obsidian.android.ui
 
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -45,6 +51,11 @@ class TabletEditorLayoutTest {
         compose.onNodeWithContentDescription("Search").assertIsDisplayed()
         compose.onNodeWithText("Save login").assertIsDisplayed()
         compose.onNodeWithText("Tablet draft").assertIsDisplayed()
+        val pane = SemanticsMatcher.expectValue(SemanticsProperties.IsTraversalGroup, true)
+        val list = hasAnyDescendant(hasContentDescription("Search"))
+        val editor = hasAnyDescendant(hasText("Save login"))
+        compose.onAllNodes(pane and list and !editor).assertCountEquals(1)
+        compose.onAllNodes(pane and editor and !list).assertCountEquals(1)
 
         compose.runOnIdle { window.value = DpSize(799.dp, 800.dp) }
         compose.onNodeWithContentDescription("Search").assertDoesNotExist()

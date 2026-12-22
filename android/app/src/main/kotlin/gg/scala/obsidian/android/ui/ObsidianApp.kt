@@ -43,6 +43,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.isTraversalGroup
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -645,13 +646,13 @@ private fun VaultPanes(
     }
     Row(modifier = Modifier.fillMaxSize()) {
         if (twoPane) {
-            list(Modifier.width(Sizes.listPane).fillMaxHeight())
+            list(Modifier.width(Sizes.listPane).fillMaxHeight().semantics { isTraversalGroup = true })
             VerticalRule(modifier = Modifier.fillMaxHeight())
         } else if (draft == null && state.detail == null) {
             list(Modifier.fillMaxSize())
         }
         if (twoPane || draft != null || state.detail != null) {
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+            Box(modifier = Modifier.weight(1f).fillMaxHeight().semantics { isTraversalGroup = true }) {
                 if (draft != null) {
                     if (twoPane) Pane(Sizes.editPane) { editor(draft) } else editor(draft)
                 } else {
