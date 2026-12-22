@@ -1,9 +1,6 @@
-use serde::{Deserialize, Serialize};
-
 use crate::VaultError;
-use crate::cbor::{decode_canonical, encode_secret};
 use crate::model::record::MAX_RECORD_LEN;
-use obsidian_model::is_valid_display_text;
+use obsidian_model::{UnknownFields, VaultMetadata, is_valid_display_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VaultKind {
@@ -33,12 +30,18 @@ pub struct Vault {
     kind: VaultKind,
     name: String,
     order: u64,
+    unknown: UnknownFields,
 }
 
 impl Vault {
     pub(crate) fn new(kind: VaultKind, name: String, order: u64) -> Result<Self, VaultError> {
         if is_valid_display_text(&name) {
-            Ok(Self { kind, name, order })
+            Ok(Self {
+                kind,
+                name,
+                order,
+                unknown: UnknownFields::default(),
+            })
         } else {
             Err(VaultError::InvalidField)
         }
@@ -57,7 +60,7 @@ impl Vault {
     }
 
     pub(crate) fn set_name(&mut self, name: String) -> Result<(), VaultError> {
-        *self = Self::new(self.kind, name, self.order)?;
+        self.name = Self::new(self.kind, name, self.order)?.name;
         Ok(())
     }
 
@@ -65,24 +68,28 @@ impl Vault {
         self.order = order;
     }
 
+    pub(crate) fn unknown(&self) -> &UnknownFields {
+        &self.unknown
+    }
+
+    pub(crate) fn with_unknown(self, unknown: UnknownFields) -> Self {
+        Self { unknown, ..self }
+    }
+
     pub(crate) fn meta_to_cbor(&self) -> zeroize::Zeroizing<Vec<u8>> {
-        encode_secret(
-            &WireMeta {
-                name: self.name.clone(),
-                order: self.order,
-            },
-            MAX_RECORD_LEN,
-        )
+        VaultMetadata {
+            name: self.name.clone(),
+            order: self.order,
+            unknown: self.unknown.clone(),
+        }
+        .to_cbor()
     }
 
     pub(crate) fn from_meta_cbor(kind: VaultKind, bytes: &[u8]) -> Result<Self, VaultError> {
-        let wire: WireMeta = decode_canonical(bytes, MAX_RECORD_LEN)?;
-        Self::new(kind, wire.name, wire.order)
+        if bytes.len() > MAX_RECORD_LEN {
+            return Err(VaultError::TooLarge);
+        }
+        let meta = VaultMetadata::from_cbor(bytes)?;
+        Ok(Self::new(kind, meta.name, meta.order)?.with_unknown(meta.unknown))
     }
-}
-
-#[derive(Serialize, Deserialize)]
-struct WireMeta {
-    name: String,
-    order: u64,
 }
