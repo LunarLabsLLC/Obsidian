@@ -56,8 +56,8 @@ private fun Artwork(@DrawableRes id: Int, modifier: Modifier, fill: Brush? = nul
 }
 
 @Composable
-fun Padlock(size: Dp, modifier: Modifier = Modifier) {
-    val stops = if (LocalDarkTheme.current) markDark else markLight
+fun Padlock(size: Dp, modifier: Modifier = Modifier, deep: Boolean = false) {
+    val stops = if (LocalDarkTheme.current && !deep) markDark else markLight
     val fill = remember(stops) {
         Brush.linearGradient(*stops, start = Offset(181f, 16f), end = Offset(331f, 486f))
     }

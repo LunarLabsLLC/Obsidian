@@ -312,7 +312,7 @@ private fun Modifier.underline(focused: Boolean, resting: Boolean = false, inval
     val color = when {
         invalid -> colors.statusDangerFg
         focused -> colors.textLink
-        resting -> colors.borderStrong
+        resting -> colors.borderDefault
         else -> Color.Transparent
     }
     val thickness = if (focused) 2.dp else 1.dp

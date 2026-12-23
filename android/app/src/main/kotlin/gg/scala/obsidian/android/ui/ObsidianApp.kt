@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import gg.scala.obsidian.android.ui.brand.Folds
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -42,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -175,11 +174,13 @@ fun ObsidianApp(
 ) = NoPersonalisedLearning {
     val onFolds = state.route == Route.WELCOME || state.route == Route.UNLOCK
     val wide = wideWindow()
-    val keyboard = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val folds = onFolds && !(wide && keyboard)
-    LightSystemBars(status = !folds && !LocalDarkTheme.current, navigation = !LocalDarkTheme.current)
+    val keyboard = keyboardShare()
+    val folds = { if (!onFolds) 0f else if (wide) 1f - keyboard() else 1f }
+    LightSystemBars(status = folds() < 0.5f && !LocalDarkTheme.current, navigation = !LocalDarkTheme.current)
     Box(modifier.fillMaxSize().background(colors.bgSurface)) {
-        if (folds) FoldsLayer(wide, unlock = state.route == Route.UNLOCK)
+        if (onFolds) {
+            FoldsLayer(wide, unlock = state.route == Route.UNLOCK, Modifier.graphicsLayer { alpha = folds() })
+        }
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
@@ -203,7 +204,11 @@ private fun LightSystemBars(status: Boolean, navigation: Boolean) {
 }
 
 @Composable
-private fun FoldsLayer(wide: Boolean, unlock: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun FoldsLayer(
+    wide: Boolean,
+    unlock: Boolean,
+    modifier: Modifier = Modifier,
+) = BoxWithConstraints(modifier.fillMaxSize()) {
     Folds(
         Modifier
             .wrapContentSize(Alignment.TopStart, unbounded = true)

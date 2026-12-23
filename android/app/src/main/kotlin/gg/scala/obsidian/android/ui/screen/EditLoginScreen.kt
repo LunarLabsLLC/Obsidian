@@ -77,6 +77,7 @@ internal fun EditorPage(
             Padlock(
                 BAR_PADLOCK,
                 Modifier.padding(end = if (wide) Space.none else Space.small).offset(x = BAR_PADLOCK_EDGE),
+                deep = true,
             )
         }
         Column(
