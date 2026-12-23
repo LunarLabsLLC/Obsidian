@@ -58,9 +58,9 @@ pub use store::{
     AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, EmergencyRelease,
     FreshnessAnchor, ImportEntry, ImportTarget, MAX_EMERGENCY_PINS, MAX_RESEAL_ATTEMPTS, Monotonic,
     PendingEpoch, PendingIdentity, PreparedVault, Protection, RecoverySetter, ReleasedVault,
-    ResealPlan, ResealSwap, Rotation, RotationPassword, RotationRecovery, SignInIdentity,
-    StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock,
-    UnlockMethods, VaultStore, sign_in_identity_device,
+    ResealPlan, ResealSwap, Rotation, RotationPassword, RotationRecovery, ServiceReader,
+    SignInIdentity, StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState,
+    Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
 };
 pub use store::{BreachConsent, BreachScan, BreachSchedule};
 

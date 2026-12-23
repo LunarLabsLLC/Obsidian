@@ -4,7 +4,7 @@ use std::path::Path;
 use std::collections::BTreeMap;
 
 use obsidian_crypto::sha256;
-use obsidian_keys::{ItemKey, ItemRecord, VaultKey, WrappedItemKey};
+use obsidian_keys::{ItemKey, ItemRecord, KeyError, VaultKey, WrappedItemKey};
 #[cfg(not(target_arch = "wasm32"))]
 use rusqlite::OpenFlags;
 use rusqlite::config::DbConfig;
@@ -666,13 +666,23 @@ pub(crate) fn open_record(
     vault_key: &VaultKey,
     min_suite: u64,
 ) -> Result<(ItemKey, obsidian_crypto::Plaintext), VaultError> {
-    if row.envelope.suite().id() < min_suite {
-        return Err(VaultError::Downgrade);
-    }
     if vault_key.vault() != row.vault {
         return Err(VaultError::Tampered);
     }
-    let item_key = vault_key.open_item_key(&row.wrapped_key, row.item)?;
+    open_record_with(row, min_suite, |wrapped, item| {
+        vault_key.open_item_key(wrapped, item)
+    })
+}
+
+pub(crate) fn open_record_with(
+    row: &RecordRow,
+    min_suite: u64,
+    open_key: impl FnOnce(&WrappedItemKey, ItemId) -> Result<ItemKey, KeyError>,
+) -> Result<(ItemKey, obsidian_crypto::Plaintext), VaultError> {
+    if row.envelope.suite().id() < min_suite {
+        return Err(VaultError::Downgrade);
+    }
+    let item_key = open_key(&row.wrapped_key, row.item)?;
     let plaintext = item_key.open(&row.envelope, row.vault, row.item, row.version)?;
     Ok((item_key, plaintext))
 }

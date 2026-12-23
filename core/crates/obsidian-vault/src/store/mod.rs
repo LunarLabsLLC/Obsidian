@@ -14,6 +14,7 @@ mod recovery_confirmation;
 mod reseal;
 mod rotation;
 mod security;
+mod service_account;
 mod sign_in;
 mod sync;
 
@@ -26,6 +27,7 @@ pub use linked::{PendingIdentity, PreparedVault};
 #[cfg(not(target_arch = "wasm32"))]
 use platform::SystemClock;
 pub use platform::{ByteStore, Clock, Monotonic};
+pub use service_account::ServiceReader;
 pub use sign_in::{SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 

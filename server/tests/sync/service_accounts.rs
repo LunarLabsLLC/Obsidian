@@ -9,7 +9,7 @@ use obsidian_keys::{
 use obsidian_model::VaultId as ModelVaultId;
 use obsidian_server::audit::export_json_lines;
 use obsidian_server::state::now_secs;
-use obsidian_sync::service_account;
+use obsidian_sync::{RegistryResponse, service_account};
 
 const LIFETIME_CAP_SECS: u64 = 366 * 24 * 60 * 60;
 const READ_VAULT: ModelVaultId = ModelVaultId([0x51; 16]);
@@ -95,6 +95,17 @@ fn read_vault(
 ) -> HttpResponse {
     let request =
         service_account::read_snapshot(&device.client, &device.store, token, vault, None, stamp())
+            .unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn read_registry(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    token: ServiceTokenId,
+) -> HttpResponse {
+    let request =
+        service_account::read_registry(&device.client, &device.store, token, None, stamp())
             .unwrap();
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
@@ -400,6 +411,20 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
         let page = SnapshotPageResponse::from_cbor(&page.body).unwrap();
         assert_eq!(page.records.len(), 2);
         assert_eq!(page.next_page, None);
+        let registry = read_registry(&mut fresh, &service_dev, token);
+        assert_eq!(registry.status, 200);
+        assert!(
+            !RegistryResponse::from_cbor(&registry.body)
+                .unwrap()
+                .entries
+                .is_empty()
+        );
+        for device in [&issuer_dev, &outsider_dev] {
+            assert_eq!(
+                refusal(&read_registry(&mut fresh, device, token)),
+                (404, "not-found".to_owned())
+            );
+        }
 
         assert_eq!(
             refusal(&read_vault(
@@ -450,9 +475,21 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
             )),
             (410, "service-grant-expired".to_owned())
         );
+        assert_eq!(
+            refusal(&read_registry(
+                &mut fresh,
+                &service_dev,
+                expiring.token_id()
+            )),
+            (410, "service-grant-expired".to_owned())
+        );
 
         assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
         let mut after = h.session();
+        assert_eq!(
+            refusal(&read_registry(&mut after, &service_dev, token)),
+            (410, "service-grant-revoked".to_owned())
+        );
         assert_eq!(
             refusal(&read_vault(
                 &mut after,
@@ -467,6 +504,7 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
             [
                 "service-account.grant.created",
                 "service-account.snapshot.read",
+                "service-account.registry.read",
                 "service-account.grant.created",
                 "service-account.grant.revoked",
             ]
