@@ -2,7 +2,7 @@
 
 This guide runs your own Obsidian sync server with Docker Compose: one container with an SQLite database on a volume, and optionally PostgreSQL and a Caddy reverse proxy for TLS. It needs no Redis, no Kubernetes and no Scala Studios service.
 
-Obsidian is in early development. There are no published images or release binaries yet, so this guide builds the server image and the `obsidian` command-line client from source.
+Obsidian is in early development. There is no published server image yet, so this guide builds the image and the `obsidian` command-line client from source. The [releases](https://github.com/LunarLabsLLC/Obsidian/releases) have both programs for x86_64 Linux in `obsidian-linux-x86_64.tar.gz`. Use the same version for the server and the clients: a 1.0.0 client cannot sign up on a server built from this guide, and a newer client cannot sign up on a 1.0.0 server.
 
 Measured on 2026-12-03 by following this guide with the server build and container limited to 1 CPU and 1 GB of memory, and the client build to 1 CPU and 1 GB: 4 minutes 43 seconds from `git clone` to a healthy server (4 minutes 21 seconds of it building the image), and 7 minutes 53 seconds to a client signed up and synced (3 minutes 9 seconds of it building the client). Base images and crates were downloaded during the run over a fast connection.
 
@@ -16,7 +16,7 @@ Measured on 2026-12-03 by following this guide with the server build and contain
 ## 1. Get the code
 
 ```sh
-git clone https://github.com/ScalaStudios/Obsidian.git
+git clone https://github.com/LunarLabsLLC/Obsidian.git
 cd Obsidian/deploy/docker
 cp .env.example .env
 ```
@@ -68,8 +68,11 @@ target/release/obsidian sync
 
 `init` shows your recovery kit: the Account ID, the Secret Key and the Recovery Key. Store it somewhere safe; a new device needs the Account ID, the master password and the Secret Key to sign in. `server signup` is refused until you confirm the kit with `obsidian account recovery-kit --confirm`, which asks you to type the Recovery Key back. Run that between `init` and `server signup`; after it, the kit is never shown again. `--email <address>` is optional: it is an unverified contact hint for recovery and emergency access notices, it is never an account name, and the server neither checks nor reserves it. Correct it later with `obsidian server email <address>`, or remove it with `obsidian server email --clear`; both need a signed-in device.
 
+On another device, sign in with the same address the first device used, then sync:
+
 ```sh
 target/release/obsidian server signin https://vault.example.com --account <Account ID>
+target/release/obsidian sync
 ```
 
 When every account you want exists, close sign-ups: set `OBSIDIAN_SIGNUP_MODE=closed` in `.env`, then run `docker compose up -d`.
@@ -392,10 +395,33 @@ recovery code `instance.admin.recovery-code.used`, and sign-out
 
 ## Update
 
-```sh
-git pull
-docker compose up -d --build
-```
+Update the server first, then every device. A newer client on an older server says that the server needs an update: it refuses to sign up there, and `obsidian sync` still syncs but prints a warning.
+
+1. Back up the server as described in [Back up and restore](#back-up-and-restore). Database migrations only move forward, so this backup is the only way back.
+2. Update the server. In `deploy/docker`:
+
+   ```sh
+   git pull
+   docker compose up -d --build
+   docker compose ps
+   ```
+
+   The first start of the new version migrates the database. Accounts, items, attachments and signed-in devices stay.
+3. Update the client on every device. From the repository root:
+
+   ```sh
+   git pull
+   cargo build --release --locked -p obsidian-cli
+   ```
+
+A clone made from the old `ScalaStudios/Obsidian` address moves to the new one with `git remote set-url origin https://github.com/LunarLabsLLC/Obsidian.git`.
+
+### From 1.0.0
+
+Devices that still run 1.0.0 keep syncing with the updated server and can sign in to existing accounts, but they cannot sign up. They also cannot sign in to an account that holds vaults added by a restore: they fail with an unclear error until you update them. The account itself is not affected. Until every device can read such an account:
+
+- `obsidian backup restore` is refused on a vault that is linked to a server, as in the apps.
+- Connecting a vault to a server after a restore added vaults to it needs your confirmation that every device you sign in on is updated: `obsidian server signup <url> --all-devices-updated`, or a second **Connect** in the desktop app. A restore that only added items to existing vaults needs no confirmation.
 
 ## How the container is hardened
 
@@ -411,5 +437,6 @@ The server stores only encrypted vault data. `cli/tests/e2e.rs` (`plaintext_stay
 
 - `obsidian-server: OBSIDIAN_PUBLIC_URL is required` in `docker compose logs obsidian`: `.env` is missing or not in `deploy/docker`.
 - The client says the server address is not allowed: use `https://`, or `http://` only with `127.0.0.1`, `[::1]` or `localhost`.
-- Sign-up is refused: `OBSIDIAN_SIGNUP_MODE` is `closed`.
+- Sign-up is refused: `OBSIDIAN_SIGNUP_MODE` is `closed`, or the client is still 1.0.0 (it reports status 403).
+- The client says the server runs an older version of Obsidian: [update the server](#update) first.
 - `503 busy` responses on SQLite: a write waited more than five seconds for the database. The client can retry.

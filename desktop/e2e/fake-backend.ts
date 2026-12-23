@@ -31,6 +31,7 @@ export interface FakeOptions {
   kitPending?: boolean;
   unsynced?: number | null;
   register?: 'ok' | 'unreachable';
+  restoredVaults?: boolean;
   importPreview?: unknown;
   stuckSignOuts?: number;
   holdDiscard?: boolean;
@@ -387,6 +388,7 @@ export function installFakeBackend(options: FakeOptions) {
     },
     connect_server: args => {
       if (args.password !== masterPassword) return fail('wrong-password');
+      if (options.restoredVaults && !args.allDevicesUpdated) return fail('restored-vaults-need-updates');
       server = String(args.server);
       email = (args.email as string | null) ?? null;
       return null;

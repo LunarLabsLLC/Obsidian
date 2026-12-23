@@ -311,7 +311,14 @@ impl Session {
                 return Ok(());
             };
             let secret_key = parse_secret_key(&secret_key, self.account()?, false)?;
-            self.link(open, server, email.as_deref(), &password, &secret_key)
+            self.link(
+                open,
+                server,
+                email.as_deref(),
+                false,
+                &password,
+                &secret_key,
+            )
         })?;
         self.kit.lock().map_err(|_| AppError::Locked)?.take();
         Ok(())
@@ -335,6 +342,7 @@ impl Session {
         &self,
         server: &str,
         email: Option<&str>,
+        all_devices_updated: bool,
         password: &str,
     ) -> AppResult<()> {
         let _operation = self.account_operation();
@@ -352,7 +360,14 @@ impl Session {
                     "confirm your recovery kit before you connect to a server".to_owned(),
                 ));
             }
-            self.link(open, server, email, password, &secret_key)
+            self.link(
+                open,
+                server,
+                email,
+                all_devices_updated,
+                password,
+                &secret_key,
+            )
         })
     }
 
@@ -384,6 +399,7 @@ impl Session {
         open: &mut Open,
         server: &str,
         email: Option<&str>,
+        all_devices_updated: bool,
         password: &str,
         secret_key: &SecretKey,
     ) -> AppResult<()> {
@@ -398,6 +414,7 @@ impl Session {
             self.account()?,
             server,
             email,
+            all_devices_updated,
             credential,
         )?;
         self.save_profile(&Profile {
@@ -759,7 +776,7 @@ mod tests {
         let port = free_port();
         let server = format!("http://127.0.0.1:{port}");
         assert_eq!(
-            session.connect_server(&server, None, PASSWORD).err(),
+            session.connect_server(&server, None, false, PASSWORD).err(),
             Some(AppError::Invalid(
                 "confirm your recovery kit before you connect to a server".to_owned()
             ))
@@ -767,11 +784,44 @@ mod tests {
         session.lock();
         session.unlock(PASSWORD, None).unwrap();
         session.confirm_kit(false).unwrap();
-        let refused = session.connect_server(&server, None, PASSWORD).err();
+        let refused = session.connect_server(&server, None, false, PASSWORD).err();
         assert!(
             matches!(refused, Some(AppError::Unreachable(_))),
             "{refused:?}"
         );
+    }
+
+    #[test]
+    fn connecting_to_an_older_server_asks_to_update_it_and_links_nothing() {
+        use std::io::{Read, Write};
+
+        let scratch = Scratch::new("connect-older");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let _ = stream.read(&mut [0; 4096]);
+                let body = b"\xa1\x65error\x69not-found";
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 404 Not Found\r\ncontent-type: application/cbor\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(body);
+            }
+        });
+        assert_eq!(
+            session.connect_server(&server, None, false, PASSWORD),
+            Err(AppError::Invalid(
+                "the server runs an older version of Obsidian; update the server, then try again"
+                    .to_owned()
+            ))
+        );
+        assert_eq!(session.check_local_restore(), Ok(()));
     }
 
     #[test]
@@ -792,7 +842,7 @@ mod tests {
                 reached.send(()).unwrap();
                 held
             });
-            let connecting = scope.spawn(|| session.connect_server(&server, None, PASSWORD));
+            let connecting = scope.spawn(|| session.connect_server(&server, None, false, PASSWORD));
             arrived.recv().unwrap();
             let started = Instant::now();
             let locked = session.lock();

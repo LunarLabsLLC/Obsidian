@@ -10,11 +10,12 @@ use obsidian_sync::emergency::{
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{
-    MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
+    Client, ClientRequest, MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
     ensure_snapshot_capacity,
 };
 use obsidian_vault::{
-    ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, VaultError, VaultId, VaultStore,
+    Hash, ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, SyncRecord, VaultError, VaultId,
+    VaultStore,
 };
 use serde_json::json;
 
@@ -158,7 +159,7 @@ fn get(
 ) -> Result<Reply, CliError> {
     let (_, _, opened) = open_release(store, raw)?;
     let source = released_vault(&opened, wanted_vault)?;
-    let (id, record) = released_item(source, wanted_item)?;
+    let (id, record) = released_item(&source.items, wanted_item)?;
     let Some(name) = field else {
         return Ok(item::show(source.vault.name(), *id, record, reveal));
     };
@@ -249,19 +250,17 @@ fn released_vault<'a>(
     }
 }
 
-fn released_item<'a>(
-    source: &'a ReleasedVault,
+pub(super) fn released_item<'a>(
+    items: &'a [(ItemId, Record)],
     wanted: &str,
 ) -> Result<&'a (ItemId, Record), CliError> {
     let lower = wanted.to_lowercase();
-    let by_title: Vec<_> = source
-        .items
+    let by_title: Vec<_> = items
         .iter()
         .filter(|(_, record)| same_name(record.item().title(), wanted))
         .collect();
     let found = if by_title.is_empty() && wanted.len() >= 4 {
-        source
-            .items
+        items
             .iter()
             .filter(|(id, _)| hex(id.0).starts_with(&lower))
             .collect()
@@ -300,56 +299,21 @@ fn open_release(
     let mut release = store
         .open_emergency_grant(grant, &bytes)
         .map_err(unverified)?;
-    let mut entries = Vec::new();
-    loop {
-        let after = entries.len().checked_sub(1).map(|last| last as u64);
-        let request = read_registry(&client, store, grant, after, stamp()?)?;
-        let body = outcome(
-            NOT_RELEASED,
-            grant,
-            http.exchange(HttpRequest::from_client(&request))?,
-        )?;
-        let page = RegistryResponse::from_cbor(&body)?;
-        let full = page.entries.len() == MAX_REGISTRY_BATCH_ENTRIES;
-        entries.extend(page.entries);
-        if entries.len() > MAX_REGISTRY_ENTRIES {
-            return Err(SyncError::TooLarge.into());
-        }
-        if !full {
-            break;
-        }
-    }
+    let send = |request: &ClientRequest| {
+        let response = http.exchange(HttpRequest::from_client(request))?;
+        outcome(NOT_RELEASED, grant, response)
+    };
+    let entries =
+        granted_registry(|after| send(&read_registry(&client, store, grant, after, stamp()?)?))?;
     release.receive_registry(&entries).map_err(unverified)?;
     let vaults: Vec<_> = release.grant().vaults().map(|(vault, _)| vault).collect();
     let mut opened = Vec::with_capacity(vaults.len());
     for vault in vaults {
-        let mut page: Option<String> = None;
-        let mut head = None;
-        let mut records = Vec::new();
-        loop {
-            let request = read_snapshot(&client, store, grant, vault, page.as_deref(), stamp()?)?;
-            let body = outcome(
-                NOT_RELEASED,
-                grant,
-                http.exchange(HttpRequest::from_client(&request))?,
-            )?;
-            let (response, receipt_head) = verify_snapshot_page(&client, &request, vault, &body)?;
-            let (commit, pinned) =
-                head.get_or_insert_with(|| (response.commit.clone(), receipt_head));
-            if *commit != response.commit || *pinned != receipt_head {
-                return Err(CliError::Server(
-                    "the vault changed while it was read; try again".to_owned(),
-                ));
-            }
-            ensure_snapshot_capacity(records.len(), response.records.len())?;
-            records.extend(response.records);
-            page = response.next_page;
-            if page.is_none() {
-                break;
-            }
-        }
-        let (commit, receipt_head) = head
-            .ok_or_else(|| CliError::Server("the server returned no vault snapshot".to_owned()))?;
+        let (receipt_head, commit, records) = granted_snapshot(&client, vault, |page| {
+            let request = read_snapshot(&client, store, grant, vault, page, stamp()?)?;
+            let body = send(&request)?;
+            Ok((request, body))
+        })?;
         opened.push(
             release
                 .receive_vault(vault, receipt_head, &commit, records)
@@ -358,6 +322,55 @@ fn open_release(
     }
     store.save_emergency_release(&release)?;
     Ok((grant, release.grant().owner(), opened))
+}
+
+pub(super) fn granted_registry(
+    fetch: impl Fn(Option<u64>) -> Result<Vec<u8>, CliError>,
+) -> Result<Vec<Vec<u8>>, CliError> {
+    let mut entries = Vec::new();
+    loop {
+        let after = entries.len().checked_sub(1).map(|last| last as u64);
+        let page = RegistryResponse::from_cbor(&fetch(after)?)?;
+        let full = page.entries.len() == MAX_REGISTRY_BATCH_ENTRIES;
+        entries.extend(page.entries);
+        if entries.len() > MAX_REGISTRY_ENTRIES {
+            return Err(SyncError::TooLarge.into());
+        }
+        if !full {
+            return Ok(entries);
+        }
+    }
+}
+
+type Snapshot = ((u64, Hash), Vec<u8>, Vec<SyncRecord>);
+
+pub(super) fn granted_snapshot(
+    client: &Client,
+    vault: VaultId,
+    fetch: impl Fn(Option<&str>) -> Result<(ClientRequest, Vec<u8>), CliError>,
+) -> Result<Snapshot, CliError> {
+    let mut page: Option<String> = None;
+    let mut head = None;
+    let mut records = Vec::new();
+    loop {
+        let (request, body) = fetch(page.as_deref())?;
+        let (response, receipt_head) = verify_snapshot_page(client, &request, vault, &body)?;
+        let (commit, pinned) = head.get_or_insert_with(|| (response.commit.clone(), receipt_head));
+        if *commit != response.commit || *pinned != receipt_head {
+            return Err(CliError::Server(
+                "the vault changed while it was read; try again".to_owned(),
+            ));
+        }
+        ensure_snapshot_capacity(records.len(), response.records.len())?;
+        records.extend(response.records);
+        page = response.next_page;
+        if page.is_none() {
+            break;
+        }
+    }
+    let (commit, receipt_head) =
+        head.ok_or_else(|| CliError::Server("the server returned no vault snapshot".to_owned()))?;
+    Ok((receipt_head, commit, records))
 }
 
 fn unverified(error: VaultError) -> CliError {

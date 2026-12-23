@@ -481,6 +481,30 @@ mod tests {
     }
 
     #[test]
+    fn restored_vaults_connect_only_after_every_device_is_confirmed_updated() {
+        let Some(server) = server_with(&[]) else {
+            return;
+        };
+        let backup = backup();
+        let (target, _) = account("restore-connect", None);
+        let session = &target.session;
+        let ticket = pick(session, &backup).ticket;
+        session
+            .restore_preview(&ticket, &backup.recovery_key, false)
+            .unwrap();
+        session.restore_apply(&ticket, false).unwrap();
+        assert_eq!(
+            session.connect_server(&server.url, None, false, PASSWORD),
+            Err(AppError::RestoredVaultsNeedUpdates)
+        );
+        assert_eq!(session.check_local_restore(), Ok(()));
+        session
+            .connect_server(&server.url, None, true, PASSWORD)
+            .unwrap();
+        assert_eq!(session.unsynced_changes(), Ok(Some(0)));
+    }
+
+    #[test]
     fn a_linked_restore_syncs_and_keeps_its_ticket_when_the_server_is_gone() {
         let Some(server) = server_with(&[]) else {
             return;

@@ -90,11 +90,12 @@ pub async fn connect_server(
     app: AppHandle,
     server: String,
     email: Option<String>,
+    all_devices_updated: bool,
     password: Zeroizing<String>,
 ) -> AppResult<()> {
     let email = email.filter(|value| !value.trim().is_empty());
     run(app, move |_, session| {
-        session.connect_server(&server, email.as_deref(), &password)
+        session.connect_server(&server, email.as_deref(), all_devices_updated, &password)
     })
     .await
 }

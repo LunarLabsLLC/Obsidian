@@ -6,18 +6,20 @@ use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
+use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
 use sqlx::{Any, Executor};
 
 use super::emergency::require_native;
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id, vault_id};
+use super::registry::after_cursor;
 use super::vault::snapshot_page;
 use crate::AppState;
 use crate::audit::Event;
 use crate::state::now_secs;
 use crate::store::service_accounts as db;
-use crate::store::sync::account_of_owner;
+use crate::store::sync::{account_of_owner, registry_entries};
 
 pub const MAX_ACTIVE_SERVICE_GRANTS: u64 = 64;
 pub const MAX_SERVICE_GRANT_LIFETIME_SECS: u64 = 366 * 24 * 60 * 60;
@@ -132,6 +134,30 @@ pub async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
+pub async fn read_registry(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    require_empty(&body)?;
+    let after = after_cursor(query.as_deref())?;
+    let token_id = ServiceTokenId(route_id(&id)?);
+    let stored = live_service_grant(&state.db, token_id, principal.owner).await?;
+    let Some(source) = account_of_owner(&state.db, stored.issuer_account).await? else {
+        return Err(SyncFailure::not_found());
+    };
+    let entries = registry_entries(&state.db, source, after, MAX_REGISTRY_BATCH_ENTRIES).await?;
+    let body = RegistryResponse {
+        entries,
+        receipt: None,
+    }
+    .to_cbor()?;
+    record_read(&state, &principal, token_id, Event::ServiceRegistryRead).await?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
 pub async fn read_snapshot(
     State(state): State<AppState>,
     Extension(principal): Extension<SyncPrincipal>,
@@ -152,17 +178,23 @@ pub async fn read_snapshot(
         return Err(SyncFailure::not_found());
     };
     let page = snapshot_page(&state, &principal, source, vault, query.as_deref()).await?;
+    record_read(&state, &principal, token_id, Event::ServiceSnapshotRead).await?;
+    Ok(page)
+}
+
+async fn record_read(
+    state: &AppState,
+    principal: &SyncPrincipal,
+    token_id: ServiceTokenId,
+    event: Event,
+) -> Result<(), SyncFailure> {
     let mut ledger = state.ledger().await?;
     live_service_grant(&mut *ledger.tx, token_id, principal.owner).await?;
     ledger
-        .append(
-            Event::ServiceSnapshotRead,
-            Some(principal.owner),
-            Some(principal.device),
-        )
+        .append(event, Some(principal.owner), Some(principal.device))
         .await?;
     ledger.commit().await?;
-    Ok(page)
+    Ok(())
 }
 
 async fn live_service_grant<'e>(

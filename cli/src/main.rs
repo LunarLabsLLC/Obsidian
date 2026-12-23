@@ -15,8 +15,8 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use args::{
-    AccountCommand, Ask, Cli, Command, DeviceCommand, OrgCommand, ServerCommand, ShareCommand,
-    SshCommand,
+    AccountCommand, Ask, Cli, Command, DeviceCommand, OrgCommand, ServerCommand,
+    ServiceAccountCommand, ShareCommand, SshCommand,
 };
 use commands::{Reply, Secrets};
 use error::CliError;
@@ -149,7 +149,9 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
         }
         Command::Server(ServerCommand::Info { url: Some(url) }) => commands::server::info_url(url),
         Command::Share(ShareCommand::Open { out }) => commands::share::open(out.as_deref()),
-        Command::Read { reveal, .. } | Command::Resolve { reveal, .. }
+        Command::Read { reveal, .. }
+        | Command::Resolve { reveal, .. }
+        | Command::ServiceAccount(ServiceAccountCommand::Read { reveal, .. })
             if !reveal && std::io::stdout().is_terminal() =>
         {
             Err(CliError::Invalid(
@@ -189,11 +191,21 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
                 cli.json,
             )
         }
-        Command::Server(ServerCommand::Signup { url, email }) => {
+        Command::Server(ServerCommand::Signup {
+            url,
+            email,
+            all_devices_updated,
+        }) => {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::server::signup(&paths, url, email.as_deref(), &password)
+            commands::server::signup(
+                &paths,
+                url,
+                email.as_deref(),
+                *all_devices_updated,
+                &password,
+            )
         }
         Command::Device(DeviceCommand::Add { url }) => {
             let password = master_password(cli)?;
