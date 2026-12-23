@@ -37,32 +37,32 @@ use super::{
 const PATH: &str = "/v1/account/deletion";
 const LOGIN_FINISH_PATH: &str = "/v1/auth/opaque/login/finish";
 
-struct Person {
-    owner: Owner,
-    device: Device,
+pub(super) struct Person {
+    pub(super) owner: Owner,
+    pub(super) device: Device,
 }
 
 impl Person {
-    fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
+    pub(super) fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
         let owner = h.owner();
         let device = first_device(h, session, &owner);
         Self { owner, device }
     }
 
-    fn id(&self) -> AccountId {
+    pub(super) fn id(&self) -> AccountId {
         self.owner.account.id
     }
 
-    fn sync_account(&self) -> [u8; 16] {
+    pub(super) fn sync_account(&self) -> [u8; 16] {
         self.device.client.state().account().0
     }
 
-    fn sync_device(&self) -> [u8; 16] {
+    pub(super) fn sync_device(&self) -> [u8; 16] {
         self.device.client.state().device().0
     }
 }
 
-fn send(
+pub(super) fn send(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     method: HttpMethod,
@@ -83,7 +83,7 @@ fn send(
         .unwrap()
 }
 
-fn deletion_body(h: &Harness, login_as: &Owner, device: [u8; 16]) -> Vec<u8> {
+pub(super) fn deletion_body(h: &Harness, login_as: &Owner, device: [u8; 16]) -> Vec<u8> {
     let login =
         h.rt.block_on(log_in(&h.server, &login_as.account, CLIENT_IP));
     let mac = AccountDeletion {
@@ -98,16 +98,23 @@ fn deletion_body(h: &Harness, login_as: &Owner, device: [u8; 16]) -> Vec<u8> {
     })
 }
 
-fn request_deletion(h: &Harness, session: &mut Session<Wire<'_>>, person: &Person) -> HttpResponse {
+pub(super) fn request_deletion(
+    h: &Harness,
+    session: &mut Session<Wire<'_>>,
+    person: &Person,
+) -> HttpResponse {
     let body = deletion_body(h, &person.owner, person.sync_device());
     send(session, &person.device, HttpMethod::Post, body)
 }
 
-fn status(response: &HttpResponse) -> AccountDeletionStatus {
+pub(super) fn status(response: &HttpResponse) -> AccountDeletionStatus {
     decode_canonical(&response.body, 1024).unwrap()
 }
 
-fn read_status(session: &mut Session<Wire<'_>>, person: &Person) -> AccountDeletionStatus {
+pub(super) fn read_status(
+    session: &mut Session<Wire<'_>>,
+    person: &Person,
+) -> AccountDeletionStatus {
     let response = send(session, &person.device, HttpMethod::Get, Vec::new());
     assert_eq!(response.status, 200);
     status(&response)
@@ -527,11 +534,11 @@ fn ffi_account_deletion_rejects_unexpected_schedule_success_responses() {
     }
 }
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     obsidian_server::state::now_secs()
 }
 
-fn delete_due(h: &Harness, at: u64) -> usize {
+pub(super) fn delete_due(h: &Harness, at: u64) -> usize {
     h.rt.block_on(obsidian_server::account::deletion::delete_due(
         &h.server.state,
         at,
@@ -539,7 +546,7 @@ fn delete_due(h: &Harness, at: u64) -> usize {
     .unwrap()
 }
 
-async fn exec(db: &AnyPool, sql: &'static str, binds: Vec<Bind>) {
+pub(super) async fn exec(db: &AnyPool, sql: &'static str, binds: Vec<Bind>) {
     let mut query = sqlx::query(sql);
     for bind in binds {
         query = match bind {
@@ -551,17 +558,17 @@ async fn exec(db: &AnyPool, sql: &'static str, binds: Vec<Bind>) {
     query.execute(db).await.unwrap();
 }
 
-enum Bind {
+pub(super) enum Bind {
     Bytes(Vec<u8>),
     Int(i64),
     Text(String),
 }
 
-fn bin(bytes: &[u8]) -> Bind {
+pub(super) fn bin(bytes: &[u8]) -> Bind {
     Bind::Bytes(bytes.to_vec())
 }
 
-fn id() -> [u8; 16] {
+pub(super) fn id() -> [u8; 16] {
     random_bytes().unwrap()
 }
 
@@ -573,7 +580,7 @@ fn cbor_of(ids: &[&[u8]]) -> Bind {
     ))
 }
 
-fn hash() -> Bind {
+pub(super) fn hash() -> Bind {
     Bind::Bytes(random_bytes::<32>().unwrap().to_vec())
 }
 

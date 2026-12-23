@@ -1,6 +1,7 @@
 mod account_deletion;
 #[path = "../common/mod.rs"]
 mod common;
+mod deletion_operations;
 mod devices;
 mod emergency;
 mod epochs;

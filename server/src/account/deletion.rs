@@ -1,3 +1,5 @@
+pub mod operations;
+
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -11,7 +13,7 @@ use obsidian_sync::cbor::{decode_canonical, encode};
 use serde_bytes::ByteArray;
 
 use crate::AppState;
-use crate::audit::Event;
+use crate::audit::{Event, Ledger};
 use crate::auth::sealed::take_enrolment;
 use crate::state::now_secs;
 use crate::store::accounts;
@@ -39,11 +41,41 @@ pub async fn schedule(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    require_cbor(&headers)?;
+    authorize(&state, &principal, &headers, &body).await?;
+    let mut ledger = state.writable_ledger().await?;
+    let blocking = db::blocking_orgs(&mut *ledger.tx, principal.owner, principal.account).await?;
+    if !blocking.is_empty() {
+        return Ok(reply(StatusCode::CONFLICT, None, &blocking));
+    }
+    let scheduled = record_schedule(&mut ledger, &principal).await?;
+    ledger.commit().await?;
+    notify_if_scheduled(&state, principal.owner, scheduled);
+    Ok(reply(StatusCode::OK, Some(scheduled.0), &[]))
+}
+
+pub async fn cancel(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    body: Bytes,
+) -> Result<StatusCode, SyncFailure> {
+    require_empty(&body)?;
+    let mut ledger = state.writable_ledger().await?;
+    record_cancel(&mut ledger, &principal).await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn authorize(
+    state: &AppState,
+    principal: &SyncPrincipal,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(), SyncFailure> {
+    require_cbor(headers)?;
     let request: AccountDeletionRequest =
-        decode_canonical(&body, MAX_DELETION_REQUEST_LEN).map_err(|_| SyncFailure::invalid())?;
+        decode_canonical(body, MAX_DELETION_REQUEST_LEN).map_err(|_| SyncFailure::invalid())?;
     let login = request.login.into_array();
-    let enrolment = take_enrolment(&state, pending::ENROLMENT, login)
+    let enrolment = take_enrolment(state, pending::ENROLMENT, login)
         .await?
         .ok_or_else(SyncFailure::proof)?;
     state.enrolments.take(&login);
@@ -56,12 +88,13 @@ pub async fn schedule(
         device: principal.device,
     }
     .verify(&enrolment.session, &request.mac.into_array())
-    .map_err(|_| SyncFailure::proof())?;
-    let mut ledger = state.writable_ledger().await?;
-    let blocking = db::blocking_orgs(&mut *ledger.tx, principal.owner, principal.account).await?;
-    if !blocking.is_empty() {
-        return Ok(reply(StatusCode::CONFLICT, None, &blocking));
-    }
+    .map_err(|_| SyncFailure::proof())
+}
+
+async fn record_schedule(
+    ledger: &mut Ledger<'_>,
+    principal: &SyncPrincipal,
+) -> Result<(u64, bool), SyncFailure> {
     let (due, scheduled) = db::schedule(&mut ledger.tx, principal.owner, now_secs()).await?;
     if scheduled {
         ledger
@@ -72,20 +105,19 @@ pub async fn schedule(
             )
             .await?;
     }
-    ledger.commit().await?;
-    if scheduled && state.mailer.is_some() {
-        tokio::spawn(notify_owner(state.clone(), principal.owner, due));
-    }
-    Ok(reply(StatusCode::OK, Some(due), &[]))
+    Ok((due, scheduled))
 }
 
-pub async fn cancel(
-    State(state): State<AppState>,
-    Extension(principal): Extension<SyncPrincipal>,
-    body: Bytes,
-) -> Result<StatusCode, SyncFailure> {
-    require_empty(&body)?;
-    let mut ledger = state.writable_ledger().await?;
+fn notify_if_scheduled(state: &AppState, owner: AccountId, (due, scheduled): (u64, bool)) {
+    if scheduled && state.mailer.is_some() {
+        tokio::spawn(notify_owner(state.clone(), owner, due));
+    }
+}
+
+async fn record_cancel(
+    ledger: &mut Ledger<'_>,
+    principal: &SyncPrincipal,
+) -> Result<(), SyncFailure> {
     match db::cancel(&mut ledger.tx, principal.owner).await? {
         Cancelled::Stopped => {
             ledger
@@ -99,8 +131,7 @@ pub async fn cancel(
         Cancelled::NothingScheduled => {}
         Cancelled::AlreadyDeleted => return Err(SyncFailure::conflict()),
     }
-    ledger.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 fn reply(status: StatusCode, due: Option<u64>, blocking: &[OrgId]) -> Response {
