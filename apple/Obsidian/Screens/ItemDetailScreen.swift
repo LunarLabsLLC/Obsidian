@@ -17,12 +17,6 @@ struct ItemDetailScreen: View {
                     ForEach(detail.fields, id: \.name) { field in
                         row(field, last: field.name == detail.fields.last?.name)
                     }
-                    #if os(iOS)
-                    Text("Changed \(Recency.changed(detail.summary.updatedUnixSeconds))")
-                        .textStyle(.support)
-                        .foregroundStyle(palette.textSecondary)
-                        .padding(.top, Space.x16)
-                    #endif
                 }
                 .padding(.horizontal, gutter)
                 .padding(.bottom, Space.x24)
@@ -48,26 +42,14 @@ struct ItemDetailScreen: View {
         #if os(iOS)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if let password = detail.password {
-                copyKey(password)
-                    .padding(.horizontal, Space.x20)
-                    .padding(.top, Space.x16)
-                    .padding(.bottom, Size.barBottom)
-                    .overlay(alignment: .top) { Hairline() }
-                    .frame(maxWidth: Size.detailColumn + Space.x48)
-                    .frame(maxWidth: .infinity)
-                    .background(palette.surface)
+                KeyBar { copyKey(password) }
             }
         }
         #endif
     }
 
     private var title: some View {
-        #if os(macOS)
-        let gap = Space.x20
-        #else
-        let gap = Space.x16
-        #endif
-        return HStack(spacing: gap) {
+        HStack(spacing: Size.tileGap) {
             ItemTile(item: detail.summary, size: Size.tileHead)
             VStack(alignment: .leading, spacing: Space.x4) {
                 Text(detail.summary.title)

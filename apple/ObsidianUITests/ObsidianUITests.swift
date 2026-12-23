@@ -36,8 +36,11 @@ final class ObsidianUITests: XCTestCase {
     private func diagnosis() -> String {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let error = app.staticTexts["unlock-error"].firstMatch
+        let save = app.buttons["set-password"].firstMatch
         return [
             error.exists ? error.label : "no error shown",
+            save.exists ? "save button reads \(save.label)" : "no save button",
+            unchangedPassword.exists ? unchangedPassword.label : "no refused save",
             app.buttons["new-login"].firstMatch.exists ? "vault list open" : "no vault list",
             app.buttons["unlock"].firstMatch.exists ? "unlock screen up" : "no unlock screen",
             springboard.alerts.firstMatch.exists ? springboard.alerts.firstMatch.label : "no system sheet",
@@ -48,7 +51,15 @@ final class ObsidianUITests: XCTestCase {
         post("com.apple.BiometricKit_Sim.pearl.match")
     }
 
+    private var unchangedPassword: XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Your master password was not changed'")).firstMatch
+    }
+
     private func refuseFace() {
+        let saving = app.buttons.matching(
+            NSPredicate(format: "identifier == 'set-password' AND label == 'Saving'")
+        ).firstMatch
+        XCTAssertTrue(saving.waitForExistence(timeout: 20), "the save did not start: \(diagnosis())")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let cancel = springboard.buttons["Cancel"].firstMatch
         for _ in 0..<5 {
@@ -59,7 +70,7 @@ final class ObsidianUITests: XCTestCase {
                 return
             }
         }
-        XCTFail("no way to cancel Face ID: \(springboard.debugDescription)")
+        XCTFail("no way to cancel Face ID: \(diagnosis()) / \(springboard.debugDescription)")
     }
 
     private func assertButtonsLeaveRoomForTheValue() {
@@ -146,6 +157,7 @@ final class ObsidianUITests: XCTestCase {
         let toggle = app.switches["use-biometry"].firstMatch
         if toggle.exists, (toggle.value as? String == "1") != biometrics {
             toggle.tap()
+            XCTAssertEqual(toggle.value as? String == "1", biometrics, "the Face ID switch did not move")
         }
         tap("create")
         let key = confirmRecoveryKey()
@@ -214,12 +226,12 @@ final class ObsidianUITests: XCTestCase {
         return shown
     }
 
-    private func addLogin(title: String, username: String, secret: String, website: String) {
+    private func addLogin(title: String, username: String, secret: String? = nil, website: String) {
         let first = app.buttons["new-login-empty"].firstMatch
         tap(first.exists ? "new-login-empty" : "new-login")
         type(title, into: "Title")
         type(username, into: "Username")
-        type(secret, intoSecure: "Password")
+        if let secret { type(secret, intoSecure: "Password") }
         type(website, into: "Website")
         tap("save-login")
         XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 20), "\(title) was not saved")
@@ -806,7 +818,6 @@ final class ObsidianUITests: XCTestCase {
         field.tap()
         let keyboard = app.keyboards.element
         let keyboardVisible = keyboard.waitForExistence(timeout: 5)
-        Thread.sleep(forTimeInterval: 0.8)
         tour.screen(name)
         if keyboardVisible, !largeText {
             let action = app.buttons[button].firstMatch
@@ -880,6 +891,84 @@ final class ObsidianUITests: XCTestCase {
         }
     }
 
+    #if os(iOS)
+    func testDesignTour() {
+        let tour = Tour(app: app, scheme: "design")
+        let tablet = UIDevice.current.userInterfaceIdiom == .pad
+        if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
+        createVault(biometrics: false)
+        addLogin(title: "Example Bank", username: "4471-demo", website: "https://bank.example.com")
+        addLogin(title: "Shop Example", username: "mara@example.com", website: "https://shop.example.com")
+        addLogin(
+            title: "Example Mail",
+            username: "mara@example.com",
+            secret: "a long mail password",
+            website: "https://mail.example.com"
+        )
+        for scheme in ["light", "dark"] {
+            openSettings()
+            tap("appearance")
+            tap("appearance-\(scheme)")
+            XCTAssertTrue(app.buttons["appearance-\(scheme)"].firstMatch.isSelected, "\(scheme) was not selected")
+            tour.shot("30-appearance-\(scheme)")
+            tap("back")
+            XCTAssertTrue(app.buttons["lock-vault"].firstMatch.waitForExistence(timeout: 10), "Settings did not come back")
+            tour.shot("31-settings-\(scheme)")
+            tap("back")
+            XCTAssertTrue(app.buttons["lock"].firstMatch.waitForExistence(timeout: 10), "the list did not come back")
+            tour.shot("32-vault-\(scheme)")
+            menuShot(tour, "33-sort-\(scheme)", opening: "sort-items")
+            menuShot(tour, "34-filter-\(scheme)", opening: "filter-items")
+
+            tap("item-Example Mail")
+            XCTAssertTrue(app.buttons["copy-password"].firstMatch.waitForExistence(timeout: 20), "the item did not open")
+            tour.shot("35-item-\(scheme)")
+            tap("copy-password")
+            tour.screen("36-copied-\(scheme)")
+            tap("edit-login")
+            XCTAssertTrue(app.textFields["Title"].firstMatch.waitForExistence(timeout: 10), "the editor did not open")
+            tour.shot("37-editor-\(scheme)")
+            tap("generate-password")
+            XCTAssertTrue(
+                app.buttons["use-generated-password"].firstMatch.waitForExistence(timeout: 10), "no generator"
+            )
+            tour.shot("38-generator-\(scheme)")
+            tap("use-generated-password")
+            tap("Show password")
+            let filled = app.textFields["Password"].firstMatch
+            XCTAssertTrue(filled.waitForExistence(timeout: 10), "the password was not shown")
+            let made = filled.value as? String ?? ""
+            XCTAssertEqual(made.count, 20, "the generated password did not reach the draft")
+            if tablet {
+                tap("copy-row-Example Mail")
+                XCTAssertTrue(app.descendants(matching: .any)["toast"].firstMatch.waitForExistence(timeout: 10))
+                XCTAssertEqual(filled.value as? String, made, "copying from the list changed the draft")
+            }
+            tap("cancel-login")
+            let discard = app.buttons["Discard changes"].firstMatch
+            XCTAssertTrue(discard.waitForExistence(timeout: 10), "a changed draft closed without asking")
+            discard.tap()
+            XCTAssertTrue(app.buttons["edit-login"].firstMatch.waitForExistence(timeout: 10), "the item did not come back")
+            backToList()
+            tap("lock")
+            XCTAssertTrue(app.buttons["unlock"].firstMatch.waitForExistence(timeout: 20), "the vault did not lock")
+            tour.shot("39-unlock-\(scheme)")
+            if scheme == "light" {
+                type(password, intoSecure: "Master password")
+                tap("unlock")
+                XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the vault did not open again")
+            }
+        }
+    }
+
+    private func menuShot(_ tour: Tour, _ name: String, opening identifier: String) {
+        tap(identifier)
+        tour.screen(name)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
+        Thread.sleep(forTimeInterval: 0.8)
+    }
+    #endif
+
     @discardableResult
     private func tourToMistypedKey(_ tour: Tour) -> String {
         launch(["-obsidian-reset"])
@@ -941,7 +1030,7 @@ final class ObsidianUITests: XCTestCase {
         backToList()
         tap("new-login")
         tour.shot("08-new-login")
-        app.buttons["Cancel"].firstMatch.tap()
+        tap("cancel-login")
         let search = searchField
         if search.waitForExistence(timeout: 10) {
             search.tap()
@@ -1032,6 +1121,7 @@ private struct Tour {
     }
 
     func screen(_ name: String) {
+        Thread.sleep(forTimeInterval: 0.8)
         keep(name, XCUIScreen.main.screenshot())
     }
 

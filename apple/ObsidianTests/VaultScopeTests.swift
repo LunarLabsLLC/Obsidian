@@ -23,7 +23,8 @@ final class VaultScopeTests: XCTestCase {
         XCTAssertNil(model.selectedVaultId)
         model.newLogin()
         XCTAssertEqual(model.editing?.vaultId, try fake.personalVaultId())
-        await model.selectVault(workVault.id, discardDraft: true)
+        model.leaveEditor()
+        await model.selectVault(workVault.id)
         XCTAssertTrue(model.loaded)
         XCTAssertTrue(model.items.isEmpty)
 
@@ -77,13 +78,15 @@ final class VaultScopeTests: XCTestCase {
         await model.selectVault(workVault.id)
         XCTAssertNil(model.selectedVaultId)
         XCTAssertEqual(model.editing?.id, old.id)
-        await model.selectVault(workVault.id, discardDraft: true)
+        model.leaveEditor()
+        await model.selectVault(workVault.id)
         XCTAssertNil(model.editing)
         model.newLogin()
         let current = try XCTUnwrap(model.editing)
         await model.save(old)
         XCTAssertEqual(model.editing?.id, current.id)
-        await model.selectVault(nil, discardDraft: true)
+        model.leaveEditor()
+        await model.selectVault(nil)
         XCTAssertTrue(model.items.isEmpty)
     }
 

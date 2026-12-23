@@ -181,6 +181,25 @@ struct ActionBar<Content: View>: View {
     }
 }
 
+#if os(iOS)
+struct KeyBar<Content: View>: View {
+    var typing = false
+    @ViewBuilder var content: Content
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        content
+            .padding(.horizontal, Space.x20)
+            .padding(.top, Space.x16)
+            .padding(.bottom, typing ? Space.x12 : Size.barBottom)
+            .overlay(alignment: .top) { Hairline() }
+            .frame(maxWidth: Size.detailColumn + Space.x48)
+            .frame(maxWidth: .infinity)
+            .background(palette.surface)
+    }
+}
+#endif
+
 struct BusyLabel: View {
     let text: String
     let busyText: String
@@ -395,10 +414,12 @@ struct InputBox<Content: View>: View {
     var invalid = false
     var focused = false
     var filled = false
+    var radius: CGFloat?
+    var height: CGFloat?
     @ViewBuilder var content: Content
     @Environment(\.palette) private var palette
 
-    private var radius: CGFloat { filled ? Radius.search : Radius.field }
+    private var corner: CGFloat { radius ?? (filled ? Radius.search : Radius.field) }
 
     var body: some View {
         HStack(spacing: Space.x4) {
@@ -407,17 +428,17 @@ struct InputBox<Content: View>: View {
         .padding(.leading, filled ? Space.x12 : Space.x16)
         .padding(.trailing, Space.x4)
         .padding(.vertical, Space.x8)
-        .frame(minHeight: filled ? Size.searchBar : Size.field)
-        .background(filled ? palette.inset : palette.surface, in: .rect(cornerRadius: radius))
+        .frame(minHeight: height ?? (filled ? Size.searchBar : Size.field))
+        .background(filled ? palette.inset : palette.surface, in: .rect(cornerRadius: corner))
         .overlay {
             if !filled {
-                RoundedRectangle(cornerRadius: radius)
+                RoundedRectangle(cornerRadius: corner)
                     .strokeBorder(invalid ? palette.danger : palette.borderStrong, lineWidth: 1)
             }
         }
         .overlay {
             if focused {
-                RoundedRectangle(cornerRadius: radius + Size.focusOutset)
+                RoundedRectangle(cornerRadius: corner + Size.focusOutset)
                     .strokeBorder(palette.borderFocus, lineWidth: Size.focusRing)
                     .padding(-Size.focusOutset)
             }
@@ -495,19 +516,30 @@ struct SecretField: View {
     }
 
     private var swiftUIInput: some View {
+        SecretInput(label: label, text: $text, prompt: placeholder, revealed: revealed)
+            .textStyle(.secret)
+            .focused(focus ?? $ownFocus)
+            .onSubmit { submit?() }
+    }
+}
+
+struct SecretInput: View {
+    let label: String
+    @Binding var text: String
+    var prompt: Text?
+    let revealed: Bool
+
+    var body: some View {
         Group {
             if revealed {
-                TextField("", text: $text, prompt: placeholder)
+                TextField("", text: $text, prompt: prompt)
             } else {
-                SecureField("", text: $text, prompt: placeholder)
+                SecureField("", text: $text, prompt: prompt)
             }
         }
-        .textStyle(.secret)
         .textFieldStyle(.plain)
         .labelsHidden()
         .accessibilityLabel(label)
-        .focused(focus ?? $ownFocus)
-        .onSubmit { submit?() }
         #if os(iOS)
         .textInputAutocapitalization(.never)
         .keyboardType(.asciiCapable)
@@ -538,11 +570,19 @@ struct PlainField: View {
                 .accessibilityLabel(label)
                 .focused(focus ?? $ownFocus)
                 .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(keyboard == .text ? .sentences : .never)
-                .keyboardType(keyboard == .url ? .URL : keyboard == .email ? .emailAddress : .default)
-                #endif
+                .keyboard(keyboard)
         }
+    }
+}
+
+extension View {
+    func keyboard(_ kind: PlainField.FieldKeyboard) -> some View {
+        #if os(iOS)
+        return textInputAutocapitalization(kind == .text ? .sentences : .never)
+            .keyboardType(kind == .url ? .URL : kind == .email ? .emailAddress : .default)
+        #else
+        return self
+        #endif
     }
 }
 
@@ -591,13 +631,11 @@ struct ItemRow: View {
     }
 }
 
-struct ValueRow<Buttons: View>: View {
+struct FieldRow<Content: View, Buttons: View>: View {
     let label: String
-    let value: Text
-    var style = TypeStyle.value
-    var concealed = false
-    var revealed: String?
+    var focused = false
     var last = false
+    @ViewBuilder var content: Content
     @ViewBuilder var buttons: Buttons
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -631,6 +669,39 @@ struct ValueRow<Buttons: View>: View {
             .padding(.vertical, Space.x8)
             .frame(minHeight: Size.fieldRow - 1)
             if !last { Hairline() }
+        }
+        .overlay(alignment: .bottom) {
+            if focused { FocusLine() }
+        }
+    }
+}
+
+struct FocusLine: View {
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        Rectangle()
+            .fill(palette.link)
+            .frame(height: Space.x2)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ValueRow<Buttons: View>: View {
+    let label: String
+    let value: Text
+    var style = TypeStyle.value
+    var concealed = false
+    var revealed: String?
+    var last = false
+    @ViewBuilder var buttons: Buttons
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        FieldRow(label: label, last: last) {
+            content
+        } buttons: {
+            buttons
         }
     }
 

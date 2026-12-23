@@ -165,6 +165,8 @@ enum Size {
     static let row: CGFloat = 60
     static let key: CGFloat = 52
     static let field: CGFloat = 52
+    static let tallField: CGFloat = 56
+    static let thumb: CGFloat = 20
     static let cap: CGFloat = 60
     static let focusRing: CGFloat = 3
     static let focusOutset: CGFloat = 5
@@ -195,6 +197,7 @@ enum Size {
     static let rowInset: CGFloat = 32
     static let searchBar: CGFloat = 44
     static let searchCap: CGFloat = 56
+    static let tileGap: CGFloat = 20
     #else
     static let stageTop: CGFloat = 100
     static let listButton: CGFloat = 44
@@ -205,6 +208,8 @@ enum Size {
     static let rowInset: CGFloat = 20
     static let searchBar: CGFloat = 48
     static let searchCap: CGFloat = 60
+    static let tileGap: CGFloat = 16
+    static let barPadlock: CGFloat = 36.4
     #endif
 
     #if os(iOS)
@@ -245,7 +250,7 @@ enum TypeStyle: CaseIterable {
     case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret
     case stepTitle, flowBody, action, quietAction, fieldLabel, support, receiptTitle, keyText, lastFour
     case tagline, linkAction, listTitle, listOrder, rowTitle, rowDetail, itemTitle, itemPlace, valueLabel, value
-    case dots, note, pageTitle, sectionTitle, backLink, windowTitle, settingTitle
+    case dots, generatedDots, note, pageTitle, sectionTitle, backLink, windowTitle, settingTitle
 
     var spec: (size: CGFloat, weight: Font.Weight, tracking: CGFloat, mono: Bool, relative: Font.TextStyle) {
         switch self {
@@ -266,6 +271,7 @@ enum TypeStyle: CaseIterable {
         case .fieldLabel: return (14, .medium, -0.017, false, .subheadline)
         case .support: return (14, .regular, -0.017, false, .subheadline)
         case .receiptTitle: return (17, .bold, -0.014, false, .body)
+        case .generatedDots: return (16, .medium, 0.094, true, .body)
         case .keyText: return (15, .medium, 0, true, .subheadline)
         case .lastFour: return (28, .semibold, 0.393, true, .title)
         case .tagline: return (18, .regular, -0.013, false, .body)
@@ -274,7 +280,6 @@ enum TypeStyle: CaseIterable {
         case .value: return (17, .medium, -0.014, false, .body)
         case .pageTitle: return (26, .bold, -0.045, false, .title)
         case .sectionTitle: return (20, .bold, -0.04, false, .title3)
-        case .backLink: return (17, .medium, -0.014, false, .body)
         case .settingTitle: return (16, .medium, -0.015, false, .body)
         case .windowTitle: return (13, .medium, -0.018, false, .footnote)
         #if os(macOS)
@@ -286,6 +291,7 @@ enum TypeStyle: CaseIterable {
         case .valueLabel: return (14, .regular, -0.017, false, .subheadline)
         case .note: return (16, .medium, -0.015, false, .body)
         case .dots: return (17, .medium, 0.118, false, .body)
+        case .backLink: return (15, .medium, -0.016, false, .subheadline)
         #else
         case .listTitle: return (32, .bold, -0.05, false, .largeTitle)
         case .rowTitle: return (17, .semibold, -0.014, false, .body)
@@ -295,6 +301,7 @@ enum TypeStyle: CaseIterable {
         case .valueLabel: return (14, .medium, -0.017, false, .subheadline)
         case .note: return (16, .regular, -0.015, false, .body)
         case .dots: return (17.6, .medium, 0.114, false, .body)
+        case .backLink: return (17, .medium, -0.014, false, .body)
         #endif
         }
     }
