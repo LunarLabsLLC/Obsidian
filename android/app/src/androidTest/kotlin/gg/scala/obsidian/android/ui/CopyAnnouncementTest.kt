@@ -20,7 +20,6 @@ import gg.scala.obsidian.ffi.ItemView
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneId
 
 @RunWith(AndroidJUnit4::class)
@@ -41,7 +40,6 @@ class CopyAnnouncementTest {
                         copied = copied,
                     ),
                     actions = inertActions(),
-                    now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
             }

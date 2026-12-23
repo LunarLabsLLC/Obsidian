@@ -19,10 +19,8 @@ data class GeneratorOptions(
  * @date 2026-12-13
  */
 data class GeneratorState(
-    val editor: Boolean,
     val options: GeneratorOptions = GeneratorOptions(),
     val ready: Boolean = false,
     val failed: Boolean = false,
     val revealed: String? = null,
-    val copied: Boolean = false,
 )

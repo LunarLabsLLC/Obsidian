@@ -377,3 +377,60 @@ fn a_login_without_a_title_is_refused_before_the_vault_is_touched() {
     store.lock();
     assert_eq!(store.items(None).err(), Some(ObsidianError::Locked));
 }
+
+#[test]
+fn a_one_time_code_is_calculated_without_its_secret_leaving_the_store() {
+    let directory = TempDir::new();
+    drop(opened(&directory));
+    let mut vault = VaultStore::unlock(
+        &directory.0.join("vault.sqlite"),
+        Unlock::Password(b"long master password"),
+    )
+    .unwrap();
+    let personal = vault.personal_vault();
+    let mut mail = Item::new(ItemKind::Login, "Example Mail").unwrap();
+    for (name, uri) in [
+        (
+            "totp",
+            "otpauth://totp/Example:mara?secret=JBSWY3DPEHPK3PXP&period=60",
+        ),
+        (
+            "counter",
+            "otpauth://hotp/Example:mara?secret=JBSWY3DPEHPK3PXP&counter=1",
+        ),
+    ] {
+        mail.push(Field::text(name, FieldKind::Totp, uri).unwrap())
+            .unwrap();
+    }
+    let id = HEXLOWER.encode(&vault.add_item(personal, mail).unwrap().0);
+    let personal = HEXLOWER.encode(&personal.0);
+    drop(vault);
+
+    let store = directory.store("vault.sqlite");
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    let generation = store.unlock_generation().unwrap();
+    let fields = store.item(personal.clone(), id.clone()).unwrap().fields;
+    let periods: Vec<_> = fields.iter().map(|field| field.code_period).collect();
+    assert_eq!(periods, [Some(60), None]);
+    assert!(fields.iter().all(|field| field.value.is_none()));
+
+    let code = |name: &str, generation| {
+        store.one_time_code(personal.clone(), id.clone(), name.to_owned(), generation)
+    };
+    assert!(code("totp", generation).is_ok());
+    assert_eq!(
+        code("counter", generation).err(),
+        Some(ObsidianError::NotFound)
+    );
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    assert_eq!(code("totp", generation).err(), Some(ObsidianError::Locked));
+}

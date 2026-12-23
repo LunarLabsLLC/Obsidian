@@ -11,6 +11,9 @@ import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.SwitchRow
 import gg.scala.obsidian.ffi.ProtectionLevel
 
+internal const val DEVICE_UNLOCK_NOTE =
+    "Your master password still unlocks the vault. Anyone who can pass this device's screen lock can open it too."
+
 fun deviceUnlockLabel(strongBiometric: Boolean): String =
     if (strongBiometric) "Unlock with fingerprint or face" else "Unlock with screen lock"
 
@@ -23,8 +26,7 @@ fun DeviceUnlockSwitch(
 ) = SwitchRow(
     label = deviceUnlockLabel(state.biometricStrong),
     helper = if (state.screenLockReady) {
-        "Your master password still unlocks the vault. Anyone who can pass this device's " +
-            "screen lock can open it too."
+        DEVICE_UNLOCK_NOTE
     } else {
         "Set a screen lock in Android settings to use this."
     },
