@@ -4,16 +4,20 @@ use obsidian_account::{
 use obsidian_crypto::{
     CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, SymmetricKey, decrypt, encrypt,
 };
-use sqlx::AnyConnection;
+use sqlx::{Any, AnyConnection, Executor};
+use zeroize::Zeroizing;
 
 use crate::AppState;
 use crate::api::error::ApiError;
 use crate::state::{
-    ENROLMENT_TTL_SECS, LOGIN_TTL_SECS, PendingEnrolment, REGISTRATION_TTL_SECS, now_secs,
+    ENROLMENT_TTL_SECS, LOGIN_TTL_SECS, PendingEnrolment, REGISTRATION_TTL_SECS, SessionGrant,
+    SessionUse, now_secs,
 };
+use crate::store::hosted::{self, TicketHash, TicketKind};
 use crate::store::{pending, recovery};
 
 const SEALING_PURPOSE: &str = "pending-auth";
+const TICKETED: u8 = 2;
 
 pub struct Sealer(SubKey);
 
@@ -41,6 +45,14 @@ impl Sealer {
     }
 }
 
+pub fn registration_key(account: AccountId, ticket: Option<&TicketHash>) -> AccountId {
+    let mut key = account;
+    if let Some(ticket) = ticket {
+        key.0.copy_from_slice(&ticket[..ACCOUNT_ID_LEN]);
+    }
+    key
+}
+
 pub async fn store_registration(
     state: &AppState,
     account: AccountId,
@@ -55,9 +67,37 @@ pub async fn store_registration(
         pending::REGISTRATION,
         &account.0,
         &payload,
+        None,
         REGISTRATION_TTL_SECS,
     )
     .await
+}
+
+pub async fn store_hosted_registration(
+    state: &AppState,
+    ticket: &TicketHash,
+    account: AccountId,
+) -> Result<(), ApiError> {
+    put(
+        state,
+        pending::REGISTRATION,
+        &registration_key(account, Some(ticket)).0,
+        &[&ticket[..], &account.0].concat(),
+        Some(account),
+        REGISTRATION_TTL_SECS,
+    )
+    .await
+}
+
+pub async fn take_hosted_registration(
+    state: &AppState,
+    ticket: &TicketHash,
+    account: AccountId,
+) -> Result<bool, ApiError> {
+    let key = registration_key(account, Some(ticket));
+    Ok(take(state, pending::REGISTRATION, &key.0)
+        .await?
+        .is_some_and(|payload| payload.as_bytes() == [&ticket[..], &account.0].concat()))
 }
 
 pub async fn take_registration(
@@ -81,21 +121,38 @@ pub async fn store_login(
     login: [u8; LOGIN_ID_LEN],
     account: AccountId,
     known: bool,
+    ticket: Option<&TicketHash>,
     server: &LoginServer,
 ) -> Result<(), ApiError> {
     let payload = [
-        &[u8::from(known)][..],
+        &[u8::from(known) | if ticket.is_some() { TICKETED } else { 0 }][..],
         &account.0,
+        ticket.map_or(&[][..], |ticket| &ticket[..]),
         server.to_bytes().as_slice(),
     ]
     .concat();
-    put(state, pending::LOGIN, &login, &payload, LOGIN_TTL_SECS).await
+    put(
+        state,
+        pending::LOGIN,
+        &login,
+        &payload,
+        ticket.map(|_| account),
+        LOGIN_TTL_SECS,
+    )
+    .await
+}
+
+pub struct StartedLogin {
+    pub account: AccountId,
+    pub known: bool,
+    pub ticket: Option<TicketHash>,
+    pub server: LoginServer,
 }
 
 pub async fn take_login(
     state: &AppState,
     login: [u8; LOGIN_ID_LEN],
-) -> Result<Option<(AccountId, bool, LoginServer)>, ApiError> {
+) -> Result<Option<StartedLogin>, ApiError> {
     let Some(payload) = take(state, pending::LOGIN, &login).await? else {
         return Ok(None);
     };
@@ -104,12 +161,22 @@ pub async fn take_login(
         .ok_or(ApiError::Malformed)
 }
 
-fn login_state(payload: &[u8]) -> Option<(AccountId, bool, LoginServer)> {
-    let (known, rest) = payload.split_first()?;
-    let (account, state) = rest.split_at_checked(ACCOUNT_ID_LEN)?;
+fn login_state(payload: &[u8]) -> Option<StartedLogin> {
+    let (flags, rest) = payload.split_first()?;
+    let (account, rest) = rest.split_at_checked(ACCOUNT_ID_LEN)?;
     let account = AccountId(<[u8; ACCOUNT_ID_LEN]>::try_from(account).ok()?);
-    let server = LoginServer::from_bytes(account, state).ok()?;
-    Some((account, *known == 1, server))
+    let (ticket, server) = if flags & TICKETED == 0 {
+        (None, rest)
+    } else {
+        let (ticket, server) = rest.split_first_chunk()?;
+        (Some(*ticket), server)
+    };
+    Some(StartedLogin {
+        account,
+        known: flags & 1 == 1,
+        ticket,
+        server: LoginServer::from_bytes(account, server).ok()?,
+    })
 }
 
 pub async fn store_enrolment(
@@ -118,48 +185,107 @@ pub async fn store_enrolment(
     login: [u8; LOGIN_ID_LEN],
     enrolment: &PendingEnrolment,
 ) -> Result<(), ApiError> {
-    let payload = [
-        &enrolment.account.0[..],
-        enrolment.session.as_bytes(),
-        enrolment.claim.as_ref().map_or(&[][..], |claim| &claim[..]),
-    ]
-    .concat();
-    put(state, kind, &login, &payload, ENROLMENT_TTL_SECS).await
+    let _writing = state.writing().await;
+    store_enrolment_in(&state.db, state, kind, login, enrolment).await
+}
+
+pub async fn store_enrolment_in<'e>(
+    db: impl Executor<'e, Database = Any>,
+    state: &AppState,
+    kind: &str,
+    login: [u8; LOGIN_ID_LEN],
+    enrolment: &PendingEnrolment,
+) -> Result<(), ApiError> {
+    let (grant, linked) = match enrolment.grant {
+        SessionGrant::Password => (Vec::new(), None),
+        SessionGrant::Recovery(claim) => (claim.to_vec(), None),
+        SessionGrant::Hosted {
+            ticket,
+            registration,
+        } => (
+            [
+                &[u8::from(ticket == TicketKind::Confirm)][..],
+                &registration,
+            ]
+            .concat(),
+            Some(enrolment.account),
+        ),
+    };
+    let payload = Zeroizing::new(
+        [
+            &enrolment.account.0[..],
+            enrolment.session.as_bytes(),
+            &grant,
+        ]
+        .concat(),
+    );
+    put_in(
+        db,
+        state,
+        kind,
+        &login,
+        &payload,
+        linked,
+        ENROLMENT_TTL_SECS,
+    )
+    .await
 }
 
 pub async fn take_enrolment(
     state: &AppState,
     kind: &str,
     login: [u8; LOGIN_ID_LEN],
+    action: SessionUse,
 ) -> Result<Option<PendingEnrolment>, ApiError> {
     let Some(payload) = take(state, kind, &login).await? else {
         return Ok(None);
     };
-    enrolment_state(payload.as_bytes())
-        .map(Some)
-        .ok_or(ApiError::Malformed)
+    let enrolment = enrolment_state(payload.as_bytes()).ok_or(ApiError::Malformed)?;
+    if !enrolment.grant.allows(action, state.hosted.is_some()) {
+        state.enrolments.take(&login);
+        return Ok(None);
+    }
+    Ok(Some(enrolment))
 }
 
 fn enrolment_state(payload: &[u8]) -> Option<PendingEnrolment> {
     let (account, rest) = payload.split_at_checked(ACCOUNT_ID_LEN)?;
-    let (session, claim) = rest.split_at_checked(SESSION_KEY_LEN)?;
+    let (session, grant) = rest.split_at_checked(SESSION_KEY_LEN)?;
     Some(PendingEnrolment {
         account: AccountId(<[u8; ACCOUNT_ID_LEN]>::try_from(account).ok()?),
         session: SessionKey::from_bytes(<[u8; SESSION_KEY_LEN]>::try_from(session).ok()?),
-        claim: match claim {
-            [] => None,
-            claim => Some(<[u8; 16]>::try_from(claim).ok()?),
+        grant: match grant {
+            [] => SessionGrant::Password,
+            [confirm @ (0 | 1), registration @ ..] if registration.len() == 16 => {
+                SessionGrant::Hosted {
+                    ticket: if *confirm == 1 {
+                        TicketKind::Confirm
+                    } else {
+                        TicketKind::SignIn
+                    },
+                    registration: registration.try_into().ok()?,
+                }
+            }
+            claim => SessionGrant::Recovery(claim.try_into().ok()?),
         },
     })
 }
 
-pub async fn require_open_claim(
+pub async fn require_current(
     tx: &mut AnyConnection,
     enrolment: &PendingEnrolment,
 ) -> Result<(), ApiError> {
-    match enrolment.claim {
-        Some(claim) if !recovery::claim_open(tx, claim).await? => Err(ApiError::Unauthorized),
-        _ => Ok(()),
+    let current = match enrolment.grant {
+        SessionGrant::Password => true,
+        SessionGrant::Recovery(claim) => recovery::claim_open(tx, claim).await?,
+        SessionGrant::Hosted { registration, .. } => {
+            hosted::registration(tx, enrolment.account).await? == Some(registration)
+        }
+    };
+    if current {
+        Ok(())
+    } else {
+        Err(ApiError::Unauthorized)
     }
 }
 
@@ -168,14 +294,28 @@ async fn put(
     kind: &str,
     id: &[u8],
     payload: &[u8],
+    account: Option<AccountId>,
+    ttl: u64,
+) -> Result<(), ApiError> {
+    let _writing = state.writing().await;
+    put_in(&state.db, state, kind, id, payload, account, ttl).await
+}
+
+async fn put_in<'e>(
+    db: impl Executor<'e, Database = Any>,
+    state: &AppState,
+    kind: &str,
+    id: &[u8],
+    payload: &[u8],
+    account: Option<AccountId>,
     ttl: u64,
 ) -> Result<(), ApiError> {
     let sealed = state
         .sealer
         .seal(kind.as_bytes(), payload)
         .map_err(|_| ApiError::Internal)?;
-    let _writing = state.writing().await;
-    pending::put(&state.db, kind, id, sealed, now_secs().saturating_add(ttl)).await?;
+    let expires_at = now_secs().saturating_add(ttl);
+    pending::put(db, kind, id, sealed, account, expires_at).await?;
     Ok(())
 }
 
@@ -213,12 +353,48 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_enrolment_keeps_its_recovery_claim() {
+    fn a_pending_enrolment_keeps_its_grant() {
         let plain = [[1u8; ACCOUNT_ID_LEN].as_slice(), &[2u8; SESSION_KEY_LEN]].concat();
-        assert_eq!(enrolment_state(&plain).unwrap().claim, None);
+        let grant = |payload: &[u8]| enrolment_state(payload).map(|state| state.grant);
+        assert_eq!(grant(&plain), Some(SessionGrant::Password));
         let claimed = [plain.as_slice(), &[3u8; 16]].concat();
-        assert_eq!(enrolment_state(&claimed).unwrap().claim, Some([3u8; 16]));
+        assert_eq!(grant(&claimed), Some(SessionGrant::Recovery([3u8; 16])));
+        for (flag, ticket) in [(0, TicketKind::SignIn), (1, TicketKind::Confirm)] {
+            let hosted = [plain.as_slice(), &[flag], &[3u8; 16]].concat();
+            assert_eq!(
+                grant(&hosted),
+                Some(SessionGrant::Hosted {
+                    ticket,
+                    registration: [3u8; 16]
+                })
+            );
+            assert!(enrolment_state(&hosted[..hosted.len() - 2]).is_none());
+        }
+        assert!(enrolment_state(&[plain.as_slice(), &[2], &[3u8; 16]].concat()).is_none());
         assert!(enrolment_state(&claimed[..claimed.len() - 1]).is_none());
         assert!(enrolment_state(&plain[..plain.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn a_session_is_refused_for_everything_its_grant_does_not_name() {
+        use SessionUse::{ChangeCredential, DeleteAccount, EnrolDevice, OpenConsole};
+        let hosted = |ticket| SessionGrant::Hosted {
+            ticket,
+            registration: [3; 16],
+        };
+        let local = [SessionGrant::Password, SessionGrant::Recovery([3; 16])];
+        for action in [EnrolDevice, OpenConsole, ChangeCredential, DeleteAccount] {
+            for grant in local {
+                assert!(grant.allows(action, false));
+                assert!(!grant.allows(action, true));
+            }
+            let signs_in = matches!(action, EnrolDevice | OpenConsole);
+            assert_eq!(hosted(TicketKind::SignIn).allows(action, true), signs_in);
+            assert_eq!(hosted(TicketKind::Confirm).allows(action, true), !signs_in);
+            assert!(!hosted(TicketKind::Create).allows(action, true));
+            for ticket in [TicketKind::SignIn, TicketKind::Confirm] {
+                assert!(!hosted(ticket).allows(action, false));
+            }
+        }
     }
 }

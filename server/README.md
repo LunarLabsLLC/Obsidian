@@ -42,7 +42,9 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `OBSIDIAN_SMTP_USERNAME`, `OBSIDIAN_SMTP_PASSWORD` | unset | SMTP login, both or neither |
 | `OBSIDIAN_SMTP_REQUIRE_TLS` | `true` | `false` sends without TLS, for a relay on the same host only |
 | `OBSIDIAN_BREACH_SOURCE` | unset | Pins the breach check source: `hibp`, `off`, or the `https://` address of a range mirror. Returned in `GET /v1/info` for apps to follow and reported by `GET /v1/instance/settings`; see [`SELF_HOSTING.md`](SELF_HOSTING.md#pinned-settings) |
-| `OBSIDIAN_TWO_STEP_MINIMUM` | unset | Pins the two-step sign-in minimum: `none` or `required`. Read and validated only, reported by `GET /v1/instance/settings`; not enforced yet |
+| `OBSIDIAN_TWO_STEP_MINIMUM` | unset | Pins the two-step sign-in minimum: `none` or `required`. Reported by `GET /v1/instance/settings`. Enforced only with `OBSIDIAN_IDENTITY=hosted`, where `required` refuses an identity token without a second factor; not enforced yet for accounts this server creates |
+| `OBSIDIAN_IDENTITY` | `local` | `local`: this server creates its own accounts. `hosted`: an external account service vouches for every sign-up and sign-in with a signed identity token, `GET /v1/info` reports `identity: hosted`, and starting a recovery claim is refused. Cannot be combined with `OBSIDIAN_SIGNUP_MODE=open` |
+| `OBSIDIAN_HOSTED_KEYS_FILE` | required for `hosted` | One or two Ed25519 public keys of the account service, one per line as 64 lowercase hex digits; two while a key is replaced. Only its owner may be able to change the file. The token format is fixed by [`hosted-token.json`](../spec/vectors/identity/hosted-token.json) |
 
 ## Database
 

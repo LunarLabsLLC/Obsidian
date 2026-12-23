@@ -12,6 +12,8 @@ use crate::{Client, ClientRequest, RequestStamp, SyncError};
 
 pub const DEVICE_ID_LEN: usize = 16;
 pub const MAX_EMAIL_LEN: usize = 254;
+pub const HOSTED_TICKET_HEADER: &str = "obsidian-ticket";
+pub const HOSTED_TICKET_LEN: usize = 32;
 
 const ADDRESS_SPECIALS: &[u8] = b"<>()[]\\,;:\"";
 
@@ -26,6 +28,21 @@ pub fn normalize_email(input: &str) -> Option<String> {
             .bytes()
             .all(|byte| byte.is_ascii_graphic() && !ADDRESS_SPECIALS.contains(&byte));
     valid.then_some(email)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedSignInRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostedSignInResponse {
+    pub state: String,
+    pub ticket: ByteArray<HOSTED_TICKET_LEN>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<ByteArray<ACCOUNT_ID_LEN>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,6 +75,8 @@ pub struct RegisterFinishRequest {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterFinishResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<ByteArray<HOSTED_TICKET_LEN>>,
     pub account: ByteArray<ACCOUNT_ID_LEN>,
 }
 

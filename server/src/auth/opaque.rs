@@ -22,18 +22,22 @@ use crate::api::wire::{
     SignInIdentityRequest,
 };
 use crate::audit::Event;
+use crate::auth::hosted;
 use crate::auth::pending::{Quota, Rejected, account_quota};
 use crate::auth::sealed::{
-    require_open_claim, store_enrolment, store_login, store_registration, take_enrolment,
-    take_login, take_registration,
+    StartedLogin, registration_key, require_current, store_enrolment, store_enrolment_in,
+    store_hosted_registration, store_login, store_registration, take_enrolment,
+    take_hosted_registration, take_login, take_registration,
 };
 use crate::config::SignupMode;
 use crate::state::{
     PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT, PENDING_ENROLMENTS_PER_ACCOUNT,
     PENDING_LOGINS_PER_ADDRESS, PENDING_LOGINS_PER_NETWORK, PENDING_SIGNUPS_PER_ADDRESS,
-    PENDING_SIGNUPS_PER_NETWORK, PendingEnrolment, PendingLogin, timestamp,
+    PENDING_SIGNUPS_PER_NETWORK, PendingEnrolment, PendingLogin, SessionGrant, SessionUse,
+    timestamp,
 };
 use crate::store::accounts::{self, NewAccount};
+use crate::store::hosted::TicketHash;
 use crate::store::pending;
 use crate::sync::error::SyncFailure;
 use crate::sync::proof::SyncPrincipal;
@@ -45,11 +49,10 @@ const DECOY_CONSTRAINED_BELOW: u8 = 32;
 pub async fn register_start(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Cbor(body): Cbor<RegisterStartRequest>,
 ) -> Result<Cbor<RegisterStartResponse>, ApiError> {
-    if state.signup == SignupMode::Closed {
-        return Err(ApiError::SignupClosed);
-    }
+    let ticket = registration_ticket(&state, &headers)?;
     if !state
         .signup_limiter
         .allow_for(&state, limiter_key(b"signup", &[], ip))
@@ -63,6 +66,12 @@ pub async fn register_start(
         .as_deref()
         .map(|email| normalize_email(email).ok_or(ApiError::InvalidRequest))
         .transpose()?;
+    if let Some(ticket) = &ticket {
+        if email.is_some() {
+            return Err(ApiError::InvalidRequest);
+        }
+        hosted::require_create_ticket(&state, ticket).await?;
+    }
     let account = match body.account {
         Some(account) => AccountId(account.into_array()),
         None => AccountId(random_bytes()?),
@@ -74,7 +83,7 @@ pub async fn register_start(
     state
         .registrations
         .replace_from_same_source(
-            account,
+            registration_key(account, ticket.as_ref()),
             (),
             &source_quotas(
                 b"signup",
@@ -84,11 +93,27 @@ pub async fn register_start(
             ),
         )
         .map_err(pending_rejection)?;
-    store_registration(&state, account, email.as_deref()).await?;
+    match &ticket {
+        Some(ticket) => store_hosted_registration(&state, ticket, account).await?,
+        None => store_registration(&state, account, email.as_deref()).await?,
+    }
     Ok(Cbor(RegisterStartResponse {
         account: ByteArray::new(account.0),
         response: ByteBuf::from(response),
     }))
+}
+
+fn registration_ticket(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Option<TicketHash>, ApiError> {
+    if state.hosted.is_some() {
+        return hosted::presented_ticket(headers).map(Some);
+    }
+    if state.signup == SignupMode::Closed {
+        return Err(ApiError::SignupClosed);
+    }
+    Ok(None)
 }
 
 pub fn session_quotas(
@@ -116,35 +141,43 @@ fn pending_rejection(rejected: Rejected) -> ApiError {
 
 pub async fn register_finish(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Cbor(body): Cbor<RegisterFinishRequest>,
 ) -> Result<(StatusCode, Cbor<RegisterFinishResponse>), ApiError> {
-    if state.signup == SignupMode::Closed {
-        return Err(ApiError::SignupClosed);
-    }
+    let ticket = registration_ticket(&state, &headers)?;
     let account = AccountId(body.account.into_array());
-    let email = take_registration(&state, account)
-        .await?
-        .ok_or(ApiError::InvalidRequest)?;
-    state.registrations.take(&account);
+    let email = match &ticket {
+        Some(ticket) => take_hosted_registration(&state, ticket, account)
+            .await?
+            .then_some(None),
+        None => take_registration(&state, account).await?,
+    }
+    .ok_or(ApiError::InvalidRequest)?;
+    state
+        .registrations
+        .take(&registration_key(account, ticket.as_ref()));
     let profile = Argon2Profile::from_name(&body.profile).ok_or(ApiError::InvalidRequest)?;
     let record =
         OpaqueServer::registration_record(&body.upload).map_err(|_| ApiError::Malformed)?;
     check_slot(&body.server_slot, SlotKind::ServerPassword, account)?;
     check_slot(&body.recovery_slot, SlotKind::Recovery, account)?;
     let mut ledger = state.writable_ledger().await?;
-    let registered = accounts::insert(
-        &mut *ledger.tx,
-        &NewAccount {
-            id: account,
-            opaque_record: &record,
-            stretching_profile: profile.name(),
-            server_slot: &body.server_slot,
-            recovery_slot: &body.recovery_slot,
-            email: email.as_deref(),
-            created_at: timestamp(),
-        },
-    )
-    .await?;
+    let new = NewAccount {
+        id: account,
+        opaque_record: &record,
+        stretching_profile: profile.name(),
+        server_slot: &body.server_slot,
+        recovery_slot: &body.recovery_slot,
+        email: email.as_deref(),
+        created_at: timestamp(),
+    };
+    let (registered, sign_in) = match &ticket {
+        Some(ticket) => (
+            true,
+            Some(hosted::register(&mut ledger, ticket, &new).await?),
+        ),
+        None => (accounts::insert(&mut *ledger.tx, &new).await?, None),
+    };
     if registered {
         ledger
             .append(Event::AccountRegistered, Some(account), None)
@@ -154,6 +187,7 @@ pub async fn register_finish(
     Ok((
         StatusCode::CREATED,
         Cbor(RegisterFinishResponse {
+            ticket: sign_in.map(ByteArray::new),
             account: ByteArray::new(account.0),
         }),
     ))
@@ -162,6 +196,7 @@ pub async fn register_finish(
 pub async fn login_start(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
+    headers: HeaderMap,
     Cbor(body): Cbor<LoginStartRequest>,
 ) -> Result<Cbor<LoginStartResponse>, ApiError> {
     record_abandoned_logins(&state, Instant::now());
@@ -177,6 +212,14 @@ pub async fn login_start(
     {
         return Err(ApiError::RateLimited);
     }
+    let ticket = match state.hosted {
+        Some(_) => {
+            let ticket = hosted::presented_ticket(&headers)?;
+            hosted::require_login_ticket(&state, &ticket, account).await?;
+            Some(ticket)
+        }
+        None => None,
+    };
     let stored = accounts::login_record(&state.db, account).await?;
     let (record, profile) = match &stored {
         Some((record, profile)) => (Some(record.as_slice()), profile.as_str()),
@@ -204,7 +247,15 @@ pub async fn login_start(
             ),
         )
         .map_err(pending_rejection)?;
-    store_login(&state, login, account, stored.is_some(), &server).await?;
+    store_login(
+        &state,
+        login,
+        account,
+        stored.is_some(),
+        ticket.as_ref(),
+        &server,
+    )
+    .await?;
     Ok(Cbor(LoginStartResponse {
         login: ByteArray::new(login),
         profile: profile.to_owned(),
@@ -218,7 +269,12 @@ pub async fn login_finish(
     Cbor(body): Cbor<LoginFinishRequest>,
 ) -> Result<Cbor<LoginFinishResponse>, ApiError> {
     let login = body.login.into_array();
-    let (account, known, server) = take_login(&state, login)
+    let StartedLogin {
+        account,
+        known,
+        ticket,
+        server,
+    } = take_login(&state, login)
         .await?
         .ok_or(ApiError::Unauthorized)?;
     state.logins.take(&login);
@@ -242,18 +298,28 @@ pub async fn login_finish(
             &session_quotas(b"enrolment", account, PENDING_ENROLMENTS_PER_ACCOUNT, ip),
         )
         .map_err(pending_rejection)?;
-    store_enrolment(
+    let mut ledger = state.ledger().await?;
+    let grant = match (&ticket, state.hosted.is_some()) {
+        (None, false) => SessionGrant::Password,
+        (Some(ticket), true) => hosted::spend_login_ticket(&mut ledger.tx, ticket, account)
+            .await
+            .inspect_err(|_| {
+                state.enrolments.take(&login);
+            })?,
+        _ => return Err(ApiError::Unauthorized),
+    };
+    store_enrolment_in(
+        &mut *ledger.tx,
         &state,
         pending::ENROLMENT,
         login,
         &PendingEnrolment {
             session,
             account,
-            claim: None,
+            grant,
         },
     )
     .await?;
-    let mut ledger = state.ledger().await?;
     ledger
         .append(Event::LoginSucceeded, Some(account), None)
         .await?;
@@ -271,9 +337,14 @@ pub async fn credential_change_start(
     Cbor(body): Cbor<CredentialChangeStartRequest>,
 ) -> Result<Cbor<CredentialChangeStartResponse>, ApiError> {
     let login = body.login.into_array();
-    let enrolment = take_enrolment(&state, pending::ENROLMENT, login)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let enrolment = take_enrolment(
+        &state,
+        pending::ENROLMENT,
+        login,
+        SessionUse::ChangeCredential,
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
     state.enrolments.take(&login);
     let account = enrolment.account;
     let response = state
@@ -304,9 +375,14 @@ pub async fn credential_change_finish(
     Cbor(body): Cbor<CredentialChangeFinishRequest>,
 ) -> Result<StatusCode, ApiError> {
     let login = body.login.into_array();
-    let change = take_enrolment(&state, pending::CREDENTIAL_CHANGE, login)
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
+    let change = take_enrolment(
+        &state,
+        pending::CREDENTIAL_CHANGE,
+        login,
+        SessionUse::ChangeCredential,
+    )
+    .await?
+    .ok_or(ApiError::Unauthorized)?;
     state.credential_changes.take(&login);
     let profile = Argon2Profile::from_name(&body.profile).ok_or(ApiError::InvalidRequest)?;
     CredentialChange {
@@ -322,7 +398,7 @@ pub async fn credential_change_finish(
         OpaqueServer::registration_record(&body.upload).map_err(|_| ApiError::Malformed)?;
     check_slot(&body.server_slot, SlotKind::ServerPassword, change.account)?;
     let mut ledger = state.writable_ledger().await?;
-    require_open_claim(&mut ledger.tx, &change).await?;
+    require_current(&mut ledger.tx, &change).await?;
     if !accounts::replace_credential(
         &mut *ledger.tx,
         change.account,

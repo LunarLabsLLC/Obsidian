@@ -23,7 +23,9 @@ use crate::auth::opaque::session_quotas;
 use crate::auth::pending::Rejected;
 use crate::auth::proof::{PROOF_HEADER, accept_once};
 use crate::auth::sealed::store_enrolment;
-use crate::state::{PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, now_ms, now_secs};
+use crate::state::{
+    PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, SessionGrant, now_ms, now_secs,
+};
 use crate::store::accounts;
 use crate::store::begin_read;
 use crate::store::pending;
@@ -76,6 +78,9 @@ async fn proven(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Result<(SyncAccountId, [u8; 32]), SyncFailure> {
+    if state.hosted.is_some() {
+        return Err(SyncFailure::hosted_recovery_unavailable());
+    }
     require_cbor(headers)?;
     let request = RecoveryStartRequest::from_cbor(body)?;
     let proof = headers
@@ -325,7 +330,7 @@ pub async fn release(
         &PendingEnrolment {
             session: SessionKey::from_bytes(*session),
             account: owner,
-            claim: Some(id),
+            grant: SessionGrant::Recovery(id),
         },
     )
     .await?;
