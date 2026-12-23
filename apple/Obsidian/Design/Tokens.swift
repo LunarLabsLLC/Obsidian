@@ -271,7 +271,7 @@ enum TypeStyle: CaseIterable {
         case .fieldLabel: return (14, .medium, -0.017, false, .subheadline)
         case .support: return (14, .regular, -0.017, false, .subheadline)
         case .receiptTitle: return (17, .bold, -0.014, false, .body)
-        case .generatedDots: return (16, .medium, 0.094, true, .body)
+        case .generatedDots: return (12.6, .medium, 0.35, false, .body)
         case .keyText: return (15, .medium, 0, true, .subheadline)
         case .lastFour: return (28, .semibold, 0.393, true, .title)
         case .tagline: return (18, .regular, -0.013, false, .body)
