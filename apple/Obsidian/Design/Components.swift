@@ -489,6 +489,7 @@ struct SecretField: View {
                 Icon(revealed ? .actionConceal : .actionReveal)
             }
             .buttonStyle(IconButtonStyle())
+            .padding(.vertical, -Space.x4)
             .accessibilityLabel(revealed ? "Hide \(label.lowercased())" : "Show \(label.lowercased())")
         }
     }

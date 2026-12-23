@@ -80,6 +80,7 @@ struct GeneratorScreen: View {
                     Icon(revealed ? .actionConceal : .actionReveal)
                 }
                 .buttonStyle(IconButtonStyle())
+                .padding(.vertical, -Space.x4)
                 .accessibilityLabel(revealed ? "Hide password" : "Show password")
             }
             Button {
@@ -88,6 +89,7 @@ struct GeneratorScreen: View {
                 Icon(.actionRegenerate)
             }
             .buttonStyle(IconButtonStyle())
+            .padding(.vertical, -Space.x4)
             .accessibilityLabel(failed ? "Retry generation" : "Regenerate")
             .accessibilityIdentifier("regenerate-password")
         }
