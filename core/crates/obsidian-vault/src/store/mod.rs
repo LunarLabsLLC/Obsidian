@@ -1721,6 +1721,10 @@ impl VaultStore {
         Ok(keyring)
     }
 
+    pub fn holds_restored_vault_key(&self) -> Result<bool, VaultError> {
+        Ok(self.published_keyring()?.holds_restored_vault_key())
+    }
+
     pub(crate) fn restored_vault_key_to_keep(
         &self,
         published: &Keyring,
