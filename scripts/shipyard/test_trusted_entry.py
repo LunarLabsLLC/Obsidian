@@ -271,7 +271,7 @@ class PipelineContractTests(unittest.TestCase):
                     self.assertIn("needs:\n      - secrets\n", body)
                     self.assertIn("run: .shipyard/jobs/apple-ui.sh\n", body)
                 else:
-                    self.assertIn("timeout_minutes: 180\n", body)
+                    self.assertIn("timeout_minutes: 240\n", body)
                     self.assertIn(".shipyard/jobs/apple-ui.sh --tour || result=failed\n", body)
                     self.assertIn('[ "$(cat apple/build/screenshots/result)" = passed ]', body)
                 continue

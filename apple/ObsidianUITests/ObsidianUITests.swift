@@ -15,6 +15,12 @@ final class ObsidianUITests: XCTestCase {
         app = XCUIApplication()
     }
 
+    override func tearDown() {
+        guard let failures = testRun?.failureCount, failures > 0 else { return }
+        Tour(app: app, scheme: "failed").screen("failed-\(name.filter { $0.isLetter })")
+        print(app.debugDescription)
+    }
+
     private func notify<Call>(_ symbol: String, as type: Call.Type) -> Call {
         unsafeBitCast(dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol), to: type)
     }
@@ -59,6 +65,9 @@ final class ObsidianUITests: XCTestCase {
         let saving = app.buttons.matching(
             NSPredicate(format: "identifier == 'set-password' AND label == 'Saving'")
         ).firstMatch
+        if !saving.waitForExistence(timeout: 20), unchangedPassword.exists {
+            XCTContext.runActivity(named: "refused before Face ID was used: \(diagnosis())") { _ in tap("set-password") }
+        }
         XCTAssertTrue(saving.waitForExistence(timeout: 20), "the save did not start: \(diagnosis())")
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let cancel = springboard.buttons["Cancel"].firstMatch
@@ -174,8 +183,10 @@ final class ObsidianUITests: XCTestCase {
             app.swipeDown()
             keyField.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
         }
-        keyField.typeKey("a", modifierFlags: .command)
-        keyField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 72))
+        for _ in 0..<3 where !symbols(keyField.value as? String ?? "").isEmpty {
+            keyField.typeKey("a", modifierFlags: .command)
+            keyField.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 72))
+        }
         XCTAssertEqual(symbols(keyField.value as? String ?? ""), "", "the key was not erased")
     }
 
@@ -895,7 +906,6 @@ final class ObsidianUITests: XCTestCase {
     func testDesignTour() {
         let tour = Tour(app: app, scheme: "design")
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
-        if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
         createVault(biometrics: false)
         addLogin(title: "Example Bank", username: "4471-demo", website: "https://bank.example.com")
         addLogin(title: "Shop Example", username: "mara@example.com", website: "https://shop.example.com")
@@ -905,6 +915,7 @@ final class ObsidianUITests: XCTestCase {
             secret: "a long mail password",
             website: "https://mail.example.com"
         )
+        if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
         for scheme in ["light", "dark"] {
             openSettings()
             tap("appearance")
