@@ -16,7 +16,7 @@ extension XCTestCase {
         let window = UIWindow(windowScene: scene)
         window.frame = size.map { CGRect(origin: .zero, size: $0) } ?? scene.coordinateSpace.bounds
         window.overrideUserInterfaceStyle = .light
-        window.rootViewController = UIHostingController(rootView: view)
+        window.rootViewController = UIHostingController(rootView: view.environment(\.scenePhase, .active))
         addTeardownBlock { @MainActor in
             window.isHidden = true
             window.rootViewController = nil
@@ -38,14 +38,16 @@ extension XCTestCase {
         return try XCTUnwrap(complete ? image : nil, "Incomplete UIKit snapshot for \(name)")
     }
 
-    func shows(_ text: String, in image: UIImage) throws -> Bool {
+    func recognizedText(in image: UIImage) throws -> [String] {
         let request = VNRecognizeTextRequest()
         request.recognitionLanguages = ["en-US"]
         let handler = VNImageRequestHandler(cgImage: try XCTUnwrap(image.cgImage))
         try handler.perform([request])
-        return request.results?.contains { observation in
-            observation.topCandidates(1).first?.string.localizedCaseInsensitiveContains(text) == true
-        } ?? false
+        return request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+    }
+
+    func shows(_ text: String, in image: UIImage) throws -> Bool {
+        try recognizedText(in: image).contains { $0.localizedCaseInsensitiveContains(text) }
     }
 }
 #endif

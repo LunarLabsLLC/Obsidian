@@ -17,12 +17,16 @@ final class EditorRenderingTests: XCTestCase {
 
     private func assertShows(_ texts: [String], hides hidden: [String] = [], in window: UIWindow, _ name: String) async throws {
         try await Task.sleep(for: .seconds(1.5))
-        let image = try snapshot(of: window, named: name)
+        let screen = try recognizedText(in: snapshot(of: window, named: name))
         for text in texts {
-            XCTAssertTrue(try shows(text, in: image), "\(name) does not show \(text)")
+            XCTAssertTrue(
+                screen.contains { $0.localizedCaseInsensitiveContains(text) }, "\(name) does not show \(text): \(screen)"
+            )
         }
         for text in hidden {
-            XCTAssertFalse(try shows(text, in: image), "\(name) still shows \(text)")
+            XCTAssertFalse(
+                screen.contains { $0.localizedCaseInsensitiveContains(text) }, "\(name) still shows \(text): \(screen)"
+            )
         }
     }
 
