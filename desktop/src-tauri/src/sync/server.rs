@@ -877,13 +877,13 @@ pub mod tests {
             "POST /v1/auth/opaque/login/start",
         ] {
             let outcome = locked_after(session, &front, &server.url, answered, || {
-                session.connect_server(&url, None, PASSWORD)
+                session.connect_server(&url, None, false, PASSWORD)
             });
             assert_eq!(outcome, stopped, "{answered}");
             session.unlock(PASSWORD, None).unwrap();
         }
         locked_after(session, &front, &server.url, "never", || {
-            session.connect_server(&url, None, PASSWORD)
+            session.connect_server(&url, None, false, PASSWORD)
         })
         .0
         .unwrap();
@@ -912,7 +912,7 @@ pub mod tests {
             &front,
             &server.url,
             "POST /v1/auth/opaque/register/finish",
-            || session.connect_server(&url, None, PASSWORD),
+            || session.connect_server(&url, None, false, PASSWORD),
         );
         assert_eq!(outcome, stopped);
         session.unlock(PASSWORD, None).unwrap();
@@ -933,7 +933,7 @@ pub mod tests {
             })
             .unwrap();
         let (refused, _) = locked_after(session, &front, &server.url, "never", || {
-            session.connect_server(&url, None, PASSWORD)
+            session.connect_server(&url, None, false, PASSWORD)
         });
         assert_eq!(refused, Err(AppError::from(VaultError::SignupKeyMismatch)));
         assert_eq!(session.status().server, None);
