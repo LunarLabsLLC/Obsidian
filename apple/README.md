@@ -10,7 +10,7 @@ same code without pulling in the app.
 | --- | --- |
 | `project.yml` | XcodeGen project; `Obsidian.xcodeproj` is generated and never committed |
 | `scripts/build-core.sh` | builds the Rust staticlibs, generates the Swift bindings and the XCFramework, then runs `xcodegen` |
-| `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size; `--ui` runs only the UI tests, one simulator at a time, each leg stopped after 75 minutes; Shipyard runs it nightly and on demand in the `apple-ui` job; `--tour` runs only the screenshot tour, which the `apple-tour` job uploads as `apple-screenshots` |
+| `scripts/test.sh` | boots an iPhone and an iPad simulator, runs the unit and UI tests and the macOS build and unit tests; `--screenshots` also runs the screenshot tour in light, dark and at the largest text size; `--ui` runs only the UI tests, one simulator at a time, each leg stopped after 75 minutes; Shipyard runs it nightly and on demand in the `apple-ui` job; `--tour` runs only the screenshot tour, on the iPad in two parts so that each fits its 25 minute limit, which the `apple-tour` job uploads as `apple-screenshots` |
 | `scripts/check-core.sh` | refuses to test against generated bindings older than the Rust core |
 | `ObsidianVault/` | vault session, `HttpSyncTransport`, Keychain unlock key, clipboard |
 | `Obsidian/` | app: design tokens, components, screens, app model |
@@ -19,7 +19,9 @@ same code without pulling in the app.
 
 ## Typography and icons
 
-The app uses scalable Apple system fonts and system monospace for secrets. Shared controls use
+Text uses [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) from `Obsidian/Resources/Fonts`, under the
+[SIL Open Font License](../design/prototypes/shared/fonts/Inter-OFL.txt), scaled with Dynamic Type. Secrets use the system
+monospace font. Shared controls use
 [semantic icons](../design/icons/manifest.json) from [Iconsax Free Linear, Lucide and Obsidian](../design/icons/NOTICE).
 
 Run `python3 design/tools/icons_build.py` from the repository root to regenerate the Swift

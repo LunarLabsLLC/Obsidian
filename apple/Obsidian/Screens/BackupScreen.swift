@@ -151,8 +151,7 @@ struct BackupFlow<Content: View, Actions: View>: View {
 struct BackupExclusions: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x4) {
-            BackupDetail("Not in it: shared vaults and files attached to items.")
-                .fontWeight(.semibold)
+            BackupDetail("Not in it: shared vaults and files attached to items.", weight: .semibold)
             BackupDetail("Shares, organizations and emergency access won’t come back.")
         }
     }
@@ -160,15 +159,17 @@ struct BackupExclusions: View {
 
 struct BackupDetail: View {
     private let text: String
+    private let weight: Font.Weight?
     @Environment(\.palette) private var palette
 
-    init(_ text: String) {
+    init(_ text: String, weight: Font.Weight? = nil) {
         self.text = text
+        self.weight = weight
     }
 
     var body: some View {
         Text(text)
-            .textStyle(.body)
+            .textStyle(.body, weight: weight)
             .foregroundStyle(palette.textPrimary)
     }
 }

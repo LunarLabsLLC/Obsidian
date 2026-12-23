@@ -107,20 +107,19 @@ struct BackupOpenScreen: View {
                     row(place.name, added: place.added, already: place.already)
                 }
                 if counts.places.count > 1 {
-                    row("Total", added: counts.added, already: counts.already)
-                        .fontWeight(.semibold)
+                    row("Total", added: counts.added, already: counts.already, weight: .semibold)
                 }
             }
         }
     }
 
-    private func row(_ name: String, added: Int, already: Int) -> some View {
+    private func row(_ name: String, added: Int, already: Int, weight: Font.Weight? = nil) -> some View {
         VStack(alignment: .leading, spacing: Space.x2) {
             Text(name)
-                .textStyle(.body)
+                .textStyle(.body, weight: weight)
                 .foregroundStyle(palette.textPrimary)
             Text("\(added.formatted()) to add · \(already.formatted()) already here")
-                .textStyle(.bodySmall)
+                .textStyle(.bodySmall, weight: weight)
                 .monospacedDigit()
                 .foregroundStyle(palette.textSecondary)
         }
