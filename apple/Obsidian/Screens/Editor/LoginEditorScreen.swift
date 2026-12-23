@@ -35,10 +35,6 @@ struct LoginEditorScreen: View {
         draft.itemId != nil
     }
 
-    private var name: String {
-        editing ? "Edit login" : "New login"
-    }
-
     var body: some View {
         page
             .onChange(of: model.editing, initial: true) { _, draft in
@@ -70,17 +66,9 @@ struct LoginEditorScreen: View {
             form
                 .toolbar(.hidden, for: .navigationBar)
                 .navigationBarBackButtonHidden(model.draftChanged)
-                .navigationDestination(isPresented: Binding(
-                    get: { model.generator != nil },
-                    set: { if !$0 { model.generator = nil } }
-                )) {
-                    GeneratorScreen(pushed: true, back: name)
-                        .toolbar(.hidden, for: .navigationBar)
-                        .background { SwipeBack() }
-                }
             #endif
         } else if model.generator != nil {
-            GeneratorScreen(pushed: false, back: name)
+            GeneratorScreen(pushed: false)
         } else {
             form
             #if os(macOS)
@@ -157,7 +145,7 @@ struct LoginEditorScreen: View {
                     .overlay(alignment: .bottom) {
                         if focus == .title { FocusLine() }
                     }
-                Text(name)
+                Text(draft.heading)
                     .textStyle(caption)
                     .foregroundStyle(palette.textSecondary)
                     .accessibilityAddTraits(.isHeader)

@@ -2,7 +2,6 @@ import SwiftUI
 
 struct GeneratorScreen: View {
     let pushed: Bool
-    let back: String
     @State private var closing = PasswordGenerator.Options()
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
@@ -29,7 +28,7 @@ struct GeneratorScreen: View {
 
     var body: some View {
         EditorPage(pushed: pushed) {
-            BackLink(title: back) { model.generator = nil }
+            BackLink(title: model.editing?.heading ?? "") { model.generator = nil }
         } content: {
             title
             result

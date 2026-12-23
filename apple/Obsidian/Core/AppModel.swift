@@ -23,6 +23,8 @@ struct LoginDraft: Equatable, Identifiable {
     var url = ""
     var note = ""
 
+    var heading: String { itemId == nil ? "New login" : "Edit login" }
+
     static func from(_ detail: ItemView) -> LoginDraft {
         var draft = LoginDraft(vaultId: detail.summary.vaultId, itemId: detail.summary.itemId)
         draft.title = detail.summary.title

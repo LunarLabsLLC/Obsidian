@@ -13,13 +13,12 @@ struct VaultScreen: View {
 
     private var wide: Bool { sizeClass == .regular }
 
-    private var showingDetail: Binding<Bool> {
+    private var path: Binding<[PhonePage]> {
         Binding(
-            get: { model.selected != nil },
+            get: { model.openPages(settings: showingSettings) },
             set: { shown in
-                if !shown {
-                    model.selected = nil
-                }
+                if showingSettings, !shown.contains(.settings) { showingSettings = false }
+                model.closePages(missingFrom: shown)
             }
         )
     }
@@ -70,21 +69,6 @@ struct VaultScreen: View {
         }
     }
 
-    private var editor: some View {
-        LoginEditorScreen(pushed: true)
-            .modifier(ToastLayer(active: true, gap: gapAboveKey))
-            .background { SwipeBack() }
-    }
-
-    private func showingEditor(overDetail: Bool) -> Binding<Bool> {
-        Binding(
-            get: { model.editing != nil && (model.selected != nil) == overDetail },
-            set: { shown in
-                if !shown, !model.draftChanged { model.leaveEditor() }
-            }
-        )
-    }
-
     private var gapAboveKey: CGFloat {
         guard model.editing != nil || model.detail?.password != nil else { return Space.x32 }
         return Size.actionBar + (wide ? Space.x16 : Space.x8)
@@ -115,22 +99,32 @@ struct VaultScreen: View {
     }
 
     private var phone: some View {
-        NavigationStack {
+        NavigationStack(path: path) {
             list
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $showingSettings) {
-                    VaultSettingsScreen { showingSettings = false }
-                        .modifier(ToastLayer(active: true))
+                .navigationDestination(for: PhonePage.self) { page in
+                    destination(page)
                         .background { SwipeBack() }
                 }
-                .navigationDestination(isPresented: showingDetail) {
-                    DetailPane(pushed: true)
-                        .toolbar(.hidden, for: .navigationBar)
-                        .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveKey))
-                        .background { SwipeBack() }
-                        .navigationDestination(isPresented: showingEditor(overDetail: true)) { editor }
-                }
-                .navigationDestination(isPresented: showingEditor(overDetail: false)) { editor }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ page: PhonePage) -> some View {
+        switch page {
+        case .item:
+            DetailPane(pushed: true)
+                .toolbar(.hidden, for: .navigationBar)
+                .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveKey))
+        case .editor:
+            LoginEditorScreen(pushed: true)
+                .modifier(ToastLayer(active: true, gap: gapAboveKey))
+        case .generator:
+            GeneratorScreen(pushed: true)
+                .toolbar(.hidden, for: .navigationBar)
+        case .settings:
+            VaultSettingsScreen { showingSettings = false }
+                .modifier(ToastLayer(active: true))
         }
     }
     #endif

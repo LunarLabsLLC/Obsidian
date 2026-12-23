@@ -123,6 +123,37 @@ final class EditorTests: XCTestCase {
         XCTAssertNil(model.departure)
     }
 
+    #if os(iOS)
+    func testThePhonePagesFollowTheVaultAndCloseFromTheTop() async throws {
+        let model = await opened(FakeVault(created: true))
+        XCTAssertEqual(model.openPages(settings: false), [])
+        XCTAssertEqual(model.openPages(settings: true), [.settings])
+
+        model.newLogin()
+        XCTAssertEqual(model.openPages(settings: false), [.editor])
+        model.closePages(missingFrom: [])
+        XCTAssertNil(model.editing)
+
+        await model.open(try XCTUnwrap(model.items.first))
+        model.editSelected()
+        model.generatePassword()
+        XCTAssertEqual(model.openPages(settings: false), [.item, .editor, .generator])
+
+        model.closePages(missingFrom: [.item, .editor])
+        XCTAssertNil(model.generator)
+        XCTAssertNotNil(model.editing)
+
+        model.editing?.title = "Unfinished"
+        model.closePages(missingFrom: [.item])
+        XCTAssertEqual(model.editing?.title, "Unfinished", "a changed draft was dropped without asking")
+
+        model.discardDraft(for: EditorDeparture(vault: nil, proceed: nil))
+        model.closePages(missingFrom: [])
+        XCTAssertNil(model.selected)
+        XCTAssertEqual(model.openPages(settings: false), [])
+    }
+    #endif
+
     func testALockAnswersTheDiscardQuestion() async throws {
         let model = await opened(FakeVault(created: true))
         model.newLogin()
