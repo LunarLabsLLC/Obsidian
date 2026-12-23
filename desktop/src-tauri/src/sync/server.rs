@@ -432,7 +432,7 @@ pub mod tests {
     use super::LiveTransport;
     use crate::error::AppError;
     use crate::vault::items::tests::add_login;
-    use crate::vault::testing::{PASSWORD, Scratch};
+    use crate::vault::testing::{PASSWORD, Scratch, free_port};
 
     pub struct Server {
         child: Child,
@@ -462,11 +462,7 @@ pub mod tests {
         };
         let scratch = Scratch::new("server");
         std::fs::create_dir_all(&scratch.session.dir).unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let url = format!("http://127.0.0.1:{port}");
         let mut command = Command::new(binary);
         command
@@ -768,11 +764,7 @@ pub mod tests {
 
     #[test]
     fn signing_in_to_an_address_nothing_listens_on_is_unreachable() {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let device = Scratch::new("unreachable");
         let account = obsidian_account::AccountId(obsidian_crypto::random_bytes::<16>().unwrap());
         let secret_key = obsidian_account::SecretKey::generate().unwrap();

@@ -332,6 +332,8 @@ pub fn unix_now() -> u64 {
 
 #[cfg(test)]
 pub mod testing {
+    use std::sync::atomic::{AtomicU16, Ordering};
+
     use super::Session;
 
     pub struct Scratch {
@@ -368,6 +370,16 @@ pub mod testing {
     }
 
     pub const PASSWORD: &str = "lantern-quartz-meadow-otter-41";
+
+    pub fn free_port() -> u16 {
+        static NEXT: AtomicU16 = AtomicU16::new(20_000);
+        loop {
+            let port = NEXT.fetch_add(1, Ordering::Relaxed);
+            if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+                return port;
+            }
+        }
+    }
 
     pub fn idle_for_minutes(session: &Session, minutes: u64) {
         let past = std::time::Instant::now()

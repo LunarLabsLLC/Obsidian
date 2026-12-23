@@ -524,7 +524,7 @@ mod tests {
 
     use super::Profile;
     use crate::error::AppError;
-    use crate::vault::testing::{PASSWORD, Scratch, idle_for_minutes};
+    use crate::vault::testing::{PASSWORD, Scratch, free_port, idle_for_minutes};
 
     #[cfg(windows)]
     #[test]
@@ -756,11 +756,7 @@ mod tests {
         let scratch = Scratch::new("resume-connect");
         let session = &scratch.session;
         session.create_account(PASSWORD, None, None).unwrap();
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let server = format!("http://127.0.0.1:{port}");
         assert_eq!(
             session.connect_server(&server, None, PASSWORD).err(),
@@ -981,11 +977,7 @@ mod tests {
     fn a_failed_registration_can_continue_on_this_device() {
         let scratch = Scratch::new("unregistered");
         let session = &scratch.session;
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let server = format!("http://127.0.0.1:{port}");
         session
             .create_account(PASSWORD, Some(&server), Some("mara.demo@example.com"))
