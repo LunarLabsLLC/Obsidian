@@ -100,7 +100,7 @@ pub fn signup(
         let recovery = store.recovery_target().ok_or_else(|| {
             AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
         })?;
-        auth::register(
+        let registered = auth::register_while(
             &http,
             &Registration {
                 email: email.as_deref(),
@@ -111,17 +111,20 @@ pub fn signup(
             },
             credential.secret_key,
             credential.password,
-        )?;
+            || live.holds(),
+        );
         live.check()?;
+        registered?;
     }
-    let login = auth::login(
+    let login = auth::login_while(
         &http,
         account_id,
         credential.secret_key,
         credential.password,
-    )
-    .map_err(auth::registered_elsewhere)?;
+        || live.holds(),
+    );
     live.check()?;
+    let login = login.map_err(auth::registered_elsewhere)?;
     let existing = pinned
         .as_ref()
         .map(|_| Client::open(store).map_err(sync_error))
@@ -145,6 +148,7 @@ pub fn signup(
         }
     };
     if client.state().registry_receipt().is_none() {
+        live.check()?;
         let (owner_key, owner_device) = auth::enrol(&http, &login)?;
         live.check()?;
         session
@@ -312,7 +316,9 @@ impl Session {
         let http = crate::net::http(url)?;
         let account = account_id(account)?;
         let secret_key: SecretKey = parse_secret_key(typed_key, account, true)?;
-        let login = auth::login(&http, account, &secret_key, password)?;
+        let login = auth::login_while(&http, account, &secret_key, password, || opening.holds());
+        opening.check()?;
+        let login = login?;
         let root_key = login.root_key()?;
         let identity = login.finished.identity.as_deref().ok_or_else(|| {
             AppError::Invalid(
@@ -332,7 +338,11 @@ impl Session {
             now_ms(),
         )
         .map_err(sync_error)?;
-        let mut session = SyncSession::new(&http);
+        let failed = |error: SessionError| match opening.check() {
+            Ok(()) => sync_error(error),
+            Err(locked) => locked,
+        };
+        let mut session = SyncSession::new(LiveTransport::new(&http, opening));
         let registry = RegistryResponse::from_cbor(&expect_ok(
             session
                 .send(HttpRequest::from_proof(
@@ -340,16 +350,16 @@ impl Session {
                         .registry_request(stamp().map_err(sync_error)?)
                         .map_err(sync_error)?,
                 ))
-                .map_err(sync_error)?,
+                .map_err(failed)?,
         )?)
         .map_err(sync_error)?;
         let append = sign_in
             .append(registry.entries, stamp().map_err(sync_error)?)
             .map_err(sync_error)?;
-        let appended = expect_ok(session.send(append.request().clone()).map_err(sync_error)?)?;
+        let appended = expect_ok(session.send(append.request().clone()).map_err(failed)?)?;
         let verified = session
             .join(append.accept(&appended).map_err(sync_error)?, now_ms())
-            .map_err(sync_error)?;
+            .map_err(failed)?;
         crate::platform::files::private_dir(&self.dir)?;
         let installed = verified
             .install(
@@ -421,7 +431,10 @@ fn desktop_sync_preserves_the_account_gone_code() {
 
 #[cfg(test)]
 pub mod tests {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{TcpListener, TcpStream};
     use std::process::{Child, Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
     #[cfg(unix)]
     use std::time::Duration;
@@ -731,7 +744,6 @@ pub mod tests {
     #[test]
     fn signup_does_not_connect_before_the_recovery_key_is_confirmed() {
         use std::io::ErrorKind;
-        use std::net::TcpListener;
 
         use super::{AccountCredential, account_id, parse_secret_key, signup};
 
@@ -760,6 +772,156 @@ pub mod tests {
                 obsidian_vault::VaultError::RecoveryKeyUnconfirmed
             ))
         );
+    }
+
+    fn forward(mut client: TcpStream, backend: &str, answered: impl FnOnce(&str)) {
+        client.set_nonblocking(false).unwrap();
+        let mut reader = BufReader::new(client.try_clone().unwrap());
+        let mut upstream = TcpStream::connect(backend.trim_start_matches("http://")).unwrap();
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        upstream.write_all(request.as_bytes()).unwrap();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if line.trim_end().is_empty() {
+                break;
+            }
+            let (name, value) = line.split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.trim().parse().unwrap();
+            }
+            if !name.eq_ignore_ascii_case("connection") {
+                upstream.write_all(line.as_bytes()).unwrap();
+            }
+        }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body).unwrap();
+        upstream.write_all(b"connection: close\r\n\r\n").unwrap();
+        upstream.write_all(&body).unwrap();
+        let mut response = Vec::new();
+        upstream.read_to_end(&mut response).unwrap();
+        answered(&request);
+        client.write_all(&response).unwrap();
+    }
+
+    fn locked_after<T>(
+        session: &crate::vault::Session,
+        front: &TcpListener,
+        backend: &str,
+        answered: &str,
+        work: impl FnOnce() -> T,
+    ) -> (T, Option<Vec<String>>) {
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let proxy = scope.spawn(|| {
+                let mut later: Option<Vec<String>> = None;
+                while !done.load(Ordering::SeqCst) {
+                    let Ok((client, _)) = front.accept() else {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                        continue;
+                    };
+                    forward(client, backend, |request| match &mut later {
+                        Some(later) => later.push(request.to_owned()),
+                        None if request.starts_with(answered) => {
+                            session.lock();
+                            later = Some(Vec::new());
+                        }
+                        None => {}
+                    });
+                }
+                later
+            });
+            let result = work();
+            done.store(true, Ordering::SeqCst);
+            (result, proxy.join().unwrap())
+        })
+    }
+
+    #[test]
+    fn a_lock_between_two_sign_up_or_sign_in_requests_sends_no_more() {
+        use obsidian_vault::{Rotation, RotationPassword, RotationRecovery, VaultError};
+
+        use super::{AccountCredential, account_id, parse_secret_key};
+
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        front.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", front.local_addr().unwrap());
+        let Some(server) = server_with(&[("OBSIDIAN_PUBLIC_URL", &url)]) else {
+            return;
+        };
+        let stopped = (Err(AppError::Locked), Some(Vec::new()));
+
+        let first = Scratch::new("lock-sign-up");
+        let session = &first.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        for answered in [
+            "POST /v1/auth/opaque/register/start",
+            "POST /v1/auth/opaque/login/start",
+        ] {
+            let outcome = locked_after(session, &front, &server.url, answered, || {
+                session.connect_server(&url, None, PASSWORD)
+            });
+            assert_eq!(outcome, stopped, "{answered}");
+            session.unlock(PASSWORD, None).unwrap();
+        }
+        locked_after(session, &front, &server.url, "never", || {
+            session.connect_server(&url, None, PASSWORD)
+        })
+        .0
+        .unwrap();
+
+        for answered in [
+            "POST /v1/auth/opaque/login/start",
+            "POST /v1/auth/opaque/login/finish",
+            "GET /v1/registry",
+            "POST /v1/registry",
+        ] {
+            let peer = Scratch::new("lock-sign-in");
+            let outcome = locked_after(&peer.session, &front, &server.url, answered, || {
+                peer.session
+                    .sign_in(&url, &kit.account, PASSWORD, &kit.secret_key)
+            });
+            assert_eq!(outcome, stopped, "{answered}");
+            assert!(!peer.session.store_path().exists(), "{answered}");
+        }
+
+        let stale = Scratch::new("stale-sign-up");
+        let session = &stale.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        let outcome = locked_after(
+            session,
+            &front,
+            &server.url,
+            "POST /v1/auth/opaque/register/finish",
+            || session.connect_server(&url, None, PASSWORD),
+        );
+        assert_eq!(outcome, stopped);
+        session.unlock(PASSWORD, None).unwrap();
+        let account = account_id(&kit.account).unwrap();
+        let secret_key = parse_secret_key(&kit.secret_key, account, true).unwrap();
+        let recovery_key = obsidian_crypto::RecoveryKey::generate().unwrap();
+        session
+            .with(|open| {
+                open.store.rotate_keys(Rotation {
+                    recovery: RotationRecovery::Replace(&recovery_key),
+                    device_key: None,
+                    password: Some(RotationPassword::Account(AccountCredential {
+                        secret_key: &secret_key,
+                        password: PASSWORD,
+                    })),
+                })?;
+                Ok(())
+            })
+            .unwrap();
+        let (refused, _) = locked_after(session, &front, &server.url, "never", || {
+            session.connect_server(&url, None, PASSWORD)
+        });
+        assert_eq!(refused, Err(AppError::from(VaultError::SignupKeyMismatch)));
+        assert_eq!(session.status().server, None);
     }
 
     #[test]
