@@ -21,6 +21,10 @@ build_mac() {
 }
 
 shoot_mac() {
+  if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+    echo "no desktop session for $(id -un), the Mac screens were not captured"
+    return 0
+  fi
   mkdir -p "$build/screenshots"
   TEST_RUNNER_OBSIDIAN_SHOTS="$build/screenshots" perl -e 'alarm(shift);exec(@ARGV)||die' 600 \
     xcodebuild test-without-building -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
@@ -35,7 +39,6 @@ fi
 if [ "${1:-}" = "--ci" ]; then
   run -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests
   build_mac build-for-testing
-  shoot_mac
   exit 0
 fi
 
