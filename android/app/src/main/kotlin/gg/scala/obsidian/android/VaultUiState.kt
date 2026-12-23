@@ -2,6 +2,7 @@ package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.backup.BackupState
 import gg.scala.obsidian.android.backup.RestoreState
+import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemFieldView
@@ -34,7 +35,6 @@ enum class Route {
     NEW_PASSWORD,
     LIST,
     EDIT,
-    GENERATOR,
     SETTINGS,
     DEVICE_UNLOCK,
     BACKUP,
@@ -60,6 +60,13 @@ data class LoginDraft(
 }
 
 internal const val REVEAL_MILLIS = 15_000L
+internal const val CLIPBOARD_NOTE =
+    "Obsidian clears it in ${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds while it runs."
+
+internal fun codeMillisLeft(periodSeconds: UInt, nowMillis: Long): Long {
+    val period = periodSeconds.toLong() * 1_000
+    return period - nowMillis % period
+}
 
 /**
  * @author Luna

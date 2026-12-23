@@ -20,28 +20,4 @@ struct SwipeBack: UIViewControllerRepresentable {
         }
     }
 }
-
-struct BackLink: View {
-    let title: String
-    let action: () -> Void
-    @Environment(\.palette) private var palette
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: Space.x4) {
-                Icon(.chevronLeft)
-                Text(title)
-                    .textStyle(.backLink)
-                    .lineLimit(1)
-            }
-            .padding(.trailing, Space.x12)
-            .frame(minHeight: Size.touch)
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(palette.link)
-        .accessibilityLabel("Back to \(title)")
-        .accessibilityIdentifier("back")
-    }
-}
 #endif

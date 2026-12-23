@@ -13,7 +13,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneId
 
 @RunWith(AndroidJUnit4::class)
@@ -33,7 +32,6 @@ class RevealedSecretTest {
                 ObsidianApp(
                     state = VaultUiState(route = route, password = TYPED, revealPassword = true),
                     actions = inertActions(),
-                    now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
             }

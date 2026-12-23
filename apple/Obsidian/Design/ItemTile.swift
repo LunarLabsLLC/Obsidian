@@ -79,12 +79,14 @@ struct ToneTile: View {
 }
 
 struct ItemTile: View {
-    let item: ItemSummary
+    var kind = "login"
+    let title: String
+    let host: String?
     let size: CGFloat
     @Environment(\.palette) private var palette
 
     private var glyph: IconGlyph {
-        switch item.kind {
+        switch kind {
         case "password": .fieldPassword
         case "note": .itemNote
         case "card": .itemCard
@@ -107,21 +109,27 @@ struct ItemTile: View {
     }
 
     var body: some View {
-        if item.kind != "login" {
-            let database = item.kind == "database"
+        if kind != "login" {
+            let database = kind == "database"
             Icon(glyph, size: size / 2)
                 .foregroundStyle(database ? palette.databaseTileText : palette.neutralText)
                 .frame(width: size, height: size)
                 .background(database ? palette.databaseTile : palette.neutralSurface, in: .rect(cornerRadius: size * 0.28))
                 .accessibilityHidden(true)
-        } else if let picture = LoginPicture.matching(host: item.host) {
+        } else if let picture = LoginPicture.matching(host: host) {
             Image(picture.asset)
                 .resizable()
                 .frame(width: size, height: size)
                 .clipShape(.rect(cornerRadius: size * 0.28))
                 .accessibilityHidden(true)
         } else {
-            ToneTile(title: item.title, key: item.host, size: size)
+            ToneTile(title: title, key: host, size: size)
         }
+    }
+}
+
+extension ItemTile {
+    init(item: ItemSummary, size: CGFloat) {
+        self.init(kind: item.kind, title: item.title, host: item.host, size: size)
     }
 }

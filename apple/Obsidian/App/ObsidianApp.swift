@@ -6,6 +6,9 @@ struct ObsidianApp: App {
     @StateObject private var model: AppModel
     #if os(iOS)
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @AppStorage(Appearance.key) private var appearance = Appearance.system
+    #else
+    @NSApplicationDelegateAdaptor(QuitGuard.self) private var quitGuard
     #endif
 
     init() {
@@ -15,6 +18,9 @@ struct ObsidianApp: App {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-obsidian-reset") {
             VaultSession.reset(directory: directory, service: service)
+            #if os(iOS)
+            UserDefaults.standard.removeObject(forKey: Appearance.key)
+            #endif
         }
         #endif
         let session = try! VaultSession(directory: directory, service: service)
@@ -27,6 +33,9 @@ struct ObsidianApp: App {
                 .environmentObject(model)
                 #if os(macOS)
                 .frame(minWidth: 680, minHeight: 520)
+                .onAppear { quitGuard.model = model }
+                #else
+                .background { WindowAppearance(appearance: appearance) }
                 #endif
         }
         #if os(macOS)

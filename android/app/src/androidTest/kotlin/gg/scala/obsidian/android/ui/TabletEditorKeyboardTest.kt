@@ -45,7 +45,7 @@ class TabletEditorKeyboardTest {
         compose.onNodeWithText("Create vault").performScrollTo().performClick()
         compose.waitUntil(WAIT) { shown("I saved it, continue") }
         compose.checkSavedRecoveryKey(compose.shownRecoveryKey())
-        compose.waitUntil(WAIT) { shown("Search") }
+        compose.waitUntil(WAIT) { shown("Search all items") }
         compose.onNodeWithContentDescription("New login").performClick()
 
         val title = compose.onNodeWithContentDescription("Title")
@@ -56,7 +56,7 @@ class TabletEditorKeyboardTest {
                 activity.window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true
             }
         }
-        val note = compose.onNodeWithContentDescription("Note")
+        val note = compose.onNodeWithContentDescription("Notes")
         note.performScrollTo().performTouchInput { click() }
         note.performTextInput("Reachable with the keyboard open")
         note.assertIsDisplayed()

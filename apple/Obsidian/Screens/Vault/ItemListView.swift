@@ -71,7 +71,7 @@ struct ItemListView: View {
             query: $model.query,
             focus: searchFocused,
             prompt: model.selectedVaultId == nil ? "Search all items" : "Search \(scopeName)"
-        ) { model.newLogin() }
+        ) { model.leaveEditor { model.newLogin() } }
     }
 
     #if os(macOS)
@@ -146,7 +146,7 @@ struct ItemListView: View {
                 .pickerStyle(.inline)
                 .labelsHidden()
             }
-            Button("Settings") { showingSettings = true }
+            Button("Settings") { model.leaveEditor { showingSettings = true } }
                 .accessibilityIdentifier("vault-settings")
         } label: {
             HStack(spacing: Space.x8) {
@@ -249,7 +249,7 @@ struct ItemListView: View {
         let selected = !pushes && model.selected?.rowID == item.rowID
         return HStack(spacing: 0) {
             Button {
-                Task { await model.open(item) }
+                model.leaveEditor { Task { await model.open(item) } }
             } label: {
                 ItemRow(item: item, selected: selected)
             }
@@ -312,7 +312,7 @@ struct ItemListView: View {
                 text: "Logins you add are listed here, newest first."
             ) {
                 Button("New login") {
-                    model.newLogin()
+                    model.leaveEditor { model.newLogin() }
                 }
                 .buttonStyle(PrimaryButtonStyle(icon: .actionAdd))
                 .padding(.top, Space.x8)

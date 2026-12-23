@@ -35,6 +35,7 @@ public protocol Vault: Sendable {
     func cancelRestore() throws
     func applyRestore(ticket: String) throws -> RestoreSummary
     func strength(of password: String) -> PasswordStrength
+    func makePassword(length: Int, uppercase: Bool, digits: Bool, symbols: Bool) throws -> Data
     func syncStatus() throws -> SyncStatus
     func syncNow() throws -> SyncNowOutcome
     func turnOnSync(serverUrl: String, invite: Data?) throws -> SyncNowOutcome

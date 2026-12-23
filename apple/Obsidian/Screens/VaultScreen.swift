@@ -13,13 +13,12 @@ struct VaultScreen: View {
 
     private var wide: Bool { sizeClass == .regular }
 
-    private var showingDetail: Binding<Bool> {
+    private var path: Binding<[PhonePage]> {
         Binding(
-            get: { model.selected != nil },
+            get: { model.openPages(settings: showingSettings) },
             set: { shown in
-                if !shown {
-                    model.selected = nil
-                }
+                if showingSettings, !shown.contains(.settings) { showingSettings = false }
+                model.closePages(missingFrom: shown)
             }
         )
     }
@@ -29,15 +28,6 @@ struct VaultScreen: View {
         let era = model.generation
         layout
             .onChange(of: model.selectedVaultId) { arrangement.kind = nil }
-            .sheet(item: $model.editing) { draft in
-                LoginEditorScreen(draft: draft)
-                    .modifier(ToastLayer(active: true))
-                    .overlay {
-                        if PrivacyCoverRule.covers(phase: model.phase, scene: scenePhase) {
-                            PrivacyCover()
-                        }
-                    }
-            }
             .task(id: model.query) {
                 await model.refresh()
             }
@@ -74,12 +64,13 @@ struct VaultScreen: View {
         ItemListView(
             pushes: !wide, showingSettings: $showingSettings, arrangement: $arrangement, searchFocused: $searchFocused
         ) { id in
-            Task { await model.selectVault(id) }
+            guard id != model.selectedVaultId else { return }
+            model.leaveEditor(switchingTo: model.scope(for: id).name) { Task { await model.selectVault(id) } }
         }
     }
 
-    private var gapAboveCopy: CGFloat {
-        guard model.detail?.password != nil else { return Space.x32 }
+    private var gapAboveKey: CGFloat {
+        guard model.editing != nil || model.detail?.password != nil else { return Space.x32 }
         return Size.actionBar + (wide ? Space.x16 : Space.x8)
     }
 
@@ -89,7 +80,7 @@ struct VaultScreen: View {
             NavigationStack {
                 VaultSettingsScreen { showingSettings = false }
             }
-            .modifier(ToastLayer(active: model.editing == nil))
+            .modifier(ToastLayer(active: true))
         } else {
             GeometryReader { proxy in
                 HStack(spacing: 0) {
@@ -103,42 +94,46 @@ struct VaultScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveCopy))
+            .modifier(ToastLayer(active: true, gap: gapAboveKey))
         }
     }
 
     private var phone: some View {
-        NavigationStack {
+        NavigationStack(path: path) {
             list
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(isPresented: $showingSettings) {
-                    VaultSettingsScreen { showingSettings = false }
-                        .modifier(ToastLayer(active: model.editing == nil))
+                .navigationDestination(for: PhonePage.self) { page in
+                    destination(page)
                         .background { SwipeBack() }
                 }
-                .navigationDestination(isPresented: showingDetail) {
-                    DetailPane(pushed: true)
-                        .toolbar(.hidden, for: .navigationBar)
-                        .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveCopy))
-                        .background { SwipeBack() }
-                }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(_ page: PhonePage) -> some View {
+        switch page {
+        case .item:
+            DetailPane(pushed: true)
+                .toolbar(.hidden, for: .navigationBar)
+                .modifier(ToastLayer(active: model.editing == nil, gap: gapAboveKey))
+        case .editor:
+            LoginEditorScreen(pushed: true)
+                .modifier(ToastLayer(active: true, gap: gapAboveKey))
+        case .generator:
+            GeneratorScreen(pushed: true)
+                .toolbar(.hidden, for: .navigationBar)
+        case .settings:
+            VaultSettingsScreen { showingSettings = false }
+                .modifier(ToastLayer(active: true))
         }
     }
     #endif
 }
 
 enum Recency {
-    static func changed(_ unixSeconds: UInt64) -> String {
-        formatted(unixSeconds, as: "d MMM yyyy, HH:mm")
-    }
-
     static func day(_ unixSeconds: UInt64) -> String {
-        formatted(unixSeconds, as: "yyyy-MM-dd")
-    }
-
-    private static func formatted(_ unixSeconds: UInt64, as format: String) -> String {
         let formatter = DateFormatter()
-        formatter.dateFormat = format
+        formatter.dateFormat = "yyyy-MM-dd"
         return formatter.string(from: Date(timeIntervalSince1970: TimeInterval(unixSeconds)))
     }
 }

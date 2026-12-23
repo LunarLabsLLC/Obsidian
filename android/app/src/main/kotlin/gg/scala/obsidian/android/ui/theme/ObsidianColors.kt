@@ -108,7 +108,7 @@ internal val obsidianLight = ObsidianColors(
         accentDefault = Color(0xFF5B24B0),
         accentHover = Color(0xFF4F1D9D),
         accentPressed = Color(0xFF34106C),
-        accentCap = Color(0xFF431788),
+        accentCap = Color(0xFF34106C),
         statusSuccessFg = Color(0xFF04796B),
         statusWarningFg = Color(0xFF955900),
         statusDangerFg = Color(0xFF650C1C),
@@ -122,6 +122,6 @@ internal val obsidianLight = ObsidianColors(
         statusNeutralFg = Color(0xFF4F4B5C),
         statusNeutralBg = Color(0xFFEFEDF4),
         statusNeutralBorder = Color(0xFFE9E7ED),
-        databaseTile = Color(0xFF1E3456),
-        databaseTileFg = Color(0xFFADCCFF),
+        databaseTile = Color(0xFFDCE9FF),
+        databaseTileFg = Color(0xFF244787),
 )

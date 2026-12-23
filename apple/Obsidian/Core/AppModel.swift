@@ -23,6 +23,8 @@ struct LoginDraft: Equatable, Identifiable {
     var url = ""
     var note = ""
 
+    var heading: String { itemId == nil ? "New login" : "Edit login" }
+
     static func from(_ detail: ItemView) -> LoginDraft {
         var draft = LoginDraft(vaultId: detail.summary.vaultId, itemId: detail.summary.itemId)
         draft.title = detail.summary.title
@@ -110,8 +112,16 @@ final class AppModel: ObservableObject {
     @Published var copied: String?
     @Published var detail: ItemView?
     @Published var editing: LoginDraft? {
-        didSet { editorRevision += 1 }
+        didSet {
+            editorRevision += 1
+            guard editing?.id != oldValue?.id else { return }
+            savedDraft = editing
+            generator = nil
+            departure = nil
+        }
     }
+    @Published var generator: PasswordGenerator?
+    @Published var departure: EditorDeparture?
     @Published var toast: ToastMessage?
     @Published var failure: String?
     @Published var fieldFailure: String?
@@ -148,7 +158,8 @@ final class AppModel: ObservableObject {
     private var detailRequest = 0
     private var rowCopyRequest = 0
     private var pendingWork = 0
-    private var savingLogin = false
+    @Published private(set) var savingLogin = false
+    private var savedDraft: LoginDraft?
 
     init(
         session: any Vault,
@@ -550,9 +561,8 @@ final class AppModel: ObservableObject {
         await offerBiometrics()
     }
 
-    func selectVault(_ vaultId: String?, discardDraft: Bool = false) async {
-        guard phase == .open, !savingLogin, selectedVaultId != vaultId,
-              editing == nil || discardDraft else { return }
+    func selectVault(_ vaultId: String?) async {
+        guard phase == .open, !savingLogin, selectedVaultId != vaultId, editing == nil else { return }
         if let vaultId, !vaults.contains(where: { $0.id == vaultId }) { return }
 
         itemsRequest += 1
@@ -560,7 +570,6 @@ final class AppModel: ObservableObject {
         query = ""
         items = []
         selected = nil
-        editing = nil
         loaded = false
         toast = nil
         clearFailures()
@@ -632,7 +641,7 @@ final class AppModel: ObservableObject {
     }
 
     func copyPassword(of item: ItemSummary) async {
-        guard phase == .open, editing == nil, item.kind == "login", items.contains(item) else { return }
+        guard phase == .open, item.kind == "login", items.contains(item) else { return }
         rowCopyRequest += 1
         let request = rowCopyRequest
         await work(generation) { [session] () -> String? in
@@ -647,7 +656,7 @@ final class AppModel: ObservableObject {
             Clipboard.copy(value)
             showCopied(Messages.copied("\(item.title) password"))
         } whileCurrent: {
-            self.rowCopyRequest == request && self.editing == nil && self.items.contains(item)
+            self.rowCopyRequest == request && self.items.contains(item)
         }
     }
 
@@ -678,6 +687,44 @@ final class AppModel: ObservableObject {
         guard phase == .open, editing == nil, !savingLogin, let detail else { return }
         revealed = [:]
         editing = LoginDraft.from(detail)
+    }
+
+    var draftChanged: Bool { editing != savedDraft }
+
+    func leaveEditor(switchingTo vault: String? = nil, then proceed: (() -> Void)? = nil) {
+        guard editing != nil else {
+            proceed?()
+            return
+        }
+        guard proceed == nil || !savingLogin else { return }
+        let next = EditorDeparture(vault: vault, proceed: proceed)
+        if draftChanged {
+            departure = next
+        } else {
+            discardDraft(for: next)
+        }
+    }
+
+    func discardDraft(for departure: EditorDeparture) {
+        guard editing != nil else { return }
+        editing = nil
+        failure = nil
+        departure.proceed?()
+    }
+
+    func generatePassword(_ options: PasswordGenerator.Options = PasswordGenerator.Options()) {
+        guard phase == .open, editing != nil, !savingLogin else { return }
+        var made = (try? session.makePassword(
+            length: options.length, uppercase: options.uppercase, digits: options.digits, symbols: options.symbols
+        )) ?? Data()
+        generator = PasswordGenerator(options: options, password: made.isEmpty ? nil : SymmetricKey(data: made))
+        made.resetBytes(in: made.startIndex..<made.endIndex)
+    }
+
+    func useGeneratedPassword() {
+        guard editing != nil, !savingLogin, let password = generator?.text else { return }
+        editing?.password = password
+        generator = nil
     }
 
     func save(_ draft: LoginDraft) async {

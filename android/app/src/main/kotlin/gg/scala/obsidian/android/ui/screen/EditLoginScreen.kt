@@ -1,37 +1,105 @@
 package gg.scala.obsidian.android.ui.screen
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.paneTitle
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.android.R
-import gg.scala.obsidian.android.ui.component.Divider
-import gg.scala.obsidian.android.ui.component.FormField
+import gg.scala.obsidian.android.ui.brand.Padlock
+import gg.scala.obsidian.android.ui.component.FieldNotes
+import gg.scala.obsidian.android.ui.component.GlyphButton
+import gg.scala.obsidian.android.ui.component.ItemTile
+import gg.scala.obsidian.android.ui.component.LineInput
 import gg.scala.obsidian.android.ui.component.PrimaryButton
-import gg.scala.obsidian.android.ui.component.QuietButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
-import gg.scala.obsidian.android.ui.component.TextInput
+import gg.scala.obsidian.android.ui.component.TitleInput
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
-import gg.scala.obsidian.android.ui.theme.text
+import gg.scala.obsidian.android.ui.theme.colors
+
+private val PINNED_FROM = 320.dp
+private val BAR_PADLOCK = 36.4.dp
+private val BAR_PADLOCK_EDGE = 3.2.dp
+
+internal fun loginTitle(isNew: Boolean): String = if (isNew) "New login" else "Edit login"
+
+private fun host(website: String): String = website
+    .substringAfter("://")
+    .split('/', '?', '#')
+    .first()
+    .substringAfterLast('@')
+    .substringBefore(':')
+
+@Composable
+internal fun EditorPage(
+    title: String,
+    back: String,
+    onBack: () -> Unit,
+    wide: Boolean,
+    action: @Composable () -> Unit,
+    content: @Composable () -> Unit,
+) = BoxWithConstraints(
+    Modifier.fillMaxSize().background(colors.bgSurface).semantics { paneTitle = title },
+) {
+    val pinned = maxHeight >= PINNED_FROM * LocalDensity.current.fontScale
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        TopBar(
+            modifier = if (wide) Modifier.padding(horizontal = Space.medium) else Modifier,
+            back = back,
+            onBack = onBack,
+        ) {
+            Padlock(
+                BAR_PADLOCK,
+                Modifier.padding(end = if (wide) Space.none else Space.small).offset(x = BAR_PADLOCK_EDGE),
+                deep = true,
+            )
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = Space.large)
+                .padding(top = if (wide) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(Modifier.widthIn(max = Sizes.detailPane)) {
+                content()
+                if (!pinned) {
+                    Spacer(Modifier.height(Space.large))
+                    action()
+                }
+            }
+        }
+        if (pinned) ActionBar { action() }
+    }
+}
 
 @Composable
 fun EditLoginScreen(
@@ -45,7 +113,7 @@ fun EditLoginScreen(
     onGenerate: () -> Unit = {},
     restorePasswordFocus: Boolean = false,
     onPasswordFocusRestored: () -> Unit = {},
-) = Column(modifier = Modifier.fillMaxSize()) {
+) {
     val passwordFocus = remember { FocusRequester() }
     val titleFocus = remember { FocusRequester() }
     val inputMode = LocalInputModeManager.current
@@ -60,129 +128,93 @@ fun EditLoginScreen(
             titleFocus.requestFocus()
         }
     }
-    val save = @Composable { modifier: Modifier ->
-        PrimaryButton(
-            value = when {
-                busy -> "Saving"
-                draft.isNew -> "Save login"
-                else -> "Save changes"
-            },
-            onClick = onSave,
-            modifier = modifier,
-            enabled = !busy,
-            busy = busy,
-        )
-    }
-    TopBar(
-        title = if (draft.isNew) "New login" else "Edit login",
-        modifier = if (wide) Modifier.padding(horizontal = Space.large) else Modifier,
+    val title = loginTitle(draft.isNew)
+    EditorPage(
+        title = title,
         back = "Cancel",
         onBack = onCancel,
-        titleBelowActions = !wide && LocalDensity.current.fontScale >= 1.3f,
-    ) {
-        if (!wide) {
-            val savingLabel = "Saving"
-            val textMeasurer = rememberTextMeasurer()
-            val saveWidth = with(LocalDensity.current) {
-                val labelWidth = maxOf(
-                    textMeasurer.measure("Save", style = text.title, maxLines = 1).size.width,
-                    textMeasurer.measure(savingLabel, style = text.title, maxLines = 1).size.width,
-                )
-                (labelWidth.toDp() + Space.snug * 2).coerceAtLeast(Sizes.touchTarget)
-            }
-            QuietButton(
-                value = if (busy) savingLabel else "Save",
-                modifier = Modifier.width(saveWidth),
+        wide = wide,
+        action = {
+            PrimaryButton(
+                value = when {
+                    busy -> "Saving"
+                    draft.isNew -> "Save login"
+                    else -> "Save changes"
+                },
                 onClick = onSave,
+                modifier = Modifier.fillMaxWidth(),
                 enabled = !busy,
-                emphasized = true,
+                busy = busy,
+                icon = R.drawable.ic_action_confirm,
+            )
+        },
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(Space.medium),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ItemTile(draft.title, "login", host(draft.website), size = Sizes.tileLarge)
+            TitleInput(
+                value = draft.title,
+                onValue = { value -> onChange { it.copy(title = value) } },
+                caption = title,
+                focus = titleFocus,
+                modifier = Modifier.weight(1f),
+                error = titleError,
+                readOnly = busy,
             )
         }
-    }
-    Column(
-        modifier = (if (wide) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxSize())
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = if (wide) Space.large else Space.medium, vertical = Space.small),
-    ) {
-        Column(
-            modifier = Modifier.widthIn(max = Sizes.editPane),
-            verticalArrangement = Arrangement.spacedBy(Space.medium),
+        FieldNotes(titleError, null, Modifier.padding(top = Space.small))
+        Spacer(Modifier.height(Space.roomy))
+        LineInput(
+            value = draft.username,
+            onValue = { value -> onChange { it.copy(username = value) } },
+            label = "Username",
+            readOnly = busy,
+            placeholder = "you@example.com",
+            keyboard = KeyboardType.Email,
+        )
+        LineInput(
+            value = draft.password,
+            onValue = { value -> onChange { it.copy(password = value) } },
+            label = "Password",
+            focus = passwordFocus,
+            readOnly = busy,
+            secret = true,
+            revealed = draft.revealPassword,
+            hint = "Leave this empty to keep the saved password."
+                .takeIf { draft.keepPassword && draft.password.isEmpty() },
         ) {
-            FormField(label = "Title", error = titleError) { label ->
-                TextInput(
-                    value = draft.title,
-                    focus = titleFocus,
-                    onValue = { value -> onChange { it.copy(title = value) } },
-                    label = label,
-                    readOnly = busy,
-                    placeholder = "Example Mail",
-                    error = titleError,
-                )
-            }
-            FormField(label = "Username") { label ->
-                TextInput(
-                    value = draft.username,
-                    onValue = { value -> onChange { it.copy(username = value) } },
-                    label = label,
-                    readOnly = busy,
-                    placeholder = "you@example.com",
-                    keyboard = KeyboardType.Email,
-                )
-            }
-            FormField(
-                label = "Password",
-                labelAction = { QuietButton("Generate", onClick = onGenerate, enabled = !busy) },
-                hint = if (draft.keepPassword && draft.password.isEmpty()) {
-                    "Leave this empty to keep the saved password."
-                } else {
-                    null
-                },
-            ) { label ->
-                TextInput(
-                    value = draft.password,
-                    focus = passwordFocus,
-                    onValue = { value -> onChange { it.copy(password = value) } },
-                    label = label,
-                    readOnly = busy,
-                    secret = true,
-                    revealed = draft.revealPassword,
-                    trailing = {
-                        RevealToggle(
-                            revealed = draft.revealPassword,
-                            noun = "password",
-                            onToggle = {
-                                onChange { it.copy(revealPassword = !it.revealPassword) }
-                            },
-                            revealIcon = R.drawable.ic_action_reveal,
-                            concealIcon = R.drawable.ic_action_conceal,
-                        )
-                    },
-                )
-            }
-            FormField(label = "Website") { label ->
-                TextInput(
-                    value = draft.website,
-                    onValue = { value -> onChange { it.copy(website = value) } },
-                    label = label,
-                    readOnly = busy,
-                    placeholder = "https://example.com",
-                    keyboard = KeyboardType.Uri,
-                )
-            }
-            FormField(label = "Note") { label ->
-                TextInput(
-                    value = draft.note,
-                    onValue = { value -> onChange { it.copy(note = value) } },
-                    label = label,
-                    readOnly = busy,
-                    singleLine = false,
-                    imeAction = ImeAction.Default,
-                )
-            }
+            GlyphButton(
+                R.drawable.ic_action_generate,
+                "Generate password",
+                onGenerate,
+                enabled = !busy,
+            )
+            RevealToggle(
+                revealed = draft.revealPassword,
+                noun = "password",
+                onToggle = { onChange { it.copy(revealPassword = !it.revealPassword) } },
+                revealIcon = R.drawable.ic_action_reveal,
+                concealIcon = R.drawable.ic_action_conceal,
+            )
         }
-    }
-    if (wide) {
-        Divider(Modifier.padding(horizontal = Space.large))
-        save(Modifier.fillMaxWidth().padding(horizontal = Space.large, vertical = Space.medium))
+        LineInput(
+            value = draft.website,
+            onValue = { value -> onChange { it.copy(website = value) } },
+            label = "Website",
+            readOnly = busy,
+            placeholder = "https://example.com",
+            keyboard = KeyboardType.Uri,
+        )
+        LineInput(
+            value = draft.note,
+            onValue = { value -> onChange { it.copy(note = value) } },
+            label = "Notes",
+            readOnly = busy,
+            singleLine = false,
+            imeAction = ImeAction.Default,
+        )
     }
 }
