@@ -59,7 +59,7 @@ if [ "$bun_version" != "$BUN_VERSION" ]; then
 fi
 
 deps=/c/ProgramData/obsidian-ci-offline
-for lock in Cargo.lock desktop/src-tauri/Cargo.lock desktop/bun.lock; do
+for lock in Cargo.lock desktop/src-tauri/Cargo.lock desktop/bun.lock desktop/packaging/tauri-cli/bun.lock; do
   if ! cmp -s "$lock" "$deps/locks/$lock"; then
     echo "the offline packages in $deps are missing or do not match $lock, refresh them with scripts/shipyard/windows-offline-deps.sh" >&2
     exit 1
@@ -85,3 +85,19 @@ cargo test --locked --manifest-path Cargo.toml -p obsidian-keystore -j 1
   cargo build --locked -j 1
   cargo test --locked -j 1
 )
+
+(
+  cd desktop
+  (cd packaging/tauri-cli && bun install --frozen-lockfile)
+  mkdir -p src-tauri/target/.tauri
+  cp -r "$deps/tauri/." src-tauri/target/.tauri/
+  bun packaging/tauri-cli/node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis --no-sign \
+    --config '{"bundle":{"useLocalToolsDir":true}}' -- --locked -j 1
+)
+installers=(desktop/src-tauri/target/release/bundle/nsis/*.exe)
+if [ "${#installers[@]}" -ne 1 ]; then
+  echo "expected exactly one installer, found ${#installers[@]}" >&2
+  exit 1
+fi
+"$(cygpath "$SYSTEMROOT")/SysWOW64/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -ExecutionPolicy Bypass \
+  -File desktop/packaging/check-nsis.ps1 "$(cygpath -w "${installers[0]}")"
