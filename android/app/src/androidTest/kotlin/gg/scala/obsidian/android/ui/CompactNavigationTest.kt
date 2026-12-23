@@ -2,9 +2,11 @@ package gg.scala.obsidian.android.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -18,6 +20,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -28,6 +31,7 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
@@ -50,12 +54,12 @@ import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.VaultView
+import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneOffset
 
 /**
@@ -83,7 +87,7 @@ class CompactNavigationTest {
     private val mail = shop.copy(itemId = "2", title = "Example Mail", findings = listOf(reused))
 
     @Test
-    fun compactTabsRetainTheItemsQueryAndScrollAndStayOffNestedScreens() {
+    fun settingsOpenFromTheMenuAndKeepTheItemsQueryAndScroll() {
         val state = mutableStateOf(
             VaultUiState(
                 route = Route.LIST,
@@ -92,8 +96,6 @@ class CompactNavigationTest {
             ),
         )
         val actions = inertActions(
-            openGenerator = { state.value = state.value.copy(route = Route.GENERATOR, generator = GeneratorState(false)) },
-            closeGenerator = { state.value = state.value.copy(route = Route.LIST) },
             openSettings = { state.value = state.value.copy(route = Route.SETTINGS) },
             closeSettings = { state.value = state.value.copy(route = Route.LIST) },
         )
@@ -101,36 +103,58 @@ class CompactNavigationTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     ObsidianTheme(dark = true) {
-                        ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                        ObsidianApp(state.value, actions, ZoneOffset.UTC)
                     }
                 }
             }
         }
 
-        destination("Items").assertIsSelected()
+        compose.onNode(tab).assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
         compose.onNodeWithText("Login 21").assertIsDisplayed()
-        destination("Generator").performClick().assertIsSelected()
-        destination("Settings").performClick().assertIsSelected()
-        compose.onNodeWithText("All items").assertDoesNotExist()
-        destination("Items").performClick().assertIsSelected()
+        compose.openFromMenu("Settings")
+        compose.onNodeWithText("Lock vault").performScrollTo().assertIsDisplayed()
+        compose.onNode(tab).assertDoesNotExist()
+        compose.onNodeWithText("All items").assertIsDisplayed().performClick()
         compose.onNodeWithText("Login").assertIsDisplayed()
         compose.onNodeWithText("Login 21").assertIsDisplayed()
+    }
 
-        compose.runOnIdle { state.value = state.value.copy(detail = ItemView(first, emptyList())) }
-        destination("Items").assertDoesNotExist()
-        compose.runOnIdle {
-            state.value = state.value.copy(route = Route.EDIT, draft = LoginDraft(title = "Draft"))
+    @OptIn(ExperimentalComposeUiApi::class)
+    @Test
+    fun searchStaysPinnedBelowTheListAndTheHeadScrollsAwayInAShortWindow() {
+        val window = mutableStateOf(DpSize(412.dp, 780.dp))
+        val state = VaultUiState(
+            route = Route.LIST,
+            items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") },
+        )
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
+                ObsidianTheme {
+                    InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
+                        ObsidianApp(state, inertActions(), ZoneOffset.UTC)
+                    }
+                }
+            }
         }
-        destination("Items").assertDoesNotExist()
-        compose.runOnIdle { state.value = VaultUiState(route = Route.DEVICE_UNLOCK) }
-        destination("Items").assertDoesNotExist()
-        compose.runOnIdle { state.value = VaultUiState(route = Route.UNLOCK) }
-        destination("Items").assertDoesNotExist()
+
+        val search = compose.onNodeWithContentDescription("Search")
+        search.assertIsDisplayed().performClick()
+        for ((height, headStays) in listOf(780.dp to true, 260.dp to false)) {
+            compose.runOnIdle { window.value = DpSize(412.dp, height) }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+            search.assertIsDisplayed().assertIsFocused()
+            assertTrue(height - search.getUnclippedBoundsInRoot().bottom < 48.dp)
+            if (headStays) {
+                compose.onNodeWithText("Recent").assertIsDisplayed()
+            } else {
+                compose.onNodeWithText("Recent").assertDoesNotExist()
+            }
+        }
     }
 
     @Test
-    fun tabletRequestsItsInitialDetailDuringSyncAndKeepsThePendingSelection() {
+    fun tabletOpensNoItemUntilOneIsChosen() {
         val state = mutableStateOf(
             VaultUiState(route = Route.EDIT, draft = LoginDraft(), items = listOf(first), syncing = true),
         )
@@ -142,19 +166,14 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(800.dp, 800.dp))) {
                 ObsidianTheme {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
 
-        compose.runOnIdle {
-            assertTrue(openedItems.isEmpty())
-            state.value = state.value.copy(route = Route.LIST, draft = null)
-        }
-        compose.runOnIdle {
-            assertEquals(listOf(first), openedItems)
-            state.value = state.value.copy(items = listOf(first.copy(itemId = "2"), first))
-        }
+        compose.runOnIdle { state.value = state.value.copy(route = Route.LIST, draft = null) }
+        compose.runOnIdle { assertTrue(openedItems.isEmpty()) }
+        compose.onNodeWithText(first.title).performClick()
         compose.runOnIdle { assertEquals(listOf(first), openedItems) }
     }
 
@@ -163,26 +182,26 @@ class CompactNavigationTest {
         val window = mutableStateOf(DpSize(799.dp, 780.dp))
         val generated = "a".repeat(64)
         val state = VaultUiState(
-            route = Route.GENERATOR,
-            generator = GeneratorState(false, GeneratorOptions(length = 64), ready = true, revealed = generated),
+            route = Route.EDIT,
+            draft = LoginDraft(title = "Draft"),
+            generator = GeneratorState(GeneratorOptions(length = 64), ready = true, revealed = generated),
         )
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
                 ObsidianTheme(dark = false) {
-                    ObsidianApp(state, inertActions(), Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state, inertActions(), ZoneOffset.UTC)
                 }
             }
         }
-        destination("Generator").assertIsSelected()
+        compose.onNodeWithText("Use password").assertIsDisplayed()
         compose.onNodeWithText(generated).assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(800.dp, 780.dp) }
-        destination("Generator").assertDoesNotExist()
-        compose.onNodeWithText("All items").assertIsDisplayed()
+        compose.onNodeWithText("Generator").assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(1280.dp, 420.dp) }
-        compose.onNodeWithContentDescription("Search").assertDoesNotExist()
+        compose.onNodeWithText("Use password").assertExists()
         compose.onNodeWithText(generated).assertIsDisplayed()
         compose.runOnIdle { window.value = DpSize(320.dp, 600.dp) }
-        destination("Generator").assertIsSelected()
+        compose.onNodeWithText("Use password").assertIsDisplayed()
         val layouts = mutableListOf<TextLayoutResult>()
         compose.onNodeWithText(generated).assertIsDisplayed()
             .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -193,8 +212,8 @@ class CompactNavigationTest {
     fun usingTheEditorGeneratorRestoresPasswordFocusAndKeepsTheDirtyGuard() {
         val state = mutableStateOf(VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Draft")))
         val actions = inertActions(
-            openGenerator = { editor ->
-                state.value = state.value.copy(generator = GeneratorState(editor, ready = true))
+            openGenerator = {
+                state.value = state.value.copy(generator = GeneratorState(ready = true))
             },
             closeGenerator = { state.value = state.value.copy(generator = null) },
             useGenerated = {
@@ -208,18 +227,17 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(412.dp, 780.dp))) {
                 ObsidianTheme {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
 
-        compose.onNodeWithText("Generate").performScrollTo().performClick()
-        destination("Items").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Password hidden").assertIsDisplayed()
-        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Password generated, hidden").assertIsDisplayed()
+        compose.onNodeWithText("New login").performClick()
         compose.onNodeWithContentDescription("Password").assertIsFocused()
-        compose.onNodeWithText("Generate").performScrollTo().performClick()
-        compose.onNodeWithText("Use password").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Generate password").performScrollTo().performClick()
+        compose.onNodeWithText("Use password").performClick()
         compose.onNodeWithContentDescription("Password").assertIsFocused()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("Keep editing").assertIsDisplayed()
@@ -241,19 +259,21 @@ class CompactNavigationTest {
             openFinding = { state.value = state.value.copy(detail = opened, editableVaultId = opened.summary.vaultId) },
             toggleFinding = { toggled = it },
             closeSecurity = { state.value = VaultUiState(route = Route.LIST) },
+            openSettings = { state.value = state.value.copy(route = Route.SETTINGS) },
+            closeSettings = { state.value = state.value.copy(route = Route.LIST) },
         )
         lateinit var input: InputModeManager
         compose.setContent {
             input = LocalInputModeManager.current
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
                 ObsidianTheme(dark = size.value.width >= 800.dp) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
         val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
-        compose.onNodeWithContentDescription("Security check").assertIsDisplayed().performClick()
-        destination("Items").assertDoesNotExist()
+        compose.openFromMenu("Settings")
+        compose.onNodeWithText("Security check").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithText("Fair").assertIsDisplayed()
         compose.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
         compose.onNode(button and hasText("Reused · Weak")).performSemanticsAction(SemanticsActions.RequestFocus)
@@ -287,7 +307,7 @@ class CompactNavigationTest {
         compose.onNodeWithText("Dismiss").assertDoesNotExist()
         compose.onNodeWithContentDescription("Edit").assertDoesNotExist()
         compose.onNodeWithText("All items").performClick()
-        compose.onNodeWithContentDescription("Security check").assertIsDisplayed()
+        compose.onNodeWithText("Security check").assertDoesNotExist()
     }
 
     @Test
@@ -297,7 +317,7 @@ class CompactNavigationTest {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                     ObsidianTheme(dark = true) {
-                        ObsidianApp(state.value, inertActions(), Instant.EPOCH, ZoneOffset.UTC)
+                        ObsidianApp(state.value, inertActions(), ZoneOffset.UTC)
                     }
                 }
             }
@@ -319,7 +339,8 @@ class CompactNavigationTest {
         }
         compose.onNodeWithText("No weak or reused passwords found", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Dismissed").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Weak").performScrollTo().assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Weak"))
+        compose.onNodeWithText("Weak").assertIsDisplayed()
         compose.runOnIdle {
             state.value = state.value.copy(breachPlan = pending.copy(passwords = 1u, lookups = 1u))
         }
@@ -356,7 +377,7 @@ class CompactNavigationTest {
             input = LocalInputModeManager.current
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(size.value)) {
                 ObsidianTheme(dark = dark.value) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -436,7 +457,7 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 600.dp))) {
                 ObsidianTheme(dark = true) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -481,7 +502,7 @@ class CompactNavigationTest {
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(800.dp, 800.dp))) {
                 ObsidianTheme(dark = false) {
-                    ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC)
+                    ObsidianApp(state.value, actions, ZoneOffset.UTC)
                 }
             }
         }
@@ -509,6 +530,4 @@ class CompactNavigationTest {
     private fun choice(name: String) = compose.onNode(
         SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and hasText(name),
     )
-
-    private fun destination(label: String) = compose.onNode(tab and hasText(label))
 }

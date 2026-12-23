@@ -168,6 +168,9 @@ class VaultSession(
     override fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray =
         store.revealFieldInGeneration(vaultId, itemId, field, generation)
 
+    override fun oneTimeCode(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray =
+        store.oneTimeCode(vaultId, itemId, field, generation)
+
     override fun unlockGeneration(): ULong = store.unlockGeneration()
 
     override fun saveLogin(input: LoginInput, generation: ULong): String =

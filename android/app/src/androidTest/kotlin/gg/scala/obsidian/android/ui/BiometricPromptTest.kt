@@ -4,6 +4,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -16,7 +18,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneId
 
 @RunWith(AndroidJUnit4::class)
@@ -32,7 +33,6 @@ class BiometricPromptTest {
                 ObsidianApp(
                     state = VaultUiState(route = Route.UNLOCK, biometricOffered = true),
                     actions = inertActions(biometricUnlock = { started++ }),
-                    now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
             }
@@ -43,24 +43,24 @@ class BiometricPromptTest {
     }
 
     @Test
-    fun theDeviceUnlockArrangementStaysUntilThePromptIsCancelled() {
+    fun theUnlockScreenWaitsWhileThePromptIsOpen() {
         var state by mutableStateOf(VaultUiState(route = Route.UNLOCK, biometricOffered = true))
         compose.setContent {
             ObsidianTheme {
                 ObsidianApp(
                     state = state,
                     actions = inertActions(biometricUnlock = { state = state.copy(busy = true) }),
-                    now = Instant.EPOCH,
                     zone = ZoneId.of("UTC"),
                 )
             }
         }
         compose.onNodeWithText("Unlock with screen lock").performClick()
         compose.onNodeWithText("Unlocking").assertIsDisplayed()
-        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText("Unlock with screen lock").assertIsNotEnabled()
 
         compose.runOnIdle { state = state.copy(busy = false) }
         compose.onNode(hasSetTextAction()).assertExists()
         compose.onNodeWithText("Unlocking").assertDoesNotExist()
+        compose.onNodeWithText("Unlock with screen lock").assertIsEnabled()
     }
 }

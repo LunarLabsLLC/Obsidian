@@ -601,9 +601,34 @@ class VaultViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("Password" to "revealed-password"), copied)
         assertEquals("password", model.ui.value.copied)
-        assertEquals("Login saved", model.ui.value.notice, "the copy raised a notice of its own")
+        assertEquals("Password copied. $CLIPBOARD_NOTE", model.ui.value.notice)
         model.clearCopied()
         assertNull(model.ui.value.copied)
+    }
+
+    @Test
+    fun aOneTimeCodeIsShownAndCopiedWithoutItsSecret() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        vault.seedLogin("Forge")
+        vault.codeFields += "totp"
+        val model = unlocked(vault)
+        model.open(model.ui.value.items.single())
+        advanceUntilIdle()
+
+        model.reveal("totp")
+        runCurrent()
+        assertEquals("revealed-code-totp", model.ui.value.revealedValue)
+        model.copy("totp", "One-time code")
+        advanceUntilIdle()
+        assertEquals(listOf("One-time code" to "revealed-code-totp"), copied)
+        assertTrue(vault.revealReads.isEmpty())
+        assertNull(model.ui.value.revealedField)
+    }
+
+    @Test
+    fun aCodeTurnsOverOnItsPeriod() {
+        assertEquals(30_000L, codeMillisLeft(30u, 60_000L))
+        assertEquals(1L, codeMillisLeft(30u, 89_999L))
     }
 
     @Test
@@ -636,8 +661,46 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aRowCopiesItsPasswordWhileADraftIsOpen() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Forge", password = "fixture") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val forge = model.ui.value.items.single()
+        model.newLogin()
+        model.draft { it.copy(title = "Unsaved", password = "typed") }
+        val draft = model.ui.value.draft
+
+        for (open in listOf({}, { model.openGenerator() })) {
+            open()
+            advanceUntilIdle()
+            val generator = model.ui.value.generator
+            copied.clear()
+            model.clearCopied()
+            model.copyPassword(forge)
+            advanceUntilIdle()
+            assertEquals(listOf("Password" to "revealed-password"), copied)
+            assertEquals(forge, model.ui.value.copiedRow)
+            assertEquals(Route.EDIT, model.ui.value.route)
+            assertEquals(draft, model.ui.value.draft)
+            assertTrue(model.ui.value.draftDirty)
+            assertEquals(generator, model.ui.value.generator)
+        }
+
+        copied.clear()
+        vault.duringItem = { model.lock() }
+        model.copyPassword(forge)
+        advanceUntilIdle()
+        assertTrue(copied.isEmpty())
+    }
+
+    @Test
     fun aRowCopyIsDroppedWhenTheVaultLocksOrTheRowIsGone() = runTest(dispatcher) {
-        for (leave in listOf<(VaultViewModel) -> Unit>({ it.lock() }, { it.search("nothing") }, { it.openSettings() })) {
+        for (leave in listOf<(VaultViewModel) -> Unit>(
+            { it.lock() }, { it.search("nothing") }, { it.openSettings() }, { it.newLogin() },
+        )) {
             val vault = FakeVault(created = true)
             val model = unlocked(vault)
             model.newLogin()
@@ -1523,7 +1586,7 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun generatorKeepsItsResultAcrossTabsAndCopiesOnlyTheCurrentBytes() = runTest(dispatcher) {
+    fun generatorHidesItsResultAndWipesReplacedBytes() = runTest(dispatcher) {
         val first = "abcdefghijklmnopqrst".toByteArray()
         val second = "abcdefgh".toByteArray()
         val vault = FakeVault(created = true)
@@ -1532,33 +1595,28 @@ class VaultViewModelTest {
 
         model.search("mail")
         advanceUntilIdle()
-        model.openGenerator(false)
+        model.openGenerator()
+        assertNull(model.ui.value.generator)
+        model.newLogin()
+        model.openGenerator()
         runCurrent()
         assertEquals(GeneratorOptions(), model.ui.value.generator?.options)
         assertNull(model.ui.value.generator?.revealed)
         model.toggleGeneratedReveal()
         assertEquals("abcdefghijklmnopqrst", model.ui.value.generator?.revealed)
-        model.openSettings()
-        advanceUntilIdle()
-        model.openGenerator(false)
+        model.toggleGeneratedReveal()
         assertNull(model.ui.value.generator?.revealed)
-        model.copyGenerated()
-        assertEquals(listOf("Password" to "abcdefghijklmnopqrst"), copied)
-        assertTrue(model.ui.value.generator?.copied == true)
-        advanceUntilIdle()
-        assertTrue(model.ui.value.generator?.copied == false)
 
         model.regenerate { it.copy(length = 8) }
-        model.copyGenerated()
-        assertEquals(1, copied.size)
-        runCurrent()
         assertTrue(first.all { it == 0.toByte() })
-        model.copyGenerated()
-        assertEquals("Password" to "abcdefgh", copied.last())
+        runCurrent()
+        model.toggleGeneratedReveal()
+        assertEquals("abcdefgh", model.ui.value.generator?.revealed)
         model.closeGenerator()
+        assertTrue(second.all { it == 0.toByte() })
+        assertTrue(copied.isEmpty())
         assertEquals("mail", model.ui.value.query)
         model.leftForeground()
-        assertTrue(second.all { it == 0.toByte() })
         assertNull(model.ui.value.generator)
         assertEquals(Route.UNLOCK, model.ui.value.route)
     }
@@ -1570,13 +1628,13 @@ class VaultViewModelTest {
         model.newLogin()
         val original = model.ui.value.draft
 
-        model.openGenerator(true)
+        model.openGenerator()
         runCurrent()
         model.closeGenerator()
         assertEquals(original, model.ui.value.draft)
         assertTrue(!model.ui.value.draftDirty)
 
-        model.openGenerator(true)
+        model.openGenerator()
         runCurrent()
         model.useGenerated()
         assertEquals("a".repeat(20), model.ui.value.draft?.password)
@@ -1601,19 +1659,19 @@ class VaultViewModelTest {
                 ByteArray(8) { 97 }
             }
         }
-        model.openGenerator(false)
+        model.newLogin()
+        model.openGenerator()
         runCurrent()
         assertTrue(replaced.all { it == 0.toByte() })
         model.toggleGeneratedReveal()
         assertEquals("aaaaaaaa", model.ui.value.generator?.revealed)
 
         model.closeGenerator()
-        model.newLogin()
         vault.generatePassword = {
             model.closeGenerator()
             dismissed
         }
-        model.openGenerator(true)
+        model.openGenerator()
         runCurrent()
         assertTrue(dismissed.all { it == 0.toByte() })
         assertNull(model.ui.value.generator)
@@ -1623,7 +1681,7 @@ class VaultViewModelTest {
             model.leftForeground()
             locked
         }
-        model.openGenerator(true)
+        model.openGenerator()
         runCurrent()
         assertTrue(locked.all { it == 0.toByte() })
         assertNull(model.ui.value.generator)
@@ -2014,11 +2072,6 @@ class VaultViewModelTest {
                 model.openSettings()
                 assertEquals(Route.SETTINGS, model.ui.value.route)
                 model.closeSettings()
-            },
-            {
-                model.openGenerator(false)
-                assertEquals(Route.GENERATOR, model.ui.value.route)
-                model.closeGenerator()
             },
             {
                 model.editDetail()

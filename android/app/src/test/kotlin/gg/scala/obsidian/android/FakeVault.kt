@@ -48,6 +48,7 @@ class FakeVault(
     var queries = mutableListOf<String?>()
     val itemReads = mutableListOf<String>()
     val revealReads = mutableListOf<String>()
+    val codeFields = mutableListOf<String>()
     var breachPlanReads = 0
     var failUnlockWith: Exception? = null
     var failEnrolWith: Exception? = null
@@ -204,6 +205,7 @@ class FakeVault(
                 add(ItemFieldView("username", "text", false, held.first.username))
                 if (held.first.password != null) add(ItemFieldView("password", "hidden", true, null))
                 add(ItemFieldView("url", "url", false, held.first.website))
+                codeFields.forEach { add(ItemFieldView(it, "hidden", true, null, codePeriod = 30u)) }
             },
         ).also { duringItem?.also { duringItem = null }?.invoke() }
     }
@@ -255,8 +257,11 @@ class FakeVault(
     override fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray =
         revealField(field, generation)
 
+    override fun oneTimeCode(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray =
+        revealField("code-$field", generation)
+
     private fun revealField(field: String, expectedGeneration: ULong?): ByteArray {
-        revealReads += field
+        if (!field.startsWith("code-")) revealReads += field
         if (syncing) throw ObsidianException.Busy()
         if (expectedGeneration != null && expectedGeneration != unlockGeneration()) throw ObsidianException.Locked()
         interrupted()

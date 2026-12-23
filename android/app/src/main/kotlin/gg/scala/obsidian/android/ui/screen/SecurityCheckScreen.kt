@@ -93,7 +93,7 @@ internal fun SecurityCheckScreen(
             Label(
                 if (report.entries.isEmpty()) "No weak or reused passwords found on this device."
                 else "Obsidian checks for weak and reused passwords on this device.",
-                Modifier.padding(horizontal = Space.medium, vertical = Space.small),
+                Modifier.padding(horizontal = Space.roomy, vertical = Space.small),
                 style = text.bodySmall,
                 color = colors.textSecondary,
             )
@@ -160,7 +160,7 @@ private fun BreachCheck(
         else -> "Last checked ${changedAt(requireNotNull(coverage.lastFinished), zone)}."
     }
     Column(
-        Modifier.padding(horizontal = Space.medium, vertical = Space.small),
+        Modifier.padding(horizontal = Space.roomy, vertical = Space.small),
         verticalArrangement = Arrangement.spacedBy(Space.small),
     ) {
         Heading("Check for leaked passwords", style = text.title)
