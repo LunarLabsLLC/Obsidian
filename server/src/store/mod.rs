@@ -5,6 +5,7 @@ pub mod deletion;
 pub mod devices;
 pub mod emergency;
 pub mod epochs;
+pub mod hosted;
 pub(crate) mod instance;
 pub mod links;
 pub mod membership;

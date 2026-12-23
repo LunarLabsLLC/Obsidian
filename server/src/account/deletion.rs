@@ -13,7 +13,7 @@ use serde_bytes::ByteArray;
 use crate::AppState;
 use crate::audit::Event;
 use crate::auth::sealed::take_enrolment;
-use crate::state::now_secs;
+use crate::state::{SessionGrant, SessionUse, now_secs};
 use crate::store::accounts;
 use crate::store::blobs::BlobStore;
 use crate::store::deletion::{self as db, Cancelled, Erased};
@@ -43,11 +43,12 @@ pub async fn schedule(
     let request: AccountDeletionRequest =
         decode_canonical(&body, MAX_DELETION_REQUEST_LEN).map_err(|_| SyncFailure::invalid())?;
     let login = request.login.into_array();
-    let enrolment = take_enrolment(&state, pending::ENROLMENT, login)
+    let enrolment = take_enrolment(&state, pending::ENROLMENT, login, SessionUse::DeleteAccount)
         .await?
         .ok_or_else(SyncFailure::proof)?;
     state.enrolments.take(&login);
-    if enrolment.account != principal.owner || enrolment.claim.is_some() {
+    if enrolment.account != principal.owner || matches!(enrolment.grant, SessionGrant::Recovery(_))
+    {
         return Err(SyncFailure::proof());
     }
     AccountDeletion {

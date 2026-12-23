@@ -514,6 +514,75 @@ def check_sync_api():
             )
 
 
+HOSTED_TOKEN_FIELDS = {"v", "act", "aud", "exp", "iat", "jti", "kid", "mfa", "sub", "kind", "auth_time"}
+
+
+def open_hosted_token(token, label, keys, audience, now):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token):
+        return None
+    body, signature = (check_vectors.decode_b64url_nopad(part) for part in token.split("."))
+    if not check_vectors.is_canonical(body):
+        return None
+    claims = decode(body)
+    if set(claims) != HOSTED_TOKEN_FIELDS or not isinstance(claims["mfa"], bool):
+        return None
+    if [type(claims[name]) for name in ("sub", "jti", "kid")] != [bytes] * 3:
+        return None
+    if [len(claims[name]) for name in ("sub", "jti", "kid")] != [16, 16, 8]:
+        return None
+    if claims["kid"] not in keys or not verifies(keys[claims["kid"]], signature, label + body):
+        return None
+    start, end, signed_in = claims["iat"], claims["exp"], claims["auth_time"]
+    accepted = (
+        claims["v"] == 1
+        and claims["kind"] == "obsidian-identity"
+        and claims["act"] in ("enter", "confirm")
+        and claims["aud"] == audience
+        and signed_in <= start < end <= start + 300
+        and start <= now + 60
+        and now <= end + 60
+        and (claims["act"] == "enter" or now - signed_in <= 600)
+    )
+    return claims if accepted else None
+
+
+def check_hosted_tokens():
+    vectors = json.loads((TOOLS.parent / "vectors" / "identity" / "hosted-token.json").read_text())
+    label = vectors["label"].encode()
+    expect("hosted token: label", label == b"obsidian/v1/hosted-identity")
+    signing = {}
+    for name, key in vectors["keys"].items():
+        signing[name] = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key["seed_hex"]))
+        public = raw(signing[name].public_key())
+        expect(f"hosted token: {name} public key", public.hex() == key["public_hex"])
+        expect(f"hosted token: {name} kid", hashlib.sha256(public).digest()[:8].hex() == key["kid_hex"])
+    trusted = {
+        bytes.fromhex(vectors["keys"][name]["kid_hex"]): bytes.fromhex(vectors["keys"][name]["public_hex"])
+        for name in vectors["trusted"]
+    }
+    expect("hosted token: has cases", vectors["valid"] and len(vectors["refused"]) > 20)
+    for case in vectors["valid"]:
+        name = f"hosted token: {case['name']}"
+        claims = {
+            field.removesuffix("_hex"): bytes.fromhex(value) if field.endswith("_hex") else value
+            for field, value in case["claims"].items()
+        }
+        body = check_vectors.encode(claims)
+        signature = signing[case["key"]].sign(label + body)
+        expect(f"{name}: body", body.hex() == case["body_hex"])
+        expect(f"{name}: signature", signature.hex() == case["signature_hex"])
+        token = f"{check_vectors.b64url_nopad(body)}.{check_vectors.b64url_nopad(signature)}"
+        expect(f"{name}: token", token == case["token"])
+        opened = open_hosted_token(token, label, trusted, vectors["audience"], case["now"])
+        expect(f"{name}: accepted", opened == claims)
+    for case in vectors["refused"]:
+        try:
+            opened = open_hosted_token(case["token"], label, trusted, vectors["audience"], case["now"])
+        except (ValueError, KeyError, TypeError, IndexError):
+            opened = None
+        expect(f"hosted token: {case['name']} refused", opened is None)
+
+
 KEYS = TOOLS.parent / "vectors" / "keys"
 
 
@@ -1000,6 +1069,7 @@ check_sync_request_proof()
 check_sync_recovery_proof()
 check_sync_pairing()
 check_sync_api()
+check_hosted_tokens()
 check_ed25519_edge_cases()
 check_keys()
 check_keys_org_recovery()
@@ -1013,4 +1083,4 @@ for failure in failures:
     print(f"mismatch: {failure}", file=sys.stderr)
 if failures:
     sys.exit(1)
-print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links, chunked backups and exports, passkey registrations and assertions and Ed25519 edge cases verify independently")
+print("X-Wing, HPKE and ML-KEM-768 seals and key generation, vault, sync, keys, hosted identity and export signatures, public keys, Argon2id keys, HPKE and XChaCha20-Poly1305 blobs, attachment streams, share links, chunked backups and exports, passkey registrations and assertions and Ed25519 edge cases verify independently")

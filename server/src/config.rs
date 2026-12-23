@@ -13,6 +13,8 @@ const MIB: u64 = 1024 * 1024;
 
 pub const BREACH_SOURCE_VAR: &str = "OBSIDIAN_BREACH_SOURCE";
 pub const TWO_STEP_MINIMUM_VAR: &str = "OBSIDIAN_TWO_STEP_MINIMUM";
+pub const IDENTITY_VAR: &str = "OBSIDIAN_IDENTITY";
+pub const HOSTED_KEYS_FILE_VAR: &str = "OBSIDIAN_HOSTED_KEYS_FILE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupMode {
@@ -70,6 +72,7 @@ pub struct Config {
     pub smtp: Option<SmtpConfig>,
     pub pinned_breach_source: Option<BreachSource>,
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
+    pub hosted_keys_file: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +83,8 @@ pub enum ConfigError {
     Invalid(&'static str),
     #[error("OBSIDIAN_SIGNUP_MODE=invite is not implemented yet; use open or closed")]
     InviteSignup,
+    #[error("OBSIDIAN_SIGNUP_MODE=open cannot be used with OBSIDIAN_IDENTITY=hosted")]
+    OpenHostedSignup,
     #[error("OBSIDIAN_BLOB_BACKEND=s3 needs a server built with the s3 feature")]
     S3Unavailable,
 }
@@ -129,6 +134,20 @@ fn breach_source(
     BreachSource::parse(&value)
         .map(Some)
         .map_err(|_| ConfigError::Invalid(BREACH_SOURCE_VAR))
+}
+
+fn hosted_keys_file(
+    var: &impl Fn(&str) -> Option<String>,
+    signup: SignupMode,
+) -> Result<Option<PathBuf>, ConfigError> {
+    match var(IDENTITY_VAR).as_deref() {
+        None | Some("local") => Ok(None),
+        Some("hosted") if signup == SignupMode::Open => Err(ConfigError::OpenHostedSignup),
+        Some("hosted") => var(HOSTED_KEYS_FILE_VAR)
+            .map(|path| Some(PathBuf::from(path)))
+            .ok_or(ConfigError::Missing(HOSTED_KEYS_FILE_VAR)),
+        Some(_) => Err(ConfigError::Invalid(IDENTITY_VAR)),
+    }
 }
 
 fn smtp(var: &impl Fn(&str) -> Option<String>) -> Result<Option<SmtpConfig>, ConfigError> {
@@ -225,6 +244,7 @@ impl Config {
             Some("required") => Some(TwoStepMinimum::Required),
             Some(_) => return Err(ConfigError::Invalid(TWO_STEP_MINIMUM_VAR)),
         };
+        let hosted_keys_file = hosted_keys_file(&var, signup)?;
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
             listen,
@@ -242,6 +262,7 @@ impl Config {
             smtp,
             pinned_breach_source,
             pinned_two_step_minimum,
+            hosted_keys_file,
         })
     }
 }

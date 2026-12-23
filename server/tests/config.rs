@@ -39,6 +39,38 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert!(config.smtp.is_none());
     assert_eq!(config.pinned_breach_source, None);
     assert_eq!(config.pinned_two_step_minimum, None);
+    assert_eq!(config.hosted_keys_file, None);
+}
+
+#[test]
+fn hosted_identity_needs_a_key_file_and_refuses_open_sign_up() {
+    let url = ("OBSIDIAN_PUBLIC_URL", "https://vault.example.com");
+    let keys = ("OBSIDIAN_HOSTED_KEYS_FILE", "/run/secrets/hosted-keys");
+    let hosted = ("OBSIDIAN_IDENTITY", "hosted");
+    for local in [
+        vec![url, keys],
+        vec![url, keys, ("OBSIDIAN_IDENTITY", "local")],
+    ] {
+        assert_eq!(load(&local).unwrap().hosted_keys_file, None);
+    }
+    assert_eq!(
+        load(&[url, hosted, keys]).unwrap().hosted_keys_file,
+        Some("/run/secrets/hosted-keys".into())
+    );
+    assert!(matches!(
+        load(&[url, hosted]),
+        Err(ConfigError::Missing("OBSIDIAN_HOSTED_KEYS_FILE"))
+    ));
+    assert!(matches!(
+        load(&[url, hosted, keys, ("OBSIDIAN_SIGNUP_MODE", "open")]),
+        Err(ConfigError::OpenHostedSignup)
+    ));
+    for value in ["Hosted", "", "moonstead"] {
+        assert!(matches!(
+            load(&[url, keys, ("OBSIDIAN_IDENTITY", value)]),
+            Err(ConfigError::Invalid("OBSIDIAN_IDENTITY"))
+        ));
+    }
 }
 
 #[test]

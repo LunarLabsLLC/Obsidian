@@ -80,6 +80,7 @@ impl ChainEntry<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     AccountRegistered,
+    AccountSignUpReplaced,
     LoginSucceeded,
     LoginFailed,
     LoginAbandoned,
@@ -145,6 +146,7 @@ impl Event {
     pub const fn name(self) -> &'static str {
         match self {
             Self::AccountRegistered => "account.registered",
+            Self::AccountSignUpReplaced => "account.sign-up.replaced",
             Self::LoginSucceeded => "login.succeeded",
             Self::LoginFailed => "login.failed",
             Self::LoginAbandoned => "login.abandoned",

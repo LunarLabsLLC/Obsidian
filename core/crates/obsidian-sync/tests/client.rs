@@ -545,6 +545,7 @@ fn pairing_detects_a_conflicting_signed_registry_branch() {
 
 fn pairing_info() -> obsidian_sync::ServerInfo {
     obsidian_sync::ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         versions: vec![1],
         pairing_commit_reveal: true,
         signup_mode: obsidian_sync::SignupMode::Open,

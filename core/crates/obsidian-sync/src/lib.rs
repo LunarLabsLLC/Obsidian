@@ -19,7 +19,7 @@ mod sign_in;
 pub mod url;
 
 pub use api::{
-    AccountCreateRequest, AccountCreateResponse, BreachSource, CommitWriteRequest,
+    AccountCreateRequest, AccountCreateResponse, AccountIdentity, BreachSource, CommitWriteRequest,
     CommitWriteResponse, CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, EpochBlobResponse,
     EpochVault, EpochWriteRequest, EpochWriteResponse, HeadRef, HeadsResponse, MAX_COMMIT_BATCH,
     MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT, MAX_ENVELOPE_WIRE_LEN, MAX_EPOCH_BLOB_LEN,
