@@ -38,7 +38,10 @@ pub async fn issue(
         return Err(SyncFailure::rate_limited());
     }
     let mut ledger = state.writable_ledger().await?;
-    if deletions::sync_account_deleted(&mut *ledger.tx, principal.account).await? {
+    if deletions::deleted_device_key(&mut *ledger.tx, principal.account, principal.device)
+        .await?
+        .is_some()
+    {
         return Err(SyncFailure::account_gone());
     }
     let key = key(&principal, request.id.into_array());

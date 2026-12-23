@@ -90,18 +90,18 @@ pub async fn cancel(db: &mut AnyConnection, account: AccountId) -> Result<Cancel
     })
 }
 
-pub async fn sync_account_deleted<'e>(
+pub async fn deleted_device_key<'e>(
     db: impl Executor<'e, Database = Any>,
-    sync_account: SyncAccountId,
-) -> Result<bool, sqlx::Error> {
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM account_deletions \
-         WHERE deleted_at IS NOT NULL AND (sync_account_id = $1 OR account_id = $1) LIMIT 1",
+    account: SyncAccountId,
+    device: [u8; 16],
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT signing_key FROM account_deletion_devices WHERE account_id = $1 AND device_id = $2",
     )
-    .bind(sync_account.to_vec())
+    .bind(account.to_vec())
+    .bind(device.to_vec())
     .fetch_optional(db)
-    .await?;
-    Ok(found.is_some())
+    .await
 }
 
 pub async fn due<'e>(
@@ -187,6 +187,9 @@ const SYNC_ACCOUNT_ROWS: &[&str] = &[
     "INSERT INTO account_deletion_files (owner_id, attachment_id, size) \
      SELECT owner_id, id, size FROM attachments WHERE owner_id = $1 \
      ON CONFLICT (owner_id, attachment_id) DO NOTHING",
+    "INSERT INTO account_deletion_devices (account_id, device_id, signing_key) \
+     SELECT account_id, device_id, signing_key FROM sync_devices WHERE account_id = $1 AND active = 1 \
+     ON CONFLICT (account_id, device_id) DO NOTHING",
     "DELETE FROM org_group_members WHERE org_id IN \
      (SELECT id FROM organizations WHERE owner_account_id = $1)",
     "DELETE FROM org_group_vaults WHERE org_id IN \

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::Router;
 use obsidian_account::{AccountDeletion, AccountId};
-use obsidian_crypto::{Argon2Profile, RecoveryKey, random_bytes};
+use obsidian_crypto::{Argon2Profile, RecoveryKey, SigningKey, SymmetricKey, random_bytes};
 use obsidian_ffi::{
     AccountDeletionStatusView, Credential, ObsidianError, ObsidianStore, PasswordProfile,
     SecretBytes, SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
@@ -16,10 +16,10 @@ use obsidian_server::audit::Event;
 use obsidian_server::store::Dialect;
 use obsidian_server::store::blobs::BlobStore;
 use obsidian_server::store::deletion::{self as store, Cancelled, DELETION_GRACE_SECS, Erased};
-use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{HttpRequest, HttpResponse, PROOF_HEADER, Session};
+use obsidian_sync::{HttpMethod, RequestProof};
 use obsidian_vault::{
     Protection, Rotation, RotationPassword, RotationRecovery, Unlock, VaultStore,
 };
@@ -1083,6 +1083,8 @@ fn erases_everything(h: &Harness) {
         "audit_log.device_id",
         "account_deletions.account_id",
         "account_deletions.sync_account_id",
+        "account_deletion_devices.account_id",
+        "account_deletion_devices.device_id",
         "vault_membership.issuer_account",
         "vault_membership.entry_cbor",
         "vault_grants.sender_account",
@@ -1720,6 +1722,19 @@ fn a_deleted_account_device_receives_account_gone_on_sync() {
     let check = |h: &Harness| {
         let mut session = h.session();
         let a = Person::new(h, &mut session);
+        let key = SigningKey::from_seed(SymmetricKey::generate().unwrap());
+        let revoked = id();
+        h.rt.block_on(
+            sqlx::query(
+                "INSERT INTO sync_devices (account_id, device_id, signing_key, active) \
+                 VALUES ($1, $2, $3, 0)",
+            )
+            .bind(a.sync_account().to_vec())
+            .bind(revoked.to_vec())
+            .bind(key.verifying_key().to_bytes().to_vec())
+            .execute(&h.server.state.db),
+        )
+        .unwrap();
         let due = status(&request_deletion(h, &mut session, &a))
             .due_at
             .unwrap();
@@ -1733,6 +1748,37 @@ fn a_deleted_account_device_receives_account_gone_on_sync() {
         assert_eq!(response.status, 410);
         let body = obsidian_sync::SyncErrorBody::from_cbor(&response.body).unwrap();
         assert_eq!(body.error, obsidian_sync::SyncErrorCode::AccountGone);
+
+        for (account, device) in [
+            (a.sync_account(), a.sync_device()),
+            (a.sync_account(), revoked),
+            (a.sync_account(), id()),
+            (id(), id()),
+        ] {
+            let url = format!("{PUBLIC_URL}{PATH}");
+            let proof = RequestProof::sign(
+                &key,
+                HttpMethod::Get,
+                &url,
+                now(),
+                random_bytes().unwrap(),
+                &[],
+                obsidian_vault::AccountId(account),
+                obsidian_vault::DeviceId(device),
+            )
+            .unwrap();
+            let refused = session
+                .send(HttpRequest {
+                    method: HttpMethod::Get,
+                    url,
+                    headers: vec![(PROOF_HEADER, proof.to_header())],
+                    body: Vec::new(),
+                })
+                .unwrap();
+            assert_eq!(refused.status, 401);
+            let body = obsidian_sync::SyncErrorBody::from_cbor(&refused.body).unwrap();
+            assert_eq!(body.error, obsidian_sync::SyncErrorCode::Proof);
+        }
     };
     check(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {
