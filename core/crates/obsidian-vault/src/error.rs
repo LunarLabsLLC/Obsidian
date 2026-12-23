@@ -111,6 +111,19 @@ impl From<obsidian_keys::KeyError> for VaultError {
     }
 }
 
+impl From<obsidian_model::ModelError> for VaultError {
+    fn from(error: obsidian_model::ModelError) -> Self {
+        use obsidian_model::ModelError;
+        match error {
+            ModelError::TooLarge => Self::TooLarge,
+            ModelError::Malformed => Self::Malformed,
+            ModelError::NonCanonical => Self::NonCanonical,
+            ModelError::UnsupportedVersion => Self::UnsupportedVersion,
+            ModelError::InvalidField | ModelError::TemplateMismatch => Self::InvalidField,
+        }
+    }
+}
+
 impl From<rusqlite::Error> for VaultError {
     fn from(_: rusqlite::Error) -> Self {
         Self::Storage

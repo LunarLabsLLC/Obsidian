@@ -1,8 +1,6 @@
 import SwiftUI
 #if os(iOS)
 import UIKit
-#else
-import AppKit
 #endif
 
 struct Palette {
@@ -243,7 +241,7 @@ enum Motion {
     static let reduced = Animation.linear(duration: fast)
 }
 
-enum TypeStyle {
+enum TypeStyle: CaseIterable {
     case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret
     case stepTitle, flowBody, action, quietAction, fieldLabel, support, receiptTitle, keyText, lastFour
     case tagline, linkAction, listTitle, listOrder, rowTitle, rowDetail, itemTitle, itemPlace, valueLabel, value
@@ -251,51 +249,52 @@ enum TypeStyle {
 
     var spec: (size: CGFloat, weight: Font.Weight, tracking: CGFloat, mono: Bool, relative: Font.TextStyle) {
         switch self {
-        case .caption: return (11, .medium, 0.1, false, .caption)
-        case .label: return (12, .medium, 0, false, .caption)
-        case .bodySmall: return (13, .regular, 0, false, .footnote)
-        case .body: return (14, .regular, 0, false, .subheadline)
-        case .bodyLarge: return (16, .regular, 0, false, .body)
-        case .titleSmall: return (14, .semibold, 0, false, .subheadline)
-        case .title: return (16, .semibold, 0, false, .body)
-        case .heading: return (20, .semibold, -0.2, false, .title3)
-        case .display: return (28, .semibold, -0.4, false, .largeTitle)
+        case .caption: return (11, .medium, -0.02, false, .caption)
+        case .label: return (12, .medium, -0.02, false, .caption)
+        case .bodySmall: return (13, .regular, -0.018, false, .footnote)
+        case .body: return (14, .regular, -0.017, false, .subheadline)
+        case .bodyLarge: return (16, .regular, -0.015, false, .body)
+        case .titleSmall: return (14, .semibold, -0.017, false, .subheadline)
+        case .title: return (16, .semibold, -0.015, false, .body)
+        case .heading: return (20, .semibold, -0.01, false, .title3)
+        case .display: return (28, .semibold, -0.014, false, .largeTitle)
         case .secret: return (14, .regular, 0, true, .subheadline)
-        case .stepTitle: return (28, .bold, -0.6, false, .title)
-        case .flowBody: return (16, .regular, 0, false, .body)
-        case .action: return (17, .semibold, -0.2, false, .body)
-        case .quietAction: return (15, .medium, 0, false, .subheadline)
-        case .fieldLabel: return (14, .medium, 0, false, .subheadline)
-        case .support: return (14, .regular, 0, false, .subheadline)
-        case .receiptTitle: return (17, .bold, -0.2, false, .body)
+        case .stepTitle: return (28, .bold, -0.021, false, .title)
+        case .flowBody: return (16, .regular, -0.015, false, .body)
+        case .action: return (17, .semibold, -0.02, false, .body)
+        case .quietAction: return (15, .medium, -0.016, false, .subheadline)
+        case .fieldLabel: return (14, .medium, -0.017, false, .subheadline)
+        case .support: return (14, .regular, -0.017, false, .subheadline)
+        case .receiptTitle: return (17, .bold, -0.014, false, .body)
         case .keyText: return (15, .medium, 0, true, .subheadline)
-        case .lastFour: return (28, .semibold, 11, true, .title)
-        case .tagline: return (18, .regular, 0, false, .body)
-        case .linkAction: return (16, .semibold, 0, false, .body)
-        case .listOrder: return (16, .semibold, 0, false, .body)
-        case .value: return (17, .medium, 0, false, .body)
-        case .dots: return (17.6, .medium, 2, false, .body)
-        case .pageTitle: return (26, .bold, -1.17, false, .title)
-        case .sectionTitle: return (20, .bold, -0.8, false, .title3)
-        case .backLink: return (17, .medium, 0, false, .body)
-        case .settingTitle: return (16, .medium, 0, false, .body)
-        case .windowTitle: return (13, .medium, 0, false, .footnote)
+        case .lastFour: return (28, .semibold, 0.393, true, .title)
+        case .tagline: return (18, .regular, -0.013, false, .body)
+        case .linkAction: return (16, .semibold, -0.015, false, .body)
+        case .listOrder: return (16, .semibold, -0.02, false, .body)
+        case .value: return (17, .medium, -0.014, false, .body)
+        case .pageTitle: return (26, .bold, -0.045, false, .title)
+        case .sectionTitle: return (20, .bold, -0.04, false, .title3)
+        case .backLink: return (17, .medium, -0.014, false, .body)
+        case .settingTitle: return (16, .medium, -0.015, false, .body)
+        case .windowTitle: return (13, .medium, -0.018, false, .footnote)
         #if os(macOS)
-        case .listTitle: return (26, .semibold, -0.78, false, .title)
-        case .rowTitle: return (15, .semibold, 0, false, .subheadline)
-        case .rowDetail: return (14, .regular, 0, false, .subheadline)
-        case .itemTitle: return (36, .semibold, -1.44, false, .largeTitle)
-        case .itemPlace: return (15, .medium, 0, false, .subheadline)
-        case .valueLabel: return (14, .regular, 0, false, .subheadline)
-        case .note: return (16, .medium, 0, false, .body)
+        case .listTitle: return (26, .semibold, -0.03, false, .title)
+        case .rowTitle: return (15, .semibold, -0.016, false, .subheadline)
+        case .rowDetail: return (14, .regular, -0.017, false, .subheadline)
+        case .itemTitle: return (36, .semibold, -0.04, false, .largeTitle)
+        case .itemPlace: return (15, .medium, -0.016, false, .subheadline)
+        case .valueLabel: return (14, .regular, -0.017, false, .subheadline)
+        case .note: return (16, .medium, -0.015, false, .body)
+        case .dots: return (17, .medium, 0.118, false, .body)
         #else
-        case .listTitle: return (32, .bold, -1.6, false, .largeTitle)
-        case .rowTitle: return (17, .semibold, 0, false, .body)
-        case .rowDetail: return (15, .regular, 0, false, .subheadline)
-        case .itemTitle: return (28, .bold, -1.4, false, .title)
-        case .itemPlace: return (14, .medium, 0, false, .subheadline)
-        case .valueLabel: return (14, .medium, 0, false, .subheadline)
-        case .note: return (16, .regular, 0, false, .body)
+        case .listTitle: return (32, .bold, -0.05, false, .largeTitle)
+        case .rowTitle: return (17, .semibold, -0.014, false, .body)
+        case .rowDetail: return (15, .regular, -0.016, false, .subheadline)
+        case .itemTitle: return (28, .bold, -0.05, false, .title)
+        case .itemPlace: return (14, .medium, -0.017, false, .subheadline)
+        case .valueLabel: return (14, .medium, -0.017, false, .subheadline)
+        case .note: return (16, .regular, -0.015, false, .body)
+        case .dots: return (17.6, .medium, 0.114, false, .body)
         #endif
         }
     }
@@ -312,38 +311,38 @@ enum TypeStyle {
     }
 }
 
+extension TypeStyle {
+    func font(size: CGFloat, weight: Font.Weight? = nil, bold: Bool = false) -> PlatformFont {
+        let weight = weight ?? spec.weight
+        return PlatformFont.app(size: size, weight: bold ? weight.bolder : weight, mono: spec.mono)
+    }
+}
+
 private struct Typography: ViewModifier {
     private let style: TypeStyle
+    private let weight: Font.Weight?
     @ScaledMetric private var size: CGFloat
     @ScaledMetric private var line: CGFloat
+    @Environment(\.legibilityWeight) private var legibility
 
-    init(style: TypeStyle) {
+    init(style: TypeStyle, weight: Font.Weight?) {
         self.style = style
+        self.weight = weight
         _size = ScaledMetric(wrappedValue: style.spec.size, relativeTo: style.spec.relative)
         _line = ScaledMetric(wrappedValue: style.line ?? 0, relativeTo: style.spec.relative)
     }
 
     func body(content: Content) -> some View {
-        let spec = style.spec
+        let font = style.font(size: size, weight: weight, bold: legibility == .bold)
         return content
-            .font(.system(size: size, weight: spec.weight, design: spec.mono ? .monospaced : .default))
-            .tracking(spec.tracking)
-            .lineSpacing(style.line == nil ? 0 : max(0, line - naturalLine(size, mono: spec.mono)))
+            .font(Font(font as CTFont))
+            .tracking(style.spec.tracking * size)
+            .lineSpacing(style.line == nil ? 0 : max(0, line - font.naturalLine))
     }
 }
 
-private func naturalLine(_ size: CGFloat, mono: Bool) -> CGFloat {
-    #if os(iOS)
-    let font = mono ? UIFont.monospacedSystemFont(ofSize: size, weight: .regular) : UIFont.systemFont(ofSize: size)
-    return font.lineHeight
-    #else
-    let font = mono ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
-    return font.ascender - font.descender + font.leading
-    #endif
-}
-
 extension View {
-    func textStyle(_ style: TypeStyle) -> some View {
-        modifier(Typography(style: style))
+    func textStyle(_ style: TypeStyle, weight: Font.Weight? = nil) -> some View {
+        modifier(Typography(style: style, weight: weight))
     }
 }

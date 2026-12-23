@@ -49,6 +49,8 @@ targets:
         buildPhase: resources
       - path: ../design/icons/open/LICENSE
         buildPhase: resources
+      - path: ../design/prototypes/shared/fonts/Inter-OFL.txt
+        buildPhase: resources
     dependencies:
       - target: ObsidianVault
         embed: true

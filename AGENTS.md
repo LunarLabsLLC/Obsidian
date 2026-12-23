@@ -16,7 +16,7 @@ Roles are fixed for the whole lifecycle. Verify a model is available (`orchestra
 
 | Role | Model | Effort | Owns | Agent file |
 | --- | --- | --- | --- | --- |
-| Design authority | Claude Fable 5.2 (`claude-fable-5-2`) | xhigh | All UI/UX: branding, logo, icons, design system, tokens, themes, every app surface (web, desktop, mobile, tablet, extension, org admin, instance admin, marketing), onboarding, flows, typography, spacing, accessibility, motion, error/loading states, visual QA of running builds | `.claude/agents/obsidian-design.md` |
+| Design authority | Claude Opus 5.6 (`claude-opus-5-6`) for now, not Fable | xhigh | All UI/UX: branding, logo, icons, design system, tokens, themes, every app surface (web, desktop, mobile, tablet, extension, org admin, instance admin, marketing), onboarding, flows, typography, spacing, accessibility, motion, error/loading states, visual QA of running builds | `.claude/agents/obsidian-design.md` |
 | Engineering authority | Claude Opus 5.5 (`claude-opus-5-5`) | high | Architecture, stack, cryptography, security, backend, application and frontend logic, databases, extension functionality, platform integrations, auth, infra, performance, tests, CI/CD, releases, code review, vulnerability remediation | `.claude/agents/obsidian-engineering.md` |
 | Technical docs | Claude Sonnet 5.5 (`claude-sonnet-5-5`) | high | Architecture docs, API reference, security docs, onboarding, deployment and self-hosting guides, migration guides, contributor docs, ADRs | `.claude/agents/obsidian-docs.md` |
 | Routine docs | Claude Haiku 5.5 (`claude-haiku-5-5`) | medium | README edits, changelog and release-note text, formatting, typos, docs maintenance | `.claude/agents/obsidian-docs-light.md` |
@@ -26,6 +26,12 @@ Roles are fixed for the whole lifecycle. Verify a model is available (`orchestra
 - Design never overrides a security decision. Opus has final authority on security-sensitive implementation; usability/security conflicts are resolved jointly and recorded in an ADR.
 - Design reviews screenshots of actually running builds, not only documents. A passing build is not a passing design.
 - Opus verifies every security-related document and security sentence before it counts.
+
+## Design source
+
+- The design lives in the owner's Paper file ["Obsidian"](https://app.paper.design/file/01MAFQPCE1T9F8T4T4DCX6DF9C). Do design work in Paper, never in Figma. Every UI must match it.
+- When a design needs to change or something is missing, show the owner the proposed change and get a yes before editing Paper. Then update Paper first and the apps after it.
+- Never claim a match without a side-by-side of the running app and the Paper screen.
 
 ## Approval gates
 

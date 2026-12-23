@@ -69,7 +69,7 @@ struct ToneTile: View {
             tone.back
             TileFold().fill(tone.front)
             Text(initial)
-                .font(.system(size: size * 36 / 64, weight: .bold))
+                .font(Font(PlatformFont.app(size: size * 36 / 64, weight: .bold) as CTFont))
                 .foregroundStyle(.white)
         }
         .frame(width: size, height: size)

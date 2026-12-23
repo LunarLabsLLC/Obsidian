@@ -437,9 +437,22 @@ struct SecretField: View {
     @FocusState private var ownFocus: Bool
     @Environment(\.palette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.legibilityWeight) private var legibility
+    @ScaledMetric(relativeTo: .body) private var promptSize = TypeStyle.bodyLarge.spec.size
+
+    private var promptFont: PlatformFont {
+        TypeStyle.bodyLarge.font(size: promptSize, bold: legibility == .bold)
+    }
+
+    private var promptTracking: CGFloat { TypeStyle.bodyLarge.spec.tracking * promptSize }
 
     private var placeholder: Text? {
-        prompt.map { Text($0).foregroundStyle(palette.textSecondary) }
+        prompt.map {
+            Text($0)
+                .font(Font(promptFont as CTFont))
+                .tracking(promptTracking)
+                .foregroundStyle(palette.textSecondary)
+        }
     }
 
     var body: some View {
@@ -468,6 +481,8 @@ struct SecretField: View {
                 focused: nativeFocus,
                 label: label,
                 prompt: prompt,
+                promptFont: promptFont,
+                promptTracking: promptTracking,
                 revealed: revealed,
                 submit: submit
             )
@@ -558,8 +573,7 @@ struct ItemRow: View {
             ItemTile(item: item, size: Size.tileRow)
             VStack(alignment: .leading, spacing: gap) {
                 Text(item.title)
-                    .textStyle(.rowTitle)
-                    .fontWeight(selected ? .bold : nil)
+                    .textStyle(.rowTitle, weight: selected ? .bold : nil)
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 if !item.subtitle.isEmpty {

@@ -55,8 +55,7 @@ struct SearchAdd: View {
             .textInputAutocapitalization(.never)
             .submitLabel(.search)
             #else
-            .textStyle(.quietAction)
-            .fontWeight(.regular)
+            .textStyle(.quietAction, weight: .regular)
             #endif
             .textFieldStyle(.plain)
             .autocorrectionDisabled()
