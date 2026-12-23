@@ -897,6 +897,29 @@ pub enum ServiceAccountCommand {
         )]
         service_fingerprint: Option<String>,
     },
+    #[command(
+        about = "Print one approved value as the service account, for a CI step: a field, or a whole env-file item"
+    )]
+    Read {
+        #[arg(help = "Service-account grant token ID in lowercase hex")]
+        token: String,
+        #[arg(help = "A secret reference, obsidian://<vault>/<item>[/<field>]")]
+        reference: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Pinned signed public identity file of the grant issuer"
+        )]
+        issuer_identity: PathBuf,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "Expected 64-character lowercase hex fingerprint of the issuer identity"
+        )]
+        issuer_fingerprint: String,
+        #[arg(long, help = "Print the value even when it would land on the terminal")]
+        reveal: bool,
+    },
     #[command(about = "Revoke a service-account grant on the server")]
     Revoke {
         #[arg(help = "Service-account grant token ID in lowercase hex")]
@@ -1034,6 +1057,10 @@ impl Command {
             | Command::ServiceAccount(ServiceAccountCommand::Identity { out: Some(out) })
             | Command::ServiceAccount(ServiceAccountCommand::Create {
                 service_identity: out,
+                ..
+            })
+            | Command::ServiceAccount(ServiceAccountCommand::Read {
+                issuer_identity: out,
                 ..
             })
             | Command::Emergency(EmergencyCommand::Create {

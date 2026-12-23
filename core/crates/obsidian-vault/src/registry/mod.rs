@@ -5,6 +5,7 @@ use obsidian_crypto::{
     SealingPublicKey, Signature, SignatureAlgorithm, SigningKey, Suite, TAG_LEN, VerifyingKey,
     sha256,
 };
+use obsidian_keys::{IdentityPublic, IssuerHead, VerifiedIdentity};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -1029,6 +1030,20 @@ impl Registry {
             .rev()
             .find(|(published, _, _)| *published <= at.0)
             .map(|(_, uek, ask)| (uek.clone(), *ask)))
+    }
+
+    pub(crate) fn identity_at(&self, head: IssuerHead) -> Option<VerifiedIdentity> {
+        let (uek, ask) = self.account_key_at((head.seq, head.hash)).ok()??;
+        let keys = IdentityPublic::from_bytes(
+            uek.to_bytes(),
+            &ask.to_bytes(),
+            (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
+        )
+        .ok()?;
+        Some(VerifiedIdentity::registered(
+            obsidian_account::AccountId(self.account().0),
+            keys,
+        ))
     }
 
     pub(crate) fn vaults(&self) -> &BTreeMap<VaultId, VaultKind> {

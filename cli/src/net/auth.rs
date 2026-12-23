@@ -46,9 +46,20 @@ pub fn register(
     secret_key: &SecretKey,
     password: &str,
 ) -> Result<(), CliError> {
+    register_while(http, registration, secret_key, password, || true)
+}
+
+pub fn register_while(
+    http: &Http,
+    registration: &Registration<'_>,
+    secret_key: &SecretKey,
+    password: &str,
+    live: impl Fn() -> bool,
+) -> Result<(), CliError> {
     let account = registration.account;
     let (client, request) =
         RegistrationClient::start(secret_key, password).map_err(account_error)?;
+    require_live(&live)?;
     let started = http.post_raw(
         "/v1/auth/opaque/register/start",
         &RegisterStartRequest {
@@ -82,6 +93,7 @@ pub fn register(
         recovery_id,
     )
     .map_err(account_error)?;
+    require_live(&live)?;
     let _: RegisterFinishResponse = http.post(
         "/v1/auth/opaque/register/finish",
         &RegisterFinishRequest {
@@ -110,7 +122,18 @@ pub fn login(
     secret_key: &SecretKey,
     password: &str,
 ) -> Result<Login, CliError> {
+    login_while(http, account, secret_key, password, || true)
+}
+
+pub fn login_while(
+    http: &Http,
+    account: AccountId,
+    secret_key: &SecretKey,
+    password: &str,
+    live: impl Fn() -> bool,
+) -> Result<Login, CliError> {
     let (client, request) = LoginClient::start(secret_key, password).map_err(account_error)?;
+    require_live(&live)?;
     let started: LoginStartResponse = http.post(
         "/v1/auth/opaque/login/start",
         &LoginStartRequest {
@@ -123,6 +146,7 @@ pub fn login(
     let outcome = client
         .finish(account, profile, &started.response)
         .map_err(|_| CliError::WrongCredentials)?;
+    require_live(&live)?;
     let finished: LoginFinishResponse = http.post(
         "/v1/auth/opaque/login/finish",
         &LoginFinishRequest {
@@ -222,6 +246,14 @@ pub fn reset_credential(
             server_slot: ByteBuf::from(server_slot),
         },
     )
+}
+
+fn require_live(live: &impl Fn() -> bool) -> Result<(), CliError> {
+    if live() {
+        Ok(())
+    } else {
+        Err(CliError::Invalid("the vault is locked".to_owned()))
+    }
 }
 
 fn account_error(error: obsidian_account::AccountError) -> CliError {

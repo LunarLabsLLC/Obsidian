@@ -59,6 +59,29 @@ pub fn revoke_grant(
     )
 }
 
+pub fn read_registry(
+    client: &Client,
+    store: &VaultStore,
+    token: ServiceTokenId,
+    after: Option<u64>,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    let mut path = format!(
+        "/service-accounts/grants/{}/registry",
+        HEXLOWER.encode(&token.0)
+    );
+    if let Some(after) = after {
+        path.push_str(&format!("?after={after}"));
+    }
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ReadServiceRegistry,
+        &path,
+        stamp,
+        Vec::new(),
+    )
+}
+
 pub fn read_snapshot(
     client: &Client,
     store: &VaultStore,

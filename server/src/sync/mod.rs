@@ -142,6 +142,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(service_account::read),
         )
         .route(
+            "/v1/service-accounts/grants/{id}/registry",
+            get(service_account::read_registry),
+        )
+        .route(
             "/v1/service-accounts/grants/{id}/vaults/{vault}/snapshot",
             get(service_account::read_snapshot),
         )

@@ -96,6 +96,10 @@ obsidian://<vault>/<item>/<field>
 | `obsidian sync` | Pull and push encrypted changes with the linked server (holds uploads and displays the banner during server maintenance) |
 | `obsidian device list \| add <URL> \| approve <REQ> [--code <CODE>] \| revoke <DEVICE>` | Manage enrolled devices and device pairing |
 | `obsidian share item <ITEM>` / `text` / `list` / `revoke <ID>` | Create, list, or revoke time- and view-limited share links (optional passcode, 1h to 30d) |
+| `obsidian service-account identity [--out <FILE>]` | Write this account's signed public identity, to exchange with the other side of a grant |
+| `obsidian service-account create --service-identity <FILE> --vault <V>:view [--expires <TIME>]` | Grant a service account signed up on the same server access to named vaults and seal their keys to it |
+| `obsidian service-account read <TOKEN> <REF> --issuer-identity <FILE> --issuer-fingerprint <HEX> [--reveal]` | Run as the service account: print one value from a granted vault, a field or a whole env-file item (`--reveal` overrides terminal hiding). Pass the password on stdin with `--password-stdin`, never as an argument |
+| `obsidian service-account revoke <TOKEN>` | Stop later server reads with this grant. It does not erase values or vault keys the service account already has |
 | `obsidian emergency copy <GRANT> <VAULT> --into <V> [--again]` | Copy the items of a released emergency vault into one of your own vaults (refuses a release this device already copied unless `--again` is given) |
 
 ### SSH keys and local agent
