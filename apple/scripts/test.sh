@@ -16,8 +16,20 @@ run() {
 }
 
 build_mac() {
-  xcodebuild build -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+  xcodebuild "${1:-build}" -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
     -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData"
+}
+
+shoot_mac() {
+  if ! launchctl print "gui/$(id -u)" >/dev/null 2>&1; then
+    echo "no desktop session for $(id -un), the Mac screens were not captured"
+    return 0
+  fi
+  mkdir -p "$build/screenshots"
+  TEST_RUNNER_OBSIDIAN_SHOTS="$build/screenshots" perl -e 'alarm(shift);exec(@ARGV)||die' 600 \
+    xcodebuild test-without-building -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
+    -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData" \
+    -only-testing:ObsidianTests/MacTourTests
 }
 
 if [ -n "${OBSIDIAN_TEST_SERVER:-}" ]; then
@@ -26,7 +38,7 @@ fi
 
 if [ "${1:-}" = "--ci" ]; then
   run -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests
-  build_mac
+  build_mac build-for-testing
   exit 0
 fi
 
@@ -53,6 +65,7 @@ if [ "${1:-}" = "--ui" ]; then
   bound="perl -e alarm(shift);exec(@ARGV)||die 4500"
 fi
 
+started=$(date +%s)
 failed=""
 note() {
   failed="$failed $1"
@@ -68,6 +81,7 @@ if [ "${1:-}" = "--tour" ]; then
   xcodebuild build-for-testing -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
     -destination "id=$phone_udid" -derivedDataPath "$build/DerivedData"
   action=test-without-building
+  deadline=$((started + 10200))
   bound="perl -e alarm(shift);exec(@ARGV)||die 1500"
 else
   rm -rf "$build/phone.xcresult" "$build/tablet.xcresult" "$build/mac.xcresult"
@@ -108,15 +122,26 @@ part=""
 shoot() {
   udid=$1 appearance=$2 name=$3
   shift 3
+  if [ -n "$bound" ]; then
+    left=$((deadline - $(date +%s)))
+    if [ "$left" -lt 60 ]; then
+      note "tour-$name${part:+-$part}-out-of-time"
+      return
+    fi
+    [ "$left" -ge "${bound##* }" ] || bound="${bound% *} $left"
+  fi
+  tour=testScreenshotTour
+  [ "$part" != design ] || tour=testDesignTour
   xcrun simctl ui "$udid" appearance "$appearance"
   [ "$part" = second ] || rm -rf "$build/screenshots/$name"
   mkdir -p "$build/screenshots/$name"
   TEST_RUNNER_OBSIDIAN_TOUR_PART="$part" TEST_RUNNER_OBSIDIAN_APPEARANCE="$appearance" TEST_RUNNER_OBSIDIAN_SHOTS="$build/screenshots/$name" \
-    run -destination "id=$udid" -only-testing:ObsidianUITests/ObsidianUITests/testScreenshotTour "$@" ||
+    run -destination "id=$udid" -only-testing:"ObsidianUITests/ObsidianUITests/$tour" "$@" ||
     note "tour-$name${part:+-$part}"
 }
 
 if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
+  build_mac build-for-testing && shoot_mac || note tour-mac
   shoot "$phone_udid" light phone-light
   shoot "$phone_udid" dark phone-dark
   xcrun simctl ui "$phone_udid" content_size accessibility-extra-extra-extra-large
@@ -134,6 +159,11 @@ if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
     shoot "$tablet_udid" light tablet-light
     shoot "$tablet_udid" dark tablet-dark
   done
+  part=design
+  shoot "$tablet_udid" light tablet-design
+  xcrun simctl shutdown "$tablet_udid"
+  xcrun simctl bootstatus "$phone_udid" -b >/dev/null
+  shoot "$phone_udid" light phone-design
 fi
 
 if [ -n "$failed" ]; then

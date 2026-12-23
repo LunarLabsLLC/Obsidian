@@ -58,7 +58,7 @@ struct VaultColumns: View {
                     items(width: proxy.size.width, drawer: mode == .drawer)
                 }
             }
-            .modifier(ToastLayer(active: model.editing == nil))
+            .modifier(ToastLayer(active: true))
             .disabled(drawerOpen)
             .accessibilityHidden(drawerOpen)
             .overlay {
@@ -103,7 +103,7 @@ struct VaultColumns: View {
     private func sidebar(_ mode: VaultSidebarMode, toggle: @escaping () -> Void) -> some View {
         VaultSidebar(mode: mode, showingSettings: showingSettings, toggle: toggle, select: select) {
             if drawerOpen { closeDrawer() }
-            showingSettings = true
+            model.leaveEditor { showingSettings = true }
         }
     }
 
@@ -157,7 +157,7 @@ struct VaultColumns: View {
             closeDrawer()
         }
         guard id != model.selectedVaultId else { return }
-        Task { await model.selectVault(id) }
+        model.leaveEditor(switchingTo: model.scope(for: id).name) { Task { await model.selectVault(id) } }
     }
 }
 #endif
