@@ -9,6 +9,7 @@ if [ "${2:-}" != clean ]; then
     PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" bash "$0" "$mode" clean
 fi
 
+export OBSIDIAN_STARTED="$(date +%s)"
 export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal
