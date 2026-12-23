@@ -5,20 +5,24 @@ use obsidian_keys::OrgId;
 use obsidian_sync::cbor::encode;
 use serde::{Deserialize, Serialize};
 use serde_bytes::Bytes;
-use sqlx::{Any, AnyPool, Transaction};
+use sqlx::{Any, AnyConnection, AnyPool, Transaction};
 use tokio::sync::MutexGuard;
 
 use crate::AppState;
-use crate::state::timestamp;
+use crate::state::{now_secs, timestamp};
 use crate::store::devices::DeviceId;
+use crate::store::sync::int;
 use crate::store::{Dialect, begin_read, begin_write};
 
 pub mod checkpoint;
+pub mod retention;
 
 pub use checkpoint::{
     AUDIT_CHECKPOINT_LABEL, AUDIT_CHECKPOINT_VERSION, AuditCheckpoint, CheckpointError,
-    MAX_CHECKPOINT_LEN, create_checkpoint, create_checkpoint_at,
+    ExportStart, MAX_CHECKPOINT_LEN, create_checkpoint, create_checkpoint_at, export_start,
+    record_checkpoint_at,
 };
+pub use retention::{AuditRetention, StartCheck};
 
 pub const AUDIT_HASH_LABEL: &str = "obsidian/v1/audit-log";
 pub const AUDIT_BOUND_HASH_LABEL: &str = "obsidian/v2/audit-log";
@@ -139,6 +143,7 @@ pub enum Event {
     AccountDeletionCancelled,
     AccountDeleted,
     AccountDeletionNoticeSent,
+    AuditEntriesRemoved,
 }
 
 impl Event {
@@ -204,6 +209,7 @@ impl Event {
             Self::AccountDeletionCancelled => "account.deletion.cancelled",
             Self::AccountDeleted => "account.deleted",
             Self::AccountDeletionNoticeSent => "account.deletion.notice.sent",
+            Self::AuditEntriesRemoved => "audit.entries.removed",
         }
     }
 }
@@ -370,6 +376,15 @@ pub enum ChainError {
     Database(#[from] sqlx::Error),
     #[error("audit log entry {0} does not continue the chain")]
     Broken(i64),
+    #[error(
+        "older audit log entries were removed; the checkpoint key and the retention days are \
+         needed to check the rest"
+    )]
+    StartUnchecked,
+    #[error("audit log entries up to {0} are gone without a valid signed checkpoint")]
+    StartUnproven(i64),
+    #[error("audit log entries up to {0} were removed before the retention limit")]
+    StartTooRecent(i64),
 }
 
 type RawRow = (
@@ -419,24 +434,49 @@ impl FormatGuard {
 }
 
 pub async fn verify_chain(db: &AnyPool) -> Result<u64, ChainError> {
-    Ok(verified_rows(db).await?.len() as u64)
+    Ok(verified_log(db, None, now_secs()).await?.rows.len() as u64)
 }
 
-async fn verified_rows(db: &AnyPool) -> Result<Vec<Row>, ChainError> {
+pub(crate) struct VerifiedLog {
+    pub start: Option<AuditCheckpoint>,
+    pub rows: Vec<Row>,
+}
+
+pub(crate) async fn verified_log(
+    db: &AnyPool,
+    check: Option<&StartCheck>,
+    now: u64,
+) -> Result<VerifiedLog, ChainError> {
     let mut transaction = begin_read(db).await?;
-    let raw: Vec<RawRow> = sqlx::query_as(
+    let start = retention::log_start(&mut transaction, check, now).await?;
+    let raw = raw_rows(&mut transaction, i64::MAX).await?;
+    transaction.commit().await?;
+    let rows = chained(raw, start.as_ref())?;
+    if let Some(start) = start.as_ref().filter(|_| rows.is_empty()) {
+        return Err(ChainError::Broken(int(start.seq.saturating_add(1))));
+    }
+    Ok(VerifiedLog { start, rows })
+}
+
+async fn raw_rows(db: &mut AnyConnection, through: i64) -> Result<Vec<RawRow>, sqlx::Error> {
+    sqlx::query_as(
         "SELECT a.seq, a.at, a.event, a.account_id, a.device_id, a.prev_hash, a.hash, \
          a.hash_format, o.org_id, o.subject_account_id \
-         FROM audit_log a LEFT JOIN org_audit_entries o ON o.seq = a.seq ORDER BY a.seq",
+         FROM audit_log a LEFT JOIN org_audit_entries o ON o.seq = a.seq \
+         WHERE a.seq <= $1 ORDER BY a.seq",
     )
-    .fetch_all(&mut *transaction)
-    .await?;
-    transaction.commit().await?;
+    .bind(through)
+    .fetch_all(db)
+    .await
+}
+
+fn chained(raw: Vec<RawRow>, start: Option<&AuditCheckpoint>) -> Result<Vec<Row>, ChainError> {
     let mut rows = Vec::with_capacity(raw.len());
-    let mut expected_prev = GENESIS_HASH.to_vec();
+    let mut expected_prev = start.map_or(GENESIS_HASH, |start| start.hash).to_vec();
+    let first_seq = start.map_or(1, |start| int(start.seq.saturating_add(1)));
     let mut formats = FormatGuard::new();
     for (expected_seq, (seq, at, event, account, device, prev_hash, hash, format, org, subject)) in
-        (1..).zip(raw)
+        (first_seq..).zip(raw)
     {
         let format = HashFormat::from_id(format)
             .filter(|format| formats.admit(*format))
@@ -480,12 +520,19 @@ pub enum ExportError {
     Json(#[from] serde_json::Error),
 }
 
-pub async fn export_json_lines(db: &AnyPool) -> Result<Vec<u8>, ExportError> {
-    encode_json_lines(verified_rows(db).await?)
+pub async fn export_json_lines(
+    db: &AnyPool,
+    check: Option<&StartCheck>,
+) -> Result<Vec<u8>, ExportError> {
+    encode_json_lines(verified_log(db, check, now_secs()).await?.rows)
 }
 
-pub async fn export_org_json_lines(db: &AnyPool, org: OrgId) -> Result<Vec<u8>, ExportError> {
-    let mut rows = verified_rows(db).await?;
+pub async fn export_org_json_lines(
+    db: &AnyPool,
+    org: OrgId,
+    check: Option<&StartCheck>,
+) -> Result<Vec<u8>, ExportError> {
+    let mut rows = verified_log(db, check, now_secs()).await?.rows;
     rows.retain(|row| row.format == HashFormat::Bound && row.org.as_deref() == Some(&org.0[..]));
     encode_json_lines(rows)
 }

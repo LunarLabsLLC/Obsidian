@@ -372,7 +372,7 @@ fn contact_requests_waits_and_opens_released_grant_to_recover_vault_keys() {
 
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         assert!(!json.contains(secret_title));
@@ -876,7 +876,7 @@ fn owner_revocation_blocks_request_and_release_and_is_idempotent() {
         assert_eq!(revoked_rows, [owner_entry.clone(), owner_entry]);
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         for grant in [&requested_grant, &idle_grant] {
@@ -1872,7 +1872,7 @@ fn released_contact_reads_only_the_granted_vault_and_the_owner_registry() {
         }
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         assert!(!json.contains(&data_encoding::HEXLOWER.encode(&owner_dev.vault.0)));

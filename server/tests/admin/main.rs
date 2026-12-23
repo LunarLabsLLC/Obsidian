@@ -1,6 +1,8 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod account;
+
 use std::process::Output;
 use std::sync::atomic::{AtomicU8, Ordering};
 

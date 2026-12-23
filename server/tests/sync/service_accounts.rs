@@ -245,7 +245,7 @@ fn fresh_service_client_opens_only_scoped_vaults_until_the_issuer_revokes() {
         );
 
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         assert!(!json.contains(&data_encoding::HEXLOWER.encode(&token.0)));
@@ -472,7 +472,7 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
             ]
         );
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         let entry = json

@@ -7,8 +7,13 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 use sqlx::AnyPool;
 
-use super::{ChainEntry, ChainError, FormatGuard, GENESIS_HASH, HashFormat, verified_rows};
+use super::retention::log_start;
+use super::{
+    ChainEntry, ChainError, FormatGuard, GENESIS_HASH, HashFormat, StartCheck, VerifiedLog,
+    verified_log,
+};
 use crate::state::now_secs;
+use crate::store::sync::{int, uint};
 
 pub const AUDIT_CHECKPOINT_LABEL: &str = "obsidian/v1/audit-checkpoint";
 pub const AUDIT_CHECKPOINT_VERSION: u64 = 1;
@@ -21,6 +26,15 @@ pub enum CheckpointError {
     Database,
     #[error("audit log entry {0} does not continue the chain")]
     BrokenChain(i64),
+    #[error(
+        "older audit log entries were removed; the checkpoint key and the retention days are \
+         needed to check the rest"
+    )]
+    StartUnchecked,
+    #[error("audit log entries up to {0} are gone without a valid signed checkpoint")]
+    StartUnproven(i64),
+    #[error("audit log entries up to {0} were removed before the retention limit")]
+    StartTooRecent(i64),
     #[error("unsupported audit checkpoint version {0}")]
     UnsupportedVersion(u64),
     #[error("unsupported audit checkpoint signature algorithm")]
@@ -56,24 +70,104 @@ pub struct AuditCheckpoint {
     pub signature: [u8; SIGNATURE_LEN],
 }
 
+impl From<ChainError> for CheckpointError {
+    fn from(error: ChainError) -> Self {
+        match error {
+            ChainError::Database(_) => Self::Database,
+            ChainError::Broken(seq) => Self::BrokenChain(seq),
+            ChainError::StartUnchecked => Self::StartUnchecked,
+            ChainError::StartUnproven(seq) => Self::StartUnproven(seq),
+            ChainError::StartTooRecent(seq) => Self::StartTooRecent(seq),
+        }
+    }
+}
+
+pub struct ExportStart {
+    pub checkpoint: AuditCheckpoint,
+    pub min_age_secs: u64,
+}
+
 pub async fn create_checkpoint(
     db: &AnyPool,
     signing_key: &SigningKey,
+    check: Option<&StartCheck>,
 ) -> Result<AuditCheckpoint, CheckpointError> {
-    create_checkpoint_at(db, signing_key, now_secs()).await
+    create_checkpoint_at(db, signing_key, check, now_secs()).await
 }
 
 pub async fn create_checkpoint_at(
     db: &AnyPool,
     signing_key: &SigningKey,
+    check: Option<&StartCheck>,
     issued_at: u64,
 ) -> Result<AuditCheckpoint, CheckpointError> {
-    let rows = verified_rows(db).await.map_err(|error| match error {
-        ChainError::Database(_) => CheckpointError::Database,
-        ChainError::Broken(seq) => CheckpointError::BrokenChain(seq),
-    })?;
-    let row_count = u64::try_from(rows.len()).map_err(|_| CheckpointError::InvalidState)?;
-    let (seq, hash) = match rows.last() {
+    sign_log(
+        &verified_log(db, check, issued_at).await?,
+        signing_key,
+        issued_at,
+    )
+}
+
+pub async fn record_checkpoint_at(
+    db: &AnyPool,
+    signing_key: &SigningKey,
+    check: Option<&StartCheck>,
+    issued_at: u64,
+) -> Result<AuditCheckpoint, CheckpointError> {
+    let log = verified_log(db, check, issued_at).await?;
+    let checkpoint = sign_log(&log, signing_key, issued_at)?;
+    let latest: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT checkpoint FROM audit_checkpoints ORDER BY seq DESC LIMIT 1")
+            .fetch_optional(db)
+            .await
+            .map_err(|_| CheckpointError::Database)?;
+    if let Some(latest) = latest {
+        let latest = AuditCheckpoint::from_cbor(&latest)?;
+        checkpoint.verify_continuity(&latest, &signing_key.verifying_key())?;
+        if checkpoint.seq == latest.seq {
+            return Ok(checkpoint);
+        }
+        let covered = match &log.start {
+            Some(start) if start.seq == latest.seq => start.hash == latest.hash,
+            _ => log
+                .rows
+                .iter()
+                .any(|row| uint(row.seq) == latest.seq && row.hash == latest.hash),
+        };
+        if !covered {
+            return Err(CheckpointError::Fork { seq: latest.seq });
+        }
+    }
+    if checkpoint.seq > 0 {
+        sqlx::query("INSERT INTO audit_checkpoints (seq, checkpoint) VALUES ($1, $2)")
+            .bind(int(checkpoint.seq))
+            .bind(checkpoint.to_cbor())
+            .execute(db)
+            .await
+            .map_err(|_| CheckpointError::Database)?;
+    }
+    Ok(checkpoint)
+}
+
+pub async fn export_start(
+    db: &AnyPool,
+    check: Option<&StartCheck>,
+) -> Result<Option<AuditCheckpoint>, ChainError> {
+    let mut connection = db.acquire().await?;
+    log_start(&mut connection, check, now_secs()).await
+}
+
+fn sign_log(
+    log: &VerifiedLog,
+    signing_key: &SigningKey,
+    issued_at: u64,
+) -> Result<AuditCheckpoint, CheckpointError> {
+    let removed = log.start.as_ref().map_or(0, |start| start.row_count);
+    let row_count = u64::try_from(log.rows.len())
+        .ok()
+        .and_then(|kept| kept.checked_add(removed))
+        .ok_or(CheckpointError::InvalidState)?;
+    let (seq, hash) = match log.rows.last() {
         Some(row) => {
             let seq = u64::try_from(row.seq).map_err(|_| CheckpointError::InvalidState)?;
             let hash = <[u8; KEY_LEN]>::try_from(row.hash.as_slice())
@@ -192,16 +286,42 @@ impl AuditCheckpoint {
         &self,
         expected_key: &VerifyingKey,
         export_jsonl: &[u8],
+        start: Option<&ExportStart>,
     ) -> Result<(), CheckpointError> {
         self.verify(expected_key)?;
-        let summary = verify_export_chain(export_jsonl, None)?;
+        self.match_export(expected_key, export_jsonl, start, None)
+            .map(drop)
+    }
+
+    fn match_export(
+        &self,
+        expected_key: &VerifyingKey,
+        export_jsonl: &[u8],
+        start: Option<&ExportStart>,
+        target_seq: Option<u64>,
+    ) -> Result<ExportSummary, CheckpointError> {
+        if let Some(ExportStart {
+            checkpoint,
+            min_age_secs,
+        }) = start
+        {
+            self.verify_continuity(checkpoint, expected_key)?;
+            if checkpoint.issued_at.saturating_add(*min_age_secs) > self.issued_at {
+                return Err(CheckpointError::StartTooRecent(int(checkpoint.seq)));
+            }
+        }
+        let summary = verify_export_chain(
+            export_jsonl,
+            start.map(|start| &start.checkpoint),
+            target_seq,
+        )?;
         if self.seq != summary.last_seq
             || self.hash != summary.last_hash
             || self.row_count != summary.row_count
         {
             return Err(CheckpointError::ExportMismatch);
         }
-        Ok(())
+        Ok(summary)
     }
 
     pub fn verify_continuity(
@@ -242,20 +362,19 @@ impl AuditCheckpoint {
         previous: &Self,
         expected_key: &VerifyingKey,
         export_jsonl: &[u8],
+        start: Option<&ExportStart>,
     ) -> Result<(), CheckpointError> {
         self.verify_continuity(previous, expected_key)?;
-        let target = (previous.seq > 0).then_some(previous.seq);
-        let summary = verify_export_chain(export_jsonl, target)?;
-        if self.seq != summary.last_seq
-            || self.hash != summary.last_hash
-            || self.row_count != summary.row_count
-        {
-            return Err(CheckpointError::ExportMismatch);
+        let summary = self.match_export(expected_key, export_jsonl, start, Some(previous.seq))?;
+        match start {
+            Some(start) if previous.seq <= start.checkpoint.seq => {
+                start.checkpoint.verify_continuity(previous, expected_key)
+            }
+            _ if previous.seq > 0 && summary.target_hash != Some(previous.hash) => {
+                Err(CheckpointError::Fork { seq: previous.seq })
+            }
+            _ => Ok(()),
         }
-        if previous.seq > 0 && summary.target_hash != Some(previous.hash) {
-            return Err(CheckpointError::Fork { seq: previous.seq });
-        }
-        Ok(())
     }
 
     fn wire(&self, signed: bool) -> WireCheckpoint {
@@ -290,13 +409,17 @@ struct ExportSummary {
 
 fn verify_export_chain(
     export_jsonl: &[u8],
+    start: Option<&AuditCheckpoint>,
     target_seq: Option<u64>,
 ) -> Result<ExportSummary, CheckpointError> {
+    let (start_seq, start_hash, removed) = start.map_or((0, GENESIS_HASH, 0), |start| {
+        (start.seq, start.hash, start.row_count)
+    });
     if export_jsonl.is_empty() {
         return Ok(ExportSummary {
-            last_seq: 0,
-            last_hash: GENESIS_HASH,
-            row_count: 0,
+            last_seq: start_seq,
+            last_hash: start_hash,
+            row_count: removed,
             target_hash: None,
         });
     }
@@ -305,10 +428,10 @@ fn verify_export_chain(
             .unwrap_or(u64::MAX);
         return Err(CheckpointError::MalformedExport(line));
     };
-    let mut expected_prev = GENESIS_HASH;
-    let mut expected_seq: i64 = 1;
-    let mut last_seq: u64 = 0;
-    let mut row_count: u64 = 0;
+    let mut expected_prev = start_hash;
+    let mut expected_seq = int(start_seq.saturating_add(1));
+    let mut last_seq = start_seq;
+    let mut row_count = removed;
     let mut target_hash = None;
     let mut formats = FormatGuard::new();
     for (index, raw_line) in body.split(|&byte| byte == b'\n').enumerate() {

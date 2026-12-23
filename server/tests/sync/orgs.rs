@@ -2285,6 +2285,7 @@ fn org_report(h: &Harness, id: OrgId) -> Vec<u8> {
     h.rt.block_on(obsidian_server::audit::export_org_json_lines(
         &h.server.state.db,
         id,
+        None,
     ))
     .unwrap()
 }

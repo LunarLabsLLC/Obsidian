@@ -12,17 +12,21 @@ use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_crypto::{KEY_LEN, PUBLIC_KEY_LEN, SigningKey, SymmetricKey, VerifyingKey};
 use obsidian_keys::OrgId;
+use obsidian_server::account::operator as account_operator;
 use obsidian_server::admin::factor::Enrolment;
 use obsidian_server::admin::operator::{self, OperatorError};
 use obsidian_server::audit::{
-    AuditCheckpoint, MAX_CHECKPOINT_LEN, create_checkpoint, export_json_lines,
-    export_org_json_lines, page_json_lines,
+    AuditCheckpoint, ChainError, ExportError, ExportStart, MAX_CHECKPOINT_LEN, create_checkpoint,
+    export_json_lines, export_org_json_lines, export_start, page_json_lines, record_checkpoint_at,
 };
 use obsidian_server::auth::sealed::Sealer;
 use obsidian_server::auth::setup_key;
+use obsidian_server::config::{audit_retention_from_env, days};
 use obsidian_server::instance::{MaintenanceUpdateError, maintenance_status, set_maintenance};
+use obsidian_server::mail::{Mailer, format_utc};
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
+use obsidian_server::state::now_secs;
 use obsidian_server::store::{Dialect, connect_for_operator, connect_for_read};
 use obsidian_server::{AppState, Config, router};
 use tokio::net::TcpListener;
@@ -42,6 +46,7 @@ async fn main() -> ExitCode {
             Some("audit-verify") => Some(audit_verify(args)),
             Some("maintenance") => Some(maintenance(args).await.map_err(Cow::Borrowed)),
             Some("admin") => Some(admin(args).await.map_err(Cow::Borrowed)),
+            Some("account") => Some(account(args).await),
             _ => None,
         };
     if let Some(result) = operator {
@@ -175,13 +180,7 @@ async fn admin(args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     let [command @ ("grant" | "recover" | "revoke"), id] = args.as_slice() else {
         return Err(USAGE);
     };
-    let account = AccountId(
-        HEXLOWER
-            .decode(id.as_bytes())
-            .ok()
-            .and_then(|bytes| bytes.try_into().ok())
-            .ok_or(USAGE)?,
-    );
+    let account = account_id(id).ok_or(USAGE)?;
     let config = Config::from_env().map_err(|_| "admin could not read the server configuration")?;
     let db = connect_for_operator(&config.database_url)
         .await
@@ -206,6 +205,87 @@ async fn admin(args: impl Iterator<Item = OsString>) -> Result<(), &'static str>
     }
     .map_err(explain)?;
     print_enrolment(&enrolment).map_err(|_| "admin could not write stdout")
+}
+
+fn account_id(hex: &str) -> Option<AccountId> {
+    HEXLOWER
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(AccountId)
+}
+
+async fn account(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex>";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE)?;
+    let [command, id] = args.as_slice() else {
+        return Err(USAGE.into());
+    };
+    let account = account_id(id).ok_or(USAGE)?;
+    let delete = match command.as_str() {
+        "delete" => true,
+        "cancel" => false,
+        _ => return Err(USAGE.into()),
+    };
+    let config =
+        Config::from_env().map_err(|_| "account could not read the server configuration")?;
+    let mailer = config
+        .smtp
+        .as_ref()
+        .map(Mailer::new)
+        .transpose()
+        .map_err(|_| "account could not read the mail settings")?;
+    let db = connect_for_operator(&config.database_url)
+        .await
+        .map_err(|_| "account could not open the database")?;
+    let explain = |error: account_operator::OperatorError| -> Cow<'static, str> {
+        use account_operator::OperatorError;
+        match error {
+            OperatorError::Blocked(orgs) => format!(
+                "account: remove the other members of these organizations first: {}",
+                orgs.iter()
+                    .map(|org| HEXLOWER.encode(&org.0))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+            .into(),
+            OperatorError::Database(_) => "account could not update the instance".into(),
+            error => format!("account: {error}").into(),
+        }
+    };
+    let message = if delete {
+        let scheduled = account_operator::schedule_deletion(&db, account)
+            .await
+            .map_err(explain)?;
+        let notice = match &mailer {
+            _ if !scheduled.added => "deletion was already scheduled, nothing changed",
+            None => "no notice was sent: mail is off",
+            Some(mailer) => match account_operator::notify(
+                &db,
+                mailer,
+                &config.public_url,
+                account,
+                scheduled.due_at,
+            )
+            .await
+            {
+                Ok(true) => "the owner was notified by mail",
+                Ok(false) => "no notice was sent: no contact email, or the mail failed",
+                Err(_) => "the owner was notified by mail, but the audit log has no entry for it",
+            },
+        };
+        format!("deletion due {}; {notice}", format_utc(scheduled.due_at))
+    } else {
+        account_operator::cancel_deletion(&db, account)
+            .await
+            .map_err(explain)?;
+        "deletion cancelled".to_owned()
+    };
+    writeln!(std::io::stdout().lock(), "{message}")
+        .map_err(|_| "account could not write stdout".into())
 }
 
 async fn list_admins(json_output: bool) -> Result<(), &'static str> {
@@ -259,13 +339,20 @@ fn print_enrolment(enrolment: &Enrolment) -> std::io::Result<()> {
 }
 
 async fn audit_export(mut args: impl Iterator<Item = OsString>) -> Result<(), &'static str> {
-    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>] [--out <file>]";
+    const USAGE: &str = "usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>] [--out <file>] | --start [--out <file>]";
     let mut org: Option<OrgId> = None;
     let mut after: Option<i64> = None;
     let mut limit: Option<usize> = None;
+    let mut start = false;
     let mut out_path: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--start") => {
+                if start {
+                    return Err(USAGE);
+                }
+                start = true;
+            }
             Some("--org") => {
                 if org.is_some() {
                     return Err(USAGE);
@@ -325,15 +412,36 @@ async fn audit_export(mut args: impl Iterator<Item = OsString>) -> Result<(), &'
             _ => return Err(USAGE),
         }
     }
+    if start && (org.is_some() || after.is_some() || limit.is_some()) {
+        return Err(USAGE);
+    }
     let url = database_url("audit export requires OBSIDIAN_DATABASE_URL")?;
+    let retention = audit_retention_from_env()
+        .map_err(|_| "audit export could not read the audit retention settings")?;
+    let check = retention.as_ref().map(|retention| &retention.check);
     let db = connect_for_read(&url)
         .await
         .map_err(|_| "audit export could not open the database")?;
     let output = match org {
-        Some(org) => export_org_json_lines(&db, org).await,
-        None => export_json_lines(&db).await,
+        _ if start => match export_start(&db, check).await {
+            Ok(None) => return Err("audit export: no entries were removed, the log starts at 1"),
+            Ok(Some(checkpoint)) => {
+                let mut json = checkpoint.to_json();
+                json.push(b'\n');
+                Ok(json)
+            }
+            Err(error) => Err(error.into()),
+        },
+        Some(org) => export_org_json_lines(&db, org, check).await,
+        None => export_json_lines(&db, check).await,
     }
-    .map_err(|_| "audit export could not verify and encode the ledger")?;
+    .map_err(|error| match error {
+        ExportError::Chain(ChainError::StartUnchecked) => {
+            "audit export needs OBSIDIAN_AUDIT_RETENTION_DAYS and \
+             OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY: older entries were removed"
+        }
+        _ => "audit export could not verify and encode the ledger",
+    })?;
     let output = if after.is_some() || limit.is_some() {
         page_json_lines(&output, after.unwrap_or(0), limit.unwrap_or(usize::MAX))
             .map_err(|_| "audit export could not verify and encode the ledger")?
@@ -404,11 +512,19 @@ fn load_checkpoint_signing_key(path: &Path) -> Result<SigningKey, &'static str> 
 async fn audit_checkpoint(
     mut args: impl Iterator<Item = OsString>,
 ) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server audit-checkpoint [--cbor] [--out <file>]";
+    const USAGE: &str =
+        "usage: obsidian-server audit-checkpoint [--record] [--cbor] [--out <file>]";
     let mut cbor = false;
+    let mut record = false;
     let mut out_path: Option<PathBuf> = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--record") => {
+                if record {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                record = true;
+            }
             Some("--cbor") => {
                 if cbor {
                     return Err(Cow::Borrowed(USAGE));
@@ -438,12 +554,27 @@ async fn audit_checkpoint(
         .map_err(Cow::Borrowed)?,
     );
     let signing_key = load_checkpoint_signing_key(&key_path).map_err(Cow::Borrowed)?;
-    let db = connect_for_read(&url)
-        .await
-        .map_err(|_| Cow::Borrowed("audit checkpoint could not open the database"))?;
-    let checkpoint = create_checkpoint(&db, &signing_key)
-        .await
-        .map_err(|error| Cow::Owned(error.to_string()))?;
+    let retention = audit_retention_from_env()
+        .map_err(|_| "audit checkpoint could not read the audit retention settings")?;
+    let check = retention.as_ref().map(|retention| &retention.check);
+    if check.is_some_and(|check| check.signer != signing_key.verifying_key()) {
+        return Err(
+            "audit checkpoint signing key does not match OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY"
+                .into(),
+        );
+    }
+    let db = if record {
+        connect_for_operator(&url).await
+    } else {
+        connect_for_read(&url).await
+    }
+    .map_err(|_| Cow::Borrowed("audit checkpoint could not open the database"))?;
+    let checkpoint = if record {
+        record_checkpoint_at(&db, &signing_key, check, now_secs()).await
+    } else {
+        create_checkpoint(&db, &signing_key, check).await
+    }
+    .map_err(|error| Cow::Owned(error.to_string()))?;
     let output = if cbor {
         checkpoint.to_cbor()
     } else {
@@ -535,11 +666,13 @@ fn read_export_input(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor] [--json]";
+    const USAGE: &str = "usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file> [--start <file> --retention-days <days>]] [--cbor] [--json]";
     let mut key_hex: Option<String> = None;
     let mut checkpoint_path: Option<PathBuf> = None;
     let mut previous_path: Option<PathBuf> = None;
     let mut export_path: Option<PathBuf> = None;
+    let mut start_path: Option<PathBuf> = None;
+    let mut min_age_secs: Option<u64> = None;
     let mut cbor_only = false;
     let mut json_output = false;
 
@@ -585,6 +718,26 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
                 }
                 export_path = Some(PathBuf::from(value));
             }
+            Some("--start") => {
+                if start_path.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                let value = args.next().ok_or(Cow::Borrowed(USAGE))?;
+                if value.is_empty() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                start_path = Some(PathBuf::from(value));
+            }
+            Some("--retention-days") => {
+                if min_age_secs.is_some() {
+                    return Err(Cow::Borrowed(USAGE));
+                }
+                min_age_secs = Some(
+                    args.next()
+                        .and_then(|value| value.to_str().and_then(days))
+                        .ok_or(Cow::Borrowed(USAGE))?,
+                );
+            }
             Some("--cbor") => {
                 if cbor_only {
                     return Err(Cow::Borrowed(USAGE));
@@ -603,6 +756,11 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
 
     let key_hex = key_hex.ok_or(Cow::Borrowed(USAGE))?;
     let checkpoint_path = checkpoint_path.ok_or(Cow::Borrowed(USAGE))?;
+    if start_path.is_some() != min_age_secs.is_some()
+        || (start_path.is_some() && export_path.is_none())
+    {
+        return Err(Cow::Borrowed(USAGE));
+    }
     let verifying_key = parse_verifying_key(&key_hex).map_err(Cow::Borrowed)?;
     let checkpoint = read_checkpoint_file(
         &checkpoint_path,
@@ -621,6 +779,21 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
             )
         })
         .transpose()?;
+    let start = start_path
+        .zip(min_age_secs)
+        .map(|(path, min_age_secs)| {
+            read_checkpoint_file(
+                &path,
+                cbor_only,
+                "audit verify could not read the start checkpoint file",
+                Some("start checkpoint"),
+            )
+            .map(|checkpoint| ExportStart {
+                checkpoint,
+                min_age_secs,
+            })
+        })
+        .transpose()?;
     let export = export_path
         .as_deref()
         .map(read_export_input)
@@ -629,10 +802,12 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
 
     match (&previous, export.as_deref()) {
         (Some(previous), Some(export)) => {
-            checkpoint.verify_export_continuity(previous, &verifying_key, export)
+            checkpoint.verify_export_continuity(previous, &verifying_key, export, start.as_ref())
         }
         (Some(previous), None) => checkpoint.verify_continuity(previous, &verifying_key),
-        (None, Some(export)) => checkpoint.verify_against_export(&verifying_key, export),
+        (None, Some(export)) => {
+            checkpoint.verify_against_export(&verifying_key, export, start.as_ref())
+        }
         (None, None) => checkpoint.verify(&verifying_key),
     }
     .map_err(|error| Cow::Owned(error.to_string()))?;
@@ -649,6 +824,9 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
         if let Some(previous) = &previous {
             payload["previous_seq"] = serde_json::json!(previous.seq);
         }
+        if let Some(start) = &start {
+            payload["start_seq"] = serde_json::json!(start.checkpoint.seq);
+        }
         return serde_json::to_writer(&mut stdout, &payload)
             .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io))
             .and_then(|()| stdout.flush().map_err(serde_json::Error::io))
@@ -663,6 +841,9 @@ fn audit_verify(mut args: impl Iterator<Item = OsString>) -> Result<(), Cow<'sta
     );
     if let Some(previous) = &previous {
         let _ = write!(summary, " previous_seq={}", previous.seq);
+    }
+    if let Some(start) = &start {
+        let _ = write!(summary, " start_seq={}", start.checkpoint.seq);
     }
     if export.is_some() {
         summary.push_str(" export=ok");
@@ -700,6 +881,7 @@ fn healthcheck(mut address: SocketAddr) -> std::io::Result<()> {
 
 async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     let state = AppState::open(config).await?;
+    let deletion_record_secs = config.deletion_record_secs;
     let sweeper = state.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
@@ -769,6 +951,23 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(0) => {}
                 Ok(deleted) => tracing::info!(deleted, "due accounts deleted"),
                 Err(error) => tracing::warn!(%error, "account deletion sweep failed"),
+            }
+            let now = obsidian_server::state::now_secs();
+            if let Some(kept) = deletion_record_secs {
+                let retired = obsidian_server::store::deletion::retire_records(
+                    &collector.db,
+                    now.saturating_sub(kept),
+                );
+                match retired.await {
+                    Ok(0) => {}
+                    Ok(retired) => tracing::info!(retired, "old deletion records reduced"),
+                    Err(error) => tracing::warn!(%error, "deletion record sweep failed"),
+                }
+            }
+            match obsidian_server::audit::retention::remove_expired(&collector, now).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "expired audit log entries removed"),
+                Err(error) => tracing::warn!(%error, "audit log retention failed"),
             }
         }
     });

@@ -494,7 +494,7 @@ fn the_audit_log_holds_no_entries_and_maintenance_holds_writes() {
 
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         assert!(json.contains("vault.membership.appended"));

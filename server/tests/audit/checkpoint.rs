@@ -39,7 +39,7 @@ async fn checkpoint_creation_and_export_verification_on_sqlite() {
     let key = test_key(0x11);
     let vk = key.verifying_key();
 
-    let empty_cp = create_checkpoint_at(&server.state.db, &key, 1_700_000_000)
+    let empty_cp = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_000)
         .await
         .unwrap();
     assert_eq!(empty_cp.version, AUDIT_CHECKPOINT_VERSION);
@@ -49,9 +49,11 @@ async fn checkpoint_creation_and_export_verification_on_sqlite() {
     assert_eq!(empty_cp.row_count, 0);
     assert_eq!(empty_cp.issued_at, 1_700_000_000);
     empty_cp.verify(&vk).unwrap();
-    let empty_export = export_json_lines(&server.state.db).await.unwrap();
+    let empty_export = export_json_lines(&server.state.db, None).await.unwrap();
     assert!(empty_export.is_empty());
-    empty_cp.verify_against_export(&vk, &empty_export).unwrap();
+    empty_cp
+        .verify_against_export(&vk, &empty_export, None)
+        .unwrap();
     assert_eq!(
         AuditCheckpoint::from_cbor(&empty_cp.to_cbor()).unwrap(),
         empty_cp
@@ -85,24 +87,28 @@ async fn checkpoint_creation_and_export_verification_on_sqlite() {
         .unwrap();
     drop(rolled_back);
 
-    let checkpoint = create_checkpoint(&server.state.db, &key).await.unwrap();
+    let checkpoint = create_checkpoint(&server.state.db, &key, None)
+        .await
+        .unwrap();
     assert_eq!(checkpoint.version, AUDIT_CHECKPOINT_VERSION);
     assert_eq!(checkpoint.signer, vk.to_bytes());
     assert_eq!(checkpoint.seq, 3);
     assert_eq!(checkpoint.row_count, 3);
     assert_ne!(checkpoint.hash, GENESIS_HASH);
 
-    let export = export_json_lines(&server.state.db).await.unwrap();
+    let export = export_json_lines(&server.state.db, None).await.unwrap();
     checkpoint.verify(&vk).unwrap();
-    checkpoint.verify_against_export(&vk, &export).unwrap();
+    checkpoint
+        .verify_against_export(&vk, &export, None)
+        .unwrap();
 
     let from_cbor = AuditCheckpoint::from_cbor(&checkpoint.to_cbor()).unwrap();
     assert_eq!(from_cbor, checkpoint);
-    from_cbor.verify_against_export(&vk, &export).unwrap();
+    from_cbor.verify_against_export(&vk, &export, None).unwrap();
 
     let from_json = AuditCheckpoint::from_json(&checkpoint.to_json()).unwrap();
     assert_eq!(from_json, checkpoint);
-    from_json.verify_against_export(&vk, &export).unwrap();
+    from_json.verify_against_export(&vk, &export, None).unwrap();
 }
 
 #[tokio::test]
@@ -120,7 +126,11 @@ async fn checkpoint_creation_refuses_tampered_or_broken_ledger() {
     .await;
     append_event(&server, Event::LoginFailed, Some(account), None).await;
 
-    assert!(create_checkpoint(&server.state.db, &key).await.is_ok());
+    assert!(
+        create_checkpoint(&server.state.db, &key, None)
+            .await
+            .is_ok()
+    );
 
     sqlx::query("DROP TRIGGER audit_log_no_update")
         .execute(&server.state.db)
@@ -132,13 +142,13 @@ async fn checkpoint_creation_refuses_tampered_or_broken_ledger() {
         .unwrap();
 
     assert_eq!(
-        create_checkpoint(&server.state.db, &key).await,
+        create_checkpoint(&server.state.db, &key, None).await,
         Err(CheckpointError::BrokenChain(2))
     );
 
     let second_server = sqlite_server().await;
     append_event(&second_server, Event::LoginFailed, None, None).await;
-    let tip = create_checkpoint(&second_server.state.db, &key)
+    let tip = create_checkpoint(&second_server.state.db, &key, None)
         .await
         .unwrap();
     sqlx::query(
@@ -151,7 +161,7 @@ async fn checkpoint_creation_refuses_tampered_or_broken_ledger() {
     .unwrap();
 
     assert_eq!(
-        create_checkpoint(&second_server.state.db, &key).await,
+        create_checkpoint(&second_server.state.db, &key, None).await,
         Err(CheckpointError::BrokenChain(2))
     );
 }
@@ -178,14 +188,14 @@ async fn checkpoint_verification_refuses_wrong_key_and_tampered_fields() {
         Some([2; 16]),
     )
     .await;
-    let cp = create_checkpoint_at(&server.state.db, &key, 1_700_000_123)
+    let cp = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_123)
         .await
         .unwrap();
-    let export = export_json_lines(&server.state.db).await.unwrap();
+    let export = export_json_lines(&server.state.db, None).await.unwrap();
 
     assert_eq!(cp.verify(&other_vk), Err(CheckpointError::SignerMismatch));
     assert_eq!(
-        cp.verify_against_export(&other_vk, &export),
+        cp.verify_against_export(&other_vk, &export, None),
         Err(CheckpointError::SignerMismatch)
     );
 
@@ -255,12 +265,14 @@ async fn checkpoint_verification_refuses_truncated_or_altered_export() {
     )
     .await;
 
-    let cp = create_checkpoint(&server.state.db, &key).await.unwrap();
-    let export = export_json_lines(&server.state.db).await.unwrap();
-    cp.verify_against_export(&vk, &export).unwrap();
+    let cp = create_checkpoint(&server.state.db, &key, None)
+        .await
+        .unwrap();
+    let export = export_json_lines(&server.state.db, None).await.unwrap();
+    cp.verify_against_export(&vk, &export, None).unwrap();
 
     assert_eq!(
-        cp.verify_against_export(&vk, b""),
+        cp.verify_against_export(&vk, b"", None),
         Err(CheckpointError::ExportMismatch)
     );
 
@@ -277,20 +289,20 @@ async fn checkpoint_verification_refuses_truncated_or_altered_export() {
     truncated_two.extend_from_slice(lines[1]);
     truncated_two.push(b'\n');
     assert_eq!(
-        cp.verify_against_export(&vk, &truncated_two),
+        cp.verify_against_export(&vk, &truncated_two, None),
         Err(CheckpointError::ExportMismatch)
     );
 
     let missing_newline = export.strip_suffix(b"\n").unwrap();
     assert_eq!(
-        cp.verify_against_export(&vk, missing_newline),
+        cp.verify_against_export(&vk, missing_newline, None),
         Err(CheckpointError::MalformedExport(3))
     );
 
     let mut with_blank_line = export.clone();
     with_blank_line.push(b'\n');
     assert_eq!(
-        cp.verify_against_export(&vk, &with_blank_line),
+        cp.verify_against_export(&vk, &with_blank_line, None),
         Err(CheckpointError::MalformedExport(4))
     );
 
@@ -299,7 +311,7 @@ async fn checkpoint_verification_refuses_truncated_or_altered_export() {
             .unwrap()
             .replacen("login.succeeded", "login.failed", 1);
     assert_eq!(
-        cp.verify_against_export(&vk, altered_event.as_bytes()),
+        cp.verify_against_export(&vk, altered_event.as_bytes(), None),
         Err(CheckpointError::BrokenExportChain(2))
     );
 
@@ -309,7 +321,7 @@ async fn checkpoint_verification_refuses_truncated_or_altered_export() {
         1,
     );
     assert_eq!(
-        cp.verify_against_export(&vk, extra_field.as_bytes()),
+        cp.verify_against_export(&vk, extra_field.as_bytes(), None),
         Err(CheckpointError::MalformedExport(1))
     );
 
@@ -318,14 +330,14 @@ async fn checkpoint_verification_refuses_truncated_or_altered_export() {
             .unwrap()
             .replacen(&"aa".repeat(16), &"AA".repeat(16), 1);
     assert_eq!(
-        cp.verify_against_export(&vk, uppercase_hex.as_bytes()),
+        cp.verify_against_export(&vk, uppercase_hex.as_bytes(), None),
         Err(CheckpointError::MalformedExport(1))
     );
 
     append_event(&server, Event::LoginFailed, None, None).await;
-    let longer_export = export_json_lines(&server.state.db).await.unwrap();
+    let longer_export = export_json_lines(&server.state.db, None).await.unwrap();
     assert_eq!(
-        cp.verify_against_export(&vk, &longer_export),
+        cp.verify_against_export(&vk, &longer_export, None),
         Err(CheckpointError::ExportMismatch)
     );
 
@@ -349,7 +361,7 @@ async fn checkpoint_verification_refuses_truncated_or_altered_export() {
         HEXLOWER.encode(&forged_third),
     );
     assert_eq!(
-        cp.verify_against_export(&vk, forged_export.as_bytes()),
+        cp.verify_against_export(&vk, forged_export.as_bytes(), None),
         Err(CheckpointError::ExportMismatch)
     );
 }
@@ -362,7 +374,7 @@ async fn checkpoint_continuity_advances_and_refuses_rollback_fork_and_tampering(
     let vk = key.verifying_key();
     let other_vk = other_key.verifying_key();
 
-    let cp0 = create_checkpoint_at(&server.state.db, &key, 1_700_000_000)
+    let cp0 = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_000)
         .await
         .unwrap();
 
@@ -380,13 +392,14 @@ async fn checkpoint_continuity_advances_and_refuses_rollback_fork_and_tampering(
         Some([2; 16]),
     )
     .await;
-    let cp1 = create_checkpoint_at(&server.state.db, &key, 1_700_000_010)
+    let cp1 = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_010)
         .await
         .unwrap();
-    let export1 = export_json_lines(&server.state.db).await.unwrap();
+    let export1 = export_json_lines(&server.state.db, None).await.unwrap();
 
     cp1.verify_continuity(&cp0, &vk).unwrap();
-    cp1.verify_export_continuity(&cp0, &vk, &export1).unwrap();
+    cp1.verify_export_continuity(&cp0, &vk, &export1, None)
+        .unwrap();
 
     append_event(
         &server,
@@ -396,20 +409,21 @@ async fn checkpoint_continuity_advances_and_refuses_rollback_fork_and_tampering(
     )
     .await;
     append_event(&server, Event::LoginFailed, Some(AccountId([1; 16])), None).await;
-    let cp2 = create_checkpoint_at(&server.state.db, &key, 1_700_000_020)
+    let cp2 = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_020)
         .await
         .unwrap();
-    let export2 = export_json_lines(&server.state.db).await.unwrap();
+    let export2 = export_json_lines(&server.state.db, None).await.unwrap();
 
     cp2.verify_continuity(&cp1, &vk).unwrap();
-    cp2.verify_export_continuity(&cp1, &vk, &export2).unwrap();
+    cp2.verify_export_continuity(&cp1, &vk, &export2, None)
+        .unwrap();
 
-    let cp2_repeat = create_checkpoint_at(&server.state.db, &key, 1_700_000_030)
+    let cp2_repeat = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_030)
         .await
         .unwrap();
     cp2_repeat.verify_continuity(&cp2, &vk).unwrap();
     cp2_repeat
-        .verify_export_continuity(&cp2, &vk, &export2)
+        .verify_export_continuity(&cp2, &vk, &export2, None)
         .unwrap();
 
     assert_eq!(
@@ -430,7 +444,7 @@ async fn checkpoint_continuity_advances_and_refuses_rollback_fork_and_tampering(
     let forked_server = sqlite_server().await;
     append_event(&forked_server, Event::LoginFailed, None, None).await;
     append_event(&forked_server, Event::LoginAbandoned, None, None).await;
-    let cp1_fork = create_checkpoint_at(&forked_server.state.db, &key, 1_700_000_015)
+    let cp1_fork = create_checkpoint_at(&forked_server.state.db, &key, None, 1_700_000_015)
         .await
         .unwrap();
     assert_eq!(cp1_fork.seq, cp1.seq);
@@ -442,12 +456,14 @@ async fn checkpoint_continuity_advances_and_refuses_rollback_fork_and_tampering(
 
     append_event(&forked_server, Event::LoginFailed, None, None).await;
     append_event(&forked_server, Event::LoginFailed, None, None).await;
-    let cp2_rewritten = create_checkpoint_at(&forked_server.state.db, &key, 1_700_000_025)
+    let cp2_rewritten = create_checkpoint_at(&forked_server.state.db, &key, None, 1_700_000_025)
         .await
         .unwrap();
-    let export2_rewritten = export_json_lines(&forked_server.state.db).await.unwrap();
+    let export2_rewritten = export_json_lines(&forked_server.state.db, None)
+        .await
+        .unwrap();
     assert_eq!(
-        cp2_rewritten.verify_export_continuity(&cp1, &vk, &export2_rewritten),
+        cp2_rewritten.verify_export_continuity(&cp1, &vk, &export2_rewritten, None),
         Err(CheckpointError::Fork { seq: 2 })
     );
 
@@ -500,7 +516,7 @@ async fn checkpoint_wire_formats_reject_malformed_and_non_canonical_inputs() {
     let server = sqlite_server().await;
     let key = test_key(0x61);
     append_event(&server, Event::LoginFailed, None, None).await;
-    let cp = create_checkpoint_at(&server.state.db, &key, 1_700_000_500)
+    let cp = create_checkpoint_at(&server.state.db, &key, None, 1_700_000_500)
         .await
         .unwrap();
 
@@ -619,7 +635,9 @@ async fn checkpoint_and_errors_omit_secrets_and_database_urls() {
     let key = SigningKey::from_seed(SymmetricKey::from_bytes(seed));
     append_event(&server, Event::LoginFailed, None, None).await;
 
-    let cp = create_checkpoint(&server.state.db, &key).await.unwrap();
+    let cp = create_checkpoint(&server.state.db, &key, None)
+        .await
+        .unwrap();
     let seed_hex = HEXLOWER.encode(&seed);
     let cbor = cp.to_cbor();
     let json = String::from_utf8(cp.to_json()).unwrap();
@@ -636,7 +654,7 @@ async fn checkpoint_and_errors_omit_secrets_and_database_urls() {
     std::fs::File::create(&path).unwrap();
     let url = sqlite_url(&dir);
     let empty_db = connect_for_read(&url).await.unwrap();
-    let error = create_checkpoint(&empty_db, &key).await.unwrap_err();
+    let error = create_checkpoint(&empty_db, &key, None).await.unwrap_err();
     assert_eq!(error, CheckpointError::Database);
     let display = error.to_string();
     let err_debug = format!("{error:?}");
@@ -650,9 +668,9 @@ async fn assert_checkpoint_flow(db: &AnyPool) {
     let key = test_key(0x71);
     let vk = key.verifying_key();
 
-    let cp0 = create_checkpoint_at(db, &key, 100).await.unwrap();
-    let export0 = export_json_lines(db).await.unwrap();
-    cp0.verify_against_export(&vk, &export0).unwrap();
+    let cp0 = create_checkpoint_at(db, &key, None, 100).await.unwrap();
+    let export0 = export_json_lines(db, None).await.unwrap();
+    cp0.verify_against_export(&vk, &export0, None).unwrap();
 
     let account = [0xab; 16];
     let first = entry_hash(
@@ -674,10 +692,11 @@ async fn assert_checkpoint_flow(db: &AnyPool) {
     .await
     .unwrap();
 
-    let cp1 = create_checkpoint_at(db, &key, 101).await.unwrap();
-    let export1 = export_json_lines(db).await.unwrap();
-    cp1.verify_against_export(&vk, &export1).unwrap();
-    cp1.verify_export_continuity(&cp0, &vk, &export1).unwrap();
+    let cp1 = create_checkpoint_at(db, &key, None, 101).await.unwrap();
+    let export1 = export_json_lines(db, None).await.unwrap();
+    cp1.verify_against_export(&vk, &export1, None).unwrap();
+    cp1.verify_export_continuity(&cp0, &vk, &export1, None)
+        .unwrap();
 
     let second = entry_hash(2, 11, "login.failed", None, None, &first);
     sqlx::query(
@@ -690,10 +709,11 @@ async fn assert_checkpoint_flow(db: &AnyPool) {
     .await
     .unwrap();
 
-    let cp2 = create_checkpoint_at(db, &key, 102).await.unwrap();
-    let export2 = export_json_lines(db).await.unwrap();
-    cp2.verify_against_export(&vk, &export2).unwrap();
-    cp2.verify_export_continuity(&cp1, &vk, &export2).unwrap();
+    let cp2 = create_checkpoint_at(db, &key, None, 102).await.unwrap();
+    let export2 = export_json_lines(db, None).await.unwrap();
+    cp2.verify_against_export(&vk, &export2, None).unwrap();
+    cp2.verify_export_continuity(&cp1, &vk, &export2, None)
+        .unwrap();
 }
 
 #[tokio::test]
@@ -768,7 +788,7 @@ fn cli_audit_checkpoint_requires_explicit_env_and_valid_private_key_file() {
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-checkpoint [--cbor] [--out <file>]\n"
+            b"obsidian-server: usage: obsidian-server audit-checkpoint [--record] [--cbor] [--out <file>]\n"
         );
     }
 
@@ -1541,7 +1561,7 @@ async fn cli_audit_checkpoint_and_verify_refuse_tampering_rollback_fork_and_bad_
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file>] [--cbor] [--json]\n"
+            b"obsidian-server: usage: obsidian-server audit-verify --key <pubkey hex> --checkpoint <file> [--previous <file>] [--export <file> [--start <file> --retention-days <days>]] [--cbor] [--json]\n"
         );
     }
 

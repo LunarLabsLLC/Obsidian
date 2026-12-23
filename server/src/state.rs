@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, MutexGuard};
 
 use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
+use crate::audit::{AuditRetention, StartCheck};
 use crate::auth::pending::Expiring;
 use crate::auth::sealed::Sealer;
 use crate::auth::setup_key;
@@ -106,6 +107,7 @@ pub struct Inner {
     pub mailer: Option<Mailer>,
     pub pinned_breach_source: Option<BreachSource>,
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
+    pub audit_retention: Option<AuditRetention>,
 }
 
 #[derive(Clone)]
@@ -223,11 +225,18 @@ impl AppState {
             mailer,
             pinned_breach_source: config.pinned_breach_source.clone(),
             pinned_two_step_minimum: config.pinned_two_step_minimum,
+            audit_retention: config.audit_retention,
         })))
     }
 }
 
 impl Inner {
+    pub fn audit_check(&self) -> Option<&StartCheck> {
+        self.audit_retention
+            .as_ref()
+            .map(|retention| &retention.check)
+    }
+
     pub async fn writing(&self) -> Option<MutexGuard<'_, ()>> {
         match &self.writes {
             Some(writes) => Some(writes.lock().await),

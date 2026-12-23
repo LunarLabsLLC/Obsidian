@@ -9,10 +9,12 @@ use obsidian_keys::OrgId;
 use obsidian_sync::auth::{AccountDeletionRequest, AccountDeletionStatus};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use serde_bytes::ByteArray;
+use sqlx::AnyPool;
 
 use crate::AppState;
 use crate::audit::Event;
 use crate::auth::sealed::take_enrolment;
+use crate::mail::Mailer;
 use crate::state::now_secs;
 use crate::store::accounts;
 use crate::store::blobs::BlobStore;
@@ -117,20 +119,7 @@ async fn notify_owner(state: AppState, owner: AccountId, due: u64) {
     let Some(mailer) = &state.mailer else {
         return;
     };
-    let address = match accounts::email(&state.db, owner).await {
-        Ok(Some(address)) => address,
-        Ok(None) => return,
-        Err(_) => {
-            tracing::warn!("account deletion notice not sent");
-            return;
-        }
-    };
-    if mailer
-        .send_deletion_notice(&address, &state.public_url, due)
-        .await
-        .is_err()
-    {
-        tracing::warn!("account deletion notice not sent");
+    if !send_notice(&state.db, mailer, &state.public_url, owner, due).await {
         return;
     }
     let recorded = async {
@@ -143,6 +132,27 @@ async fn notify_owner(state: AppState, owner: AccountId, due: u64) {
     if recorded.await.is_err() {
         tracing::warn!("account deletion notice sent but not recorded");
     }
+}
+
+pub(super) async fn send_notice(
+    db: &AnyPool,
+    mailer: &Mailer,
+    public_url: &str,
+    owner: AccountId,
+    due: u64,
+) -> bool {
+    let sent = match accounts::email(db, owner).await {
+        Ok(Some(address)) => mailer
+            .send_deletion_notice(&address, public_url, due)
+            .await
+            .is_ok(),
+        Ok(None) => return false,
+        Err(_) => false,
+    };
+    if !sent {
+        tracing::warn!("account deletion notice not sent");
+    }
+    sent
 }
 
 #[derive(Debug, thiserror::Error)]
