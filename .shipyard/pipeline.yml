@@ -379,6 +379,7 @@ jobs:
       os: linux
       labels:
         - linux
+        - gradle
     env:
       OBSIDIAN_CI_AREA: always
       OBSIDIAN_CI_IMAGE: RUST_IMAGE
