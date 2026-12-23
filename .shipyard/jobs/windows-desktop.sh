@@ -58,6 +58,17 @@ if [ "$bun_version" != "$BUN_VERSION" ]; then
   exit 1
 fi
 
+deps=/c/ProgramData/obsidian-ci-offline
+for lock in Cargo.lock desktop/src-tauri/Cargo.lock desktop/bun.lock; do
+  if ! cmp -s "$lock" "$deps/locks/$lock"; then
+    echo "the offline packages in $deps are missing or do not match $lock, refresh them with scripts/shipyard/windows-offline-deps.sh" >&2
+    exit 1
+  fi
+done
+CARGO_HOME=$(cygpath -m "$deps/cargo")
+BUN_INSTALL_CACHE_DIR=$(cygpath -m "$deps/bun")
+export CARGO_HOME BUN_INSTALL_CACHE_DIR CARGO_NET_OFFLINE=true
+
 (
   cd desktop
   bun install --frozen-lockfile
