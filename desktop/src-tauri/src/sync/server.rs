@@ -83,19 +83,26 @@ pub fn signup(
     account_id: obsidian_account::AccountId,
     url: &str,
     email_address: Option<&str>,
+    all_devices_updated: bool,
     credential: AccountCredential<'_>,
 ) -> AppResult<(String, Option<String>)> {
     store.require_confirmed_recovery_key()?;
+    if !all_devices_updated && store.holds_restored_vault_key()? {
+        return Err(AppError::RestoredVaultsNeedUpdates);
+    }
     let http = crate::net::http(url)?;
     let email = email_address.map(email).transpose()?;
     let pinned = store.linked_server().map(str::to_owned);
-    if let Some(pinned) = pinned.as_deref() {
-        if pinned != http.server {
-            return Err(AppError::Invalid(format!(
-                "this vault is already being linked to {pinned}"
-            )));
-        }
-    } else {
+    if let Some(pinned) = pinned.as_deref()
+        && pinned != http.server
+    {
+        return Err(AppError::Invalid(format!(
+            "this vault is already being linked to {pinned}"
+        )));
+    }
+    http.require_current_server()?;
+    live.check()?;
+    if pinned.is_none() {
         let (root_key, epoch) = store.account_root_key(credential)?;
         let recovery = store.recovery_target().ok_or_else(|| {
             AppError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
@@ -762,7 +769,15 @@ pub mod tests {
 
         let result = session.with(|open| {
             let live = session.live(open);
-            signup(&mut open.store, live, account, &url, None, credential)
+            signup(
+                &mut open.store,
+                live,
+                account,
+                &url,
+                None,
+                false,
+                credential,
+            )
         });
 
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
@@ -862,13 +877,13 @@ pub mod tests {
             "POST /v1/auth/opaque/login/start",
         ] {
             let outcome = locked_after(session, &front, &server.url, answered, || {
-                session.connect_server(&url, None, PASSWORD)
+                session.connect_server(&url, None, false, PASSWORD)
             });
             assert_eq!(outcome, stopped, "{answered}");
             session.unlock(PASSWORD, None).unwrap();
         }
         locked_after(session, &front, &server.url, "never", || {
-            session.connect_server(&url, None, PASSWORD)
+            session.connect_server(&url, None, false, PASSWORD)
         })
         .0
         .unwrap();
@@ -897,7 +912,7 @@ pub mod tests {
             &front,
             &server.url,
             "POST /v1/auth/opaque/register/finish",
-            || session.connect_server(&url, None, PASSWORD),
+            || session.connect_server(&url, None, false, PASSWORD),
         );
         assert_eq!(outcome, stopped);
         session.unlock(PASSWORD, None).unwrap();
@@ -918,7 +933,7 @@ pub mod tests {
             })
             .unwrap();
         let (refused, _) = locked_after(session, &front, &server.url, "never", || {
-            session.connect_server(&url, None, PASSWORD)
+            session.connect_server(&url, None, false, PASSWORD)
         });
         assert_eq!(refused, Err(AppError::from(VaultError::SignupKeyMismatch)));
         assert_eq!(session.status().server, None);
@@ -1094,7 +1109,7 @@ pub mod tests {
         half_link(session, &server.url, &email, &secret_key);
         assert_eq!(session.status().server, None);
         session
-            .connect_server(&server.url, Some(&email), PASSWORD)
+            .connect_server(&server.url, Some(&email), false, PASSWORD)
             .unwrap();
         assert_eq!(
             session.status().server.as_deref(),
@@ -1135,7 +1150,7 @@ pub mod tests {
         drop(kit);
         session.confirm_kit(false).unwrap();
         half_link(session, &server.url, &email, &secret_key);
-        let refused = session.connect_server("https://other.example.org", None, PASSWORD);
+        let refused = session.connect_server("https://other.example.org", None, false, PASSWORD);
         assert_eq!(
             refused,
             Err(AppError::Invalid(format!(
@@ -1160,12 +1175,17 @@ pub mod tests {
         session.confirm_kit(false).unwrap();
         add_login(session, "Example Travel");
         assert_eq!(
-            session.connect_server(&server.url, Some(&email), "a wrong password entirely"),
+            session.connect_server(
+                &server.url,
+                Some(&email),
+                false,
+                "a wrong password entirely"
+            ),
             Err(crate::error::AppError::WrongPassword)
         );
         assert_eq!(session.status().server, None);
         session
-            .connect_server(&server.url, Some(&email), PASSWORD)
+            .connect_server(&server.url, Some(&email), false, PASSWORD)
             .unwrap();
         assert_eq!(
             session.status().server.as_deref(),

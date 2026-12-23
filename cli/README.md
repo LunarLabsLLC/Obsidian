@@ -71,7 +71,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian import <FILE> [--format auto\|bitwarden\|proton\|1password\|keepass\|lastpass\|dashlane\|browser\|apple\|csv\|obsidian] [--vault <V>] [--dry-run] [--allow-duplicates]` | Import items from supported password-manager exports or Obsidian backups |
 | `obsidian export --out <FILE> [--vault <V>]` | Write vaults to a password-encrypted Obsidian export file (readable only by you on Unix) |
 | `obsidian backup create --out <FILE>` | Write your own vaults, trash included, to an encrypted backup that opens with the Recovery Key alone (readable only by you on Unix). Not in it: shared vaults and files attached to items |
-| `obsidian backup restore <FILE>` | Add a backup's items to this account with the Recovery Key of the account that wrote it. Shares, organizations and emergency access do not come back. Restored items can list attached files that are not in the backup. On an account linked to a server it adds the vaults the account does not have yet and syncs; if it stops partway, the empty vaults it made stay and running it again fills them |
+| `obsidian backup restore <FILE>` | Add a backup's items to this account with the Recovery Key of the account that wrote it. Shares, organizations and emergency access do not come back. Restored items can list attached files that are not in the backup. Refused on a vault linked to a server |
 
 ### Account, server sync, devices, and sharing
 
@@ -83,7 +83,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian account recovery-kit [--kit-file <FILE>] [--confirm]` | Display or confirm the recovery kit |
 | `obsidian account replace-recovery-key [--kit-file <FILE>]` | Replace the Recovery Key and generate a new kit |
 | `obsidian account delete [--status \| --cancel]` | Ask the linked server to delete the account and its data after 7 days (asks for the password once, reuses it for a fresh log in to the server, and asks for a typed confirmation), show whether a deletion is scheduled, or stop it from any signed-in device |
-| `obsidian server signup <URL> [--email <ADDR>]` | Register the account on a sync server and upload vaults |
+| `obsidian server signup <URL> [--email <ADDR>] [--all-devices-updated]` | Register the account on a sync server and upload vaults. After a restore added vaults, it needs `--all-devices-updated`, because Obsidian 1.0.0 cannot sign in to such an account |
 | `obsidian server signin <URL> --account <ID> [--kit-file <FILE>]` | Sign in to an existing account on a new device |
 | `obsidian server status` | Show linked server details and per-vault sync state |
 | `obsidian server info [<URL>]` | Show public capabilities, signup mode, and breach-check policy of a server |

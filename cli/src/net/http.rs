@@ -103,6 +103,13 @@ impl Http {
         })
     }
 
+    pub fn require_current_server(&self) -> Result<(), CliError> {
+        if outdated(&self.get("/v1/account/deletion")?) {
+            return Err(CliError::ServerOutdated);
+        }
+        Ok(())
+    }
+
     pub fn exchange(&self, request: HttpRequest) -> Result<HttpResponse, CliError> {
         self.client.exchange(request).map_err(|error| match error {
             HttpError::Refused => CliError::AddressHere(self.server.clone()),
@@ -132,14 +139,22 @@ impl Transport for &Http {
     }
 }
 
-pub fn refusal(response: &HttpResponse) -> CliError {
-    let code = decode_canonical::<ErrorBody>(&response.body, MAX_AUTH_RESPONSE_LEN)
+fn refusal_code(response: &HttpResponse) -> String {
+    decode_canonical::<ErrorBody>(&response.body, MAX_AUTH_RESPONSE_LEN)
         .map(|body| body.error)
         .or_else(|_| {
             obsidian_sync::SyncErrorBody::from_cbor(&response.body)
                 .map(|body| body.error.as_str().to_owned())
         })
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+pub fn outdated(response: &HttpResponse) -> bool {
+    response.status == 404 && refusal_code(response) == "not-found"
+}
+
+pub fn refusal(response: &HttpResponse) -> CliError {
+    let code = refusal_code(response);
     let why = match code.as_str() {
         "unauthorized" => return CliError::WrongCredentials,
         "conflict" => "the request conflicts with what the server already has",

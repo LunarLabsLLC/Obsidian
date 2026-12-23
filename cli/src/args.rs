@@ -517,6 +517,11 @@ pub enum ServerCommand {
             help = "Contact address for recovery notices; not verified and never used to sign in"
         )]
         email: Option<String>,
+        #[arg(
+            long,
+            help = "Confirm that every device you sign in on runs a version after 1.0.0; needed after a restore added vaults"
+        )]
+        all_devices_updated: bool,
     },
     #[command(about = "Set up this computer from an account on a server")]
     Signin {

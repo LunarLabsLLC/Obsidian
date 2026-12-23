@@ -31,6 +31,7 @@ pub enum AppError {
     RestoreOutdated,
     RestoreEnded,
     LinkedRestoreUnavailable,
+    RestoredVaultsNeedUpdates,
     Failed(String),
 }
 
