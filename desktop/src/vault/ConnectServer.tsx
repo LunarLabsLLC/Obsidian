@@ -10,6 +10,7 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  const [warned, setWarned] = useState(false);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (busy) return;
@@ -19,14 +20,21 @@ function ConnectForm({ close, onConnected }: { close: () => void; onConnected: (
     setBusy(true);
     setFailure('');
     try {
-      await api.connectServer(server.trim(), email.trim() || null, password);
+      await api.connectServer(server.trim(), email.trim() || null, warned, password);
       setPassword('');
       close();
       announce('Connected to the server');
       onConnected();
     } catch (error) {
+      const code = errorCode(error);
+      if (code === 'restored-vaults-need-updates') {
+        setWarned(true);
+        return setFailure(
+          'A backup added vaults here, and Obsidian 1.0.0 can’t sign in to such an account. Update Obsidian on all your devices, then select Connect again.'
+        );
+      }
       setFailure(
-        errorCode(error) === 'wrong-password'
+        code === 'wrong-password'
           ? 'That password did not unlock this vault. Check Caps Lock and your keyboard layout.'
           : errorText(error)
       );

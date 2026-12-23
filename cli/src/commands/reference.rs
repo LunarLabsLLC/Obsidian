@@ -1,5 +1,6 @@
+use obsidian_account::AccountId;
 use obsidian_model::{Field, ItemKind};
-use obsidian_vault::VaultStore;
+use obsidian_vault::{Record, VaultStore};
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
@@ -50,16 +51,26 @@ impl Reference {
         })
     }
 
+    pub fn vault(&self) -> &str {
+        &self.vault
+    }
+
+    pub fn item(&self) -> &str {
+        &self.item
+    }
+
     pub fn field(&self) -> Option<&str> {
         self.field.as_deref()
     }
 
-    fn check_account(&self) -> Result<(), CliError> {
+    pub fn check_account(
+        &self,
+        holder: impl FnOnce() -> Result<Option<AccountId>, CliError>,
+    ) -> Result<(), CliError> {
         let Some(wanted) = &self.account else {
             return Ok(());
         };
-        let here = VaultStore::account_id(&Paths::from_env()?.store())?.map(|id| hex(id.0));
-        if here.as_deref() == Some(wanted.as_str()) {
+        if holder()?.map(|id| hex(id.0)).as_ref() == Some(wanted) {
             Ok(())
         } else {
             Err(CliError::Invalid(
@@ -73,13 +84,13 @@ fn account(query: &str) -> Result<String, CliError> {
     let typed = query.strip_prefix("account=").ok_or_else(|| {
         CliError::Invalid("a secret reference takes no query but ?account=<id>".to_owned())
     })?;
-    obsidian_account::AccountId::parse(typed)
+    AccountId::parse(typed)
         .map(|id| hex(id.0))
         .ok_or_else(|| CliError::Invalid(obsidian_account::ACCOUNT_ID_REFUSED.to_owned()))
 }
 
 pub fn resolve(store: &VaultStore, reference: &Reference) -> Result<Zeroizing<String>, CliError> {
-    reference.check_account()?;
+    reference.check_account(|| Ok(VaultStore::account_id(&Paths::from_env()?.store())?))?;
     let scope = vault(store, Some(&reference.vault))?;
     let (scope, id) = find_item_in(store, Some(scope), &reference.item)?;
     let record = store.item(scope, id)?;
@@ -89,6 +100,10 @@ pub fn resolve(store: &VaultStore, reference: &Reference) -> Result<Zeroizing<St
             reference.item
         )));
     }
+    value(reference, record)
+}
+
+pub fn value(reference: &Reference, record: &Record) -> Result<Zeroizing<String>, CliError> {
     if reference.field().is_none() && *record.item().kind() != ItemKind::EnvFile {
         return Err(CliError::Invalid(format!(
             "item {} is not an env-file item, so it has no whole-item value",
@@ -123,11 +138,11 @@ pub fn read(store: &VaultStore, text: &str) -> Result<Reply, CliError> {
             "`obsidian read` needs a field: {SHAPE}"
         )));
     }
-    let value = resolve(store, &reference)?;
-    Ok(Reply::new(
-        value.as_str().to_owned(),
-        json!({"value": value.as_str()}),
-    ))
+    Ok(reply(&resolve(store, &reference)?))
+}
+
+pub fn reply(value: &str) -> Reply {
+    Reply::new(value.to_owned(), json!({"value": value}))
 }
 
 #[cfg(test)]

@@ -26,6 +26,7 @@ export type ErrorCode =
   | 'restore-outdated'
   | 'restore-ended'
   | 'linked-restore-unavailable'
+  | 'restored-vaults-need-updates'
   | 'failed';
 
 export interface AppError {
@@ -372,8 +373,8 @@ export const api = {
   pendingKit: () => invoke<Kit | null>('pending_kit'),
   confirmKit: (local = false) => invoke<void>('confirm_kit', { local }),
   discardAccount: () => invoke<void>('discard_account'),
-  connectServer: (server: string, email: string | null, password: string) =>
-    invoke<void>('connect_server', { server, email, password }),
+  connectServer: (server: string, email: string | null, allDevicesUpdated: boolean, password: string) =>
+    invoke<void>('connect_server', { server, email, allDevicesUpdated, password }),
   signOut: () => invoke<void>('sign_out'),
   unsyncedChanges: () => invoke<number | null>('unsynced_changes'),
   saveKit: () => invoke<boolean>('save_kit'),

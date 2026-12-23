@@ -487,6 +487,20 @@ test('a local vault has no sign out on the lock screen', async ({ page }) => {
   await expect(page.getByText('Password only')).toHaveCount(0);
 });
 
+test('a vault with restored vaults connects only after the update warning', async ({ page }) => {
+  await start(page, { unlocked: true, restoredVaults: true });
+  await page.getByRole('button', { name: /^Account:/ }).click();
+  await page.getByRole('menuitem', { name: 'Connect to a server' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Connect to a server' });
+  await dialog.getByRole('textbox', { name: 'Server address' }).fill('https://vault.example.org');
+  await dialog.getByRole('textbox', { name: 'Master password' }).fill(MASTER_PASSWORD);
+  await dialog.getByRole('button', { name: 'Connect' }).click();
+  await expect(dialog).toContainText('Update Obsidian on all your devices, then select Connect again.');
+  await dialog.getByRole('button', { name: 'Connect' }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await calls(page, 'connect_server')).map(call => call.args.allDevicesUpdated)).toEqual([false, true]);
+});
+
 test('a local vault connects to a server, then offers sign out with its unsynced count', async ({ page }) => {
   await start(page, { unlocked: true, unsynced: 2 });
   await page.getByRole('button', { name: /^Account:/ }).click();
@@ -503,6 +517,7 @@ test('a local vault connects to a server, then offers sign out with its unsynced
   expect((await calls(page, 'connect_server')).at(-1)?.args).toEqual({
     server: 'https://vault.example.org',
     email: null,
+    allDevicesUpdated: false,
     password: MASTER_PASSWORD
   });
 

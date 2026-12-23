@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use obsidian_crypto::{KEY_LEN, NONCE_LEN, Nonce, Suite, SymmetricKey};
 use obsidian_keys::{
     DirectoryEntry, EmergencyGrant, EmergencyGrantId, FINGERPRINT_LEN, Fingerprint, IdentityKeys,
-    IssuerHead, ItemRecord, MAX_EMERGENCY_VAULTS, Pin, VaultKey, VerifiedIdentity, WrappedItemKey,
+    IssuerHead, ItemKey, ItemRecord, KeyError, MAX_EMERGENCY_VAULTS, Pin, VaultKey,
+    VerifiedIdentity, WrappedItemKey,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -211,7 +212,7 @@ impl VaultStore {
         self.write_pins(pins)
     }
 
-    fn own_account(&self) -> obsidian_account::AccountId {
+    pub(super) fn own_account(&self) -> obsidian_account::AccountId {
         obsidian_account::AccountId(self.registry.account().0)
     }
 
@@ -312,23 +313,14 @@ impl EmergencyRelease {
     ) -> Result<ReleasedVault, VaultError> {
         let registry = self.registry.as_ref().ok_or(VaultError::NotFound)?;
         let key = self.keys.get(&vault).ok_or(VaultError::NotFound)?;
-        let head = Commit::from_cbor(commit)?;
+        let head = verify_snapshot(
+            registry,
+            (vault, key.epoch()),
+            receipt_head,
+            commit,
+            &records,
+        )?;
         let header = head.header();
-        if (header.seq, head.hash()) != receipt_head
-            || header.vault != vault
-            || header.kind == VaultKind::Organisation
-            || registry.vaults().get(&vault) != Some(&header.kind)
-        {
-            return Err(VaultError::Tampered);
-        }
-        verify_signer(registry, &head)?;
-        if header.epoch != key.epoch() {
-            return Err(VaultError::StaleGrant);
-        }
-        if records.windows(2).any(|pair| pair[0].item >= pair[1].item) {
-            return Err(VaultError::Tampered);
-        }
-        verify_records(vault, &head, records.iter().map(SyncRecord::leaf))?;
         if let Some(&(epoch, seq, hash)) = self.pin.vaults.get(&vault) {
             if header.epoch < epoch || header.seq < seq {
                 return Err(VaultError::Rollback);
@@ -338,31 +330,9 @@ impl EmergencyRelease {
             }
         }
         let meta = head.open_meta(key)?;
-        let mut items = Vec::new();
-        for record in records {
-            let SyncRecordState::Live {
-                envelope,
-                wrapped_key,
-            } = record.state
-            else {
-                continue;
-            };
-            let row = db::RecordRow {
-                vault,
-                item: record.item,
-                version: record.version,
-                wrapped_key: WrappedItemKey::from_cbor(&wrapped_key)?,
-                envelope: ItemRecord::from_cbor(&envelope)?,
-            };
-            let (_, plaintext) = db::open_record(&row, key, header.min_suite)?;
-            if !matches!(record_kind(plaintext.as_bytes())?, RecordKind::Item) {
-                continue;
-            }
-            let opened = Record::from_cbor(plaintext.as_bytes())?;
-            if opened.trashed().is_none() {
-                items.push((record.item, opened));
-            }
-        }
+        let items = open_items(&head, records, |wrapped, item| {
+            key.open_item_key(wrapped, item)
+        })?;
         self.pin
             .vaults
             .insert(vault, (header.epoch, header.seq, head.hash()));
@@ -383,6 +353,67 @@ impl EmergencyRelease {
             head,
         })
     }
+}
+
+pub(super) fn verify_snapshot(
+    registry: &Registry,
+    (vault, epoch): (VaultId, u64),
+    receipt_head: (u64, Hash),
+    commit: &[u8],
+    records: &[SyncRecord],
+) -> Result<Commit, VaultError> {
+    let head = Commit::from_cbor(commit)?;
+    let header = head.header();
+    if (header.seq, head.hash()) != receipt_head
+        || header.vault != vault
+        || header.kind == VaultKind::Organisation
+        || registry.vaults().get(&vault) != Some(&header.kind)
+    {
+        return Err(VaultError::Tampered);
+    }
+    verify_signer(registry, &head)?;
+    if header.epoch != epoch {
+        return Err(VaultError::StaleGrant);
+    }
+    if records.windows(2).any(|pair| pair[0].item >= pair[1].item) {
+        return Err(VaultError::Tampered);
+    }
+    verify_records(vault, &head, records.iter().map(SyncRecord::leaf))?;
+    Ok(head)
+}
+
+pub(super) fn open_items(
+    head: &Commit,
+    records: Vec<SyncRecord>,
+    open_key: impl Fn(&WrappedItemKey, ItemId) -> Result<ItemKey, KeyError>,
+) -> Result<Vec<(ItemId, Record)>, VaultError> {
+    let header = head.header();
+    let mut items = Vec::new();
+    for record in records {
+        let SyncRecordState::Live {
+            envelope,
+            wrapped_key,
+        } = record.state
+        else {
+            continue;
+        };
+        let row = db::RecordRow {
+            vault: header.vault,
+            item: record.item,
+            version: record.version,
+            wrapped_key: WrappedItemKey::from_cbor(&wrapped_key)?,
+            envelope: ItemRecord::from_cbor(&envelope)?,
+        };
+        let (_, plaintext) = db::open_record_with(&row, header.min_suite, &open_key)?;
+        if !matches!(record_kind(plaintext.as_bytes())?, RecordKind::Item) {
+            continue;
+        }
+        let opened = Record::from_cbor(plaintext.as_bytes())?;
+        if opened.trashed().is_none() {
+            items.push((record.item, opened));
+        }
+    }
+    Ok(items)
 }
 
 fn fingerprint(keys: &IdentityKeys) -> Fingerprint {
@@ -644,7 +675,7 @@ struct WireRetainedKey {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+pub(super) mod tests {
     use obsidian_crypto::SigningKey;
     use obsidian_keys::{DEFAULT_WAITING_PERIOD_SECS, EmergencyGrantId, Pin};
 
@@ -653,13 +684,13 @@ mod tests {
     use crate::store::tests::{FixedKey, fixture};
     use crate::store::{Protection, Rotation, RotationRecovery, Unlock};
 
-    struct Party {
+    pub(in crate::store) struct Party {
         _fixture: crate::store::tests::Fixture,
         path: std::path::PathBuf,
-        store: VaultStore,
+        pub(in crate::store) store: VaultStore,
     }
 
-    fn party(key: &FixedKey) -> Party {
+    pub(in crate::store) fn party(key: &FixedKey) -> Party {
         let fixture = fixture();
         std::fs::create_dir_all(&fixture.directory).unwrap();
         let path = fixture.path.clone();
@@ -675,7 +706,7 @@ mod tests {
         DirectoryEntry::first(store.own_account(), &store.identity_keys().unwrap())
     }
 
-    fn verified(store: &VaultStore) -> VerifiedIdentity {
+    pub(in crate::store) fn verified(store: &VaultStore) -> VerifiedIdentity {
         Pin::trust_on_first_use(&entry(store)).unwrap().1
     }
 
@@ -687,12 +718,12 @@ mod tests {
         crate::otp_item(&otp).unwrap()
     }
 
-    struct Owner {
-        party: Party,
-        work: VaultId,
+    pub(in crate::store) struct Owner {
+        pub(in crate::store) party: Party,
+        pub(in crate::store) work: VaultId,
     }
 
-    fn owner(key: &FixedKey) -> Owner {
+    pub(in crate::store) fn owner(key: &FixedKey) -> Owner {
         let mut party = party(key);
         let work = party.store.create_vault("Work").unwrap();
         party.store.add_item(work, login("Bank")).unwrap();
@@ -724,7 +755,10 @@ mod tests {
             .unwrap();
     }
 
-    fn snapshot(store: &VaultStore, vault: VaultId) -> ((u64, Hash), Vec<u8>, Vec<SyncRecord>) {
+    pub(in crate::store) fn snapshot(
+        store: &VaultStore,
+        vault: VaultId,
+    ) -> ((u64, Hash), Vec<u8>, Vec<SyncRecord>) {
         let head = &store.vaults[&vault].head;
         let records = db::records(&store.connection)
             .unwrap()

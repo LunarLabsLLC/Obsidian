@@ -59,6 +59,7 @@ pub fn signup(
     paths: &Paths,
     url: &str,
     email_address: Option<&str>,
+    all_devices_updated: bool,
     password: &str,
 ) -> Result<Reply, CliError> {
     let http = Http::new(url)?;
@@ -81,6 +82,13 @@ pub fn signup(
         )));
     }
     store.require_confirmed_recovery_key()?;
+    if !all_devices_updated && store.holds_restored_vault_key()? {
+        return Err(CliError::Invalid(
+            "a restore added vaults here, and Obsidian 1.0.0 cannot sign in to such an account; update Obsidian on every device you sign in on, then run this again with --all-devices-updated. Nothing was sent"
+                .to_owned(),
+        ));
+    }
+    http.require_current_server()?;
     let (root_key, epoch) = store.account_root_key(credential)?;
     let recovery = store.recovery_target().ok_or_else(|| {
         CliError::Invalid("this vault has no recovery key; it cannot be linked".to_owned())
@@ -382,14 +390,6 @@ pub fn create_vault(
     Ok(Session::new(&http).create_vault(&mut client, store, name)?)
 }
 
-pub fn restore(
-    store: &mut VaultStore,
-    contents: &obsidian_vault::BackupContents,
-) -> Result<obsidian_vault::RestoreReport, CliError> {
-    let (mut client, http) = linked(store)?;
-    Ok(Session::new(&http).restore(&mut client, store, contents)?)
-}
-
 pub fn delete_vault(
     store: &mut VaultStore,
     vault: obsidian_vault::VaultId,
@@ -430,7 +430,16 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
             format!("Removing unused attachments stopped ({error}); `obsidian sync` tries again.\n")
         });
     let held = super::recovery::held(&client, store, &http)?;
-    let (deletion_due_at, _) = super::account::deletion(&client, store, &http)?;
+    let (deletion_due_at, outdated) = match super::account::deletion(&client, store, &http) {
+        Ok((due_at, _)) => (due_at, false),
+        Err(CliError::ServerOutdated) => (None, true),
+        Err(error) => return Err(error),
+    };
+    let update_notice = if outdated {
+        "warning: the server runs an older version of Obsidian; update the server.\n"
+    } else {
+        ""
+    };
     let items: usize = store
         .vaults()
         .into_iter()
@@ -438,11 +447,11 @@ pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
         .sum();
     Ok(Reply::new(
         format!(
-            "Synced with {}. {items} items.\n{note}{swept}{}{}{emergency_notice}",
+            "Synced with {}. {items} items.\n{update_notice}{note}{swept}{}{}{emergency_notice}",
             http.server,
             super::account::deletion_warning(&http.server, deletion_due_at),
             super::recovery::warning(&held)
         ),
-        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "emergency_requests": emergency_requests, "deletion_due_at": deletion_due_at, "attachments": resealed.json()}),
+        json!({"server": http.server, "maintenance": false, "items": items, "recoveries_on_hold": held.len(), "emergency_requests": emergency_requests, "deletion_due_at": deletion_due_at, "server_outdated": outdated, "attachments": resealed.json()}),
     ))
 }

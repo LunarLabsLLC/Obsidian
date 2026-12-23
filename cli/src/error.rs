@@ -22,6 +22,7 @@ pub enum CliError {
     Unreachable(String),
     Damaged(String),
     Undelivered(String, serde_json::Value),
+    ServerOutdated,
     NotLinked,
     Vault(VaultError),
     Io(std::io::Error),
@@ -58,6 +59,10 @@ impl std::fmt::Display for CliError {
             Self::Server(why) | Self::Unreachable(why) => write!(formatter, "server: {why}"),
             Self::Damaged(why) => write!(formatter, "{why}"),
             Self::Undelivered(why, _) => write!(formatter, "{why}"),
+            Self::ServerOutdated => write!(
+                formatter,
+                "the server runs an older version of Obsidian; update the server, then try again"
+            ),
             Self::NotLinked => write!(
                 formatter,
                 "this vault is not linked to a server; run `obsidian server signup <url>`"

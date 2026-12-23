@@ -39,6 +39,12 @@ pub fn restore(
     file: &Path,
     secrets: &mut Secrets,
 ) -> Result<Reply, CliError> {
+    if store.linked_server().is_some() {
+        return Err(CliError::Invalid(
+            "restoring a backup is not available yet while this vault syncs with a server; nothing was changed"
+                .to_owned(),
+        ));
+    }
     let typed = secrets.pop_front().ok_or(CliError::NoPassword)?;
     let recovery_key = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
@@ -55,24 +61,15 @@ pub fn restore(
     }
     let (contents, _) =
         open_backup(&bytes, &recovery_key).map_err(|error| CliError::Invalid(error.to_string()))?;
-    let synced = store.syncs_registry()?;
-    let report = if synced {
-        super::server::restore(store, &contents)?
-    } else {
-        store.restore_backup(&contents)?
-    };
+    let report = store.restore_backup(&contents)?;
     let trash = match report.added_in_trash {
         0 => String::new(),
         1 => "1 of the added items is in the trash.\n".to_owned(),
         n => format!("{n} of the added items are in the trash.\n"),
     };
-    let sync = match store.linked_server() {
-        Some(_) if !synced => "Run `obsidian sync` to send them to the server.\n",
-        _ => "",
-    };
     Ok(Reply::new(
         format!(
-            "Added {} and {} from the backup; {} already here stayed as they were.\n{trash}{sync}{NOT_IN_IT}\n{NO_FILES}\n{NOT_RESTORED}\n",
+            "Added {} and {} from the backup; {} already here stayed as they were.\n{trash}{NOT_IN_IT}\n{NO_FILES}\n{NOT_RESTORED}\n",
             count(report.added, "item"),
             count(report.vaults_created, "new vault"),
             count(report.duplicates, "item"),
