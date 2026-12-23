@@ -77,7 +77,7 @@ fi
 base_env
 GITHUB_EVENT_NAME=pull_request
 export GITHUB_EVENT_NAME
-expect_fail "event is not workflow_dispatch" "$guard" --status-file "$ok"
+expect_fail "event is a pull request" "$guard" --status-file "$ok"
 
 base_env
 GITHUB_REF=refs/heads/feature
@@ -197,6 +197,12 @@ fi
 base_env
 expect_ok "main and shipyard success" "$guard" --status-file "$ok"
 
+base_env
+GITHUB_EVENT_NAME=schedule
+export GITHUB_EVENT_NAME
+expect_ok "scheduled release on green main" "$guard" --status-file "$ok"
+expect_fail "scheduled release on failed main" "$guard" --status-file "$bad"
+
 for sha_pin in \
   3d3c42e5aac5ba805825da76410c181273ba90b1 \
   cf430e030ddbb5b0abf93d22962f4752f3646cd9 \
@@ -214,6 +220,9 @@ if grep -q 'ubuntu-24.04' "$workflow"; then
 fi
 if ! grep -Fq 'REF_PROTECTED: ${{ github.ref_protected }}' "$workflow"; then
   fail "workflow does not check ref protection"
+fi
+if ! grep -Fq "if: github.event_name != 'schedule' || vars.RELEASE_HOLD != 'true'" "$workflow"; then
+  fail "workflow ignores the release hold"
 fi
 if grep -Eq 'pull_request|pull_request_target' "$workflow"; then
   fail "workflow accepts pull requests"

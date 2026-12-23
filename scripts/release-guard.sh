@@ -21,10 +21,13 @@ sha=${GITHUB_SHA:-}
 repo=${GITHUB_REPOSITORY:-}
 api=${GITHUB_API_URL:-https://api.github.com}
 
-if [ "$event" != "workflow_dispatch" ]; then
-  printf 'release refused: event %s is not workflow_dispatch\n' "${event:-<empty>}" >&2
-  exit 1
-fi
+case $event in
+  schedule | workflow_dispatch) ;;
+  *)
+    printf 'release refused: event %s is not schedule or workflow_dispatch\n' "${event:-<empty>}" >&2
+    exit 1
+    ;;
+esac
 
 if [ "$ref" != "refs/heads/main" ]; then
   printf 'release refused: ref %s is not refs/heads/main\n' "${ref:-<empty>}" >&2

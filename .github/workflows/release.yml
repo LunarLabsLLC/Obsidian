@@ -1,6 +1,8 @@
 name: release
 
 on:
+  schedule:
+    - cron: "0 15 * * 2"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -24,6 +26,7 @@ env:
 
 jobs:
   guard:
+    if: github.event_name != 'schedule' || vars.RELEASE_HOLD != 'true'
     runs-on: [self-hosted, Linux, X64, obsidian-release]
     timeout-minutes: 5
     permissions:
