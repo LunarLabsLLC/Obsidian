@@ -81,6 +81,7 @@ fn server_maintenance_reports_enabled_disabled_and_errors() {
 #[test]
 fn server_info_reports_capabilities_and_errors() {
     let info = obsidian_sync::ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         versions: vec![obsidian_sync::WIRE_VERSION],
         pairing_commit_reveal: true,
         signup_mode: obsidian_sync::SignupMode::Open,

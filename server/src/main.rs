@@ -724,6 +724,10 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                     "rate_windows",
                     obsidian_server::store::pending::delete_expired_windows(&sweeper.db, now).await,
                 ),
+                (
+                    "hosted_tickets",
+                    obsidian_server::store::hosted::delete_expired_tickets(&sweeper.db, now).await,
+                ),
             ] {
                 match swept {
                     Ok(0) => {}

@@ -78,6 +78,14 @@ impl SignupMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountIdentity {
+    Local,
+    Hosted,
+}
+
+const HOSTED_IDENTITY: &str = "hosted";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BreachSource {
     HaveIBeenPwned,
@@ -178,6 +186,7 @@ pub struct ServerInfo {
     pub receipt_key: VerifyingKey,
     pub limits: ServerLimits,
     pub breach_source: Option<BreachSource>,
+    pub identity: AccountIdentity,
 }
 
 impl ServerInfo {
@@ -186,6 +195,10 @@ impl ServerInfo {
         let bytes = encode(&WireServerInfo {
             v: WIRE_VERSION,
             limits: WireServerLimits::from_limits(self.limits),
+            identity: match self.identity {
+                AccountIdentity::Local => None,
+                AccountIdentity::Hosted => Some(HOSTED_IDENTITY.to_owned()),
+            },
             versions: self.versions.clone(),
             receipt_key: ByteArray::new(self.receipt_key.to_bytes()),
             signup_mode: self.signup_mode.as_str().to_owned(),
@@ -217,6 +230,11 @@ impl ServerInfo {
                 .as_deref()
                 .map(BreachSource::parse)
                 .transpose()?,
+            identity: match wire.identity.as_deref() {
+                None => AccountIdentity::Local,
+                Some(HOSTED_IDENTITY) => AccountIdentity::Hosted,
+                Some(_) => return Err(SyncError::InvalidField),
+            },
         };
         info.validate()?;
         Ok(info)
@@ -1492,6 +1510,8 @@ impl WireServerLimits {
 struct WireServerInfo {
     v: u64,
     limits: WireServerLimits,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    identity: Option<String>,
     versions: Vec<u64>,
     receipt_key: ByteArray<PUBLIC_KEY_LEN>,
     signup_mode: String,

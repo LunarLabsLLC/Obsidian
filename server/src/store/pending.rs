@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use obsidian_account::AccountId;
 use sqlx::{Any, AnyPool, Executor};
 
 use super::sync::{int, uint};
@@ -14,17 +15,20 @@ pub async fn put<'e>(
     kind: &str,
     id: &[u8],
     payload: Vec<u8>,
+    account: Option<AccountId>,
     expires_at: u64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO pending_auth (kind, id, payload, expires_at) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO pending_auth (kind, id, payload, expires_at, account_id) \
+         VALUES ($1, $2, $3, $4, $5) \
          ON CONFLICT (kind, id) DO UPDATE SET payload = excluded.payload, \
-         expires_at = excluded.expires_at",
+         expires_at = excluded.expires_at, account_id = excluded.account_id",
     )
     .bind(kind.to_owned())
     .bind(id.to_vec())
     .bind(payload)
     .bind(int(expires_at))
+    .bind(account.map(|account| account.0.to_vec()))
     .execute(db)
     .await
     .map(drop)
@@ -55,8 +59,8 @@ pub async fn delete_expired(db: &AnyPool, now: u64) -> Result<u64, sqlx::Error> 
     Ok(removed.rows_affected())
 }
 
-pub async fn remember_proof(
-    db: &AnyPool,
+pub async fn remember_proof<'e>(
+    db: impl Executor<'e, Database = Any>,
     account: [u8; 16],
     device: [u8; 16],
     jti: &[u8],

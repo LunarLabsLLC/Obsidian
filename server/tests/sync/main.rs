@@ -6,6 +6,7 @@ mod emergency;
 mod epochs;
 mod grants;
 mod held_requests;
+mod hosted;
 mod linked;
 mod links;
 mod lost_replies;

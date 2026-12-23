@@ -56,6 +56,13 @@ impl SyncFailure {
         )
     }
 
+    pub fn hosted_recovery_unavailable() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            SyncErrorCode::Other("hosted-recovery-unavailable".to_owned()),
+        )
+    }
+
     pub const fn unsupported() -> Self {
         Self::new(StatusCode::FORBIDDEN, SyncErrorCode::Unsupported)
     }

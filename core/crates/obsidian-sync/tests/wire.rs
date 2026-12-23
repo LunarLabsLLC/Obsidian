@@ -440,6 +440,7 @@ fn api_messages_round_trip_and_enforce_caps() {
     let receipt_bytes = sample_receipt(&receipt_key).to_cbor();
 
     let info = ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         versions: vec![1],
         pairing_commit_reveal: true,
         signup_mode: SignupMode::Invite,
@@ -467,6 +468,23 @@ fn api_messages_round_trip_and_enforce_caps() {
             pinned.as_str()
         );
     }
+    let mut hosted = info.clone();
+    hosted.identity = obsidian_sync::AccountIdentity::Hosted;
+    let bytes = hosted.to_cbor().unwrap();
+    assert_eq!(ServerInfo::from_cbor(&bytes).unwrap(), hosted);
+    assert!(bytes.windows(8).any(|window| window == b"identity"));
+    let local = info.to_cbor().unwrap();
+    assert!(!local.windows(8).any(|window| window == b"identity"));
+    let at = bytes
+        .windows(6)
+        .position(|window| window == b"hosted")
+        .unwrap();
+    let mut other = bytes.clone();
+    other[at..at + 6].copy_from_slice(b"shared");
+    assert_eq!(
+        ServerInfo::from_cbor(&other).err(),
+        Some(SyncError::InvalidField)
+    );
     let mut unusable = info.clone();
     unusable.breach_source = Some(BreachSource::Mirror("breach.example.com".to_owned()));
     assert_eq!(unusable.to_cbor().err(), Some(SyncError::InvalidField));
