@@ -2,7 +2,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -265,11 +265,14 @@ impl Drop for Server {
 }
 
 fn free_addr() -> String {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string()
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + u16::try_from(std::process::id() % 600).unwrap() * 20;
+    loop {
+        let port = first + NEXT.fetch_add(1, Ordering::Relaxed);
+        if TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return format!("127.0.0.1:{port}");
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1539,4 +1542,282 @@ fn emergency_get_and_copy_read_only_released_items_and_refuse_foreign_tampered_s
     owner.json_with_password(&["emergency", "revoke", &grant]);
     refused(&contact, &get, "denied or revoked");
     refused(&contact, &copy, "denied or revoked");
+}
+
+struct Pipeline {
+    issuer: Home,
+    issuer_kit: serde_json::Value,
+    runner: Home,
+    runner_kit: serde_json::Value,
+    issuer_file: PathBuf,
+}
+
+impl Pipeline {
+    const DEPLOY_TOKEN: &'static str = "canary-deploy-token-71c0";
+    const HIDDEN_TOKEN: &'static str = "canary-hidden-token-93ab";
+    const REFERENCE: &'static str = "obsidian://Work/Deploy/password";
+
+    fn new(url: &str) -> Self {
+        let (issuer, runner) = (Home::new(), Home::new());
+        let issuer_kit = issuer.init_and_signup(url);
+        let runner_kit = runner.init_and_signup(url);
+        issuer.json_with_password(&["vault", "create", "Work"]);
+        issuer.json_with_password(&["vault", "create", "Secret"]);
+        for (vault, title, value) in [
+            ("Work", "Deploy", Self::DEPLOY_TOKEN),
+            ("Secret", "Root", Self::HIDDEN_TOKEN),
+        ] {
+            issuer.ok(
+                &[
+                    "--password-stdin",
+                    "item",
+                    "add",
+                    "--vault",
+                    vault,
+                    "--title",
+                    title,
+                    "--password",
+                ],
+                &format!("{PASSWORD}\n{value}\n"),
+            );
+        }
+        issuer.with_password(&["sync"]);
+        let issuer_file = runner.root.join("issuer.identity");
+        Self {
+            issuer,
+            issuer_kit,
+            runner,
+            runner_kit,
+            issuer_file,
+        }
+    }
+
+    fn issuer_fingerprint(&self) -> String {
+        let _ = std::fs::remove_file(&self.issuer_file);
+        let out = self.issuer_file.to_str().unwrap();
+        self.issuer
+            .json_with_password(&["service-account", "identity", "--out", out])["fingerprint"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn grant(&self, scope: &str, expires: &str) -> String {
+        let file = self.issuer.root.join("runner.identity");
+        let _ = std::fs::remove_file(&file);
+        let file = file.to_str().unwrap();
+        self.runner
+            .with_password(&["service-account", "identity", "--out", file]);
+        self.issuer.json_with_password(&[
+            "service-account",
+            "create",
+            "--service-identity",
+            file,
+            "--vault",
+            scope,
+            "--expires",
+            expires,
+        ])["token_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn read(&self, token: &str, reference: &str, fingerprint: &str) -> Output {
+        self.runner.run_with_password(&[
+            "service-account",
+            "read",
+            token,
+            reference,
+            "--issuer-identity",
+            self.issuer_file.to_str().unwrap(),
+            "--issuer-fingerprint",
+            fingerprint,
+        ])
+    }
+
+    fn reads(&self, token: &str, reference: &str, fingerprint: &str) {
+        let output = self.read(token, reference, fingerprint);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(stderr, "");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            Self::DEPLOY_TOKEN
+        );
+    }
+
+    fn refuses(&self, token: &str, reference: &str, fingerprint: &str, why: &str) {
+        let output = self.read(token, reference, fingerprint);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success(), "{reference} was read");
+        assert!(output.stdout.is_empty(), "{reference} printed something");
+        assert!(stderr.contains(why), "{stderr}");
+        self.assert_quiet(&stderr);
+    }
+
+    fn assert_quiet(&self, text: &str) {
+        assert!(!text.contains(Self::DEPLOY_TOKEN), "{text}");
+        assert!(!text.contains(Self::HIDDEN_TOKEN), "{text}");
+        assert_no_secrets(text, &self.issuer_kit);
+        assert_no_secrets(text, &self.runner_kit);
+    }
+}
+
+#[test]
+fn service_account_read_prints_only_an_in_scope_value_until_the_grant_is_revoked() {
+    let server = Server::start();
+    let pipeline = Pipeline::new(&server.url);
+    let fingerprint = pipeline.issuer_fingerprint();
+    let token = pipeline.grant("Work:view", "1h");
+    let vaults = pipeline.issuer.json_with_password(&["vault", "list"]);
+    let id = |name: &str| {
+        vaults
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|vault| vault["name"] == name)
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+
+    pipeline.reads(&token, Pipeline::REFERENCE, &fingerprint);
+    let by_id = format!("obsidian://{}/Deploy/password", id("Work"));
+    pipeline.reads(&token, &by_id, &fingerprint);
+    pipeline.runner.with_password(&["unlock"]);
+    let through_agent = pipeline.runner.run_in(
+        &pipeline.runner.root,
+        &[
+            "--json",
+            "service-account",
+            "read",
+            &token,
+            Pipeline::REFERENCE,
+            "--issuer-identity",
+            "issuer.identity",
+            "--issuer-fingerprint",
+            &fingerprint,
+        ],
+        "",
+    );
+    pipeline.runner.ok(&["lock"], "");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&through_agent.stdout).unwrap(),
+        serde_json::json!({"value": Pipeline::DEPLOY_TOKEN})
+    );
+
+    for vault in ["Secret".to_owned(), id("Secret"), id("Personal")] {
+        let outside = format!("obsidian://{vault}/Root/password");
+        pipeline.refuses(&token, &outside, &fingerprint, "in the scope of this grant");
+    }
+    for (reference, why) in [
+        ("obsidian://Work/Missing/password", "not found"),
+        ("obsidian://Work/Deploy/missing", "not found"),
+        ("obsidian://Work/Deploy", "not an env-file item"),
+    ] {
+        pipeline.refuses(&token, reference, &fingerprint, why);
+    }
+    pipeline.refuses(
+        &token,
+        Pipeline::REFERENCE,
+        &"ab".repeat(32),
+        "identity key changed",
+    );
+
+    let identity_file = pipeline.issuer_file.to_str().unwrap();
+    let on_a_terminal = Command::new("script")
+        .args([
+            "-qec",
+            &format!(
+                "'{}' service-account read {token} {} --issuer-identity '{identity_file}' --issuer-fingerprint {fingerprint}",
+                env!("CARGO_BIN_EXE_obsidian"),
+                Pipeline::REFERENCE
+            ),
+            "/dev/null",
+        ])
+        .env("HOME", &pipeline.runner.root)
+        .env("XDG_RUNTIME_DIR", &pipeline.runner.runtime)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!on_a_terminal.status.success());
+    let shown = String::from_utf8(on_a_terminal.stdout).unwrap();
+    assert!(shown.contains("pass --reveal"), "{shown}");
+    pipeline.assert_quiet(&shown);
+
+    for flag in ["--password", "--secret-key", "--identity", "--kit-file"] {
+        let output = pipeline.runner.run_with_password(&[
+            "service-account",
+            "read",
+            &token,
+            Pipeline::REFERENCE,
+            "--issuer-identity",
+            identity_file,
+            "--issuer-fingerprint",
+            &fingerprint,
+            flag,
+            "value",
+        ]);
+        assert!(!output.status.success(), "{flag} was accepted");
+        assert!(output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains("unexpected argument"), "{stderr}");
+    }
+
+    let revoked = pipeline
+        .issuer
+        .with_password(&["service-account", "revoke", &token]);
+    assert!(revoked.contains("not erased"));
+    pipeline.refuses(&token, Pipeline::REFERENCE, &fingerprint, "revoked");
+
+    let log = std::fs::read_to_string(server.dir.with_extension("log")).unwrap();
+    pipeline.assert_quiet(&log);
+}
+
+#[test]
+fn service_account_read_refuses_an_expired_grant_while_a_live_one_still_reads() {
+    let server = Server::start();
+    let pipeline = Pipeline::new(&server.url);
+    let fingerprint = pipeline.issuer_fingerprint();
+    let live = pipeline.grant("Work:view", "1h");
+    let brief = pipeline.grant("Work:view", "2s");
+    std::thread::sleep(Duration::from_secs(3));
+    pipeline.refuses(&brief, Pipeline::REFERENCE, &fingerprint, "expired");
+    pipeline.reads(&live, Pipeline::REFERENCE, &fingerprint);
+}
+
+#[test]
+fn service_account_read_refuses_tampered_grants_and_needs_a_new_grant_after_key_rotation() {
+    let backend_listen = free_addr();
+    let proxy = TamperProxy::start(backend_listen.parse().unwrap());
+    let _server = Server::start_with(&backend_listen, &proxy.url);
+    let pipeline = Pipeline::new(&proxy.url);
+    let fingerprint = pipeline.issuer_fingerprint();
+    let token = pipeline.grant("Work:view", "1h");
+    pipeline.reads(&token, Pipeline::REFERENCE, &fingerprint);
+
+    proxy.set_mode(TamperMode::FlipGrantSignature);
+    pipeline.refuses(
+        &token,
+        Pipeline::REFERENCE,
+        &fingerprint,
+        "verification failed",
+    );
+    proxy.set_mode(TamperMode::PassThrough);
+
+    let rotated = pipeline.issuer.json(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!(
+            "{PASSWORD}\n{}\n",
+            pipeline.issuer_kit["recovery_key"].as_str().unwrap()
+        ),
+    );
+    assert_eq!(rotated["synced"], true, "{rotated}");
+    pipeline.refuses(&token, Pipeline::REFERENCE, &fingerprint, "new grant");
+
+    let fingerprint = pipeline.issuer_fingerprint();
+    let token = pipeline.grant("Work:edit", "1h");
+    pipeline.reads(&token, Pipeline::REFERENCE, &fingerprint);
 }
