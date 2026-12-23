@@ -18,7 +18,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.time.Instant
 import java.time.ZoneOffset
 
 /**
@@ -41,7 +40,7 @@ class SaveBackupScreenTest {
             makeBackup = { made++ },
         )
         compose.setContent {
-            ObsidianTheme { ObsidianApp(state.value, actions, Instant.EPOCH, ZoneOffset.UTC) }
+            ObsidianTheme { ObsidianApp(state.value, actions, ZoneOffset.UTC) }
         }
 
         compose.onNodeWithText("Encrypted backup").performScrollTo().performClick()

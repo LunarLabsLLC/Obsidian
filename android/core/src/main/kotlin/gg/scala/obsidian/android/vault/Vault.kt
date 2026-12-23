@@ -98,6 +98,8 @@ interface Vault {
 
     fun reveal(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray
 
+    fun oneTimeCode(vaultId: String, itemId: String, field: String, generation: ULong): ByteArray
+
     fun unlockGeneration(): ULong
 
     fun saveLogin(input: LoginInput, generation: ULong): String

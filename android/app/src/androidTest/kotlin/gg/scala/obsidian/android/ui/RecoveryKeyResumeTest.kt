@@ -32,7 +32,7 @@ class RecoveryKeyResumeTest {
         compose.waitUntil(WAIT) { shown("Create your vault") }
         compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-        compose.onNodeWithText("Create vault").performScrollTo().performClick()
+        compose.pressCreateVault()
         compose.waitUntil(WAIT) { shown("I saved it, continue") }
         val shownOnce = compose.shownRecoveryKey()
         val tail = shownOnce.takeLast(4)
@@ -47,7 +47,7 @@ class RecoveryKeyResumeTest {
         input.assertTextEquals("")
         compose.onNodeWithText("Confirm").assertIsNotEnabled()
         input.performTextInput(wrongTail)
-        compose.onNodeWithText("Confirm").performScrollTo().performClick()
+        compose.press("Confirm")
         val mismatch = compose.onNodeWithText("That does not match your Recovery Key. Check the last group in the copy you saved.")
         mismatch.assertExists()
         input.performTextReplacement(tail)
@@ -68,11 +68,11 @@ class RecoveryKeyResumeTest {
         assertEquals("a different recovery key came back", shownOnce, compose.shownRecoveryKey())
 
         compose.checkSavedRecoveryKey(shownOnce)
-        compose.waitUntil(WAIT) { shown("Search") }
+        compose.waitUntil(WAIT) { shown("Search all items") }
 
         leaveAndReturn()
         unlock()
-        compose.waitUntil(WAIT) { shown("Search") }
+        compose.waitUntil(WAIT) { shown("Search all items") }
     }
 
     private fun leaveAndReturn() {
@@ -83,7 +83,7 @@ class RecoveryKeyResumeTest {
 
     private fun unlock() {
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.onNodeWithText("Unlock").performScrollTo().performClick()
+        compose.press("Unlock")
     }
 
     private fun shown(text: String) =

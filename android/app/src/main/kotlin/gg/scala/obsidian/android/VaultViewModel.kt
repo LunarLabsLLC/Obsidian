@@ -23,6 +23,7 @@ import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.ItemSummary
+import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
@@ -71,7 +72,6 @@ class VaultViewModel(
     private var syncRequest = 0L
     private var syncLink: Pair<String, String>? = null
     private var generatorRequest = 0
-    private var copyFeedback = 0
     private var generated: ByteArray? = null
     private var openedWith: ByteArray? = null
     private var lossDismissed = false
@@ -281,48 +281,21 @@ class VaultViewModel(
         synchronized(gate) { state.value = closed }
     }
 
-    fun openGenerator(editor: Boolean) {
+    fun openGenerator() {
         synchronized(gate) {
             val current = state.value
-            if (editor) {
-                if (current.route != Route.EDIT || current.draft == null || current.draftSaving) return
-            } else if (current.route != Route.LIST && current.route != Route.SETTINGS) {
-                return
-            }
+            if (current.route != Route.EDIT || current.draft == null || current.draftSaving) return
             leaveDetail()
-            if (!editor && current.generator?.editor == false) {
-                state.update { it.copy(route = Route.GENERATOR, notice = null) }
-                if (generated == null) regenerate { it }
-                return
-            }
-            state.update {
-                it.copy(
-                    route = if (editor) it.route else Route.GENERATOR,
-                    generator = GeneratorState(editor),
-                    notice = null,
-                )
-            }
+            state.update { it.copy(generator = GeneratorState(), notice = null) }
             regenerate { it }
         }
     }
 
     fun closeGenerator() {
         synchronized(gate) {
-            val current = state.value
-            val generator = current.generator ?: return
-            copyFeedback++
-            if (generator.editor) {
-                clearGenerated()
-                state.update { it.copy(generator = null) }
-            } else if (current.route == Route.GENERATOR) {
-                generatorRequest++
-                state.update {
-                    it.copy(
-                        route = Route.LIST,
-                        generator = generator.copy(revealed = null, copied = false),
-                    )
-                }
-            }
+            if (state.value.generator == null) return
+            clearGenerated()
+            state.update { it.copy(generator = null) }
         }
     }
 
@@ -333,7 +306,7 @@ class VaultViewModel(
             clearGenerated()
             val request = generatorRequest
             state.update {
-                it.copy(generator = GeneratorState(editor = current.editor, options = options))
+                it.copy(generator = GeneratorState(options))
             }
             viewModelScope.launch(worker) {
                 if (synchronized(gate) { request != generatorRequest }) return@launch
@@ -367,29 +340,10 @@ class VaultViewModel(
         }
     }
 
-    fun copyGenerated() {
-        synchronized(gate) {
-            val current = visibleGenerator() ?: return
-            val result = generated ?: return
-            result.copyOf().consumed { copyToClipboard("Password", it) }
-            val feedback = ++copyFeedback
-            state.update { it.copy(generator = current.copy(copied = true)) }
-            viewModelScope.launch {
-                delay(1_500)
-                synchronized(gate) {
-                    if (feedback == copyFeedback) {
-                        state.update { it.copy(generator = it.generator?.copy(copied = false)) }
-                    }
-                }
-            }
-        }
-    }
-
     fun useGenerated() {
         synchronized(gate) {
-            val current = visibleGenerator() ?: return
+            if (visibleGenerator() == null || state.value.draftSaving) return
             val result = generated ?: return
-            if (!current.editor || state.value.draftSaving) return
             val password = result.decodeToString()
             draft { it.copy(password = password, keepPassword = false, revealPassword = false) }
             state.update { it.copy(draftDirty = true) }
@@ -399,21 +353,17 @@ class VaultViewModel(
 
     private fun visibleGenerator(): GeneratorState? {
         val current = state.value
-        return current.generator?.takeIf {
-            current.route == Route.GENERATOR || (it.editor && current.route == Route.EDIT && current.draft != null)
-        }
+        return current.generator?.takeIf { current.route == Route.EDIT && current.draft != null }
     }
 
     private fun clearGenerated() {
         generatorRequest++
-        copyFeedback++
         generated?.fill(0)
         generated = null
     }
 
     fun openSettings() {
         synchronized(gate) {
-            if (state.value.route == Route.GENERATOR) closeGenerator()
             if (state.value.route != Route.LIST) return
             leaveDetail()
             state.update { it.copy(route = Route.SETTINGS, copied = null, notice = null) }
@@ -1377,7 +1327,7 @@ class VaultViewModel(
         state.update { it.copy(error = null, errorField = null) }
         read(wanted) {
             val value = readAfterBusy(wanted) {
-                session.reveal(view.summary.vaultId, view.summary.itemId, name)
+                readField(view, name)
             } ?: return@read
             value.consumed { bytes ->
                 synchronized(gate) {
@@ -1390,11 +1340,38 @@ class VaultViewModel(
                         )
                     }
                     revealExpiry = viewModelScope.launch {
-                        delay(REVEAL_MILLIS)
+                        val turnover = view.fields.firstOrNull { it.name == name }?.codePeriod
+                            ?.let { codeMillisLeft(it, System.currentTimeMillis()) }
+                            ?.takeIf { it < REVEAL_MILLIS }
+                        if (turnover != null) {
+                            delay(turnover)
+                            refreshCode(view, name, wanted)
+                        }
+                        delay(REVEAL_MILLIS - (turnover ?: 0))
                         synchronized(gate) {
                             if (isCurrent(wanted)) concealReveal(expiredField = name)
                         }
                     }
+                }
+            }
+        }
+    }
+
+    private fun readField(view: ItemView, name: String): ByteArray {
+        val item = view.summary
+        return if (view.fields.any { it.name == name && it.codePeriod != null }) {
+            session.oneTimeCode(item.vaultId, item.itemId, name, session.unlockGeneration())
+        } else {
+            session.reveal(item.vaultId, item.itemId, name)
+        }
+    }
+
+    private fun refreshCode(view: ItemView, name: String, wanted: (VaultUiState) -> Boolean) = read(wanted) {
+        val value = readAfterBusy(wanted) { readField(view, name) } ?: return@read
+        value.consumed { bytes ->
+            synchronized(gate) {
+                if (isCurrent(wanted)) {
+                    update { if (it.revealedField == name) it.copy(revealedValue = bytes.decodeToString()) else it }
                 }
             }
         }
@@ -1412,16 +1389,18 @@ class VaultViewModel(
             request == revealRequest && presentation == detailPresentation && it.detail === view && it.isShowing(item)
         }
         read(wanted) {
-            copySecret(item, name, label, nativeGeneration, wanted) { it.copy(copied = name) }
+            val code = view?.fields?.any { it.name == name && it.codePeriod != null } == true
+            copySecret(item, name, label, nativeGeneration, wanted, code) { it.copy(copied = name) }
         }
     }
 
     fun copyPassword(target: ItemSummary) = synchronized(gate) {
         val nativeGeneration = nativeUnlockGeneration ?: return@synchronized
         val request = ++rowCopyRequest
+        val editing = state.value.route == Route.EDIT
         val wanted: (VaultUiState) -> Boolean = {
-            request == rowCopyRequest && it.route == Route.LIST && !it.securityOpen && it.draft == null &&
-                target in it.items
+            request == rowCopyRequest && !it.securityOpen && target in it.items &&
+                (it.route == Route.LIST || (editing && it.route == Route.EDIT))
         }
         if (target.kind != "login" || !wanted(state.value)) return@synchronized
         read(wanted) {
@@ -1443,10 +1422,17 @@ class VaultViewModel(
         label: String,
         nativeGeneration: ULong,
         wanted: (VaultUiState) -> Boolean,
+        code: Boolean = false,
         copied: (VaultUiState) -> VaultUiState,
     ) {
         val value = try {
-            readAfterBusy(wanted) { session.reveal(item.vaultId, item.itemId, name, nativeGeneration) }
+            readAfterBusy(wanted) {
+                if (code) {
+                    session.oneTimeCode(item.vaultId, item.itemId, name, nativeGeneration)
+                } else {
+                    session.reveal(item.vaultId, item.itemId, name, nativeGeneration)
+                }
+            }
         } catch (_: ObsidianException.Locked) {
             null
         } ?: return
@@ -1455,7 +1441,7 @@ class VaultViewModel(
                 synchronized(gate) {
                     if (isCurrent(wanted) && unlockedGeneration() == nativeGeneration) {
                         copyToClipboard(label, bytes)
-                        update(copied)
+                        update { copied(it).copy(notice = "$label copied. $CLIPBOARD_NOTE") }
                     }
                 }
             }
@@ -1729,7 +1715,7 @@ class VaultViewModel(
             if (era != generation || holder != era) return null
             val current = state.value
             when (current.route) {
-                Route.LIST, Route.EDIT, Route.GENERATOR, Route.SETTINGS, Route.DEVICE_UNLOCK -> Unit
+                Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK -> Unit
                 else -> return null
             }
             if (current.syncing && serverUrl == null) return null
