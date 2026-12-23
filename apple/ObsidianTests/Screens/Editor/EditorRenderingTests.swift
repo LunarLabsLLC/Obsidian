@@ -53,10 +53,10 @@ final class EditorRenderingTests: XCTestCase {
             ["Cancel", heading, "Notes", save], hides: ["Copy password"], in: window, model, "editor"
         )
         model.generatePassword()
-        try await assertShows(["Generator", "Length", "Use password"], hides: [save], in: window, model, "generator")
+        try await assertShows(["Generator", "Length", "Uppercase letters"], hides: [save], in: window, model, "generator")
         model.useGeneratedPassword()
         try await assertShows(
-            [save], hides: ["Leave this empty", "Use password"], in: window, model, "editor after generator"
+            [save], hides: ["Leave this empty", "Uppercase letters"], in: window, model, "editor after generator"
         )
         model.leaveEditor()
         model.discardDraft(for: try XCTUnwrap(model.departure, "a changed draft closed without asking"))
