@@ -1,6 +1,6 @@
-# Linux desktop packaging notes
+# Desktop packaging notes
 
-Packaging scripts for Debian (`.deb`) and AppImage bundles live in this directory; Flatpak staging lives in [`../flatpak/`](../flatpak/README.md). Nothing here is released or production ready yet.
+Packaging scripts for Debian (`.deb`), AppImage and Windows bundles live in this directory; Flatpak staging lives in [`../flatpak/`](../flatpak/README.md). Nothing here is released or production ready yet.
 
 ## AppImage rebuild policy for WebKitGTK security releases
 
@@ -31,3 +31,13 @@ Native-messaging unlock between the browser extension and the desktop app is not
   - the portal D-Bus permission granted to the Firefox Flatpak (`--talk-name=org.freedesktop.portal.WebExtensions`);
   - the host native-messaging manifest installed in the user's Mozilla native-messaging host directory (`~/.mozilla/native-messaging-hosts/`).
 - **Chromium-based Flatpaks (Chrome, Chromium, Brave, Edge):** Chromium-based browsers packaged as Flatpaks currently have **no supported native-messaging route** across the Flatpak sandbox boundary. Users who need browser-to-desktop native messaging on Linux should install a non-Flatpak Chromium-based browser or Firefox (native or Firefox 157+ Flatpak with the WebExtensions portal).
+
+## Windows installer
+
+The Windows CI job builds an unsigned NSIS installer offline and runs [`check-nsis.ps1`](check-nsis.ps1) on it. The installer is not published or uploaded.
+
+- **Per user:** the installer needs no administrator rights. It writes to `%LOCALAPPDATA%\Obsidian` and to the uninstall list, Start menu and desktop of the account that runs it.
+- **Uninstall:** a silent uninstall keeps the user data in `%LOCALAPPDATA%\gg.scala.obsidian` and the remembered install folder in `HKCU\Software\Scala Studios\Obsidian`. Adding `/DELETEAPPDATA` removes both.
+- **As SYSTEM:** the CI runner is SYSTEM, so the entries go to that account. Windows shows its profile folder to the 32-bit installer under two different paths, and the uninstaller then misses its shortcuts. The check installs outside that folder there; every other account gets the default folder.
+- **WebView2:** if the runtime is missing, the installer downloads it from Microsoft during installation. The CI machine already has it, so the check does not cover that.
+- **Tools:** the Tauri CLI is locked in [`tauri-cli/bun.lock`](tauri-cli/bun.lock). [`windows-offline-deps.sh`](../../scripts/shipyard/windows-offline-deps.sh) checks NSIS and its plugin against the checksums in that Tauri version's source. Update them together.
