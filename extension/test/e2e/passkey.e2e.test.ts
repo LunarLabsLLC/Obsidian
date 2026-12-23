@@ -114,9 +114,11 @@ for (const name of browsers) {
         }
         await allowed.waitForSelector("#activate");
         expect(await allowed.evaluate<boolean>("window.initialActivation")).toBe(false);
-        await allowed.click("#activate");
         const activated = await until(
-          () => allowed.evaluate<boolean | null>("window.clickActivation ?? null"),
+          async () => {
+            await allowed.click("#activate");
+            return allowed.evaluate<boolean | null>("window.clickActivation ?? null");
+          },
           (value) => value !== null,
         );
         expect(activated).toBe(true);
