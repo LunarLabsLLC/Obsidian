@@ -32,15 +32,29 @@ jobs:
     permissions:
       contents: read
       statuses: read
+    outputs:
+      should_release: ${{ steps.version.outputs.should_release }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      is_prerelease: ${{ steps.version.outputs.is_prerelease }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - name: Require protected main and a successful shipyard status
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REF_PROTECTED: ${{ github.ref_protected }}
         run: sh scripts/release-guard.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 26.14.0
+      - name: Install release tools from the lockfile
+        run: npm ci --prefix .github/node --ignore-scripts --no-audit --no-fund
+      - name: Compute next release version
+        id: version
+        run: node scripts/release-version.mjs
 
   build:
     needs: guard
@@ -60,11 +74,17 @@ jobs:
           cargo fetch --locked
       - name: Test
         if: matrix.builder == 'primary'
+        env:
+          OBSIDIAN_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           cargo test --locked
       - name: Build
+        env:
+          OBSIDIAN_VERSION: ${{ needs.guard.outputs.version }}
         run: |
           cargo build --release --locked
+          [ "$(target/release/obsidian --version)" = "obsidian ${OBSIDIAN_VERSION}" ]
+          [ "$(target/release/obsidian-server --version)" = "obsidian-server ${OBSIDIAN_VERSION}" ]
       - name: Install trivy and syft
         if: matrix.builder == 'primary'
         run: |
@@ -228,3 +248,114 @@ jobs:
           else
             semantic-release
           fi
+
+  docker:
+    needs: [guard, release]
+    if: needs.guard.outputs.should_release == 'true'
+    runs-on: [self-hosted, Linux, X64, obsidian-release]
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Install trivy and syft
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          base="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}"
+          curl -fsSLO "$base/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
+          echo "$TRIVY_SHA256  trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" | sha256sum -c -
+          base="https://github.com/anchore/syft/releases/download/v${SYFT_VERSION}"
+          curl -fsSLO "$base/syft_${SYFT_VERSION}_linux_amd64.tar.gz"
+          echo "$SYFT_SHA256  syft_${SYFT_VERSION}_linux_amd64.tar.gz" | sha256sum -c -
+          tar -xzf "trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" trivy
+          tar -xzf "syft_${SYFT_VERSION}_linux_amd64.tar.gz" syft
+          install -D -m 0755 trivy "$RUNNER_TEMP/bin/trivy"
+          install -D -m 0755 syft "$RUNNER_TEMP/bin/syft"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a11302
+        id: meta
+        with:
+          images: ghcr.io/lunarlabsllc/obsidian-server
+          tags: |
+            type=raw,value=v${{ needs.guard.outputs.version }}
+            type=raw,value=${{ needs.guard.outputs.version }}
+            type=raw,value=latest,enable=${{ needs.guard.outputs.is_prerelease != 'true' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/LunarLabsLLC/Obsidian
+            org.opencontainers.image.version=${{ needs.guard.outputs.version }}
+      - name: Build local linux/amd64 image for scan and SBOM
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: obsidian-server:release-scan
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CACHE_SCOPE=release
+            OBSIDIAN_VERSION=${{ needs.guard.outputs.version }}
+      - name: Verify server version, scan image, and generate SBOMs
+        run: |
+          set -eu
+          trap 'docker image rm -f obsidian-server:release-scan >/dev/null 2>&1 || true' EXIT
+          rm -rf image-sbom
+          mkdir -p image-sbom
+          [ "$(docker run --rm obsidian-server:release-scan --version)" = "obsidian-server ${{ needs.guard.outputs.version }}" ]
+          trivy image --config trivy.yaml obsidian-server:release-scan
+          syft scan docker:obsidian-server:release-scan \
+            -o cyclonedx-json=image-sbom/obsidian-server.cdx.json \
+            -o spdx-json=image-sbom/obsidian-server.spdx.json
+          jq -e 'any(.components[]?; (.purl // "" | startswith("pkg:deb/")))' image-sbom/obsidian-server.cdx.json >/dev/null
+          jq -e 'any(.packages[]?.externalRefs[]?; .referenceType == "purl" and (.referenceLocator // "" | startswith("pkg:deb/")))' image-sbom/obsidian-server.spdx.json >/dev/null
+          trivy sbom --config trivy.yaml image-sbom/obsidian-server.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: image-sbom
+          path: image-sbom/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Log in to GitHub Container Registry
+        if: inputs.dry_run != true
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push multi-arch server image
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ inputs.dry_run != true }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            CACHE_SCOPE=release
+            OBSIDIAN_VERSION=${{ needs.guard.outputs.version }}
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        if: inputs.dry_run != true
+        with:
+          cosign-release: v${{ env.COSIGN_VERSION }}
+      - name: Sign and verify pushed image digest
+        if: inputs.dry_run != true
+        env:
+          IMAGE_REF: ghcr.io/lunarlabsllc/obsidian-server@${{ steps.push.outputs.digest }}
+        run: |
+          set -eu
+          cosign sign --yes "$IMAGE_REF"
+          cosign verify \
+            --certificate-identity "${GITHUB_SERVER_URL}/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$IMAGE_REF"

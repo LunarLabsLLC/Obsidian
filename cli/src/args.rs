@@ -11,7 +11,7 @@ use obsidian_sync::service_account::MAX_SERVICE_GRANT_LIFETIME_SECS;
 use crate::error::CliError;
 
 #[derive(Parser)]
-#[command(name = "obsidian", version, about = "Obsidian local vault")]
+#[command(name = "obsidian", version = obsidian_cli::VERSION, about = "Obsidian local vault")]
 pub struct Cli {
     #[arg(long, global = true, help = "Print JSON instead of text")]
     pub json: bool,

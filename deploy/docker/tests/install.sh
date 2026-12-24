@@ -43,6 +43,7 @@ docker exec -i "$host" sh -c 'cat > /install/compose.override.yaml' <<'YAML'
 services:
   obsidian:
     build: !reset null
+    image: obsidian-server:local
   postgres:
     image: postgres:test
   caddy:

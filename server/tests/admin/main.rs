@@ -561,7 +561,7 @@ async fn console_api(server: &TestServer, dialect: &str) {
         .unwrap();
     let expected = |maintenance| InstanceHealth {
         schema,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: obsidian_server::VERSION.to_owned(),
         database: dialect.to_owned(),
         maintenance,
     };

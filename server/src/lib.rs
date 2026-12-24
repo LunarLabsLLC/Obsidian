@@ -11,6 +11,8 @@ pub mod state;
 pub mod store;
 pub mod sync;
 
+pub const VERSION: &str = env!("OBSIDIAN_BUILD_VERSION");
+
 pub use api::router;
 pub use config::{Config, ConfigError, SignupMode};
 pub use state::{AppState, StartError};

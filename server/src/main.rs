@@ -41,6 +41,10 @@ async fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let operator: Option<Result<(), Cow<'static, str>>> =
         match args.next().as_deref().and_then(OsStr::to_str) {
+            Some("--version" | "-V") => {
+                println!("obsidian-server {}", obsidian_server::VERSION);
+                return ExitCode::SUCCESS;
+            }
             Some("audit-export") => Some(audit_export(args).await.map_err(Cow::Borrowed)),
             Some("audit-checkpoint") => Some(audit_checkpoint(args).await),
             Some("audit-verify") => Some(audit_verify(args)),
