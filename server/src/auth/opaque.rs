@@ -347,6 +347,9 @@ pub async fn credential_change_start(
     .ok_or(ApiError::Unauthorized)?;
     state.enrolments.take(&login);
     let account = enrolment.account;
+    if crate::store::blocks::is_blocked(&state.db, account).await? {
+        return Err(ApiError::AccountBlocked);
+    }
     let response = state
         .opaque
         .registration_response(account, &body.request)
@@ -399,6 +402,9 @@ pub async fn credential_change_finish(
     check_slot(&body.server_slot, SlotKind::ServerPassword, change.account)?;
     let mut ledger = state.writable_ledger().await?;
     require_current(&mut ledger.tx, &change).await?;
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, change.account).await? {
+        return Err(ApiError::AccountBlocked);
+    }
     if !accounts::replace_credential(
         &mut *ledger.tx,
         change.account,

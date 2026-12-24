@@ -245,6 +245,7 @@ const ACCOUNT_ROWS: &[&str] = &[
     "DELETE FROM pending_auth WHERE account_id = $1",
     "DELETE FROM hosted_tickets WHERE account_id = $1",
     "DELETE FROM hosted_links WHERE account_id = $1",
+    "DELETE FROM account_blocks WHERE account_id = $1",
     "DELETE FROM devices WHERE account_id = $1",
     "DELETE FROM accounts WHERE id = $1",
 ];

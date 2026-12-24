@@ -89,6 +89,8 @@ pub enum ObsidianError {
     SyncHttp { status: u16 },
     #[error("the account was deleted on the server")]
     AccountGone,
+    #[error("the account is blocked on the server")]
+    AccountBlocked,
     #[error("the sync response failed an integrity check")]
     SyncIntegrity,
     #[error("the sync server presented a conflicting history")]
@@ -300,6 +302,10 @@ impl From<SessionError> for ObsidianError {
                 status: 410,
                 code: Some(SyncErrorCode::AccountGone),
             } => Self::AccountGone,
+            SessionError::Refused {
+                status: 403,
+                code: Some(SyncErrorCode::AccountBlocked),
+            } => Self::AccountBlocked,
             SessionError::Refused { status, .. } => Self::SyncHttp { status },
             SessionError::Unreachable => Self::SyncTransport,
         }

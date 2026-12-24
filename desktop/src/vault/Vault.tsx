@@ -10,6 +10,7 @@ import {
   useState
 } from 'react';
 import {
+  ACCOUNT_BLOCKED_TEXT,
   type AccountDeletionStatus,
   accountName,
   api,
@@ -343,6 +344,7 @@ export function Vault({
       if (!isCurrent()) return;
       setSync(result?.state ?? 'local');
       setMaintenanceBanner(result?.state === 'maintenance' ? result.banner : null);
+      setFailure(current => (current === ACCOUNT_BLOCKED_TEXT ? '' : current));
       if (result) {
         await reload(isCurrent);
         if (isCurrent()) void refreshDeletion();
@@ -358,6 +360,7 @@ export function Vault({
       }
       setMaintenanceBanner(null);
       setSync(code === 'unreachable' ? 'offline' : code === 'sync-unavailable' ? 'unavailable' : 'failed');
+      if (code === 'account-blocked') setFailure(errorText(error));
       await reload(isCurrent);
       if (isCurrent()) void refreshDeletion();
     }

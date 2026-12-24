@@ -9,6 +9,7 @@ pub enum CliError {
     AlreadyInitialised,
     InsecureDirectory(PathBuf),
     WrongCredentials,
+    AccountBlocked,
     NoPassword,
     PasswordMismatch,
     NoTerminal,
@@ -39,6 +40,10 @@ impl std::fmt::Display for CliError {
                 write!(formatter, "{} belongs to another user", path.display())
             }
             Self::WrongCredentials => write!(formatter, "wrong password or Secret Key"),
+            Self::AccountBlocked => write!(
+                formatter,
+                "this account is blocked on the server; what is already on this device stays available to view and export"
+            ),
             Self::NoPassword => write!(formatter, "no password given"),
             Self::PasswordMismatch => write!(formatter, "the passwords do not match"),
             Self::NoTerminal => write!(
@@ -163,6 +168,10 @@ impl From<obsidian_sync::session::SessionError> for CliError {
                 code: Some(obsidian_sync::SyncErrorCode::AccountGone),
                 ..
             } => Self::account_gone(),
+            SessionError::Refused {
+                status: 403,
+                code: Some(obsidian_sync::SyncErrorCode::AccountBlocked),
+            } => Self::AccountBlocked,
             error => Self::Server(error.to_string()),
         }
     }
@@ -193,5 +202,17 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("deleted on the server"));
         assert!(text.contains("obsidian backup create"));
+    }
+
+    #[test]
+    fn account_blocked_error_states_the_block_plainly() {
+        let error = CliError::from(SessionError::Refused {
+            status: 403,
+            code: Some(SyncErrorCode::AccountBlocked),
+        });
+        assert!(matches!(error, CliError::AccountBlocked));
+        let text = error.to_string();
+        assert!(text.contains("blocked on the server"));
+        assert!(text.contains("view and export"));
     }
 }

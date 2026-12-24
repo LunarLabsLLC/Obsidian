@@ -42,6 +42,9 @@ pub async fn enrol(
     let device = random_bytes()?;
     let mut ledger = state.writable_ledger().await?;
     require_current(&mut ledger.tx, &enrolment).await?;
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, enrolment.account).await? {
+        return Err(ApiError::AccountBlocked);
+    }
     devices::insert(
         &mut *ledger.tx,
         device,

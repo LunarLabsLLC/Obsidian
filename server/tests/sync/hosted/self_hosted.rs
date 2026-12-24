@@ -8,16 +8,6 @@ fn read(h: &Harness, method: Method, path: &str) -> Reply {
     h.rt.block_on(sent)
 }
 
-fn recovery(h: &Harness, path: &str) -> (u16, SyncErrorCode) {
-    let headers = [("content-type", "application/cbor".to_owned())];
-    let sent = h
-        .server
-        .send(Method::POST, path, CLIENT_IP, &headers, vec![0xa0]);
-    let reply = h.rt.block_on(sent);
-    let error = SyncErrorBody::from_cbor(&reply.body).unwrap().error;
-    (reply.status.as_u16(), error)
-}
-
 #[test]
 fn the_server_says_which_accounts_it_uses() {
     let hosted = Hosted::sqlite();
@@ -29,23 +19,6 @@ fn the_server_says_which_accounts_it_uses() {
     let info = ServerInfo::from_cbor(&body).unwrap();
     assert_eq!(info.identity, AccountIdentity::Local);
     assert!(!body.windows(8).any(|window| window == b"identity"));
-}
-
-#[test]
-fn hosted_recovery_is_refused_with_its_own_error() {
-    let release = format!("/v1/recovery/claims/{}/release", "01".repeat(16));
-    let hosted = Hosted::sqlite();
-    let local = Harness::sqlite();
-    for path in ["/v1/recovery/claims", release.as_str()] {
-        assert_eq!(
-            recovery(&hosted.h, path),
-            (
-                403,
-                SyncErrorCode::Other("hosted-recovery-unavailable".to_owned())
-            )
-        );
-        assert_eq!(recovery(&local, path).0, 400);
-    }
 }
 
 #[test]

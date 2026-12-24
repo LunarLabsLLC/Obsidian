@@ -195,7 +195,8 @@ pub async fn set_up<'e>(
          OR EXISTS (SELECT 1 FROM emergency_grants WHERE owner_account = $1 OR contact_account = $1) \
          OR EXISTS (SELECT 1 FROM service_account_grants WHERE issuer_account = $1 OR service_account = $1) \
          OR EXISTS (SELECT 1 FROM instance_admins WHERE account_id = $1) \
-         OR EXISTS (SELECT 1 FROM account_deletions WHERE account_id = $1))",
+         OR EXISTS (SELECT 1 FROM account_deletions WHERE account_id = $1) \
+         OR EXISTS (SELECT 1 FROM account_blocks WHERE account_id = $1))",
     )
     .bind(account.0.to_vec())
     .fetch_optional(db)

@@ -140,10 +140,14 @@ async fn held_link(
     }
     let id = route_id(id).map_err(|_| SyncFailure::not_found())?;
     let token = read_secret(headers)?;
-    db::find(&state.db, ShareId(id))
+    let link = db::find(&state.db, ShareId(id))
         .await?
         .filter(|link| link.status_hash == sha256(&token))
-        .ok_or_else(SyncFailure::not_found)
+        .ok_or_else(SyncFailure::not_found)?;
+    if crate::store::blocks::is_sync_account_blocked(&state.db, &link.account).await? {
+        return Err(SyncFailure::not_found());
+    }
+    Ok(link)
 }
 
 fn ended(link: &StoredLink, now: u64) -> SyncFailure {
@@ -185,6 +189,9 @@ pub async fn view(
     let link = db::find(&mut *ledger.tx, id)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
+    if crate::store::blocks::is_sync_account_blocked(&mut *ledger.tx, &link.account).await? {
+        return Err(SyncFailure::not_found());
+    }
     let now = now_secs();
     let running = db::view_running(&mut *ledger.tx, id, &request.view, now).await?;
     if link.closed(now) || (!running && link.ended(now).is_some()) {
