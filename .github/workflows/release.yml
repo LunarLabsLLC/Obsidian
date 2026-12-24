@@ -281,7 +281,7 @@ jobs:
           install -D -m 0755 trivy "$RUNNER_TEMP/bin/trivy"
           install -D -m 0755 syft "$RUNNER_TEMP/bin/syft"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
-      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a11302
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302
         id: meta
         with:
           images: ghcr.io/lunarlabsllc/obsidian-server
