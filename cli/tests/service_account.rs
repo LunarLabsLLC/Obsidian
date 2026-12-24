@@ -990,11 +990,11 @@ fn service_account_inspect_handles_expired_grant_cleanly() {
         "--vault",
         "Personal:view",
         "--expires",
-        "2s",
+        "15s",
     ]);
     let token_id = created["token_id"].as_str().unwrap().to_owned();
 
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(Duration::from_secs(16));
 
     let expired_text = service.run_with_password(&[
         "service-account",
@@ -1782,8 +1782,8 @@ fn service_account_read_refuses_an_expired_grant_while_a_live_one_still_reads() 
     let pipeline = Pipeline::new(&server.url);
     let fingerprint = pipeline.issuer_fingerprint();
     let live = pipeline.grant("Work:view", "1h");
-    let brief = pipeline.grant("Work:view", "2s");
-    std::thread::sleep(Duration::from_secs(3));
+    let brief = pipeline.grant("Work:view", "15s");
+    std::thread::sleep(Duration::from_secs(16));
     pipeline.refuses(&brief, Pipeline::REFERENCE, &fingerprint, "expired");
     pipeline.reads(&live, Pipeline::REFERENCE, &fingerprint);
 }
