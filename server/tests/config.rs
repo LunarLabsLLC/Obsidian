@@ -43,6 +43,7 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert_eq!(config.deletion_record_secs, None);
     assert_eq!(config.hosted_keys_file, None);
     assert_eq!(config.operator_api, None);
+    assert_eq!(config.alias_domain, None);
 }
 
 #[test]
@@ -259,6 +260,10 @@ fn invalid_or_unimplemented_settings_stop_the_start() {
         (
             ("OBSIDIAN_TWO_STEP_MINIMUM", "on"),
             "OBSIDIAN_TWO_STEP_MINIMUM",
+        ),
+        (
+            ("OBSIDIAN_ALIAS_DOMAIN", "Not A Domain"),
+            "OBSIDIAN_ALIAS_DOMAIN",
         ),
     ] {
         assert!(

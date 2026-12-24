@@ -25,6 +25,7 @@ pub const IDENTITY_VAR: &str = "OBSIDIAN_IDENTITY";
 pub const HOSTED_KEYS_FILE_VAR: &str = "OBSIDIAN_HOSTED_KEYS_FILE";
 pub const OPERATOR_LISTEN_VAR: &str = "OBSIDIAN_OPERATOR_LISTEN";
 pub const OPERATOR_URL_VAR: &str = "OBSIDIAN_OPERATOR_URL";
+pub const ALIAS_DOMAIN_VAR: &str = "OBSIDIAN_ALIAS_DOMAIN";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorApiConfig {
@@ -92,6 +93,7 @@ pub struct Config {
     pub deletion_record_secs: Option<u64>,
     pub hosted_keys_file: Option<PathBuf>,
     pub operator_api: Option<OperatorApiConfig>,
+    pub alias_domain: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -339,6 +341,7 @@ impl Config {
         let deletion_record_secs = optional_days(&var, DELETION_RECORD_VAR)?;
         let hosted_keys_file = hosted_keys_file(&var, signup)?;
         let operator_api = operator_api(&var)?;
+        let alias_domain = alias_domain(&var)?;
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
             listen,
@@ -360,6 +363,19 @@ impl Config {
             deletion_record_secs,
             hosted_keys_file,
             operator_api,
+            alias_domain,
         })
+    }
+}
+
+fn alias_domain(var: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, ConfigError> {
+    let Some(domain) = var(ALIAS_DOMAIN_VAR) else {
+        return Ok(None);
+    };
+    let domain = domain.trim().to_ascii_lowercase();
+    if crate::store::aliases::valid_domain(&domain) {
+        Ok(Some(domain))
+    } else {
+        Err(ConfigError::Invalid(ALIAS_DOMAIN_VAR))
     }
 }

@@ -155,6 +155,7 @@ pub struct Inner {
     pub audit_retention: Option<AuditRetention>,
     pub hosted: Option<TrustedKeys>,
     pub operator_url: Option<String>,
+    pub alias_domain: Option<String>,
 }
 
 #[derive(Clone)]
@@ -289,6 +290,7 @@ impl AppState {
                 .operator_api
                 .as_ref()
                 .map(|operator| operator.url.clone()),
+            alias_domain: config.alias_domain.clone(),
         })))
     }
 }

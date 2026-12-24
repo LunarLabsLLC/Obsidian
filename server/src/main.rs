@@ -1312,6 +1312,11 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(removed) => tracing::info!(removed, "expired operator requests removed"),
                 Err(error) => tracing::warn!(%error, "operator request sweep failed"),
             }
+            match obsidian_server::store::aliases::release_expired(&collector.db, now).await {
+                Ok(0) => {}
+                Ok(released) => tracing::info!(released, "expired email aliases released"),
+                Err(error) => tracing::warn!(%error, "email alias release sweep failed"),
+            }
         }
     });
     let links = state.clone();

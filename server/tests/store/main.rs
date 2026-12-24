@@ -1,6 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod aliases;
 mod blobs;
 mod cas;
 mod dialect;
