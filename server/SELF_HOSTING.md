@@ -545,13 +545,14 @@ reach the allowance.
 
 When a plan ends, the oldest aliases still present, up to the new allowance,
 keep working. Newer aliases stop. Mail to a stopped or released address is
-refused. Stopped aliases stay for 30 days: a new grant in that window turns
-them back on, oldest first. After 30 days they are deleted. Deleting a working
+refused. Stopped aliases stay for at least 30 days after the server notices the
+lower allowance, which it checks every hour: a new grant in that window turns
+them back on, oldest first. After that they are deleted. Deleting a working
 alias turns the oldest stopped one on. Account deletion removes every alias
 and keeps the tombstones. A blocked account cannot list, create or delete
 aliases.
 
-This slice does not receive or forward mail. When forwarding is added, the
+This version does not receive or forward mail. When forwarding is added, the
 alias service will see message contents while a message passes through. That
 is a deliberate exception to vault zero-knowledge.
 

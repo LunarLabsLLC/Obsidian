@@ -140,24 +140,6 @@ pub async fn tombstoned<'e>(
     Ok(found.is_some())
 }
 
-async fn latest_limit_drop(
-    db: &mut AnyConnection,
-    account: AccountId,
-    now: u64,
-) -> Result<Option<u64>, sqlx::Error> {
-    let ended: Option<i64> = sqlx::query_scalar(
-        "SELECT MAX(CASE \
-             WHEN revoked_at IS NOT NULL THEN revoked_at \
-             WHEN ends_at IS NOT NULL AND ends_at <= $2 THEN ends_at \
-         END) FROM plan_grants WHERE account_id = $1",
-    )
-    .bind(account.0.to_vec())
-    .bind(int(now))
-    .fetch_one(db)
-    .await?;
-    Ok(ended.map(uint))
-}
-
 async fn over_limit_since<'e>(
     db: impl Executor<'e, Database = Any>,
     account: AccountId,
@@ -187,13 +169,12 @@ pub async fn refresh_limit(
     if let Some(since) = over_limit_since(&mut *db, account).await? {
         return Ok(Some(since));
     }
-    let since = latest_limit_drop(db, account, now).await?.unwrap_or(now);
     sqlx::query(
         "INSERT INTO email_alias_over_limit (account_id, since) VALUES ($1, $2) \
          ON CONFLICT (account_id) DO NOTHING",
     )
     .bind(account.0.to_vec())
-    .bind(int(since))
+    .bind(int(now))
     .execute(&mut *db)
     .await?;
     over_limit_since(db, account).await

@@ -154,6 +154,48 @@ async fn a_free_limit_stops_the_newest_aliases_and_restores_them_inside_thirty_d
 }
 
 #[tokio::test]
+async fn a_lowered_limit_starts_thirty_days_from_now_despite_an_older_ended_plan() {
+    for db in databases().await {
+        hosted_free(&db.pool).await;
+        set_default(&db.pool, "plus").await.unwrap();
+        let owner = seed_owner(&db.pool).await;
+        let now = obsidian_server::state::now_secs();
+        let ended = now - 2 * RETENTION_SECS;
+        sqlx::query(
+            "INSERT INTO plan_grants (id, account_id, plan_id, starts_at, ends_at, created_at) \
+             VALUES ($1, $2, 'plus', $3, $4, $3)",
+        )
+        .bind(random_bytes::<16>().unwrap().to_vec())
+        .bind(owner.0.to_vec())
+        .bind((ended - 1) as i64)
+        .bind(ended as i64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        let mut connection = db.pool.acquire().await.unwrap();
+        for at in 0..3 {
+            aliases::create(&mut connection, owner, "alias.test", ended + at)
+                .await
+                .unwrap();
+        }
+        drop(connection);
+        set_default(&db.pool, "free").await.unwrap();
+        for (at, released) in [
+            (now, 0),
+            (now + RETENTION_SECS - 1, 0),
+            (now + RETENTION_SECS, 1),
+        ] {
+            assert_eq!(
+                aliases::release_expired(&db.pool, at).await.unwrap(),
+                released,
+                "{}",
+                db.dialect.name()
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn creating_past_the_allowance_fails_closed_and_counts_stopped_aliases() {
     for db in databases().await {
         hosted_free(&db.pool).await;
