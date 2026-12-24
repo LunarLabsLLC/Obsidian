@@ -16,7 +16,7 @@ if [ "${1:-}" != clean ]; then
     PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" bash "$0" clean
 fi
 
-export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0
+export CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0 OBSIDIAN_CARGO_JOBS="$(sysctl -n hw.ncpu)"
 channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)"
 rustup toolchain install "$channel" --profile minimal
 rustup target add --toolchain "$channel" aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin

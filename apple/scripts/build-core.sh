@@ -8,6 +8,8 @@ export IPHONEOS_DEPLOYMENT_TARGET=18.0
 export MACOSX_DEPLOYMENT_TARGET=15.0
 jobs="${OBSIDIAN_CARGO_JOBS:-4}"
 
+cargo build --manifest-path "$root/Cargo.toml" -p obsidian-ffi --lib --release --locked --jobs "$jobs" \
+  --target aarch64-apple-ios --target aarch64-apple-ios-sim --target aarch64-apple-darwin
 for target in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
   cargo rustc --manifest-path "$root/Cargo.toml" -p obsidian-ffi --lib --release --locked \
     --jobs "$jobs" --crate-type staticlib --target "$target"
@@ -16,7 +18,7 @@ done
 rm -rf "$generated"
 mkdir -p "$generated/bindings" "$generated/headers"
 (cd "$root" && cargo run -p obsidian-ffi --release --locked -q --jobs "$jobs" \
-  --features bindgen --bin uniffi-bindgen -- generate \
+  --target aarch64-apple-darwin --features bindgen --bin uniffi-bindgen -- generate \
   --library "$root/target/aarch64-apple-ios-sim/release/libobsidian_ffi.a" \
   --language swift --no-format --out-dir "$generated/bindings")
 
