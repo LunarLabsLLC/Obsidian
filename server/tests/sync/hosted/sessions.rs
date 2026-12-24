@@ -76,7 +76,7 @@ fn a_ticket_opens_only_its_own_account_and_buys_no_other_ticket() {
     hosted.log_in(&account, &ticket).unwrap();
 }
 
-fn enrol_with(hosted: &Hosted, owner: &Owner, login: &LogIn) -> u16 {
+pub(super) fn enrol_with(hosted: &Hosted, owner: &Owner, login: &LogIn) -> u16 {
     let key = SigningKey::generate().unwrap();
     let kind = obsidian_account::DeviceKind::Native;
     let request = common::enrolment_request(&owner.account, login, &key, kind);
@@ -87,7 +87,7 @@ fn enrol_with(hosted: &Hosted, owner: &Owner, login: &LogIn) -> u16 {
     hosted.h.rt.block_on(sent).status.as_u16()
 }
 
-fn change_with(hosted: &Hosted, owner: &Owner, login: &LogIn) -> u16 {
+pub(super) fn change_with(hosted: &Hosted, owner: &Owner, login: &LogIn) -> u16 {
     let account = owner.account.id;
     let (client, request) =
         RegistrationClient::start(&owner.account.secret_key, common::PASSWORD).unwrap();
@@ -136,7 +136,7 @@ fn change_with(hosted: &Hosted, owner: &Owner, login: &LogIn) -> u16 {
     sent.status.as_u16()
 }
 
-fn delete_with(hosted: &Hosted, owner: &Owner, device: &Device, login: &LogIn) -> u16 {
+pub(super) fn delete_with(hosted: &Hosted, owner: &Owner, device: &Device, login: &LogIn) -> u16 {
     let path = "/v1/account/deletion";
     let mac = AccountDeletion {
         account: owner.account.id,
@@ -165,7 +165,7 @@ fn delete_with(hosted: &Hosted, owner: &Owner, device: &Device, login: &LogIn) -
         .status
 }
 
-fn console_with(hosted: &Hosted, owner: &Owner, code: &str, login: &LogIn) -> u16 {
+pub(super) fn console_with(hosted: &Hosted, owner: &Owner, code: &str, login: &LogIn) -> u16 {
     let path = "/v1/admin/session";
     let body = encode(&ConsoleSignIn {
         code: code.to_owned(),

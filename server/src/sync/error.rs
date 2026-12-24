@@ -60,13 +60,6 @@ impl SyncFailure {
         )
     }
 
-    pub fn hosted_recovery_unavailable() -> Self {
-        Self::new(
-            StatusCode::FORBIDDEN,
-            SyncErrorCode::Other("hosted-recovery-unavailable".to_owned()),
-        )
-    }
-
     pub const fn unsupported() -> Self {
         Self::new(StatusCode::FORBIDDEN, SyncErrorCode::Unsupported)
     }
@@ -171,6 +164,10 @@ impl From<ApiError> for SyncFailure {
             ApiError::Maintenance => {
                 Self::new(StatusCode::SERVICE_UNAVAILABLE, SyncErrorCode::Maintenance)
             }
+            ApiError::TicketInvalid => Self::new(
+                error.status(),
+                SyncErrorCode::Other(error.code().to_owned()),
+            ),
             _ => Self::internal(),
         }
     }

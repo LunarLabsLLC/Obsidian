@@ -19,6 +19,7 @@ use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
 use crate::api::client_ip::{ClientIp, source_key};
 use crate::audit::Event;
+use crate::auth::hosted;
 use crate::auth::opaque::session_quotas;
 use crate::auth::pending::Rejected;
 use crate::auth::proof::{PROOF_HEADER, accept_once};
@@ -28,6 +29,7 @@ use crate::state::{
 };
 use crate::store::accounts;
 use crate::store::begin_read;
+use crate::store::hosted::{TicketHash, TicketKind};
 use crate::store::pending;
 use crate::store::recovery::{self as db, StoredClaim};
 use crate::store::sync::{self as sync_db, SyncAccountId};
@@ -77,10 +79,7 @@ async fn proven(
     path: &str,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<(SyncAccountId, [u8; 32]), SyncFailure> {
-    if state.hosted.is_some() {
-        return Err(SyncFailure::hosted_recovery_unavailable());
-    }
+) -> Result<(SyncAccountId, [u8; 32], Option<TicketHash>), SyncFailure> {
     require_cbor(headers)?;
     let request = RecoveryStartRequest::from_cbor(body)?;
     let proof = headers
@@ -98,6 +97,10 @@ async fn proven(
     {
         return Err(SyncFailure::rate_limited());
     }
+    let ticket = match state.hosted {
+        Some(_) => Some(hosted::require_recovery_ticket(state, headers, request.account).await?),
+        None => None,
+    };
     let (recovery_id, key) = current_recovery(state, request.account).await?;
     let method = HttpMethod::parse(method.as_str()).map_err(|_| SyncFailure::proof())?;
     proof
@@ -117,7 +120,7 @@ async fn proven(
         ip,
     )
     .await?;
-    Ok((request.account, recovery_id))
+    Ok((request.account, recovery_id, ticket))
 }
 
 pub async fn start(
@@ -131,7 +134,7 @@ pub async fn start(
     if query.is_some() {
         return Err(SyncFailure::invalid());
     }
-    let (account, recovery_id) =
+    let (account, recovery_id, ticket) =
         proven(&state, ip, &method, "/v1/recovery/claims", &headers, &body).await?;
     if !state
         .pairing_limiter
@@ -147,6 +150,10 @@ pub async fn start(
     let mut ledger = state.writable_ledger().await?;
     if crate::store::blocks::is_blocked(&mut *ledger.tx, AccountId(owner)).await? {
         return Err(SyncFailure::account_blocked());
+    }
+    if let Some(ticket) = &ticket {
+        hosted::spend_recovery_ticket(&mut ledger.tx, ticket, TicketKind::SignIn, AccountId(owner))
+            .await?;
     }
     let open = db::open_claims(&mut *ledger.tx, account).await?;
     let mut started = false;
@@ -278,7 +285,8 @@ pub async fn release(
         "/v1/recovery/claims/{}/release",
         data_encoding::HEXLOWER.encode(&id)
     );
-    let (account, recovery_id) = proven(&state, ip, &method, &path, &headers, &body).await?;
+    let (account, recovery_id, ticket) =
+        proven(&state, ip, &method, &path, &headers, &body).await?;
     crate::instance::require_writable(&state.db).await?;
     let owner = AccountId(
         db::owner_of(&state.db, account)
@@ -288,6 +296,9 @@ pub async fn release(
     let mut ledger = state.writable_ledger().await?;
     if crate::store::blocks::is_blocked(&mut *ledger.tx, owner).await? {
         return Err(SyncFailure::account_blocked());
+    }
+    if let Some(ticket) = &ticket {
+        hosted::spend_recovery_ticket(&mut ledger.tx, ticket, TicketKind::Confirm, owner).await?;
     }
     let claim = db::open_claims(&mut *ledger.tx, account)
         .await?
