@@ -3351,89 +3351,123 @@ fn a_backup_with_several_vaults_opens_in_a_new_account_without_a_server() {
     assert_eq!(rows[0]["vault"], "Travel");
 }
 
+const UPDATE_THE_SERVER: &str = "the server runs an older version of Obsidian; update the server";
+
 #[test]
-fn a_restore_reaches_the_other_devices_whether_it_runs_before_or_after_signup() {
+fn a_restore_is_refused_on_a_vault_linked_to_a_server() {
     let server = Server::start(None);
     let old = Home::new();
     let (file, recovery_key) = backed_up(&old);
-    let path = file.to_str().unwrap();
-
     let linked = Home::new();
-    let linked_kit = linked.init();
+    linked.init();
     linked.with_password(&["server", "signup", &server.url], "");
-    let added = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
-    assert!(added.contains("Added 3 items and 1 new vault"), "{added}");
+    let refused = linked.run(
+        &[
+            "--password-stdin",
+            "backup",
+            "restore",
+            file.to_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        added.contains("1 of the added items is in the trash."),
-        "{added}"
+        error.contains(
+            "not available yet while this vault syncs with a server; nothing was changed"
+        ),
+        "{error}"
     );
-    assert!(!added.contains("Run `obsidian sync`"), "{added}");
-    let (linked_device, signed_in) = sign_in(
-        &server,
-        linked_kit["account"].as_str().unwrap(),
-        PASSWORD,
-        linked_kit["secret_key"].as_str().unwrap(),
-    );
-    assert!(
-        signed_in.status.success(),
-        "{}",
-        String::from_utf8_lossy(&signed_in.stderr)
-    );
-    assert_eq!(titles(&linked_device), [TITLE, WORK_TITLE]);
-    assert_eq!(trashed(&linked_device), [TRASHED_TITLE]);
-    assert_eq!(vaults_with(&linked_device, PASSWORD).len(), 2);
-    let again =
-        linked_device.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
-    assert!(again.contains("Added 0 items and 0 new vaults"), "{again}");
-    assert_eq!(vaults_with(&linked_device, PASSWORD).len(), 2);
+    assert!(titles(&linked).is_empty());
+    assert_eq!(vaults_with(&linked, PASSWORD), ["Personal"]);
+}
 
+#[test]
+fn a_restored_vault_connects_only_after_every_device_is_confirmed_updated() {
+    let server = Server::start(None);
+    let old = Home::new();
+    let (file, recovery_key) = backed_up(&old);
     let new = Home::new();
     let kit = new.init();
-    new.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
-    new.with_password(&["server", "signup", &server.url], "");
-    let (other, signed_in) = sign_in(
+    new.with_password(
+        &["backup", "restore", file.to_str().unwrap()],
+        &format!("{recovery_key}\n"),
+    );
+    let refused = new.run(
+        &["--password-stdin", "server", "signup", &server.url],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains("--all-devices-updated"), "{error}");
+    let status = new.run(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!status.status.success());
+
+    new.with_password(
+        &["server", "signup", &server.url, "--all-devices-updated"],
+        "",
+    );
+    let rotated = rotate_keys(&new, kit["recovery_key"].as_str().unwrap());
+    assert_eq!(rotated["synced"], true, "{rotated}");
+    let other = signed_in(
         &server,
         kit["account"].as_str().unwrap(),
         PASSWORD,
         kit["secret_key"].as_str().unwrap(),
     );
-    assert!(
-        signed_in.status.success(),
-        "{}",
-        String::from_utf8_lossy(&signed_in.stderr)
-    );
+    assert_eq!(vaults_with(&other, PASSWORD).len(), 2);
     assert_eq!(titles(&other), [TITLE, WORK_TITLE]);
     assert_eq!(trashed(&other), [TRASHED_TITLE]);
 }
 
 #[test]
-fn a_restore_on_a_new_device_after_a_key_rotation_adds_no_vaults() {
-    let server = Server::start(None);
-    let old = Home::new();
-    let (file, recovery_key) = backed_up(&old);
-    let path = file.to_str().unwrap();
+fn a_server_older_than_this_client_is_named_as_the_thing_to_update() {
+    let proxy = CommitDrop::start("/v1/account/deletion");
+    let server = Server::behind(&proxy.url, None);
+    proxy.front(&server);
+    let home = Home::new();
+    let kit = home.init();
+    add_demo(&home);
 
-    let linked = Home::new();
-    let kit = linked.init();
-    linked.with_password(&["server", "signup", &server.url], "");
-    let added = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
-    assert!(added.contains("Added 3 items and 1 new vault"), "{added}");
-    let rotated = rotate_keys(&linked, kit["recovery_key"].as_str().unwrap());
-    assert_eq!(rotated["synced"], true, "{rotated}");
+    proxy.hide_route();
+    let refused = home.run(
+        &["--password-stdin", "server", "signup", &server.url],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    let error = String::from_utf8_lossy(&refused.stderr);
+    assert!(error.contains(UPDATE_THE_SERVER), "{error}");
+    let status = home.run(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!status.status.success());
 
-    let device = signed_in(
+    proxy.pass();
+    home.with_password(&["server", "signup", &server.url], "");
+    home.with_password(&["item", "add", "--title", WORK_TITLE], "");
+    proxy.hide_route();
+    let synced = home.with_password(&["sync"], "");
+    assert!(synced.contains(UPDATE_THE_SERVER), "{synced}");
+    let json = home.json(&["--password-stdin", "sync"], &format!("{PASSWORD}\n"));
+    assert_eq!(json["server_outdated"], true, "{json}");
+
+    proxy.pass();
+    let other = signed_in(
         &server,
         kit["account"].as_str().unwrap(),
         PASSWORD,
         kit["secret_key"].as_str().unwrap(),
     );
-    let again = device.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
-    assert!(again.contains("Added 0 items and 0 new vaults"), "{again}");
-    linked.with_password(&["sync"], "");
-    for home in [&linked, &device] {
-        assert_eq!(vaults_with(home, PASSWORD).len(), 2);
-        assert_eq!(titles(home), [TITLE, WORK_TITLE]);
-    }
+    assert_eq!(titles(&other), [TITLE, WORK_TITLE]);
+    assert!(
+        !home
+            .with_password(&["sync"], "")
+            .contains(UPDATE_THE_SERVER)
+    );
 }
 
 struct CommitDrop {
@@ -3500,6 +3534,10 @@ impl CommitDrop {
         self.drop_at.store(n, Ordering::SeqCst);
     }
 
+    fn hide_route(&self) {
+        self.drop_at.store(1, Ordering::SeqCst);
+    }
+
     fn pass(&self) {
         self.drop_at.store(0, Ordering::SeqCst);
     }
@@ -3533,6 +3571,13 @@ fn forward_proxy_request(
     let swallow = method == "POST" && path.ends_with(path_suffix) && {
         let nth = drop_at.load(Ordering::SeqCst);
         nth != 0 && seen.fetch_add(1, Ordering::SeqCst) + 1 == nth
+    };
+    let hidden =
+        method == "GET" && path.ends_with(path_suffix) && drop_at.load(Ordering::SeqCst) != 0;
+    let request_line = if hidden {
+        request_line.replace(path_suffix, "/v1/unknown")
+    } else {
+        request_line.clone()
     };
     let mut upstream = TcpStream::connect(backend).unwrap();
     upstream
@@ -3596,56 +3641,6 @@ fn read_proxy_request(stream: &mut TcpStream) -> Option<(String, Vec<String>, Ve
     }
     body.truncate(content_length);
     Some((request_line, headers, body))
-}
-
-#[test]
-fn an_interrupted_restore_reruns_without_syncing_first() {
-    let old = Home::new();
-    let kit = old.init();
-    old.with_password(&["item", "add", "--title", TITLE], "");
-    for vault in ["Home", "Work"] {
-        old.with_password(&["vault", "create", vault], "");
-        old.with_password(
-            &[
-                "item",
-                "add",
-                "--vault",
-                vault,
-                "--title",
-                &format!("canary-{vault}"),
-            ],
-            "",
-        );
-    }
-    let file = write_backup(&old);
-    let recovery_key = kit["recovery_key"].as_str().unwrap();
-    let path = file.to_str().unwrap();
-
-    let proxy = CommitDrop::start("/commits");
-    let server = Server::behind(&proxy.url, None);
-    proxy.front(&server);
-    let linked = Home::new();
-    linked.init();
-    linked.with_password(&["server", "signup", &server.url], "");
-
-    proxy.drop_nth_commit(2);
-    let stopped = linked.run(
-        &["--password-stdin", "backup", "restore", path],
-        &format!("{PASSWORD}\n{recovery_key}\n"),
-    );
-    let stopped_err = String::from_utf8_lossy(&stopped.stderr);
-    assert!(!stopped.status.success(), "{stopped_err}");
-    assert!(stopped_err.contains("cannot be reached"), "{stopped_err}");
-    assert!(titles(&linked).is_empty(), "{stopped_err}");
-
-    proxy.pass();
-    let restored = linked.with_password(&["backup", "restore", path], &format!("{recovery_key}\n"));
-    assert!(
-        restored.contains("Added 3 items and 0 new vaults"),
-        "{restored}"
-    );
-    assert_eq!(vaults_with(&linked, PASSWORD), ["Home", "Personal", "Work"]);
-    assert_eq!(titles(&linked), ["canary-Home", "canary-Work", TITLE]);
 }
 
 #[test]

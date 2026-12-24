@@ -1165,6 +1165,7 @@ fn pairing_retries_registry_without_consuming_the_mailbox_again() {
 
     const SYNC_SERVER: &str = "https://sync.example/obsidian";
     let server_info = ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         pairing_commit_reveal: true,
         versions: vec![WIRE_VERSION],
         signup_mode: SignupMode::Open,
@@ -1354,6 +1355,7 @@ fn pair_snapshot_with_registry(
         .unwrap();
 
     let info = ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         pairing_commit_reveal: true,
         versions: vec![WIRE_VERSION],
         signup_mode: SignupMode::Open,

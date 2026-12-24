@@ -21,6 +21,8 @@ pub const AUDIT_RETENTION_VAR: &str = "OBSIDIAN_AUDIT_RETENTION_DAYS";
 pub const AUDIT_RETENTION_FLOOR_VAR: &str = "OBSIDIAN_AUDIT_RETENTION_FLOOR_DAYS";
 pub const AUDIT_CHECKPOINT_KEY_VAR: &str = "OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY";
 pub const DELETION_RECORD_VAR: &str = "OBSIDIAN_DELETION_RECORD_DAYS";
+pub const IDENTITY_VAR: &str = "OBSIDIAN_IDENTITY";
+pub const HOSTED_KEYS_FILE_VAR: &str = "OBSIDIAN_HOSTED_KEYS_FILE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupMode {
@@ -80,6 +82,7 @@ pub struct Config {
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
     pub audit_retention: Option<AuditRetention>,
     pub deletion_record_secs: Option<u64>,
+    pub hosted_keys_file: Option<PathBuf>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +93,8 @@ pub enum ConfigError {
     Invalid(&'static str),
     #[error("OBSIDIAN_SIGNUP_MODE=invite is not implemented yet; use open or closed")]
     InviteSignup,
+    #[error("OBSIDIAN_SIGNUP_MODE=open cannot be used with OBSIDIAN_IDENTITY=hosted")]
+    OpenHostedSignup,
     #[error("OBSIDIAN_BLOB_BACKEND=s3 needs a server built with the s3 feature")]
     S3Unavailable,
 }
@@ -196,6 +201,20 @@ fn breach_source(
         .map_err(|_| ConfigError::Invalid(BREACH_SOURCE_VAR))
 }
 
+fn hosted_keys_file(
+    var: &impl Fn(&str) -> Option<String>,
+    signup: SignupMode,
+) -> Result<Option<PathBuf>, ConfigError> {
+    match var(IDENTITY_VAR).as_deref() {
+        None | Some("local") => Ok(None),
+        Some("hosted") if signup == SignupMode::Open => Err(ConfigError::OpenHostedSignup),
+        Some("hosted") => var(HOSTED_KEYS_FILE_VAR)
+            .map(|path| Some(PathBuf::from(path)))
+            .ok_or(ConfigError::Missing(HOSTED_KEYS_FILE_VAR)),
+        Some(_) => Err(ConfigError::Invalid(IDENTITY_VAR)),
+    }
+}
+
 fn smtp(var: &impl Fn(&str) -> Option<String>) -> Result<Option<SmtpConfig>, ConfigError> {
     let Some(host) = var("OBSIDIAN_SMTP_HOST") else {
         return Ok(None);
@@ -292,6 +311,7 @@ impl Config {
         };
         let audit_retention = audit_retention(&var)?;
         let deletion_record_secs = optional_days(&var, DELETION_RECORD_VAR)?;
+        let hosted_keys_file = hosted_keys_file(&var, signup)?;
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
             listen,
@@ -311,6 +331,7 @@ impl Config {
             pinned_two_step_minimum,
             audit_retention,
             deletion_record_secs,
+            hosted_keys_file,
         })
     }
 }

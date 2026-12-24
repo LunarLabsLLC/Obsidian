@@ -188,7 +188,6 @@ pub struct VerifiedIdentity {
 }
 
 impl VerifiedIdentity {
-    #[cfg(feature = "relay")]
     pub fn registered(account: AccountId, keys: IdentityPublic) -> Self {
         Self {
             account,

@@ -11,6 +11,7 @@ use tokio::sync::{Mutex, MutexGuard};
 use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
 use crate::audit::{AuditRetention, StartCheck};
+use crate::auth::hosted::token::TrustedKeys;
 use crate::auth::pending::Expiring;
 use crate::auth::sealed::Sealer;
 use crate::auth::setup_key;
@@ -18,6 +19,7 @@ use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimu
 use crate::mail::{MailError, Mailer};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
+use crate::store::hosted::{Registration, TicketKind};
 use crate::store::pending::RateLimit;
 use crate::sync::cache::RegistryCache;
 
@@ -26,6 +28,7 @@ const REPLAY_CAPACITY: usize = 100_000;
 pub const REGISTRATION_TTL_SECS: u64 = 300;
 pub const LOGIN_TTL_SECS: u64 = 60;
 pub const ENROLMENT_TTL_SECS: u64 = 120;
+pub const HOSTED_TICKET_TTL_SECS: u64 = 600;
 pub const REPLAY_TTL_SECS: u64 = 2 * PROOF_CLOCK_WINDOW_SECS + 1;
 pub const LOGIN_ATTEMPTS_PER_MINUTE: u32 = 10;
 pub const LOGIN_STARTS_PER_SOURCE_PER_MINUTE: u32 = 60;
@@ -65,10 +68,47 @@ pub struct PendingLogin {
     pub known: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionGrant {
+    Password,
+    Recovery([u8; 16]),
+    Hosted {
+        ticket: TicketKind,
+        registration: Registration,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionUse {
+    EnrolDevice,
+    OpenConsole,
+    ChangeCredential,
+    DeleteAccount,
+}
+
+impl SessionGrant {
+    pub const fn allows(self, action: SessionUse, hosted: bool) -> bool {
+        match (self, hosted) {
+            (Self::Password | Self::Recovery(_), false) => true,
+            (Self::Hosted { ticket, .. }, true) => matches!(
+                (ticket, action),
+                (
+                    TicketKind::SignIn,
+                    SessionUse::EnrolDevice | SessionUse::OpenConsole
+                ) | (
+                    TicketKind::Confirm,
+                    SessionUse::ChangeCredential | SessionUse::DeleteAccount
+                )
+            ),
+            _ => false,
+        }
+    }
+}
+
 pub struct PendingEnrolment {
     pub session: SessionKey,
     pub account: AccountId,
-    pub claim: Option<[u8; 16]>,
+    pub grant: SessionGrant,
 }
 
 pub type ReplayKey = ([u8; 16], [u8; DEVICE_ID_LEN], [u8; JTI_LEN]);
@@ -108,6 +148,7 @@ pub struct Inner {
     pub pinned_breach_source: Option<BreachSource>,
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
     pub audit_retention: Option<AuditRetention>,
+    pub hosted: Option<TrustedKeys>,
 }
 
 #[derive(Clone)]
@@ -139,6 +180,11 @@ pub enum StartError {
 
 impl AppState {
     pub async fn open(config: &Config) -> Result<Self, StartError> {
+        let hosted = config
+            .hosted_keys_file
+            .as_deref()
+            .map(TrustedKeys::load)
+            .transpose()?;
         let db = store::connect(&config.database_url).await?;
         crate::sync::cache::backfill_recovery(&db).await?;
         let opaque = setup_key::load_or_create(&config.opaque_setup_file)?;
@@ -226,6 +272,7 @@ impl AppState {
             pinned_breach_source: config.pinned_breach_source.clone(),
             pinned_two_step_minimum: config.pinned_two_step_minimum,
             audit_retention: config.audit_retention,
+            hosted,
         })))
     }
 }

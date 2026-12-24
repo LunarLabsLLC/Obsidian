@@ -2,22 +2,25 @@ use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use obsidian_account::DeviceKind;
 use obsidian_crypto::random_bytes;
 use obsidian_sync::{
-    AccountCreateRequest, AccountCreateResponse, ServerInfo, ServerLimits, SignupMode, WIRE_VERSION,
+    AccountCreateRequest, AccountCreateResponse, AccountIdentity, ServerInfo, ServerLimits,
+    SignupMode, WIRE_VERSION,
 };
 use obsidian_vault::relay::RelayRegistry;
 
 use super::error::SyncFailure;
 use super::receipt::{cbor, require_cbor, sign};
 use crate::AppState;
+use crate::api::error::ApiError;
 use crate::audit::Event;
 use crate::auth::proof::Principal;
 use crate::config;
 use crate::state::timestamp;
 use crate::store::devices;
+use crate::store::hosted;
 use crate::store::sync::{self as db, NewSyncAccount};
 
 pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure> {
@@ -34,6 +37,11 @@ pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure
             ..ServerLimits::default()
         },
         breach_source: state.pinned_breach_source.clone(),
+        identity: if state.hosted.is_some() {
+            AccountIdentity::Hosted
+        } else {
+            AccountIdentity::Local
+        },
     }
     .to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
@@ -62,6 +70,11 @@ pub async fn create(
     let account = registry.account().0;
     let head = registry.head();
     let mut ledger = state.writable_ledger().await?;
+    if state.hosted.is_some()
+        && !hosted::linked_device(&mut *ledger.tx, principal.account, principal.device).await?
+    {
+        return Ok(ApiError::Unauthorized.into_response());
+    }
     let created = match db::account_of_owner(&mut *ledger.tx, principal.account).await? {
         Some(existing) if existing == account => {
             let stored =

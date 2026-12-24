@@ -10,7 +10,7 @@ use axum::middleware::{from_fn, from_fn_with_state};
 use axum::routing::{get, post};
 
 use crate::AppState;
-use crate::auth::{device, opaque, proof};
+use crate::auth::{device, hosted, opaque, proof};
 use crate::instance;
 use crate::serve::slow_body::refuse_slow_bodies;
 
@@ -49,6 +49,11 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::admin::routes(&state))
         .merge(crate::sync::routes(&state))
         .fallback(error::not_found);
+    let router = if state.hosted.is_some() {
+        router.route("/v1/auth/hosted", post(hosted::sign_in))
+    } else {
+        router
+    };
     #[cfg(debug_assertions)]
     let router = router.layer(from_fn(observe::debug_panic));
     router

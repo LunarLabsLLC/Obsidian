@@ -84,6 +84,7 @@ impl ChainEntry<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     AccountRegistered,
+    AccountSignUpReplaced,
     LoginSucceeded,
     LoginFailed,
     LoginAbandoned,
@@ -127,6 +128,7 @@ pub enum Event {
     EmergencyVaultRead,
     ServiceGrantCreated,
     ServiceGrantRevoked,
+    ServiceRegistryRead,
     ServiceSnapshotRead,
     MaintenanceEnabled,
     MaintenanceDisabled,
@@ -150,6 +152,7 @@ impl Event {
     pub const fn name(self) -> &'static str {
         match self {
             Self::AccountRegistered => "account.registered",
+            Self::AccountSignUpReplaced => "account.sign-up.replaced",
             Self::LoginSucceeded => "login.succeeded",
             Self::LoginFailed => "login.failed",
             Self::LoginAbandoned => "login.abandoned",
@@ -193,6 +196,7 @@ impl Event {
             Self::EmergencyVaultRead => "emergency.vault.read",
             Self::ServiceGrantCreated => "service-account.grant.created",
             Self::ServiceGrantRevoked => "service-account.grant.revoked",
+            Self::ServiceRegistryRead => "service-account.registry.read",
             Self::ServiceSnapshotRead => "service-account.snapshot.read",
             Self::MaintenanceEnabled => "instance.maintenance.enabled",
             Self::MaintenanceDisabled => "instance.maintenance.disabled",

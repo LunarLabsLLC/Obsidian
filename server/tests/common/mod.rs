@@ -34,6 +34,7 @@ pub const PUBLIC_URL: &str = "https://obsidian.test";
 pub const PASSWORD: &str = "correct horse battery staple";
 pub const PROFILE: Argon2Profile = Argon2Profile::Standard;
 pub const EPOCH: u64 = 1;
+pub const REGISTER_FINISH: &str = "/v1/auth/opaque/register/finish";
 pub const CLIENT_IP: &str = "198.51.100.7";
 const PROXY: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 41000);
@@ -105,6 +106,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         pinned_two_step_minimum: None,
         audit_retention: None,
         deletion_record_secs: None,
+        hosted_keys_file: None,
     }
 }
 
@@ -188,6 +190,7 @@ pub async fn sqlite_server() -> TestServer {
     start(config(&dir, sqlite_url(&dir), SignupMode::Open)).await
 }
 
+#[derive(Debug)]
 pub struct Reply {
     pub status: StatusCode,
     pub body: Vec<u8>,
@@ -298,14 +301,20 @@ impl TestServer {
     }
 
     pub async fn post(&self, path: &str, client_ip: &str, body: &impl Serialize) -> Reply {
-        self.send(
-            Method::POST,
-            path,
-            client_ip,
-            &[("content-type", CBOR_MEDIA_TYPE.to_owned())],
-            encode(body),
-        )
-        .await
+        self.post_with(path, client_ip, &[], body).await
+    }
+
+    pub async fn post_with(
+        &self,
+        path: &str,
+        client_ip: &str,
+        headers: &[(&str, String)],
+        body: &impl Serialize,
+    ) -> Reply {
+        let mut headers = headers.to_vec();
+        headers.push(("content-type", CBOR_MEDIA_TYPE.to_owned()));
+        self.send(Method::POST, path, client_ip, &headers, encode(body))
+            .await
     }
 }
 
@@ -337,11 +346,37 @@ pub async fn sign_up_with(
     wanted: Option<AccountId>,
     email: Option<&str>,
 ) -> Account {
+    let started = start_sign_up(server, client_ip, wanted, email, &[])
+        .await
+        .unwrap();
+    let finished = server
+        .post(REGISTER_FINISH, client_ip, &started.finish)
+        .await;
+    assert_eq!(finished.status, StatusCode::CREATED);
+    let finished: RegisterFinishResponse = finished.decode();
+    assert_eq!(finished.account.into_array(), started.account.id.0);
+    assert!(finished.ticket.is_none());
+    started.account
+}
+
+pub struct StartedSignUp {
+    pub account: Account,
+    pub finish: RegisterFinishRequest,
+}
+
+pub async fn start_sign_up(
+    server: &TestServer,
+    client_ip: &str,
+    wanted: Option<AccountId>,
+    email: Option<&str>,
+    headers: &[(&str, String)],
+) -> Result<StartedSignUp, Reply> {
     let (setup, request) = CredentialSetup::with_new_secret_key(PASSWORD).unwrap();
     let started = server
-        .post(
+        .post_with(
             "/v1/auth/opaque/register/start",
             client_ip,
+            headers,
             &RegisterStartRequest {
                 email: email.map(str::to_owned),
                 account: wanted.map(|id| ByteArray::new(id.0)),
@@ -349,7 +384,9 @@ pub async fn sign_up_with(
             },
         )
         .await;
-    assert_eq!(started.status, StatusCode::OK);
+    if started.status != StatusCode::OK {
+        return Err(started);
+    }
     let started: RegisterStartResponse = started.decode();
     let id = AccountId(started.account.into_array());
     let root_key = SymmetricKey::generate().unwrap();
@@ -372,32 +409,20 @@ pub async fn sign_up_with(
         &recovery.recovery_id(),
     )
     .unwrap();
-    let finished = server
-        .post(
-            "/v1/auth/opaque/register/finish",
-            client_ip,
-            &RegisterFinishRequest {
-                upload: ByteBuf::from(credentials.registration_upload),
-                account: ByteArray::new(id.0),
-                profile: PROFILE.name().to_owned(),
-                server_slot: ByteBuf::from(credentials.server_slot.to_cbor()),
-                recovery_slot: ByteBuf::from(recovery_slot.to_cbor()),
-            },
-        )
-        .await;
-    assert_eq!(finished.status, StatusCode::CREATED);
-    assert_eq!(
-        finished
-            .decode::<RegisterFinishResponse>()
-            .account
-            .into_array(),
-        id.0
-    );
-    Account {
-        id,
-        secret_key: credentials.secret_key,
-        root_key,
-    }
+    Ok(StartedSignUp {
+        account: Account {
+            id,
+            secret_key: credentials.secret_key,
+            root_key,
+        },
+        finish: RegisterFinishRequest {
+            upload: ByteBuf::from(credentials.registration_upload),
+            account: ByteArray::new(id.0),
+            profile: PROFILE.name().to_owned(),
+            server_slot: ByteBuf::from(credentials.server_slot.to_cbor()),
+            recovery_slot: ByteBuf::from(recovery_slot.to_cbor()),
+        },
+    })
 }
 
 pub struct Session {
@@ -408,43 +433,72 @@ pub struct Session {
 }
 
 pub async fn log_in(server: &TestServer, account: &Account, client_ip: &str) -> Session {
+    let started = start_log_in(server, account, client_ip, &[]).await.unwrap();
+    finish_log_in(server, client_ip, started).await.unwrap()
+}
+
+pub struct StartedLogIn {
+    pub session_key: SessionKey,
+    pub export_key: ExportKey,
+    pub finish: LoginFinishRequest,
+}
+
+pub async fn start_log_in(
+    server: &TestServer,
+    account: &Account,
+    client_ip: &str,
+    headers: &[(&str, String)],
+) -> Result<StartedLogIn, Reply> {
     let (client, request) = LoginClient::start(&account.secret_key, PASSWORD).unwrap();
     let started = server
-        .post(
+        .post_with(
             "/v1/auth/opaque/login/start",
             client_ip,
+            headers,
             &LoginStartRequest {
                 account: ByteArray::new(account.id.0),
                 request: ByteBuf::from(request),
             },
         )
         .await;
-    assert_eq!(started.status, StatusCode::OK);
+    if started.status != StatusCode::OK {
+        return Err(started);
+    }
     let started: LoginStartResponse = started.decode();
     let profile = Argon2Profile::from_name(&started.profile).unwrap();
     let outcome = client
         .finish(account.id, profile, &started.response)
         .unwrap();
-    let finished = server
-        .post(
-            "/v1/auth/opaque/login/finish",
-            client_ip,
-            &LoginFinishRequest {
-                login: started.login,
-                finalization: ByteBuf::from(outcome.finalization),
-            },
-        )
-        .await;
-    assert_eq!(finished.status, StatusCode::OK);
-    Session {
-        login: started.login.into_array(),
+    Ok(StartedLogIn {
         session_key: outcome.session_key,
         export_key: outcome.export_key,
+        finish: LoginFinishRequest {
+            login: started.login,
+            finalization: ByteBuf::from(outcome.finalization),
+        },
+    })
+}
+
+pub async fn finish_log_in(
+    server: &TestServer,
+    client_ip: &str,
+    started: StartedLogIn,
+) -> Result<Session, Reply> {
+    let finished = server
+        .post("/v1/auth/opaque/login/finish", client_ip, &started.finish)
+        .await;
+    if finished.status != StatusCode::OK {
+        return Err(finished);
+    }
+    Ok(Session {
+        login: started.finish.login.into_array(),
+        session_key: started.session_key,
+        export_key: started.export_key,
         server_slot: finished
             .decode::<LoginFinishResponse>()
             .server_slot
             .into_vec(),
-    }
+    })
 }
 
 pub fn enrolment_request(

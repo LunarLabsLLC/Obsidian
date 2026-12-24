@@ -4,26 +4,34 @@ use std::path::Path;
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    DirectoryEntry, Fingerprint, IdentityKeys, KeyError, Pin, ServiceAccountGrant,
-    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, VaultScope, VerifiedIdentity,
+    DirectoryEntry, Fingerprint, IdentityKeys, KeyError, MembershipEntry, Pin, ServiceAccountGrant,
+    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant, VaultScope,
+    VerifiedIdentity,
 };
-use obsidian_sync::SyncErrorBody;
+use obsidian_sync::membership::{
+    GrantBatch, MAX_MEMBERSHIP_BATCH_ENTRIES, MembershipBatch, append_request, read_grant_request,
+    read_request, store_grants_request,
+};
 use obsidian_sync::service_account::{
     MAX_SERVICE_GRANT_LIFETIME_SECS, SERVICE_GRANT_EXPIRED_CODE, SERVICE_GRANT_REVOKED_CODE,
-    create_grant, read_grant, revoke_grant,
+    create_grant, read_grant, read_registry, read_snapshot, revoke_grant,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
-use obsidian_vault::VaultStore;
+use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody};
+use obsidian_vault::{VaultError, VaultId, VaultStore};
 use serde_json::{Value, json};
 
+use super::emergency::{granted_registry, granted_snapshot, released_item};
+use super::reference::{self, Reference};
 use super::server::linked;
-use super::{Reply, date_time, hex, unix_now, vault};
+use super::{Reply, date_time, hex, same_name, unix_now, vault};
 use crate::args::ServiceAccountCommand;
 use crate::error::CliError;
-use crate::net::http::refusal;
+use crate::net::http::{Http, refusal};
 use crate::paths::create_private;
 
 const MAX_IDENTITY_FILE_LEN: usize = 4096;
+const MAX_MEMBERSHIP_ENTRIES: usize = 4096;
 
 pub fn execute(command: &ServiceAccountCommand, store: &VaultStore) -> Result<Reply, CliError> {
     match command {
@@ -56,6 +64,13 @@ pub fn execute(command: &ServiceAccountCommand, store: &VaultStore) -> Result<Re
             service_identity.as_deref(),
             service_fingerprint.as_deref(),
         ),
+        ServiceAccountCommand::Read {
+            token,
+            reference,
+            issuer_identity,
+            issuer_fingerprint,
+            ..
+        } => read(store, token, reference, issuer_identity, issuer_fingerprint),
         ServiceAccountCommand::Revoke { token } => revoke(store, token),
     }
 }
@@ -126,6 +141,15 @@ fn create(
     let spec = ServiceAccountSpec::new(token_id, epoch, issued_at, expires_at, scope)?;
     let grant = ServiceAccountGrant::issue(&service_id, spec, (&issuer_keys, &issuer_id))?;
     drop(issuer_keys);
+    for entry in grant.scope().vaults() {
+        seal_vault(
+            store,
+            (&client, &http),
+            &grant,
+            entry.vault(),
+            (&issuer_id, &service_id),
+        )?;
+    }
     let request = create_grant(&client, store, &grant, stamp()?)?;
     let body = service_account_response(
         http.exchange(HttpRequest::from_client(&request))?,
@@ -163,19 +187,7 @@ fn inspect(
     let (client, http) = linked(store)?;
     let own_account = AccountId(client.state().account().0);
     let (_, own_id) = own_directory(store, own_account)?;
-    let request = read_grant(&client, store, token_id, stamp()?)?;
-    let body =
-        service_account_response(http.exchange(HttpRequest::from_client(&request))?, token_id)?;
-    let grant = ServiceAccountGrant::from_cbor(&body).map_err(|error| {
-        CliError::Damaged(format!(
-            "the server returned an invalid service account grant: {error}"
-        ))
-    })?;
-    if grant.token_id() != token_id {
-        return Err(CliError::Damaged(
-            "the server returned a grant for a different token ID".to_owned(),
-        ));
-    }
+    let grant = fetch_grant(store, &client, &http, token_id)?;
     let (service_id, issuer_id) = match (provided_service, provided_issuer) {
         (Some(service), Some(issuer)) => {
             if issuer.account() != own_id.account() && service.account() != own_id.account() {
@@ -222,14 +234,196 @@ fn inspect(
             KeyError::KeyChanged
         )));
     }
-    grant
-        .verify(&service_id, &issuer_id, unix_now())
-        .map_err(|error| {
-            CliError::Damaged(format!(
-                "service account grant verification failed: {error}"
-            ))
-        })?;
+    verify_grant(&grant, &service_id, &issuer_id)?;
     Ok(format_grant(store, &grant, true))
+}
+
+fn fetch_grant(
+    store: &VaultStore,
+    client: &Client,
+    http: &Http,
+    token_id: ServiceTokenId,
+) -> Result<ServiceAccountGrant, CliError> {
+    let request = read_grant(client, store, token_id, stamp()?)?;
+    let body =
+        service_account_response(http.exchange(HttpRequest::from_client(&request))?, token_id)?;
+    let grant = ServiceAccountGrant::from_cbor(&body).map_err(|error| {
+        CliError::Damaged(format!(
+            "the server returned an invalid service account grant: {error}"
+        ))
+    })?;
+    if grant.token_id() != token_id {
+        return Err(CliError::Damaged(
+            "the server returned a grant for a different token ID".to_owned(),
+        ));
+    }
+    Ok(grant)
+}
+
+fn verify_grant(
+    grant: &ServiceAccountGrant,
+    service: &VerifiedIdentity,
+    issuer: &VerifiedIdentity,
+) -> Result<(), CliError> {
+    grant.verify(service, issuer, unix_now()).map_err(|error| {
+        CliError::Damaged(format!(
+            "service account grant verification failed: {error}"
+        ))
+    })
+}
+
+fn seal_vault(
+    store: &VaultStore,
+    (client, http): (&Client, &Http),
+    grant: &ServiceAccountGrant,
+    vault: VaultId,
+    (issuer, service): (&VerifiedIdentity, &VerifiedIdentity),
+) -> Result<(), CliError> {
+    let entries = membership(store, client, http, vault)?;
+    let (fresh, share) = store.seal_service_vault(grant, vault, issuer, service, &entries)?;
+    let send = |request: &ClientRequest| {
+        let response = http.exchange(HttpRequest::from_client(request))?;
+        match response.status {
+            200..300 => Ok(()),
+            400 => Err(CliError::Server(
+                "the server refused to store the vault key: the service account must be signed up on this server"
+                    .to_owned(),
+            )),
+            409 => Err(CliError::Server(
+                "the server refused to store the vault key: this device or the service identity file is out of date; run `obsidian sync`, export the identity again and retry"
+                    .to_owned(),
+            )),
+            _ => Err(refusal(&response)),
+        }
+    };
+    if !fresh.is_empty() {
+        let batch = MembershipBatch { entries: fresh };
+        send(&append_request(client, store, vault, &batch, stamp()?)?)?;
+    }
+    let batch = GrantBatch {
+        grants: vec![share],
+    };
+    send(&store_grants_request(
+        client,
+        store,
+        vault,
+        &batch,
+        stamp()?,
+    )?)
+}
+
+fn membership(
+    store: &VaultStore,
+    client: &Client,
+    http: &Http,
+    vault: VaultId,
+) -> Result<Vec<MembershipEntry>, CliError> {
+    let mut entries: Vec<MembershipEntry> = Vec::new();
+    loop {
+        let after = entries.last().map(MembershipEntry::seq);
+        let request = read_request(client, store, vault, after, stamp()?)?;
+        let response = http.exchange(HttpRequest::from_client(&request))?;
+        match response.status {
+            200 => {}
+            404 if entries.is_empty() => return Ok(entries),
+            _ => return Err(refusal(&response)),
+        }
+        let page = MembershipBatch::from_cbor(&response.body)?.entries;
+        let full = page.len() == MAX_MEMBERSHIP_BATCH_ENTRIES;
+        entries.extend(page);
+        if entries.len() > MAX_MEMBERSHIP_ENTRIES {
+            return Err(SyncError::TooLarge.into());
+        }
+        if !full {
+            return Ok(entries);
+        }
+    }
+}
+
+fn read(
+    store: &VaultStore,
+    token: &str,
+    reference: &str,
+    issuer_identity: &Path,
+    issuer_fingerprint: &str,
+) -> Result<Reply, CliError> {
+    let reference = Reference::parse(reference)?;
+    let token_id = parse_token_id(token)?;
+    let issuer = load_identity(
+        issuer_identity,
+        Some(parse_fingerprint(issuer_fingerprint)?),
+    )?;
+    reference.check_account(|| Ok(Some(issuer.account())))?;
+    let (client, http) = linked(store)?;
+    let (_, own) = own_directory(store, AccountId(client.state().account().0))?;
+    let grant = fetch_grant(store, &client, &http, token_id)?;
+    verify_grant(&grant, &own, &issuer)?;
+    let mut candidates: Vec<_> = grant.scope().vaults().map(VaultScope::vault).collect();
+    if let Some(id) = candidates
+        .iter()
+        .copied()
+        .find(|id| hex(id.0) == reference.vault())
+    {
+        candidates = vec![id];
+    }
+    let send = |request: &ClientRequest| {
+        service_account_response(http.exchange(HttpRequest::from_client(request))?, token_id)
+    };
+    let registry =
+        granted_registry(|after| send(&read_registry(&client, store, token_id, after, stamp()?)?))?;
+    let reader = store
+        .service_reader(grant, issuer, &registry, unix_now())
+        .map_err(unverified)?;
+    let mut opened = Vec::new();
+    for vault in candidates {
+        let request = read_grant_request(&client, store, vault, stamp()?)?;
+        let response = http.exchange(HttpRequest::from_client(&request))?;
+        let share = match response.status {
+            200 => ShareGrant::from_cbor(&response.body).map_err(VaultError::from),
+            404 => Err(VaultError::StaleGrant),
+            _ => return Err(refusal(&response)),
+        }
+        .map_err(unverified)?;
+        let entries = membership(store, &client, &http, vault)?;
+        let key = reader
+            .open_key(vault, &entries, &share, unix_now())
+            .map_err(unverified)?;
+        let (head, commit, records) = granted_snapshot(&client, vault, |page| {
+            let request = read_snapshot(&client, store, token_id, vault, page, stamp()?)?;
+            let body = send(&request)?;
+            Ok((request, body))
+        })?;
+        let (meta, items) = reader
+            .open_snapshot(&key, head, &commit, records)
+            .map_err(unverified)?;
+        if hex(vault.0) == reference.vault() || same_name(meta.name(), reference.vault()) {
+            opened.push(items);
+        }
+    }
+    let items = match opened.as_slice() {
+        [items] => items,
+        [] => {
+            return Err(CliError::NotFound(format!(
+                "vault {} in the scope of this grant",
+                reference.vault()
+            )));
+        }
+        _ => return Err(CliError::Ambiguous(format!("vault {}", reference.vault()))),
+    };
+    let (_, record) = released_item(items, reference.item())?;
+    Ok(reference::reply(&reference::value(&reference, record)?))
+}
+
+fn unverified(error: VaultError) -> CliError {
+    match error {
+        VaultError::StaleGrant => CliError::Invalid(
+            "the vault key is not sealed to this service account, or was rotated since; ask the issuer to create a new grant"
+                .to_owned(),
+        ),
+        other => CliError::Damaged(format!(
+            "the granted vault data failed verification and is not shown: {other}"
+        )),
+    }
 }
 
 fn revoke(store: &VaultStore, token: &str) -> Result<Reply, CliError> {

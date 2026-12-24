@@ -1048,6 +1048,8 @@ def rebuild_api_message(kind, fields):
             obj["breach_source"] = fields["breach_source"]
         if fields.get("pairing_commit_reveal"):
             obj["pairing_commit_reveal"] = True
+        if fields.get("identity"):
+            obj["identity"] = fields["identity"]
         return encode(obj)
     if kind == "account_create_request":
         obj = {"v": fields["v"], "entries": [unhex(item) for item in fields["entries_hex"]]}

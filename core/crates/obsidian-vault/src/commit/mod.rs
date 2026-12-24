@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use obsidian_crypto::{
     Argon2Profile, KEY_LEN, NONCE_LEN, Nonce, SIGNATURE_LEN, Signature, SignatureAlgorithm,
-    SigningKey, Suite, TAG_LEN, VerifyingKey, sha256,
+    SigningKey, SubKey, Suite, TAG_LEN, VerifyingKey, sha256,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -199,8 +199,12 @@ impl Commit {
     }
 
     pub(crate) fn open_meta(&self, vault_key: &VaultKey) -> Result<Vault, VaultError> {
+        self.open_meta_with(&vault_key.manifest_key())
+    }
+
+    pub(crate) fn open_meta_with(&self, manifest_key: &SubKey) -> Result<Vault, VaultError> {
         let meta = obsidian_crypto::decrypt(
-            &vault_key.manifest_key(),
+            manifest_key,
             &self.nonce,
             &meta_aad(self.header.vault, self.header.kind),
             &self.ciphertext,

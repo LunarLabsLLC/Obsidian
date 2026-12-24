@@ -1826,6 +1826,7 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                 Ok(SyncResponse {
                     status: 200,
                     body: ServerInfo {
+                        identity: obsidian_sync::AccountIdentity::Local,
                         pairing_commit_reveal: false,
                         versions: vec![1],
                         signup_mode: SignupMode::Invite,
@@ -1933,6 +1934,7 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
             SyncMethod::Get => Ok::<_, SyncTransportError>(SyncResponse {
                 status: 200,
                 body: ServerInfo {
+                    identity: obsidian_sync::AccountIdentity::Local,
                     pairing_commit_reveal: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Invite,
@@ -2028,6 +2030,7 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
             return Ok::<_, SyncTransportError>(SyncResponse {
                 status: 200,
                 body: ServerInfo {
+                    identity: obsidian_sync::AccountIdentity::Local,
                     pairing_commit_reveal: false,
                     versions: vec![WIRE_VERSION],
                     signup_mode: SignupMode::Open,
@@ -2233,6 +2236,7 @@ fn pairing_transport(reveal_status: u16) -> Arc<dyn obsidian_ffi::SyncTransport>
     Arc::new(SyncCallback(move |request: SyncRequest| {
         let (status, body) = if request.url.ends_with("/v1/info") {
             let info = ServerInfo {
+                identity: obsidian_sync::AccountIdentity::Local,
                 pairing_commit_reveal: true,
                 versions: vec![1],
                 signup_mode: SignupMode::Invite,
@@ -2315,6 +2319,7 @@ fn pairing_refuses_a_server_without_commit_reveal() {
     let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
         assert!(request.url.ends_with("/v1/info"));
         let info = ServerInfo {
+            identity: obsidian_sync::AccountIdentity::Local,
             pairing_commit_reveal: false,
             versions: vec![1],
             signup_mode: SignupMode::Open,
@@ -2546,6 +2551,7 @@ impl Relay {
             return relay_response(
                 200,
                 ServerInfo {
+                    identity: obsidian_sync::AccountIdentity::Local,
                     versions: vec![WIRE_VERSION],
                     pairing_commit_reveal: true,
                     signup_mode: SignupMode::Open,
@@ -4321,6 +4327,7 @@ fn server_info_reports_the_breach_source_the_instance_pins() {
                 Ok(obsidian_ffi::SyncResponse {
                     status: 200,
                     body: ServerInfo {
+                        identity: obsidian_sync::AccountIdentity::Local,
                         pairing_commit_reveal: false,
                         versions: vec![1],
                         signup_mode: SignupMode::Open,
@@ -4515,6 +4522,7 @@ fn pinned_policy(
         Ok(obsidian_ffi::SyncResponse {
             status: 200,
             body: ServerInfo {
+                identity: obsidian_sync::AccountIdentity::Local,
                 pairing_commit_reveal: false,
                 versions: vec![WIRE_VERSION],
                 signup_mode: SignupMode::Open,

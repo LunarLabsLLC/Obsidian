@@ -11,7 +11,8 @@ use crate::api::cbor::Cbor;
 use crate::api::error::ApiError;
 use crate::api::wire::{DeviceEntry, DeviceList, EnrolDeviceRequest, EnrolDeviceResponse};
 use crate::audit::Event;
-use crate::state::timestamp;
+use crate::auth::sealed::{require_current, take_enrolment};
+use crate::state::{SessionUse, timestamp};
 use crate::store::{devices, pending};
 
 pub async fn enrol(
@@ -19,7 +20,7 @@ pub async fn enrol(
     Cbor(body): Cbor<EnrolDeviceRequest>,
 ) -> Result<(StatusCode, Cbor<EnrolDeviceResponse>), ApiError> {
     let login = body.login.into_array();
-    let enrolment = crate::auth::sealed::take_enrolment(&state, pending::ENROLMENT, login)
+    let enrolment = take_enrolment(&state, pending::ENROLMENT, login, SessionUse::EnrolDevice)
         .await?
         .ok_or(ApiError::Unauthorized)?;
     state.enrolments.take(&login);
@@ -40,7 +41,7 @@ pub async fn enrol(
     .map_err(|_| ApiError::Unauthorized)?;
     let device = random_bytes()?;
     let mut ledger = state.writable_ledger().await?;
-    crate::auth::sealed::require_open_claim(&mut ledger.tx, &enrolment).await?;
+    require_current(&mut ledger.tx, &enrolment).await?;
     devices::insert(
         &mut *ledger.tx,
         device,

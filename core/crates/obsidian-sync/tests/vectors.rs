@@ -1440,6 +1440,7 @@ fn render_api() -> Value {
     });
 
     let server_info = ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         versions: vec![1],
         pairing_commit_reveal: false,
         signup_mode: SignupMode::Invite,
@@ -1448,6 +1449,7 @@ fn render_api() -> Value {
         breach_source: None,
     };
     let server_info_open = ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Local,
         versions: vec![1, 2],
         pairing_commit_reveal: true,
         signup_mode: SignupMode::Open,
@@ -1456,6 +1458,15 @@ fn render_api() -> Value {
         breach_source: Some(BreachSource::Mirror(
             "https://breach.example.com".to_owned(),
         )),
+    };
+    let server_info_hosted = ServerInfo {
+        identity: obsidian_sync::AccountIdentity::Hosted,
+        signup_mode: SignupMode::Closed,
+        versions: vec![1],
+        pairing_commit_reveal: true,
+        receipt_key: receipt_key.verifying_key(),
+        limits,
+        breach_source: None,
     };
     let account_create = AccountCreateRequest {
         entries: vec![entry_bytes.clone()],
@@ -1648,6 +1659,20 @@ fn render_api() -> Value {
                 "limits": limits_json,
             },
             "cbor_hex": hex::encode(server_info_open.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "server info (hosted accounts)",
+            "type": "server_info",
+            "fields": {
+                "v": 1,
+                "versions": [1],
+                "signup_mode": "closed",
+                "identity": "hosted",
+                "pairing_commit_reveal": true,
+                "receipt_key_hex": hex::encode(receipt_key.verifying_key().to_bytes()),
+                "limits": limits_json,
+            },
+            "cbor_hex": hex::encode(server_info_hosted.to_cbor().unwrap()),
         }),
         json!({
             "name": "account create request (with invite)",

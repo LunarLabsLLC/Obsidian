@@ -17,7 +17,7 @@ use super::init::{kit, read_secret_key};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
-use crate::net::http::{Http, refusal};
+use crate::net::http::{Http, outdated, refusal};
 use crate::paths::{Paths, private_dir};
 use crate::secret::prompt;
 
@@ -457,9 +457,11 @@ pub fn deletion(
     http: &Http,
 ) -> Result<(Option<u64>, Vec<String>), CliError> {
     let request = account_deletion_request(client, store, stamp()?)?;
-    deletion_status(&super::server::expect_ok(
-        http.exchange(HttpRequest::from_client(&request))?,
-    )?)
+    let response = http.exchange(HttpRequest::from_client(&request))?;
+    if outdated(&response) {
+        return Err(CliError::ServerOutdated);
+    }
+    deletion_status(&super::server::expect_ok(response)?)
 }
 
 pub fn deletion_warning(server: &str, due_at: Option<u64>) -> String {
