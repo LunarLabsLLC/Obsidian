@@ -1,5 +1,6 @@
 mod account_block;
 mod account_deletion;
+mod aliases;
 #[path = "../common/mod.rs"]
 mod common;
 mod deletion_operations;

@@ -108,6 +108,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         deletion_record_secs: None,
         hosted_keys_file: None,
         operator_api: None,
+        alias_domain: Some("alias.test".to_owned()),
     }
 }
 
