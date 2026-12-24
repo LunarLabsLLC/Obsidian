@@ -1,3 +1,5 @@
+pub mod operations;
+
 use obsidian_account::AccountId;
 use obsidian_keys::OrgId;
 use obsidian_vault::AttachmentId;
@@ -65,6 +67,7 @@ pub async fn schedule(
 }
 
 pub async fn cancel(db: &mut AnyConnection, account: AccountId) -> Result<Cancelled, sqlx::Error> {
+    operations::supersede_schedules(&mut *db, account).await?;
     let stopped =
         sqlx::query("DELETE FROM account_deletions WHERE account_id = $1 AND deleted_at IS NULL")
             .bind(account.0.to_vec())

@@ -83,6 +83,14 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/account/deletion",
             post(crate::account::deletion::schedule).delete(crate::account::deletion::cancel),
         )
+        .route(
+            "/v1/account/deletion/operations",
+            post(crate::account::deletion::operations::issue),
+        )
+        .route(
+            "/v1/account/deletion/operations/{id}",
+            post(crate::account::deletion::operations::execute),
+        )
         .route_layer(from_fn_with_state(
             state.clone(),
             crate::instance::writable_sync,
@@ -153,6 +161,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/account/deletion",
             get(crate::account::deletion::status),
+        )
+        .route(
+            "/v1/account/deletion/operations/{id}",
+            get(crate::account::deletion::operations::lookup),
         )
         .route(
             "/v1/account/recovery-confirmation",
