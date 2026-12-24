@@ -22,7 +22,8 @@ use crate::config::TwoStepMinimum;
 use crate::state::{HOSTED_TICKET_TTL_SECS, SessionGrant, now_secs, timestamp};
 use crate::store::accounts::{self, NewAccount};
 use crate::store::hosted::{self as db, OwnerRef, Ticket, TicketHash, TicketKind};
-use crate::store::pending;
+use crate::store::sync::SyncAccountId;
+use crate::store::{pending, recovery};
 
 const TOKEN_REPLAY_DEVICE: [u8; 16] = [0xfe; 16];
 
@@ -144,6 +145,35 @@ pub async fn spend_login_ticket(
         ticket: ticket.kind,
         registration,
     })
+}
+
+pub async fn require_recovery_ticket(
+    state: &AppState,
+    headers: &HeaderMap,
+    account: SyncAccountId,
+) -> Result<TicketHash, ApiError> {
+    let ticket = presented_ticket(headers)?;
+    let owner = recovery::owner_of(&state.db, account)
+        .await?
+        .ok_or(ApiError::TicketInvalid)?;
+    require_login_ticket(state, &ticket, AccountId(owner)).await?;
+    Ok(ticket)
+}
+
+pub async fn spend_recovery_ticket(
+    tx: &mut AnyConnection,
+    hash: &TicketHash,
+    kind: TicketKind,
+    owner: AccountId,
+) -> Result<(), ApiError> {
+    let ticket = db::spend_ticket(&mut *tx, hash, now_secs())
+        .await?
+        .filter(|ticket| ticket.kind == kind && ticket.account == Some(owner))
+        .ok_or(ApiError::TicketInvalid)?;
+    if db::linked_account(tx, ticket.owner_ref).await? != Some(owner) {
+        return Err(ApiError::TicketInvalid);
+    }
+    Ok(())
 }
 
 async fn replace_unfinished(ledger: &mut Ledger<'_>, owner_ref: OwnerRef) -> Result<(), ApiError> {
