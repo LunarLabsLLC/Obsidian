@@ -12,6 +12,7 @@ use crate::cbor::{decode_canonical, encode};
 use crate::url::validate_htu;
 
 pub const REQUEST_PROOF_LABEL: &[u8] = b"obsidian/v1/request-proof";
+pub const OPERATOR_PROOF_LABEL: &[u8] = b"obsidian/v1/operator-proof";
 pub const RECOVERY_PROOF_LABEL: &[u8] = b"obsidian/v1/recovery-proof";
 pub const PROOF_VERSION: u64 = 1;
 pub const PROOF_CLOCK_WINDOW_SECS: u64 = 60;
@@ -82,6 +83,28 @@ impl RequestProof {
         Self::sign_with(htm, htu, iat, jti, request_body, account, device, |body| {
             Ok(key.sign(&signed_message(REQUEST_PROOF_LABEL, body)))
         })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_operator(
+        key: &SigningKey,
+        htm: HttpMethod,
+        htu: &str,
+        iat: u64,
+        jti: [u8; JTI_LEN],
+        request_body: &[u8],
+        credential: DeviceId,
+    ) -> Result<Self, SyncError> {
+        Self::sign_with(
+            htm,
+            htu,
+            iat,
+            jti,
+            request_body,
+            AccountId([0; ID_LEN]),
+            credential,
+            |body| Ok(key.sign(&signed_message(OPERATOR_PROOF_LABEL, body))),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -159,8 +182,38 @@ impl RequestProof {
         .map_err(|_| SyncError::Tampered)
     }
 
+    pub fn verify_operator_signature(&self, key: &VerifyingKey) -> Result<(), SyncError> {
+        key.verify(
+            &signed_message(OPERATOR_PROOF_LABEL, &self.body),
+            &self.signature,
+        )
+        .map_err(|_| SyncError::Tampered)
+    }
+
     pub fn check_timestamp(&self, now_secs: u64) -> Result<(), SyncError> {
         check_proof_window(self.iat, now_secs)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_operator(
+        &self,
+        key: &VerifyingKey,
+        expected_htm: HttpMethod,
+        expected_htu: &str,
+        expected_body: &[u8],
+        expected_credential: DeviceId,
+        now_secs: u64,
+    ) -> Result<(), SyncError> {
+        self.verify_operator_signature(key)?;
+        if self.htm != expected_htm
+            || self.htu != expected_htu
+            || self.ath != sha256(expected_body)
+            || self.account != AccountId([0; ID_LEN])
+            || self.device != expected_credential
+        {
+            return Err(SyncError::InvalidField);
+        }
+        self.check_timestamp(now_secs)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -424,4 +477,68 @@ struct WireRecoveryProof {
     jti: ByteArray<JTI_LEN>,
     sig_alg: u64,
     recovery_id: ByteArray<KEY_LEN>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operator_and_device_proofs_do_not_cross_verify() {
+        let key = SigningKey::generate().unwrap();
+        let credential = DeviceId([7; ID_LEN]);
+        let jti = [9; JTI_LEN];
+        let url = "https://operator.example.com/operator/v1/identity/delete";
+        let body = b"payload";
+        let operator = RequestProof::sign_operator(
+            &key,
+            HttpMethod::Post,
+            url,
+            1_700_000_000,
+            jti,
+            body,
+            credential,
+        )
+        .unwrap();
+        let parsed = RequestProof::from_header(&operator.to_header()).unwrap();
+        assert_eq!(parsed.account(), AccountId([0; ID_LEN]));
+        assert_eq!(parsed.device(), credential);
+        assert!(
+            parsed
+                .verify_operator(
+                    &key.verifying_key(),
+                    HttpMethod::Post,
+                    url,
+                    body,
+                    credential,
+                    1_700_000_000,
+                )
+                .is_ok()
+        );
+        assert!(parsed.verify_signature(&key.verifying_key()).is_err());
+
+        let device = RequestProof::sign(
+            &key,
+            HttpMethod::Post,
+            url,
+            1_700_000_000,
+            jti,
+            body,
+            AccountId([0; ID_LEN]),
+            credential,
+        )
+        .unwrap();
+        assert!(
+            device
+                .verify_operator(
+                    &key.verifying_key(),
+                    HttpMethod::Post,
+                    url,
+                    body,
+                    credential,
+                    1_700_000_000,
+                )
+                .is_err()
+        );
+    }
 }

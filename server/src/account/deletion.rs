@@ -15,9 +15,9 @@ use sqlx::AnyPool;
 
 use crate::AppState;
 use crate::audit::{Event, Ledger};
-use crate::auth::sealed::take_enrolment;
+use crate::auth::sealed::{require_current, take_enrolment};
 use crate::mail::Mailer;
-use crate::state::{SessionGrant, SessionUse, now_secs};
+use crate::state::{PendingEnrolment, SessionGrant, SessionUse, now_secs};
 use crate::store::accounts;
 use crate::store::blobs::BlobStore;
 use crate::store::deletion::{self as db, Cancelled, Erased};
@@ -43,8 +43,11 @@ pub async fn schedule(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    authorize(&state, &principal, &headers, &body).await?;
+    let enrolment = authorize(&state, &principal, &headers, &body).await?;
     let mut ledger = state.writable_ledger().await?;
+    require_current(&mut ledger.tx, &enrolment)
+        .await
+        .map_err(|_| SyncFailure::proof())?;
     let blocking = db::blocking_orgs(&mut *ledger.tx, principal.owner, principal.account).await?;
     if !blocking.is_empty() {
         return Ok(reply(StatusCode::CONFLICT, None, &blocking));
@@ -72,7 +75,7 @@ async fn authorize(
     principal: &SyncPrincipal,
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<(), SyncFailure> {
+) -> Result<PendingEnrolment, SyncFailure> {
     require_cbor(headers)?;
     let request: AccountDeletionRequest =
         decode_canonical(body, MAX_DELETION_REQUEST_LEN).map_err(|_| SyncFailure::invalid())?;
@@ -91,7 +94,8 @@ async fn authorize(
         device: principal.device,
     }
     .verify(&enrolment.session, &request.mac.into_array())
-    .map_err(|_| SyncFailure::proof())
+    .map_err(|_| SyncFailure::proof())?;
+    Ok(enrolment)
 }
 
 async fn record_schedule(

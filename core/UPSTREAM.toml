@@ -316,6 +316,12 @@ change = "passkeys: obsidian-vault gained passkeys, passkeys_for, register_passk
 vectors = ["passkey/webauthn.json: new, checked by spec/tools/check_signatures.py with python-fido2", "fuzz target passkey_ceremony registers with site input and signs in with stored items"]
 reason = "issue #37; Astra has no passkeys"
 
+[[diverged]]
+date = "2026-12-23"
+crates = ["obsidian-sync"]
+change = "operator proofs: obsidian-sync gained OPERATOR_PROOF_LABEL (obsidian/v1/operator-proof) and RequestProof::sign_operator, verify_operator_signature and verify_operator, fixing the account slot to zero and placing the operator credential ID in the device slot so device proofs and operator proofs never cross-verify"
+reason = "issue #729; operator API authentication for hosted account deletion"
+
 [fuzz]
 ported = [
   "backup_decode",

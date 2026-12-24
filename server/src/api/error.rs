@@ -16,6 +16,7 @@ pub enum ApiError {
     SecondFactorRequired,
     AccountExists,
     NoAccount,
+    Conflict,
     NotFound,
     UnsupportedMediaType,
     RequestTimeout,
@@ -33,7 +34,7 @@ impl ApiError {
             Self::SignupClosed | Self::AccountBlocked | Self::SecondFactorRequired => {
                 StatusCode::FORBIDDEN
             }
-            Self::AccountExists | Self::NoAccount => StatusCode::CONFLICT,
+            Self::AccountExists | Self::NoAccount | Self::Conflict => StatusCode::CONFLICT,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
@@ -54,6 +55,7 @@ impl ApiError {
             Self::SecondFactorRequired => "second-factor-required",
             Self::AccountExists => "account-exists",
             Self::NoAccount => "no-account",
+            Self::Conflict => "conflict",
             Self::NotFound => "not-found",
             Self::UnsupportedMediaType => "unsupported-media-type",
             Self::RequestTimeout => "request-timeout",

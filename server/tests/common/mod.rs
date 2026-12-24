@@ -107,6 +107,7 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         audit_retention: None,
         deletion_record_secs: None,
         hosted_keys_file: None,
+        operator_api: None,
     }
 }
 
