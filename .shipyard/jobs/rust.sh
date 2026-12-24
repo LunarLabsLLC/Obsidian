@@ -62,9 +62,11 @@ if want release; then
   python3 -m venv /tmp/signatures
   /tmp/signatures/bin/python -m pip install --quiet --require-hashes --only-binary :all: -r spec/tools/requirements-signatures.txt
   /tmp/signatures/bin/python -I spec/tools/check_signatures.py
+  cargo build --workspace --release --locked &
+  release=$!
   cargo test -p obsidian-crypto --locked --test secret_types
-  cargo build --workspace --release --locked
   cargo check --locked --manifest-path core/fuzz/Cargo.toml --bins --target-dir target
   export JAVA_HOME=/opt/jdk PATH="/opt/jdk/bin:/opt/gradle-${GRADLE_VERSION}/bin:$PATH"
   (cd core/crates/obsidian-ffi/kotlin && gradle --no-daemon test)
+  wait "$release"
 fi
