@@ -235,6 +235,10 @@ fn session_error(server: &str, error: SessionError) -> AppError {
             status: 410,
             code: Some(obsidian_sync::SyncErrorCode::AccountGone),
         } => AppError::AccountGone,
+        SessionError::Refused {
+            status: 403,
+            code: Some(obsidian_sync::SyncErrorCode::AccountBlocked),
+        } => AppError::AccountBlocked,
         SessionError::Refused { status: 503, .. } => AppError::SyncUnavailable,
         SessionError::Sync(SyncError::Vault(VaultError::VaultLimit)) => AppError::VaultLimit,
         other => sync_error(other),
@@ -433,6 +437,36 @@ fn desktop_sync_preserves_the_account_gone_code() {
             },
         ),
         AppError::AccountGone,
+    );
+}
+
+#[test]
+fn desktop_sync_preserves_the_account_blocked_code() {
+    let typed = session_error(
+        "https://example.test",
+        SessionError::Refused {
+            status: 403,
+            code: Some(obsidian_sync::SyncErrorCode::AccountBlocked),
+        },
+    );
+    assert_eq!(typed, AppError::AccountBlocked);
+    assert_eq!(
+        serde_json::to_value(typed).unwrap(),
+        serde_json::json!({"code": "account-blocked"})
+    );
+    assert_ne!(
+        session_error(
+            "https://example.test",
+            SessionError::Refused {
+                status: 403,
+                code: None,
+            },
+        ),
+        AppError::AccountBlocked,
+    );
+    assert_eq!(
+        AppError::from(obsidian_cli::error::CliError::AccountBlocked),
+        AppError::AccountBlocked,
     );
 }
 

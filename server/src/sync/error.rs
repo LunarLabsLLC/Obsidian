@@ -41,6 +41,10 @@ impl SyncFailure {
         Self::new(StatusCode::GONE, SyncErrorCode::AccountGone)
     }
 
+    pub const fn account_blocked() -> Self {
+        Self::new(StatusCode::FORBIDDEN, SyncErrorCode::AccountBlocked)
+    }
+
     pub const fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, SyncErrorCode::NotFound)
     }
@@ -151,6 +155,7 @@ impl IntoResponse for SyncFailure {
 impl From<sqlx::Error> for SyncFailure {
     fn from(error: sqlx::Error) -> Self {
         match ApiError::from(error) {
+            ApiError::AccountBlocked => Self::account_blocked(),
             ApiError::Busy => Self::busy(),
             _ => Self::internal(),
         }
@@ -160,6 +165,7 @@ impl From<sqlx::Error> for SyncFailure {
 impl From<ApiError> for SyncFailure {
     fn from(error: ApiError) -> Self {
         match error {
+            ApiError::AccountBlocked => Self::account_blocked(),
             ApiError::Busy => Self::busy(),
             ApiError::RateLimited => Self::rate_limited(),
             ApiError::Maintenance => {

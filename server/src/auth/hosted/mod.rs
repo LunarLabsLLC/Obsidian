@@ -85,7 +85,13 @@ pub async fn sign_in(
     };
     let kind = match (identity.act, account) {
         (Act::Enter, None) => TicketKind::Create,
-        (Act::Enter, Some(_)) => TicketKind::SignIn,
+        (Act::Enter, Some(account)) => {
+            if crate::store::blocks::is_blocked(&mut *ledger.tx, account).await? {
+                ledger.commit().await?;
+                return Err(ApiError::AccountBlocked);
+            }
+            TicketKind::SignIn
+        }
         (Act::Confirm, Some(_)) => TicketKind::Confirm,
         (Act::Confirm, None) => {
             ledger.commit().await?;
@@ -137,6 +143,11 @@ pub async fn spend_login_ticket(
         .await?
         .filter(|ticket| ticket.account == Some(account))
         .ok_or(ApiError::TicketInvalid)?;
+    if ticket.kind == TicketKind::SignIn
+        && crate::store::blocks::is_blocked(&mut *tx, account).await?
+    {
+        return Err(ApiError::AccountBlocked);
+    }
     let registration = db::registration(tx, account)
         .await?
         .ok_or(ApiError::TicketInvalid)?;

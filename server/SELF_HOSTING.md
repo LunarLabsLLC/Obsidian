@@ -469,6 +469,54 @@ that many days, keeping only the account ID so that it cannot be registered
 again. Choose more days than you keep backups: a restored backup needs the
 record to delete the account again.
 
+## Block an account from the host
+
+To stop an abusive account without deleting its data, run these on the host
+with `OBSIDIAN_DATABASE_URL`:
+
+- `obsidian-server account block <account id> --reason <code>` blocks the
+  account. The reason code is 1 to 32 lowercase ASCII letters, digits or
+  hyphens (no leading or trailing hyphen), such as `abuse`, `spam` or `terms`.
+  Running the command again with the same reason changes nothing; running it
+  with a new reason updates the stored reason.
+- `obsidian-server account unblock <account id>` lifts the block.
+
+Nothing changes on a self-hosted server until you run `account block`. Both
+commands refuse to run during maintenance mode. Each change appends
+`account.blocked.<code>` or `account.unblocked` to the tamper-evident audit
+ledger with `device_id` set to `null` and no secret data.
+
+While an account is blocked:
+
+- **Sync, sharing and new-device sign-in stop.** Devices receive HTTP `403`
+  with error code `account-blocked`, so clients tell the owner plainly that the
+  account is blocked instead of reporting a wrong password or an offline server.
+  Sync reads and writes, attachment transfers, vault membership and grant
+  changes, organization requests, new device enrolment, device pairing
+  mailboxes, recovery claims, credential changes and instance admin console
+  sessions are refused. On a hosted server, new-device sign-in
+  (`POST /v1/auth/hosted` with `enter`) is refused with `403 account-blocked`.
+- **Stored data stays and local copies keep working.** The server keeps the
+  account's vaults, attachments, links and grants intact. The owner can still
+  unlock, view and export what is already on their devices, and can still check,
+  schedule or cancel deletion of the account (`/v1/account/deletion` and
+  `/v1/account/deletion/operations`). Deleting a blocked account removes its
+  block record together with the rest of the account.
+- **Shared links stop serving.** While the owner is blocked, unauthenticated
+  link status, view and file requests (`GET /v1/links/{id}`,
+  `POST /v1/links/{id}/views`, `GET /v1/links/{id}/files/...`) return
+  `404 not-found` so blocked content is not served and moderation status is not
+  disclosed to third parties. The owner also cannot create, list or revoke
+  links (`403 account-blocked`). Non-expired, non-revoked links work again if
+  the account is unblocked.
+- **Emergency access pauses.** While the grantor account is blocked, an
+  emergency contact cannot request, release or read vaults under that grantor's
+  grants (`403 forbidden`), because the grantor cannot deny requests while
+  blocked. Existing grants stay in place and resume if the account is
+  unblocked. A blocked emergency contact cannot use emergency access
+  (`403 account-blocked`). Service account grants issued by a blocked account
+  are likewise refused with `403 forbidden` until unblocked.
+
 ## Update
 
 Update the server first, then every device. A newer client on an older server says that the server needs an update: it refuses to sign up there, and `obsidian sync` still syncs but prints a warning.

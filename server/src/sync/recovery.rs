@@ -145,6 +145,9 @@ pub async fn start(
         .await?
         .ok_or_else(SyncFailure::not_found)?;
     let mut ledger = state.writable_ledger().await?;
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, AccountId(owner)).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     let open = db::open_claims(&mut *ledger.tx, account).await?;
     let mut started = false;
     let claim = match open
@@ -283,6 +286,9 @@ pub async fn release(
             .ok_or_else(SyncFailure::not_found)?,
     );
     let mut ledger = state.writable_ledger().await?;
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, owner).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     let claim = db::open_claims(&mut *ledger.tx, account)
         .await?
         .into_iter()

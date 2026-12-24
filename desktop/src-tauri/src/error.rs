@@ -23,6 +23,7 @@ pub enum AppError {
     Unreachable(String),
     SyncUnavailable,
     AccountGone,
+    AccountBlocked,
     Invalid(String),
     RecoveryKeyMistyped,
     BackupUnopened,
@@ -56,6 +57,7 @@ impl From<CliError> for AppError {
     fn from(error: CliError) -> Self {
         match error {
             CliError::WrongCredentials => Self::Refused,
+            CliError::AccountBlocked => Self::AccountBlocked,
             CliError::Unreachable(why) => Self::Unreachable(why),
             CliError::Vault(error) => error.into(),
             other => Self::Invalid(other.to_string()),

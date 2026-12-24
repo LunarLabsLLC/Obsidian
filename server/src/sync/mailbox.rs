@@ -120,7 +120,7 @@ pub async fn post_reveal(
     let reveal = PairingRevealRequest::from_cbor(&body)?;
     let now = now_ms();
     let mut tx = begin_write(&state.db).await?;
-    db::mailbox(&mut *tx, id)
+    let mailbox = db::mailbox(&mut *tx, id)
         .await?
         .filter(|mailbox| {
             mailbox.kind == "pairing-challenge"
@@ -128,6 +128,9 @@ pub async fn post_reveal(
                 && mailbox.read_secret_hash == sha256(&secret)
         })
         .ok_or_else(SyncFailure::not_found)?;
+    if crate::store::blocks::is_sync_account_blocked(&mut *tx, &mailbox.account).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     crate::instance::require_writable_transaction(&state.db, &mut tx).await?;
     if !db::post_pairing_reveal(&mut *tx, id, reveal.nonce, now).await? {
         return Err(SyncFailure::conflict());
@@ -185,6 +188,9 @@ pub async fn read(
         .await?
         .filter(|mailbox| mailbox.expires_at > now && mailbox.read_secret_hash == sha256(&secret))
         .ok_or_else(SyncFailure::not_found)?;
+    if crate::store::blocks::is_sync_account_blocked(&mut *tx, &mailbox.account).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     let blob = mailbox.blob.ok_or_else(SyncFailure::not_found)?;
     crate::instance::require_writable_transaction(&state.db, &mut tx).await?;
     if !db::consume_mailbox(&mut *tx, id, now).await? {
