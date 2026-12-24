@@ -44,6 +44,9 @@ pub(crate) enum Operation {
     AccountDeletion,
     ScheduleAccountDeletion,
     CancelAccountDeletion,
+    IssueAccountDeletion,
+    ExecuteAccountDeletion,
+    LookupAccountDeletion,
     Register,
     Heads,
     Registry(HeadRef),
@@ -651,7 +654,9 @@ impl Client {
             | Operation::RevokeServiceGrant
             | Operation::AppendMembership
             | Operation::StoreVaultGrants
-            | Operation::ScheduleAccountDeletion => HttpMethod::Post,
+            | Operation::ScheduleAccountDeletion
+            | Operation::IssueAccountDeletion
+            | Operation::ExecuteAccountDeletion => HttpMethod::Post,
             Operation::AccountEmail
             | Operation::ConfirmRecovery
             | Operation::WriteOrgPolicy

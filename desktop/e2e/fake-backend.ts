@@ -1,4 +1,12 @@
-import type { ErrorCode, OpenObsidianStatus, PickedBackup, RestoreReview, RestoreSummary, Status } from '../src/api';
+import type {
+  AccountDeletionStatus,
+  ErrorCode,
+  OpenObsidianStatus,
+  PickedBackup,
+  RestoreReview,
+  RestoreSummary,
+  Status
+} from '../src/api';
 
 type RestoreAnswer<T> = T | { error: ErrorCode };
 
@@ -52,7 +60,21 @@ export interface FakeOptions {
   slowPlan?: number;
   slowReport?: number;
   readOnlyAfterDismiss?: boolean;
-  syncResults?: ({ maintenance: string | null; delay?: number } | 'sync-unavailable' | 'unreachable' | 'synced')[];
+  syncResults?: (
+    | { maintenance: string | null; delay?: number }
+    | 'sync-unavailable'
+    | 'unreachable'
+    | 'account-gone'
+    | 'synced'
+  )[];
+  deletion?: {
+    dueAt?: number | null;
+    blockingOrgs?: string[];
+    pending?: AccountDeletionStatus['pending'];
+    statusResults?: (AccountDeletionStatus | { error: ErrorCode })[];
+    scheduleResults?: (AccountDeletionStatus | { error: ErrorCode })[];
+    cancelResults?: (AccountDeletionStatus | { error: ErrorCode })[];
+  };
   share?: { attachments?: boolean; delay?: boolean };
   slowQr?: number;
   items?: {
@@ -89,6 +111,15 @@ export function installFakeBackend(options: FakeOptions) {
 
   const syncResults = [...(options.syncResults ?? [])];
   const backupResults = [...(options.backupResults ?? [])];
+  const deletionState: AccountDeletionStatus = {
+    dueAt: options.deletion?.dueAt ?? null,
+    blockingOrgs: [...(options.deletion?.blockingOrgs ?? [])],
+    pending: options.deletion?.pending ?? null,
+    resolved: null
+  };
+  const deletionStatusQueue = [...(options.deletion?.statusResults ?? [])];
+  const deletionScheduleQueue = [...(options.deletion?.scheduleResults ?? [])];
+  const deletionCancelQueue = [...(options.deletion?.cancelResults ?? [])];
   const restoreAnswer = (answers: unknown[] = []) => {
     if (!unlocked) return fail('locked');
     const next = answers.shift() ?? null;
@@ -458,6 +489,54 @@ export function installFakeBackend(options: FakeOptions) {
         return { state: 'maintenance', banner: next.maintenance, server, items: items.length };
       }
       return next === 'synced' ? { state: 'synced', server, items: items.length } : fail(next);
+    },
+    account_deletion_status: () => {
+      if (!unlocked) return fail('locked');
+      if (!server) return null;
+      const next = deletionStatusQueue.shift();
+      if (next) {
+        if ('error' in next) return fail(next.error);
+        Object.assign(deletionState, next);
+        return { ...deletionState, blockingOrgs: [...deletionState.blockingOrgs] };
+      }
+      return { ...deletionState, blockingOrgs: [...deletionState.blockingOrgs] };
+    },
+    schedule_account_deletion: args => {
+      if (!unlocked) return fail('locked');
+      if (!server) return fail('invalid', 'not linked');
+      if (args.password !== masterPassword) return fail('wrong-password');
+      const next = deletionScheduleQueue.shift();
+      if (next) {
+        if ('error' in next) return fail(next.error);
+        Object.assign(deletionState, next);
+        return { ...deletionState, blockingOrgs: [...deletionState.blockingOrgs] };
+      }
+      if (deletionState.blockingOrgs.length > 0) {
+        return {
+          dueAt: null,
+          blockingOrgs: [...deletionState.blockingOrgs],
+          pending: null,
+          resolved: { action: 'schedule', outcome: 'blocked', dueAt: null }
+        };
+      }
+      deletionState.dueAt = now() + 7 * 86_400;
+      deletionState.pending = null;
+      deletionState.resolved = { action: 'schedule', outcome: 'settled', dueAt: deletionState.dueAt };
+      return { ...deletionState, blockingOrgs: [...deletionState.blockingOrgs] };
+    },
+    cancel_account_deletion: () => {
+      if (!unlocked) return fail('locked');
+      if (!server) return fail('invalid', 'not linked');
+      const next = deletionCancelQueue.shift();
+      if (next) {
+        if ('error' in next) return fail(next.error);
+        Object.assign(deletionState, next);
+        return { ...deletionState, blockingOrgs: [...deletionState.blockingOrgs] };
+      }
+      deletionState.dueAt = null;
+      deletionState.pending = null;
+      deletionState.resolved = { action: 'cancel', outcome: 'settled', dueAt: null };
+      return { ...deletionState, blockingOrgs: [...deletionState.blockingOrgs] };
     },
     open_website: () => null,
     item_history: args => {

@@ -278,3 +278,16 @@ body {
 .shared-links .page__head > .cluster {
   flex-wrap: wrap;
 }
+
+.deletion-banner__actions {
+  margin-top: var(--space-8);
+  flex-wrap: wrap;
+}
+
+.deletion-backup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}

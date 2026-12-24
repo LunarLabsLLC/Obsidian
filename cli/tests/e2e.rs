@@ -1677,6 +1677,257 @@ fn account_deletion_is_requested_shown_and_stopped_on_sqlite() {
     account_deletion(&Server::start(None));
 }
 
+#[derive(Clone, Copy)]
+enum DeletionFault {
+    Pass,
+    SwallowExecute,
+    CorruptLookup,
+    HideOperations,
+    HideOperationsAndSwallowLegacySchedule,
+}
+
+struct DeletionProxy {
+    url: String,
+    backend: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>,
+    fault: Arc<std::sync::Mutex<DeletionFault>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl DeletionProxy {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let local = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let backend = Arc::new(std::sync::Mutex::new(None));
+        let fault = Arc::new(std::sync::Mutex::new(DeletionFault::Pass));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared_backend = Arc::clone(&backend);
+        let shared_fault = Arc::clone(&fault);
+        let shared_stop = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !shared_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((mut client, _)) => {
+                        let Some(addr) = *shared_backend.lock().unwrap() else {
+                            continue;
+                        };
+                        let mode = *shared_fault.lock().unwrap();
+                        let _ = client.set_nonblocking(false);
+                        let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                        let _ = client.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+                        let Some((request_line, headers, body)) = read_proxy_request(&mut client)
+                        else {
+                            continue;
+                        };
+                        let mut parts = request_line.split_whitespace();
+                        let method = parts.next().unwrap_or_default();
+                        let path = parts.next().unwrap_or_default();
+                        let is_ops_root = path == "/v1/account/deletion/operations";
+                        let is_ops_item = path.starts_with("/v1/account/deletion/operations/");
+                        let is_legacy = path == "/v1/account/deletion";
+                        if matches!(
+                            mode,
+                            DeletionFault::HideOperations
+                                | DeletionFault::HideOperationsAndSwallowLegacySchedule
+                        ) && method == "POST"
+                            && is_ops_root
+                        {
+                            let _ = client.write_all(
+                                b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                            );
+                            continue;
+                        }
+                        if matches!(mode, DeletionFault::CorruptLookup)
+                            && method == "GET"
+                            && is_ops_item
+                        {
+                            let _ = client.write_all(
+                                b"HTTP/1.1 200 OK\r\ncontent-type: application/cbor\r\ncontent-length: 8\r\nconnection: close\r\n\r\nnot-cbor",
+                            );
+                            continue;
+                        }
+                        let mut upstream = TcpStream::connect(addr).unwrap();
+                        let _ = upstream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                        let _ =
+                            upstream.set_write_timeout(Some(std::time::Duration::from_secs(10)));
+                        upstream
+                            .write_all(format!("{request_line}\r\n").as_bytes())
+                            .unwrap();
+                        for line in &headers {
+                            if !line.to_ascii_lowercase().starts_with("connection:") {
+                                upstream
+                                    .write_all(format!("{line}\r\n").as_bytes())
+                                    .unwrap();
+                            }
+                        }
+                        upstream.write_all(b"connection: close\r\n\r\n").unwrap();
+                        upstream.write_all(&body).unwrap();
+                        let mut response = Vec::new();
+                        let _ = upstream.read_to_end(&mut response);
+                        let swallow = (matches!(mode, DeletionFault::SwallowExecute)
+                            && method == "POST"
+                            && is_ops_item)
+                            || (matches!(
+                                mode,
+                                DeletionFault::HideOperationsAndSwallowLegacySchedule
+                            ) && method == "POST"
+                                && is_legacy);
+                        if !swallow {
+                            let _ = client.write_all(&response);
+                        }
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            url: format!("http://{local}"),
+            backend,
+            fault,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn front(&self, server: &Server) {
+        *self.backend.lock().unwrap() = Some(server.listen.parse().unwrap());
+    }
+
+    fn set(&self, fault: DeletionFault) {
+        *self.fault.lock().unwrap() = fault;
+    }
+}
+
+impl Drop for DeletionProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[test]
+fn account_deletion_interrupted_operations_resume_and_unreadable_replies_stay_unknown() {
+    let proxy = DeletionProxy::start();
+    let server = Server::behind(&proxy.url, None);
+    proxy.front(&server);
+
+    let home = Home::new();
+    home.init();
+    home.with_password(&["server", "signup", &server.url], "");
+
+    let run_delete = |extra: &[&str], typed: &str| {
+        let mut args = vec!["--json", "--password-stdin", "account", "delete"];
+        args.extend_from_slice(extra);
+        home.run(&args, &format!("{PASSWORD}\n{typed}"))
+    };
+
+    proxy.set(DeletionFault::SwallowExecute);
+    let dropped = run_delete(&[], "delete my account\n");
+    assert!(!dropped.status.success(), "{dropped:?}");
+    let unknown: serde_json::Value = serde_json::from_slice(&dropped.stdout).unwrap();
+    assert_eq!(unknown["outcome"], "unknown", "{unknown}");
+    assert_eq!(unknown["action"], "schedule", "{unknown}");
+    assert!(unknown["operation_id"].as_str().is_some(), "{unknown}");
+    let pending_file = home.data().join("account-deletion-operation.json");
+    assert!(pending_file.exists());
+    let persisted = std::fs::read_to_string(&pending_file).unwrap();
+    assert!(!persisted.contains(PASSWORD));
+
+    proxy.set(DeletionFault::CorruptLookup);
+    let unreadable = run_delete(&["--status"], "");
+    assert!(!unreadable.status.success(), "{unreadable:?}");
+    let unreadable_json: serde_json::Value = serde_json::from_slice(&unreadable.stdout).unwrap();
+    assert_eq!(unreadable_json["outcome"], "unknown", "{unreadable_json}");
+    assert!(pending_file.exists());
+
+    proxy.set(DeletionFault::Pass);
+    let recovered = run_delete(&["--status"], "");
+    assert!(recovered.status.success(), "{recovered:?}");
+    let recovered_json: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert!(
+        recovered_json["due_at"].as_u64().is_some(),
+        "{recovered_json}"
+    );
+    assert_eq!(
+        recovered_json["resolved_operation"]["state"], "settled",
+        "{recovered_json}"
+    );
+    assert!(!pending_file.exists());
+
+    proxy.set(DeletionFault::SwallowExecute);
+    let dropped_cancel = run_delete(&["--cancel"], "");
+    assert!(!dropped_cancel.status.success(), "{dropped_cancel:?}");
+    let unknown_cancel: serde_json::Value = serde_json::from_slice(&dropped_cancel.stdout).unwrap();
+    assert_eq!(unknown_cancel["outcome"], "unknown", "{unknown_cancel}");
+    assert_eq!(unknown_cancel["action"], "cancel", "{unknown_cancel}");
+    assert!(pending_file.exists());
+
+    proxy.set(DeletionFault::Pass);
+    let resumed_cancel = run_delete(&["--cancel"], "");
+    assert!(resumed_cancel.status.success(), "{resumed_cancel:?}");
+    let resumed_json: serde_json::Value = serde_json::from_slice(&resumed_cancel.stdout).unwrap();
+    assert!(resumed_json["due_at"].is_null(), "{resumed_json}");
+    assert_eq!(resumed_json["resumed"], true, "{resumed_json}");
+    assert!(!pending_file.exists());
+}
+
+#[test]
+fn account_deletion_falls_back_to_legacy_routes_on_an_older_server() {
+    let proxy = DeletionProxy::start();
+    let server = Server::behind(&proxy.url, None);
+    proxy.front(&server);
+
+    let home = Home::new();
+    home.init();
+    home.with_password(&["server", "signup", &server.url], "");
+
+    let run_delete = |extra: &[&str], typed: &str| {
+        let mut args = vec!["--json", "--password-stdin", "account", "delete"];
+        args.extend_from_slice(extra);
+        home.run(&args, &format!("{PASSWORD}\n{typed}"))
+    };
+
+    proxy.set(DeletionFault::HideOperations);
+    let scheduled = run_delete(&[], "delete my account\n");
+    assert!(scheduled.status.success(), "{scheduled:?}");
+    let scheduled_json: serde_json::Value = serde_json::from_slice(&scheduled.stdout).unwrap();
+    assert!(
+        scheduled_json["due_at"].as_u64().is_some(),
+        "{scheduled_json}"
+    );
+
+    let cancelled = run_delete(&["--cancel"], "");
+    assert!(cancelled.status.success(), "{cancelled:?}");
+    let cancelled_json: serde_json::Value = serde_json::from_slice(&cancelled.stdout).unwrap();
+    assert!(cancelled_json["due_at"].is_null(), "{cancelled_json}");
+
+    proxy.set(DeletionFault::HideOperationsAndSwallowLegacySchedule);
+    let pending_file = home.data().join("account-deletion-operation.json");
+    let dropped = run_delete(&[], "delete my account\n");
+    assert!(!dropped.status.success(), "{dropped:?}");
+    let unknown: serde_json::Value = serde_json::from_slice(&dropped.stdout).unwrap();
+    assert_eq!(unknown["outcome"], "unknown", "{unknown}");
+    assert_eq!(unknown["legacy_unknown"], true, "{unknown}");
+    assert!(pending_file.exists());
+
+    proxy.set(DeletionFault::HideOperations);
+    let still_unknown = run_delete(&["--status"], "");
+    assert!(still_unknown.status.success(), "{still_unknown:?}");
+    let still_json: serde_json::Value = serde_json::from_slice(&still_unknown.stdout).unwrap();
+    assert_eq!(still_json["outcome"], "unknown", "{still_json}");
+    assert_eq!(
+        still_json["pending_operation"]["legacy_unknown"], true,
+        "{still_json}"
+    );
+    assert!(pending_file.exists());
+}
+
 #[test]
 fn org_audit_export_pages_with_signed_cursors_on_sqlite() {
     org_audit_export_pages_with_signed_cursors(Server::start(None));

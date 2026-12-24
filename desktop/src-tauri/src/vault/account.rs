@@ -150,7 +150,7 @@ impl Session {
         }
     }
 
-    pub(super) fn secret_keys(&self) -> SecretKeyStore {
+    pub(crate) fn secret_keys(&self) -> SecretKeyStore {
         match self.keeping {
             Keeping::Platform => SecretKeyStore::platform(&self.dir, true),
             Keeping::None => SecretKeyStore::platform(&self.dir, false),
@@ -203,6 +203,7 @@ impl Session {
     fn remove_vault_files(&self) {
         let _ = std::fs::remove_file(self.store_path());
         let _ = std::fs::remove_file(self.profile_path());
+        let _ = std::fs::remove_file(self.dir.join(crate::sync::deletion::PENDING_DELETION_FILE));
     }
 
     pub fn create_account(

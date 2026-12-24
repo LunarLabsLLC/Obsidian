@@ -2,10 +2,13 @@ use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
 use obsidian_sync::Client;
 use obsidian_sync::auth::{
-    AccountDeletionStatus, account_deletion_request, cancel_account_deletion_request,
-    schedule_account_deletion_request,
+    AccountDeletionAction, AccountDeletionOperation, AccountDeletionState, DELETION_BLOCKED,
+    DELETION_EXPIRED, DELETION_SUPERSEDED, account_deletion_request,
+    cancel_account_deletion_request, decode_account_deletion_status,
+    execute_cancel_account_deletion_operation_request,
+    execute_schedule_account_deletion_operation_request, issue_account_deletion_operation_request,
+    lookup_account_deletion_operation_request, schedule_account_deletion_request,
 };
-use obsidian_sync::cbor::decode_canonical;
 use obsidian_sync::session::{HttpRequest, Session, stamp};
 use obsidian_vault::{
     AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
@@ -17,8 +20,13 @@ use super::init::{kit, read_secret_key};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
-use crate::net::http::{Http, outdated, refusal};
-use crate::paths::{Paths, private_dir};
+use crate::net::deletion::{
+    ExecuteOutcome, IssueOutcome, LegacyCancelOutcome, LegacyScheduleOutcome, LookupOutcome,
+    PendingOperation, PendingStore, action_name, classify_execute, classify_issue,
+    classify_legacy_cancel, classify_legacy_schedule, classify_lookup, is_account_gone,
+};
+use crate::net::http::{Http, outdated};
+use crate::paths::{Paths, create_private, private_dir};
 use crate::secret::prompt;
 
 fn unlock(paths: &Paths, credential: AccountCredential<'_>) -> Result<VaultStore, VaultError> {
@@ -437,11 +445,11 @@ pub fn replace_recovery_key(
 }
 
 const CONFIRM_DELETION: &str = "delete my account";
-const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
 const KEEP_ACCOUNT: &str = "obsidian account delete --cancel";
+const STATUS_COMMAND: &str = "obsidian account delete --status";
 
 fn deletion_status(body: &[u8]) -> Result<(Option<u64>, Vec<String>), CliError> {
-    let status: AccountDeletionStatus = decode_canonical(body, MAX_DELETION_STATUS_LEN)
+    let status = decode_account_deletion_status(body)
         .map_err(|_| CliError::Server("the server sent a malformed reply".to_owned()))?;
     let orgs = status
         .blocking_orgs
@@ -458,6 +466,9 @@ pub fn deletion(
 ) -> Result<(Option<u64>, Vec<String>), CliError> {
     let request = account_deletion_request(client, store, stamp()?)?;
     let response = http.exchange(HttpRequest::from_client(&request))?;
+    if is_account_gone(&response) {
+        return Err(CliError::account_gone());
+    }
     if outdated(&response) {
         return Err(CliError::ServerOutdated);
     }
@@ -485,72 +496,551 @@ fn only_owner(server: &str, orgs: &[String]) -> CliError {
     ))
 }
 
-pub fn delete(
-    paths: &Paths,
-    password: &str,
-    status: bool,
-    cancel: bool,
-    from_stdin: bool,
-) -> Result<Reply, CliError> {
-    let secret_key = read_secret_key(paths)?;
-    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
-    let store = unlock(
-        paths,
-        AccountCredential {
-            secret_key: &secret_key,
-            password,
-        },
-    )?;
-    let (client, http) = super::server::linked(&store)?;
-    let server = http.server.clone();
-    if cancel {
-        let request = cancel_account_deletion_request(&client, &store, stamp()?)?;
-        let response = http.exchange(HttpRequest::from_client(&request))?;
-        return match response.status {
-            204 => Ok(Reply::new(
-                format!("Your account on {server} is not set to be deleted. It stays.\n"),
-                json!({"server": server, "due_at": null}),
-            )),
-            409 => Err(CliError::Invalid(format!(
-                "your account on {server} was already deleted; it cannot be kept"
-            ))),
-            _ => Err(refusal(&response)),
-        };
+fn load_pending_store(paths: &Paths) -> PendingStore {
+    std::fs::read(paths.deletion_operation())
+        .map(|bytes| PendingStore::from_bytes(&bytes))
+        .unwrap_or_default()
+}
+
+fn save_pending_store(paths: &Paths, pending: &PendingStore) -> Result<(), CliError> {
+    let path = paths.deletion_operation();
+    if pending.is_empty() {
+        if let Err(error) = std::fs::remove_file(&path)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error.into());
+        }
+        return Ok(());
     }
-    let (due_at, blocking) = deletion(&client, &store, &http)?;
-    if status {
-        let text = match due_at {
-            Some(due) if blocking.is_empty() => format!(
-                "Your account on {server} is set to be deleted on {}. Run `{KEEP_ACCOUNT}` to keep it.\n",
-                date_time(due)
+    private_dir(&paths.data)?;
+    let bytes = pending
+        .to_bytes()
+        .map_err(|error| CliError::Invalid(error.to_string()))?;
+    let suffix = hex(obsidian_crypto::random_bytes::<16>()?);
+    let temp = paths
+        .data
+        .join(format!("account-deletion-operation.{suffix}.tmp"));
+    let mut file = create_private(&temp)?;
+    use std::io::Write;
+    if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&temp, &path) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+fn action_verb(action: AccountDeletionAction) -> &'static str {
+    match action {
+        AccountDeletionAction::Schedule => "delete",
+        AccountDeletionAction::Cancel => "keep",
+    }
+}
+
+fn unknown_outcome(server: &str, op: &PendingOperation) -> CliError {
+    let verb = action_verb(op.action);
+    let id = hex(op.id);
+    let text = if op.legacy_unknown {
+        format!(
+            "the outcome of your request to {verb} your account on {server} is unknown; this server does not support operation receipts. Run `{STATUS_COMMAND}` to check its current state"
+        )
+    } else {
+        format!(
+            "the outcome of your request to {verb} your account on {server} is unknown (operation {id}); run `{STATUS_COMMAND}` to check again"
+        )
+    };
+    CliError::UnknownOutcome(
+        text,
+        json!({
+            "server": server,
+            "outcome": "unknown",
+            "action": action_name(op.action),
+            "operation_id": id,
+            "expires_at": op.expires_at,
+            "legacy_unknown": op.legacy_unknown,
+        }),
+    )
+}
+
+enum ResolvedPending {
+    Settled {
+        id: [u8; 16],
+        action: AccountDeletionAction,
+        due_at: Option<u64>,
+    },
+    Refused {
+        id: [u8; 16],
+        action: AccountDeletionAction,
+        refusal: Option<String>,
+    },
+    Missing {
+        id: [u8; 16],
+        action: AccountDeletionAction,
+    },
+}
+
+impl ResolvedPending {
+    fn json(&self) -> serde_json::Value {
+        match self {
+            Self::Settled { id, action, due_at } => json!({
+                "id": hex(*id),
+                "action": action_name(*action),
+                "state": "settled",
+                "due_at": due_at,
+            }),
+            Self::Refused {
+                id,
+                action,
+                refusal,
+            } => json!({
+                "id": hex(*id),
+                "action": action_name(*action),
+                "state": "refused",
+                "refusal": refusal,
+            }),
+            Self::Missing { id, action } => json!({
+                "id": hex(*id),
+                "action": action_name(*action),
+                "state": "missing",
+            }),
+        }
+    }
+
+    fn summary(&self, server: &str) -> String {
+        match self {
+            Self::Settled {
+                action: AccountDeletionAction::Schedule,
+                due_at: Some(due),
+                ..
+            } => format!(
+                "Your previous request to delete your account on {server} succeeded (scheduled for {}).\n",
+                date_time(*due)
             ),
-            Some(due) => format!(
-                "Your account on {server} is set to be deleted on {}, but the deletion waits while you are the only owner of an organization that other people are members of ({}). Run `{KEEP_ACCOUNT}` to keep it.\n",
-                date_time(due),
-                blocking.join(", ")
+            Self::Settled {
+                action: AccountDeletionAction::Cancel,
+                ..
+            } => format!("Your previous request to keep your account on {server} succeeded.\n"),
+            Self::Settled { .. } => String::new(),
+            Self::Refused {
+                action, refusal, ..
+            } => match refusal.as_deref() {
+                Some(DELETION_EXPIRED) => format!(
+                    "Your previous request to {} your account on {server} expired before it ran; nothing changed.\n",
+                    action_verb(*action)
+                ),
+                Some(DELETION_SUPERSEDED) => format!(
+                    "Your previous request to delete your account on {server} was stopped by a cancellation.\n"
+                ),
+                Some(DELETION_BLOCKED) => format!(
+                    "Your previous request to delete your account on {server} was refused because you are the only owner of an organization with other members.\n"
+                ),
+                _ => format!(
+                    "Your previous request to {} your account on {server} was refused.\n",
+                    action_verb(*action)
+                ),
+            },
+            Self::Missing { action, .. } => format!(
+                "The receipt for your previous request to {} your account on {server} is no longer on the server.\n",
+                action_verb(*action)
             ),
-            None if blocking.is_empty() => {
-                format!("Your account on {server} is not set to be deleted.\n")
+        }
+    }
+}
+
+enum PendingResolution {
+    None,
+    Resolved(ResolvedPending),
+    StillOpen(PendingOperation),
+    Unknown(PendingOperation),
+}
+
+struct DeletionContext<'a> {
+    paths: &'a Paths,
+    client: &'a Client,
+    store: &'a VaultStore,
+    http: &'a Http,
+    account: AccountId,
+    device: [u8; 16],
+}
+
+impl DeletionContext<'_> {
+    fn server(&self) -> &str {
+        &self.http.server
+    }
+
+    fn finish_operation(
+        &self,
+        pending: &mut PendingStore,
+        op: &PendingOperation,
+        receipt: AccountDeletionOperation,
+    ) -> Result<Option<ResolvedPending>, CliError> {
+        match receipt.state {
+            AccountDeletionState::Open => Ok(None),
+            AccountDeletionState::Settled => {
+                if op.action == AccountDeletionAction::Cancel {
+                    pending.clear_context(self.account.0, self.device, self.server());
+                } else {
+                    pending.remove_id(op.id);
+                }
+                save_pending_store(self.paths, pending)?;
+                Ok(Some(ResolvedPending::Settled {
+                    id: op.id,
+                    action: op.action,
+                    due_at: receipt.due_at,
+                }))
             }
-            None => format!(
-                "Your account on {server} is not set to be deleted. A request is refused while you are the only owner of an organization that other people are members of ({}).\n",
-                blocking.join(", ")
-            ),
+            AccountDeletionState::Refused => {
+                pending.remove_id(op.id);
+                save_pending_store(self.paths, pending)?;
+                Ok(Some(ResolvedPending::Refused {
+                    id: op.id,
+                    action: op.action,
+                    refusal: receipt.refusal,
+                }))
+            }
+        }
+    }
+
+    fn resolve_pending(&self, clear_unexecuted_open: bool) -> Result<PendingResolution, CliError> {
+        let mut pending = load_pending_store(self.paths);
+        let mut last_resolved = None;
+        loop {
+            let Some(mut op) = pending.latest_for(self.account.0, self.device, self.server())
+            else {
+                return Ok(match last_resolved {
+                    Some(resolved) => PendingResolution::Resolved(resolved),
+                    None => PendingResolution::None,
+                });
+            };
+            if op.legacy_unknown {
+                return Ok(PendingResolution::StillOpen(op));
+            }
+            if op.expires_at.is_some() {
+                let request = lookup_account_deletion_operation_request(
+                    self.client,
+                    self.store,
+                    op.id,
+                    stamp()?,
+                )?;
+                let response = match self.http.exchange(HttpRequest::from_client(&request)) {
+                    Ok(response) => response,
+                    Err(_) => return Ok(PendingResolution::Unknown(op)),
+                };
+                match classify_lookup(&response, op.id, op.action, op.expires_at) {
+                    LookupOutcome::AccountGone => {
+                        pending.clear_context(self.account.0, self.device, self.server());
+                        save_pending_store(self.paths, &pending)?;
+                        return Err(CliError::account_gone());
+                    }
+                    LookupOutcome::NotFound => {
+                        pending.remove_id(op.id);
+                        save_pending_store(self.paths, &pending)?;
+                        last_resolved = Some(ResolvedPending::Missing {
+                            id: op.id,
+                            action: op.action,
+                        });
+                    }
+                    LookupOutcome::Unknown => return Ok(PendingResolution::Unknown(op)),
+                    LookupOutcome::Operation(receipt) => {
+                        if let Some(resolved) = self.finish_operation(&mut pending, &op, receipt)? {
+                            last_resolved = Some(resolved);
+                        } else if clear_unexecuted_open && !op.execute_sent {
+                            pending.remove_id(op.id);
+                            save_pending_store(self.paths, &pending)?;
+                        } else {
+                            return Ok(PendingResolution::StillOpen(op));
+                        }
+                    }
+                }
+            } else {
+                let request = issue_account_deletion_operation_request(
+                    self.client,
+                    self.store,
+                    op.id,
+                    op.action,
+                    stamp()?,
+                )?;
+                let response = match self.http.exchange(HttpRequest::from_client(&request)) {
+                    Ok(response) => response,
+                    Err(_) => return Ok(PendingResolution::Unknown(op)),
+                };
+                match classify_issue(&response, op.id, op.action) {
+                    IssueOutcome::AccountGone => {
+                        pending.clear_context(self.account.0, self.device, self.server());
+                        save_pending_store(self.paths, &pending)?;
+                        return Err(CliError::account_gone());
+                    }
+                    IssueOutcome::Unsupported => {
+                        pending.remove_id(op.id);
+                        save_pending_store(self.paths, &pending)?;
+                    }
+                    IssueOutcome::Unknown => return Ok(PendingResolution::Unknown(op)),
+                    IssueOutcome::Operation(receipt) => {
+                        op.expires_at = Some(receipt.expires_at);
+                        if let Some(resolved) = self.finish_operation(&mut pending, &op, receipt)? {
+                            last_resolved = Some(resolved);
+                        } else if clear_unexecuted_open && !op.execute_sent {
+                            pending.remove_id(op.id);
+                            save_pending_store(self.paths, &pending)?;
+                        } else {
+                            pending.upsert(op.clone());
+                            save_pending_store(self.paths, &pending)?;
+                            return Ok(PendingResolution::StillOpen(op));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn issue_new(
+        &self,
+        action: AccountDeletionAction,
+    ) -> Result<Option<(PendingOperation, Option<AccountDeletionOperation>)>, CliError> {
+        let id = obsidian_crypto::random_bytes::<16>()?;
+        let mut op = PendingOperation {
+            id,
+            account: self.account.0,
+            device: self.device,
+            server: self.server().to_owned(),
+            action,
+            expires_at: None,
+            execute_sent: false,
+            legacy_unknown: false,
         };
-        return Ok(Reply::new(
-            text,
-            json!({"server": server, "due_at": due_at, "blocking_orgs": blocking}),
-        ));
+        let mut pending = load_pending_store(self.paths);
+        pending.upsert(op.clone());
+        save_pending_store(self.paths, &pending)?;
+
+        let request = issue_account_deletion_operation_request(
+            self.client,
+            self.store,
+            id,
+            action,
+            stamp()?,
+        )?;
+        let response = match self.http.exchange(HttpRequest::from_client(&request)) {
+            Ok(response) => response,
+            Err(_) => return Err(unknown_outcome(self.server(), &op)),
+        };
+        match classify_issue(&response, id, action) {
+            IssueOutcome::Unsupported => {
+                pending.remove_id(id);
+                save_pending_store(self.paths, &pending)?;
+                Ok(None)
+            }
+            IssueOutcome::AccountGone => {
+                pending.clear_context(self.account.0, self.device, self.server());
+                save_pending_store(self.paths, &pending)?;
+                Err(CliError::account_gone())
+            }
+            IssueOutcome::Unknown => Err(unknown_outcome(self.server(), &op)),
+            IssueOutcome::Operation(receipt) => {
+                op.expires_at = Some(receipt.expires_at);
+                if receipt.state == AccountDeletionState::Open {
+                    pending.upsert(op.clone());
+                    save_pending_store(self.paths, &pending)?;
+                    Ok(Some((op, None)))
+                } else {
+                    Ok(Some((op, Some(receipt))))
+                }
+            }
+        }
     }
-    if let Some(due) = due_at {
-        return Err(CliError::Invalid(format!(
-            "your account on {server} is already set to be deleted on {}; run `{KEEP_ACCOUNT}` to keep it",
+
+    fn execute_cancel(&self, mut op: PendingOperation, resumed: bool) -> Result<Reply, CliError> {
+        let mut pending = load_pending_store(self.paths);
+        op.execute_sent = true;
+        pending.upsert(op.clone());
+        save_pending_store(self.paths, &pending)?;
+
+        let request = execute_cancel_account_deletion_operation_request(
+            self.client,
+            self.store,
+            op.id,
+            stamp()?,
+        )?;
+        let response = match self.http.exchange(HttpRequest::from_client(&request)) {
+            Ok(response) => response,
+            Err(_) => return Err(unknown_outcome(self.server(), &op)),
+        };
+        match classify_execute(
+            &response,
+            op.id,
+            AccountDeletionAction::Cancel,
+            op.expires_at,
+        ) {
+            ExecuteOutcome::AccountGone => {
+                pending.clear_context(self.account.0, self.device, self.server());
+                save_pending_store(self.paths, &pending)?;
+                Err(CliError::account_gone())
+            }
+            ExecuteOutcome::Unknown => Err(unknown_outcome(self.server(), &op)),
+            ExecuteOutcome::Operation(receipt) => match receipt.state {
+                AccountDeletionState::Settled => {
+                    pending.clear_context(self.account.0, self.device, self.server());
+                    save_pending_store(self.paths, &pending)?;
+                    Ok(cancelled_reply(self.server(), resumed))
+                }
+                AccountDeletionState::Refused => {
+                    pending.remove_id(op.id);
+                    save_pending_store(self.paths, &pending)?;
+                    Err(CliError::Invalid(format!(
+                        "the request to keep your account on {} expired before it ran; run `{KEEP_ACCOUNT}` again",
+                        self.server()
+                    )))
+                }
+                AccountDeletionState::Open => Err(unknown_outcome(self.server(), &op)),
+            },
+        }
+    }
+
+    fn record_legacy_unknown(&self, action: AccountDeletionAction) -> Result<CliError, CliError> {
+        let op = PendingOperation {
+            id: obsidian_crypto::random_bytes::<16>()?,
+            account: self.account.0,
+            device: self.device,
+            server: self.server().to_owned(),
+            action,
+            expires_at: None,
+            execute_sent: true,
+            legacy_unknown: true,
+        };
+        let mut pending = load_pending_store(self.paths);
+        pending.upsert(op.clone());
+        save_pending_store(self.paths, &pending)?;
+        Ok(unknown_outcome(self.server(), &op))
+    }
+
+    fn cancel_legacy(&self) -> Result<Reply, CliError> {
+        let request = cancel_account_deletion_request(self.client, self.store, stamp()?)?;
+        let response = match self.http.exchange(HttpRequest::from_client(&request)) {
+            Ok(response) => response,
+            Err(_) => return Err(self.record_legacy_unknown(AccountDeletionAction::Cancel)?),
+        };
+        let mut pending = load_pending_store(self.paths);
+        match classify_legacy_cancel(&response) {
+            LegacyCancelOutcome::Cancelled => {
+                pending.clear_context(self.account.0, self.device, self.server());
+                save_pending_store(self.paths, &pending)?;
+                Ok(cancelled_reply(self.server(), false))
+            }
+            LegacyCancelOutcome::AlreadyDeleted => {
+                pending.clear_context(self.account.0, self.device, self.server());
+                save_pending_store(self.paths, &pending)?;
+                Err(CliError::Invalid(format!(
+                    "your account on {} was already deleted; it cannot be kept",
+                    self.server()
+                )))
+            }
+            LegacyCancelOutcome::AccountGone => {
+                pending.clear_context(self.account.0, self.device, self.server());
+                save_pending_store(self.paths, &pending)?;
+                Err(CliError::account_gone())
+            }
+            LegacyCancelOutcome::Unknown => {
+                Err(self.record_legacy_unknown(AccountDeletionAction::Cancel)?)
+            }
+        }
+    }
+
+    fn handle_schedule_receipt(
+        &self,
+        op: &PendingOperation,
+        receipt: AccountDeletionOperation,
+        resumed: bool,
+    ) -> Result<Reply, CliError> {
+        let mut pending = load_pending_store(self.paths);
+        match receipt.state {
+            AccountDeletionState::Settled => {
+                pending.remove_id(op.id);
+                save_pending_store(self.paths, &pending)?;
+                let due = receipt
+                    .due_at
+                    .ok_or_else(|| unknown_outcome(self.server(), op))?;
+                Ok(scheduled_reply(self.server(), due, resumed))
+            }
+            AccountDeletionState::Refused => {
+                pending.remove_id(op.id);
+                save_pending_store(self.paths, &pending)?;
+                match receipt.refusal.as_deref() {
+                    Some(DELETION_BLOCKED) => {
+                        let (_, blocking) = deletion(self.client, self.store, self.http)
+                            .unwrap_or((None, Vec::new()));
+                        if blocking.is_empty() {
+                            Err(CliError::Invalid(format!(
+                                "you cannot delete your account on {} yet: you are the only owner of an organization that other people are members of; run `{STATUS_COMMAND}` to list them",
+                                self.server()
+                            )))
+                        } else {
+                            Err(only_owner(self.server(), &blocking))
+                        }
+                    }
+                    Some(DELETION_SUPERSEDED) => Err(CliError::Invalid(format!(
+                        "the deletion request on {} was stopped by a cancellation; your account stays",
+                        self.server()
+                    ))),
+                    Some(DELETION_EXPIRED) => Err(CliError::Invalid(format!(
+                        "the deletion request on {} expired before it ran; nothing changed. Check `{STATUS_COMMAND}` and run the command again if you still want to delete your account",
+                        self.server()
+                    ))),
+                    _ => Err(CliError::Invalid(format!(
+                        "the deletion request on {} was refused",
+                        self.server()
+                    ))),
+                }
+            }
+            AccountDeletionState::Open => Err(unknown_outcome(self.server(), op)),
+        }
+    }
+
+    fn schedule_legacy(&self, secret_key: &SecretKey, password: &str) -> Result<Reply, CliError> {
+        let login = auth::login(self.http, self.account, secret_key, password)?;
+        let request = schedule_account_deletion_request(
+            self.client,
+            self.store,
+            self.account,
+            login.login,
+            &login.session_key,
+            stamp()?,
+        )?;
+        let response = match self.http.exchange(HttpRequest::from_client(&request)) {
+            Ok(response) => response,
+            Err(_) => return Err(self.record_legacy_unknown(AccountDeletionAction::Schedule)?),
+        };
+        match classify_legacy_schedule(&response) {
+            LegacyScheduleOutcome::Scheduled(due) => Ok(scheduled_reply(self.server(), due, false)),
+            LegacyScheduleOutcome::Blocked(blocking) => Err(only_owner(self.server(), &blocking)),
+            LegacyScheduleOutcome::AccountGone => Err(CliError::account_gone()),
+            LegacyScheduleOutcome::Unknown => {
+                Err(self.record_legacy_unknown(AccountDeletionAction::Schedule)?)
+            }
+        }
+    }
+}
+
+fn scheduled_reply(server: &str, due: u64, resumed: bool) -> Reply {
+    Reply::new(
+        format!(
+            "Your account on {server} is set to be deleted on {}. Until then, any device that is logged in can stop it with `{KEEP_ACCOUNT}`.\n",
             date_time(due)
-        )));
-    }
-    if !blocking.is_empty() {
-        return Err(only_owner(&server, &blocking));
-    }
+        ),
+        json!({"server": server, "due_at": due, "blocking_orgs": [], "resumed": resumed}),
+    )
+}
+
+fn cancelled_reply(server: &str, resumed: bool) -> Reply {
+    Reply::new(
+        format!("Your account on {server} is not set to be deleted. It stays.\n"),
+        json!({"server": server, "due_at": null, "resumed": resumed}),
+    )
+}
+
+fn confirm_deletion(server: &str, from_stdin: bool) -> Result<(), CliError> {
     eprint!(
         "Delete your account?\n\
          Your vault is deleted from {server} in 7 days: items, attached files and share links. \
@@ -576,30 +1066,265 @@ pub fn delete(
     if typed.trim() != CONFIRM_DELETION {
         return Err(not_confirmed());
     }
-    let login = auth::login(&http, account, &secret_key, password)?;
-    let request = schedule_account_deletion_request(
+    Ok(())
+}
+
+pub fn delete(
+    paths: &Paths,
+    password: &str,
+    status: bool,
+    cancel: bool,
+    from_stdin: bool,
+) -> Result<Reply, CliError> {
+    let secret_key = read_secret_key(paths)?;
+    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    let store = unlock(
+        paths,
+        AccountCredential {
+            secret_key: &secret_key,
+            password,
+        },
+    )?;
+    let (client, http) = super::server::linked(&store)?;
+    let server = http.server.clone();
+    let device = client.state().device().0;
+    let ctx = DeletionContext {
+        paths,
+        client: &client,
+        store: &store,
+        http: &http,
+        account,
+        device,
+    };
+
+    if cancel {
+        let existing = ctx.resolve_pending(false)?;
+        let reuse = match existing {
+            PendingResolution::Resolved(ResolvedPending::Settled {
+                action: AccountDeletionAction::Cancel,
+                ..
+            }) => return Ok(cancelled_reply(&server, true)),
+            PendingResolution::StillOpen(op)
+                if op.action == AccountDeletionAction::Cancel && !op.legacy_unknown =>
+            {
+                Some(op)
+            }
+            PendingResolution::Unknown(op) if op.action == AccountDeletionAction::Cancel => {
+                return Err(unknown_outcome(&server, &op));
+            }
+            PendingResolution::StillOpen(op)
+                if op.action == AccountDeletionAction::Cancel && op.legacy_unknown =>
+            {
+                return Err(unknown_outcome(&server, &op));
+            }
+            PendingResolution::None
+            | PendingResolution::Resolved(_)
+            | PendingResolution::StillOpen(_)
+            | PendingResolution::Unknown(_) => None,
+        };
+        if let Some(op) = reuse {
+            return ctx.execute_cancel(op, true);
+        }
+        return match ctx.issue_new(AccountDeletionAction::Cancel)? {
+            None => ctx.cancel_legacy(),
+            Some((op, Some(receipt))) => match receipt.state {
+                AccountDeletionState::Settled => {
+                    let mut pending = load_pending_store(paths);
+                    pending.clear_context(account.0, device, &server);
+                    save_pending_store(paths, &pending)?;
+                    Ok(cancelled_reply(&server, false))
+                }
+                _ => Err(unknown_outcome(&server, &op)),
+            },
+            Some((op, None)) => ctx.execute_cancel(op, false),
+        };
+    }
+
+    if status {
+        let resolved = ctx.resolve_pending(true)?;
+        let (pending_op, resolved_op) = match resolved {
+            PendingResolution::Unknown(op) => return Err(unknown_outcome(&server, &op)),
+            PendingResolution::StillOpen(op) => (Some(op), None),
+            PendingResolution::Resolved(done) => (None, Some(done)),
+            PendingResolution::None => (None, None),
+        };
+        let (due_at, blocking) = match deletion(&client, &store, &http) {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(op) = pending_op {
+                    return Err(unknown_outcome(&server, &op));
+                }
+                return Err(error);
+            }
+        };
+        let mut text = resolved_op
+            .as_ref()
+            .map_or_else(String::new, |done| done.summary(&server));
+        if let Some(op) = &pending_op {
+            let verb = action_verb(op.action);
+            if op.legacy_unknown {
+                text.push_str(&format!(
+                    "The outcome of your previous request to {verb} your account on {server} is still unknown (this server does not support operation receipts).\n"
+                ));
+            } else {
+                text.push_str(&format!(
+                    "Your previous request to {verb} your account on {server} has not settled yet (operation {}); its outcome is still unknown. Run `{STATUS_COMMAND}` again to check.\n",
+                    hex(op.id)
+                ));
+            }
+        }
+        let status_text = match due_at {
+            Some(due) if blocking.is_empty() => format!(
+                "Your account on {server} is set to be deleted on {}. Run `{KEEP_ACCOUNT}` to keep it.\n",
+                date_time(due)
+            ),
+            Some(due) => format!(
+                "Your account on {server} is set to be deleted on {}, but the deletion waits while you are the only owner of an organization that other people are members of ({}). Run `{KEEP_ACCOUNT}` to keep it.\n",
+                date_time(due),
+                blocking.join(", ")
+            ),
+            None if blocking.is_empty() => {
+                format!("Your account on {server} is not set to be deleted.\n")
+            }
+            None => format!(
+                "Your account on {server} is not set to be deleted. A request is refused while you are the only owner of an organization that other people are members of ({}).\n",
+                blocking.join(", ")
+            ),
+        };
+        text.push_str(&status_text);
+        let mut body = json!({
+            "server": server,
+            "due_at": due_at,
+            "blocking_orgs": blocking,
+        });
+        if let Some(op) = &pending_op {
+            body["outcome"] = json!("unknown");
+            body["pending_operation"] = json!({
+                "id": hex(op.id),
+                "action": action_name(op.action),
+                "expires_at": op.expires_at,
+                "legacy_unknown": op.legacy_unknown,
+            });
+        }
+        if let Some(done) = &resolved_op {
+            body["resolved_operation"] = done.json();
+        }
+        return Ok(Reply::new(text, body));
+    }
+
+    let existing = ctx.resolve_pending(false)?;
+    let reuse = match existing {
+        PendingResolution::Unknown(op) => return Err(unknown_outcome(&server, &op)),
+        PendingResolution::StillOpen(op)
+            if op.action == AccountDeletionAction::Schedule && !op.legacy_unknown =>
+        {
+            Some(op)
+        }
+        PendingResolution::StillOpen(op) => return Err(unknown_outcome(&server, &op)),
+        PendingResolution::Resolved(ResolvedPending::Settled {
+            action: AccountDeletionAction::Schedule,
+            due_at: Some(due),
+            ..
+        }) => return Ok(scheduled_reply(&server, due, true)),
+        PendingResolution::Resolved(ResolvedPending::Refused {
+            action: AccountDeletionAction::Schedule,
+            refusal,
+            ..
+        }) => {
+            return match refusal.as_deref() {
+                Some(DELETION_BLOCKED) => {
+                    let (_, blocking) = deletion(&client, &store, &http)?;
+                    Err(only_owner(&server, &blocking))
+                }
+                Some(DELETION_EXPIRED) => Err(CliError::Invalid(format!(
+                    "your previous deletion request on {server} expired before it ran; nothing changed. Check `{STATUS_COMMAND}` and run the command again if you still want to delete your account"
+                ))),
+                Some(DELETION_SUPERSEDED) => Err(CliError::Invalid(format!(
+                    "your previous deletion request on {server} was stopped by a cancellation; your account stays. Check `{STATUS_COMMAND}` and run the command again if you still want to delete your account"
+                ))),
+                _ => Err(CliError::Invalid(format!(
+                    "your previous deletion request on {server} was refused; check `{STATUS_COMMAND}`"
+                ))),
+            };
+        }
+        PendingResolution::Resolved(ResolvedPending::Missing {
+            action: AccountDeletionAction::Schedule,
+            ..
+        }) => {
+            return Err(CliError::Invalid(format!(
+                "the receipt for your previous deletion request on {server} is no longer on the server; check `{STATUS_COMMAND}` and run the command again if you still want to delete your account"
+            )));
+        }
+        PendingResolution::None | PendingResolution::Resolved(_) => None,
+    };
+
+    if reuse.is_none() {
+        let (due_at, blocking) = deletion(&client, &store, &http)?;
+        if let Some(due) = due_at {
+            return Err(CliError::Invalid(format!(
+                "your account on {server} is already set to be deleted on {}; run `{KEEP_ACCOUNT}` to keep it",
+                date_time(due)
+            )));
+        }
+        if !blocking.is_empty() {
+            return Err(only_owner(&server, &blocking));
+        }
+    }
+
+    confirm_deletion(&server, from_stdin)?;
+
+    let (mut op, resumed) = match reuse {
+        Some(op) => (op, true),
+        None => match ctx.issue_new(AccountDeletionAction::Schedule)? {
+            None => return ctx.schedule_legacy(&secret_key, password),
+            Some((op, Some(receipt))) => return ctx.handle_schedule_receipt(&op, receipt, false),
+            Some((op, None)) => (op, false),
+        },
+    };
+
+    let login = match auth::login(&http, account, &secret_key, password) {
+        Ok(login) => login,
+        Err(error) => {
+            if !op.execute_sent {
+                let mut pending = load_pending_store(paths);
+                pending.remove_id(op.id);
+                let _ = save_pending_store(paths, &pending);
+                return Err(error);
+            }
+            return Err(unknown_outcome(&server, &op));
+        }
+    };
+
+    let mut pending = load_pending_store(paths);
+    op.execute_sent = true;
+    pending.upsert(op.clone());
+    save_pending_store(paths, &pending)?;
+
+    let request = execute_schedule_account_deletion_operation_request(
         &client,
         &store,
+        op.id,
         account,
         login.login,
         &login.session_key,
         stamp()?,
     )?;
-    let response = http.exchange(HttpRequest::from_client(&request))?;
-    let due_at = match (response.status, deletion_status(&response.body)) {
-        (200, scheduled) => scheduled?.0,
-        (409, Ok((_, blocking))) if !blocking.is_empty() => {
-            return Err(only_owner(&server, &blocking));
-        }
-        _ => return Err(refusal(&response)),
+    let response = match http.exchange(HttpRequest::from_client(&request)) {
+        Ok(response) => response,
+        Err(_) => return Err(unknown_outcome(&server, &op)),
     };
-    let due =
-        due_at.ok_or_else(|| CliError::Server("the server sent no deletion date".to_owned()))?;
-    Ok(Reply::new(
-        format!(
-            "Your account on {server} is set to be deleted on {}. Until then, any device that is logged in can stop it with `{KEEP_ACCOUNT}`.\n",
-            date_time(due)
-        ),
-        json!({"server": server, "due_at": due, "blocking_orgs": []}),
-    ))
+    match classify_execute(
+        &response,
+        op.id,
+        AccountDeletionAction::Schedule,
+        op.expires_at,
+    ) {
+        ExecuteOutcome::AccountGone => {
+            pending.clear_context(account.0, device, &server);
+            save_pending_store(paths, &pending)?;
+            Err(CliError::account_gone())
+        }
+        ExecuteOutcome::Unknown => Err(unknown_outcome(&server, &op)),
+        ExecuteOutcome::Operation(receipt) => ctx.handle_schedule_receipt(&op, receipt, resumed),
+    }
 }

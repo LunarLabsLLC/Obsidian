@@ -1,11 +1,12 @@
 use data_encoding::HEXLOWER;
 pub use obsidian_account::AccountId;
 use obsidian_crypto::random_bytes;
-use obsidian_keys::{OrgCreation, OrgPolicy};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
-pub use obsidian_keys::OrgId;
+pub use obsidian_keys::{
+    DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRoster, PolicyRules,
+};
 use obsidian_vault::{ID_LEN, VaultId, VaultStore};
 
 use crate::api::WIRE_VERSION;
