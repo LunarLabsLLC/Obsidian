@@ -25,7 +25,7 @@ pub async fn health(State(state): State<AppState>) -> Result<Cbor<InstanceHealth
     let (maintenance, _) = store::instance::maintenance(&state.db).await?;
     Ok(Cbor(InstanceHealth {
         schema,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: crate::VERSION.to_owned(),
         database: Dialect::of(&state.db)
             .map_or("unknown", Dialect::name)
             .to_owned(),

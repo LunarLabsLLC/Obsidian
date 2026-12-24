@@ -1,8 +1,8 @@
 # Self-hosting the Obsidian server
 
-This guide runs your own Obsidian sync server with Docker Compose: one container with an SQLite database on a volume, and optionally PostgreSQL and a Caddy reverse proxy for TLS. It needs no Redis, no Kubernetes and no Scala Studios service.
+This guide runs your own Obsidian sync server with Docker Compose: one container with an SQLite database on a volume, and optionally PostgreSQL, MinIO for S3-compatible attachments, and a Caddy reverse proxy for TLS. It needs no Redis, no Kubernetes and no Scala Studios service.
 
-Obsidian is in early development. There is no published server image yet, so this guide builds the image and the `obsidian` command-line client from source. The [releases](https://github.com/LunarLabsLLC/Obsidian/releases) have both programs for x86_64 Linux in `obsidian-linux-x86_64.tar.gz`. Use the same version for the server and the clients: a 1.0.0 client cannot sign up on a server built from this guide, and a newer client cannot sign up on a 1.0.0 server.
+Multi-arch (`linux/amd64`, `linux/arm64`) release images are published to `ghcr.io/lunarlabsllc/obsidian-server`, tagged `vX.Y.Z`, `X.Y.Z`, and `latest` for stable releases, and signed with keyless Cosign. The [releases](https://github.com/LunarLabsLLC/Obsidian/releases) also include `obsidian` and `obsidian-server` binaries for x86_64 Linux in `obsidian-linux-x86_64.tar.gz`. Set `OBSIDIAN_IMAGE` in `.env` to pin a specific release tag (for example `ghcr.io/lunarlabsllc/obsidian-server:v1.1.0`), or build the image locally with `--build`. Use the same version for the server and the clients: a 1.0.0 client cannot sign up on a server built from this guide, and a newer client cannot sign up on a 1.0.0 server.
 
 Measured on 2026-12-03 by following this guide with the server build and container limited to 1 CPU and 1 GB of memory, and the client build to 1 CPU and 1 GB: 4 minutes 43 seconds from `git clone` to a healthy server (4 minutes 21 seconds of it building the image), and 7 minutes 53 seconds to a client signed up and synced (3 minutes 9 seconds of it building the client). Base images and crates were downloaded during the run over a fast connection.
 
@@ -33,14 +33,17 @@ OBSIDIAN_PORT=8080
 
 `OBSIDIAN_PUBLIC_URL` must be exactly the address clients use, because devices bind their signed requests to it. If port 8080 is taken, change `OBSIDIAN_PORT` and the port in `OBSIDIAN_PUBLIC_URL` together. Every server variable is listed in [`README.md`](README.md).
 
-## 3. Build and start
+## 3. Start the server
+
+Pull the published image and start the stack:
 
 ```sh
-docker compose up -d --build
+docker compose pull
+docker compose up -d
 docker compose ps
 ```
 
-The first build compiles the server and takes several minutes on one CPU. When `docker compose ps` shows the `obsidian` service as `healthy`, the server is ready:
+To build the server image from source instead of pulling `OBSIDIAN_IMAGE`, run `docker compose up -d --build` (the first source build compiles the server and takes several minutes on one CPU). When `docker compose ps` shows the `obsidian` service as `healthy`, the server is ready:
 
 ```sh
 curl http://127.0.0.1:8080/healthz
@@ -145,7 +148,35 @@ Then `docker compose up -d`. With TLS as well, use `COMPOSE_PROFILES=postgres,tl
 
 ## Attachments and mail
 
-Devices encrypt attachments before upload; the server stores only sealed parts, under `/data/attachments` by default. Each account has a storage quota shared by vault data and attachments: 1024 MiB unless `OBSIDIAN_DEFAULT_QUOTA_MB` in `.env` says otherwise, and a single file may be at most `OBSIDIAN_MAX_ATTACHMENT_MB` (100 MiB by default). The image this guide builds stores attachments on the data volume; S3-compatible storage needs a server built with `--features s3` (see [`README.md`](README.md)).
+Devices encrypt attachments before upload; the server stores only sealed parts, under `/data/attachments` by default (`OBSIDIAN_BLOB_BACKEND=fs`). Each account has a storage quota shared by vault data and attachments: 1024 MiB unless `OBSIDIAN_DEFAULT_QUOTA_MB` in `.env` says otherwise, and a single file may be at most `OBSIDIAN_MAX_ATTACHMENT_MB` (100 MiB by default). The published server image and `deploy/docker/Dockerfile` are built with `--features s3`, so S3-compatible object storage works without rebuilding (see [`README.md`](README.md)).
+
+### Use MinIO for S3-compatible attachments
+
+The optional `minio` profile runs a local S3-compatible MinIO server on the internal Compose network (`172.30.90.40:9000`, with no host ports published) and a one-shot `minio-init` container that creates the attachments bucket before `obsidian` starts.
+
+1. Generate a password:
+
+   ```sh
+   openssl rand -hex 32
+   ```
+
+2. Add the MinIO and S3 settings to `.env`:
+
+   ```sh
+   COMPOSE_PROFILES=minio
+   MINIO_ROOT_USER=obsidian
+   MINIO_ROOT_PASSWORD=<the output>
+   OBSIDIAN_BLOB_BACKEND=s3
+   OBSIDIAN_S3_ENDPOINT=http://minio:9000
+   OBSIDIAN_S3_REGION=us-east-1
+   OBSIDIAN_S3_BUCKET=obsidian-attachments
+   OBSIDIAN_S3_ACCESS_KEY_ID=obsidian
+   OBSIDIAN_S3_SECRET_ACCESS_KEY=<the output>
+   ```
+
+3. Run `docker compose up -d`.
+
+Combine profiles with commas, for example `COMPOSE_PROFILES=postgres,minio,tls`. Encrypted attachments then live in the `obsidian_minio-data` volume instead of `/data/attachments`, so include `obsidian_minio-data` in your backups alongside `obsidian_obsidian-data`. To use an external S3-compatible service instead of the bundled MinIO container, leave `minio` out of `COMPOSE_PROFILES` and set the `OBSIDIAN_S3_*` variables to your provider's endpoint, region, bucket and credentials.
 
 When a device is revoked, the device that revoked it uploads each attachment that existed at the time again under a new key, once the revocation has committed, and then asks the server to delete the old parts, so for a while each file counts twice against the quota. Attachments still uploading then are re-encrypted once they complete. A full quota, a rate limit or a lost connection only postpones the rest to the next `obsidian sync`; a file whose stored parts cannot be read or decrypted on three runs stays under the old key until it is detached and attached again. Only that device does this: if it is lost first, the remaining attachments stay under the old keys. The old parts stay readable with the keys the revoked device kept wherever they survive: in earlier backups, in S3 object versions, or on a server whose operator does not delete them; delete those if that matters to you.
 
@@ -528,11 +559,12 @@ Update the server first, then every device. A newer client on an older server sa
 
    ```sh
    git pull
-   docker compose up -d --build
+   docker compose pull
+   docker compose up -d
    docker compose ps
    ```
 
-   The first start of the new version migrates the database. Accounts, items, attachments and signed-in devices stay.
+   If you build locally from source instead of pulling `OBSIDIAN_IMAGE`, replace `docker compose pull && docker compose up -d` with `docker compose up -d --build`. The first start of the new version migrates the database. Accounts, items, attachments and signed-in devices stay.
 3. Update the client on every device. From the repository root:
 
    ```sh
@@ -551,7 +583,15 @@ Devices that still run 1.0.0 keep syncing with the updated server and can sign i
 
 ## How the container is hardened
 
-- The image is a two-stage build. The runtime stage is `gcr.io/distroless/base-nossl-debian13:nonroot`, pinned by digest, plus the server binary and the `libgcc_s` runtime it links: no shell, no package manager and no OpenSSL. The server does not terminate TLS itself; the proxy does.
+- The image is a two-stage multi-arch (`linux/amd64`, `linux/arm64`) build. The runtime stage is `gcr.io/distroless/base-nossl-debian13:nonroot`, pinned by digest, plus the server binary (built with `--features s3`) and the `libgcc_s` runtime it links: no shell, no package manager and no OpenSSL. The server does not terminate TLS itself; the proxy does.
+- Published release images on `ghcr.io/lunarlabsllc/obsidian-server` are signed by digest with keyless Cosign:
+
+  ```sh
+  cosign verify \
+    --certificate-identity "https://github.com/LunarLabsLLC/Obsidian/.github/workflows/release.yml@refs/heads/main" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+    ghcr.io/lunarlabsllc/obsidian-server@sha256:<digest>
+  ```
 - The server runs as user and group 65532, not root.
 - Compose runs it with a read-only root file system, all Linux capabilities dropped and `no-new-privileges`. It writes only to the `/data` volume and a `/tmp` tmpfs.
 - The port is published on `127.0.0.1` only. Other machines reach the server through the TLS proxy.

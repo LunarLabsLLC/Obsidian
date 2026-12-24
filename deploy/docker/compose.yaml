@@ -2,10 +2,10 @@ name: obsidian
 
 services:
   obsidian:
+    image: ${OBSIDIAN_IMAGE:-ghcr.io/lunarlabsllc/obsidian-server:latest}
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile
-    image: obsidian-server:local
     restart: unless-stopped
     read_only: true
     cap_drop:
@@ -24,6 +24,13 @@ services:
       OBSIDIAN_DATABASE_URL: ${OBSIDIAN_DATABASE_URL:-}
       OBSIDIAN_TRUSTED_PROXIES: ${OBSIDIAN_TRUSTED_PROXIES:-none}
       OBSIDIAN_LOG_LEVEL: ${OBSIDIAN_LOG_LEVEL:-info}
+      OBSIDIAN_BLOB_BACKEND: ${OBSIDIAN_BLOB_BACKEND:-}
+      OBSIDIAN_BLOB_PATH: ${OBSIDIAN_BLOB_PATH:-}
+      OBSIDIAN_S3_ENDPOINT: ${OBSIDIAN_S3_ENDPOINT:-}
+      OBSIDIAN_S3_REGION: ${OBSIDIAN_S3_REGION:-}
+      OBSIDIAN_S3_BUCKET: ${OBSIDIAN_S3_BUCKET:-}
+      OBSIDIAN_S3_ACCESS_KEY_ID: ${OBSIDIAN_S3_ACCESS_KEY_ID:-}
+      OBSIDIAN_S3_SECRET_ACCESS_KEY: ${OBSIDIAN_S3_SECRET_ACCESS_KEY:-}
       OBSIDIAN_MAX_ATTACHMENT_MB: ${OBSIDIAN_MAX_ATTACHMENT_MB:-}
       OBSIDIAN_DEFAULT_QUOTA_MB: ${OBSIDIAN_DEFAULT_QUOTA_MB:-}
       OBSIDIAN_SMTP_HOST: ${OBSIDIAN_SMTP_HOST:-}
@@ -45,6 +52,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+        required: false
+      minio:
+        condition: service_healthy
+        required: false
+      minio-init:
+        condition: service_completed_successfully
         required: false
 
   postgres:
@@ -68,6 +81,61 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+  minio:
+    profiles:
+      - minio
+    image: cgr.dev/chainguard/minio:latest@sha256:c993248207127cc1e7d551822093bfc1c23b11b23fa27dea9b97544de95571b7
+    command: ["server", "/data", "--console-address", ":9001"]
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-obsidian}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      MC_CONFIG_DIR: /tmp/.mc
+      MC_HOST_local: http://127.0.0.1:9000
+    volumes:
+      - minio-data:/data
+    networks:
+      obsidian:
+        ipv4_address: 172.30.90.40
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  minio-init:
+    profiles:
+      - minio
+    image: cgr.dev/chainguard/minio:latest@sha256:c993248207127cc1e7d551822093bfc1c23b11b23fa27dea9b97544de95571b7
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - 'mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" && mc mb --ignore-existing "local/$$OBSIDIAN_S3_BUCKET"'
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    environment:
+      MC_CONFIG_DIR: /tmp/.mc
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-obsidian}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-}
+      OBSIDIAN_S3_BUCKET: ${OBSIDIAN_S3_BUCKET:-obsidian-attachments}
+    networks:
+      obsidian:
+    depends_on:
+      minio:
+        condition: service_healthy
 
   caddy:
     profiles:
@@ -106,5 +174,6 @@ networks:
 volumes:
   obsidian-data:
   postgres-data:
+  minio-data:
   caddy-data:
   caddy-config:

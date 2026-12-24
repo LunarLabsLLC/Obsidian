@@ -13,6 +13,8 @@ mod secret;
 use clap::Parser;
 use libfuzzer_sys::fuzz_target;
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fuzz_target!(|data: &[u8]| {
     let Ok(request) = protocol::receive::<protocol::Request>(data) else {
         return;

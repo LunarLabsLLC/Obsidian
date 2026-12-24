@@ -42,7 +42,7 @@ fn metadata() -> Metadata {
         },
         name: Cow::Borrowed("obsidian"),
         short_name: Cow::Borrowed("obsidian"),
-        version: Cow::Borrowed(env!("CARGO_PKG_VERSION")),
+        version: Cow::Borrowed(obsidian_cli::VERSION),
         repository: Cow::Borrowed(REPOSITORY),
     }
 }

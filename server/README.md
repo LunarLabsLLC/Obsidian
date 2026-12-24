@@ -10,6 +10,7 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 
 | Command | Purpose |
 | --- | --- |
+| `obsidian-server --version` | Print the server version and exit |
 | `obsidian-server healthcheck` | Probe `GET /healthz` on `OBSIDIAN_LISTEN` (maps unspecified bind addresses to loopback) and exit non-zero when unhealthy |
 | `obsidian-server maintenance on [--message <TEXT>] \| off \| status [--json]` | Enable, disable, or inspect instance maintenance mode directly against `OBSIDIAN_DATABASE_URL` |
 | `obsidian-server admin grant \| recover \| revoke <ACCOUNT_HEX>` | Grant, recover, or revoke an instance admin account (requires the server environment) |
@@ -34,7 +35,7 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `OBSIDIAN_TRUSTED_PROXIES` | `none` | Comma-separated reverse proxy networks whose forwarded client address is trusted, or `none` |
 | `OBSIDIAN_SIGNUP_MODE` | `closed` | `open` or `closed` |
 | `OBSIDIAN_LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` or `trace` |
-| `OBSIDIAN_BLOB_BACKEND` | `fs` | Where encrypted attachments live: `fs` or `s3` (`s3` needs a server built with `--features s3`) |
+| `OBSIDIAN_BLOB_BACKEND` | `fs` | Where encrypted attachments live: `fs` or `s3` (`s3` needs a server built with `--features s3`; enabled in `deploy/docker/Dockerfile` and the published image) |
 | `OBSIDIAN_BLOB_PATH` | `$OBSIDIAN_DATA_DIR/attachments` | Attachment directory for the `fs` backend |
 | `OBSIDIAN_S3_ENDPOINT`, `OBSIDIAN_S3_REGION`, `OBSIDIAN_S3_BUCKET`, `OBSIDIAN_S3_ACCESS_KEY_ID`, `OBSIDIAN_S3_SECRET_ACCESS_KEY` | required for `s3` | S3-compatible bucket for attachments |
 | `OBSIDIAN_MAX_ATTACHMENT_MB` | `100` | Largest attachment a client may upload, in MiB |
