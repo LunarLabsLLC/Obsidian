@@ -175,6 +175,45 @@ pub struct AccountDeletionStatus {
     pub blocking_orgs: Vec<ByteArray<16>>,
 }
 
+pub const DELETION_EXPIRED: &str = "expired";
+pub const DELETION_SUPERSEDED: &str = "superseded";
+pub const DELETION_BLOCKED: &str = "blocked";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccountDeletionAction {
+    Schedule,
+    Cancel,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccountDeletionState {
+    Open,
+    Settled,
+    Refused,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountDeletionOperationRequest {
+    pub id: ByteArray<16>,
+    pub action: AccountDeletionAction,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountDeletionOperation {
+    pub id: ByteArray<16>,
+    pub state: AccountDeletionState,
+    pub action: AccountDeletionAction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+    pub expires_at: u64,
+}
+
 const ACCOUNT_DELETION_PATH: &str = "/account/deletion";
 
 pub fn account_deletion_request(

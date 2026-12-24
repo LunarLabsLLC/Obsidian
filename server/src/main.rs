@@ -907,6 +907,11 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                     obsidian_server::store::pending::delete_expired_windows(&sweeper.db, now).await,
                 ),
                 (
+                    "account_deletion_operations",
+                    obsidian_server::store::deletion::operations::delete_old(&sweeper.db, now)
+                        .await,
+                ),
+                (
                     "hosted_tickets",
                     obsidian_server::store::hosted::delete_expired_tickets(&sweeper.db, now).await,
                 ),
