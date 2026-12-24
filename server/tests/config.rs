@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use obsidian_server::config::{BlobBackend, BreachSource, TwoStepMinimum};
+use obsidian_server::config::{BlobBackend, BreachSource, OperatorApiConfig, TwoStepMinimum};
 use obsidian_server::state::{ENROLMENT_TTL_SECS, PENDING_CAPACITY};
 use obsidian_server::{Config, ConfigError, SignupMode};
 
@@ -42,6 +42,7 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert_eq!(config.audit_retention, None);
     assert_eq!(config.deletion_record_secs, None);
     assert_eq!(config.hosted_keys_file, None);
+    assert_eq!(config.operator_api, None);
 }
 
 #[test]
@@ -118,6 +119,37 @@ fn hosted_identity_needs_a_key_file_and_refuses_open_sign_up() {
             Err(ConfigError::Invalid("OBSIDIAN_IDENTITY"))
         ));
     }
+}
+
+#[test]
+fn operator_api_needs_a_listen_address_and_a_valid_url() {
+    let url = ("OBSIDIAN_PUBLIC_URL", "https://vault.example.com");
+    let listen = ("OBSIDIAN_OPERATOR_LISTEN", "127.0.0.1:9090");
+    let op_url = ("OBSIDIAN_OPERATOR_URL", "https://operator.example.com/");
+    assert_eq!(load(&[url, op_url]).unwrap().operator_api, None);
+    assert_eq!(
+        load(&[url, listen, op_url]).unwrap().operator_api,
+        Some(OperatorApiConfig {
+            listen: "127.0.0.1:9090".parse().unwrap(),
+            url: "https://operator.example.com".to_owned(),
+        })
+    );
+    assert!(matches!(
+        load(&[url, listen]),
+        Err(ConfigError::Missing("OBSIDIAN_OPERATOR_URL"))
+    ));
+    assert!(matches!(
+        load(&[url, ("OBSIDIAN_OPERATOR_LISTEN", "localhost"), op_url]),
+        Err(ConfigError::Invalid("OBSIDIAN_OPERATOR_LISTEN"))
+    ));
+    assert!(matches!(
+        load(&[
+            url,
+            listen,
+            ("OBSIDIAN_OPERATOR_URL", "http://operator.example.com")
+        ]),
+        Err(ConfigError::Invalid("OBSIDIAN_OPERATOR_URL"))
+    ));
 }
 
 #[test]

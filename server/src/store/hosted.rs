@@ -148,6 +148,45 @@ pub async fn linked_account<'e>(
         .transpose()
 }
 
+pub async fn owner_ref<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: AccountId,
+) -> Result<Option<OwnerRef>, sqlx::Error> {
+    let owner: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT owner_ref FROM hosted_links WHERE account_id = $1")
+            .bind(account.0.to_vec())
+            .fetch_optional(db)
+            .await?;
+    owner.map(|owner| array(&owner)).transpose()
+}
+
+pub async fn delete_tickets_for_owner<'e>(
+    db: impl Executor<'e, Database = Any>,
+    owner_ref: OwnerRef,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM hosted_tickets WHERE owner_ref = $1")
+        .bind(owner_ref.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+pub async fn record_deletion<'e>(
+    db: impl Executor<'e, Database = Any>,
+    owner_ref: OwnerRef,
+    deleted_at: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO hosted_deletions (seq, owner_ref, deleted_at) \
+         VALUES ((SELECT COALESCE(MAX(seq), 0) + 1 FROM hosted_deletions), $1, $2)",
+    )
+    .bind(owner_ref.to_vec())
+    .bind(int(deleted_at))
+    .execute(db)
+    .await
+    .map(drop)
+}
+
 pub async fn registration<'e>(
     db: impl Executor<'e, Database = Any>,
     account: AccountId,

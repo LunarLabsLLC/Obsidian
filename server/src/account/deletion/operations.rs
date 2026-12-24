@@ -15,6 +15,7 @@ use super::{
 };
 use crate::AppState;
 use crate::audit::Ledger;
+use crate::auth::sealed::require_current;
 use crate::state::now_secs;
 use crate::store::deletion::operations::{self as db, OperationKey, SETTLED};
 use crate::sync::error::SyncFailure;
@@ -81,11 +82,21 @@ pub async fn execute(
     let issued = db::find(&state.db, &key)
         .await?
         .ok_or_else(SyncFailure::not_found)?;
-    match issued.action {
-        AccountDeletionAction::Schedule => authorize(&state, &principal, &headers, &body).await?,
-        AccountDeletionAction::Cancel => require_empty(&body)?,
-    }
+    let enrolment = match issued.action {
+        AccountDeletionAction::Schedule => {
+            Some(authorize(&state, &principal, &headers, &body).await?)
+        }
+        AccountDeletionAction::Cancel => {
+            require_empty(&body)?;
+            None
+        }
+    };
     let mut ledger = state.writable_ledger().await?;
+    if let Some(enrolment) = &enrolment {
+        require_current(&mut ledger.tx, enrolment)
+            .await
+            .map_err(|_| SyncFailure::proof())?;
+    }
     let mut operation = expire_or_find(&mut ledger, &key).await?;
     let mut scheduled = None;
     if operation.state == AccountDeletionState::Open {

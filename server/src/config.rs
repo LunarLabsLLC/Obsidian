@@ -23,6 +23,14 @@ pub const AUDIT_CHECKPOINT_KEY_VAR: &str = "OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY
 pub const DELETION_RECORD_VAR: &str = "OBSIDIAN_DELETION_RECORD_DAYS";
 pub const IDENTITY_VAR: &str = "OBSIDIAN_IDENTITY";
 pub const HOSTED_KEYS_FILE_VAR: &str = "OBSIDIAN_HOSTED_KEYS_FILE";
+pub const OPERATOR_LISTEN_VAR: &str = "OBSIDIAN_OPERATOR_LISTEN";
+pub const OPERATOR_URL_VAR: &str = "OBSIDIAN_OPERATOR_URL";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperatorApiConfig {
+    pub listen: SocketAddr,
+    pub url: String,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SignupMode {
@@ -83,6 +91,7 @@ pub struct Config {
     pub audit_retention: Option<AuditRetention>,
     pub deletion_record_secs: Option<u64>,
     pub hosted_keys_file: Option<PathBuf>,
+    pub operator_api: Option<OperatorApiConfig>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -215,6 +224,23 @@ fn hosted_keys_file(
     }
 }
 
+fn operator_api(
+    var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<OperatorApiConfig>, ConfigError> {
+    let Some(listen) = var(OPERATOR_LISTEN_VAR) else {
+        return Ok(None);
+    };
+    let listen = listen
+        .parse()
+        .map_err(|_| ConfigError::Invalid(OPERATOR_LISTEN_VAR))?;
+    let url = var(OPERATOR_URL_VAR).ok_or(ConfigError::Missing(OPERATOR_URL_VAR))?;
+    validate_server_url(&url).map_err(|_| ConfigError::Invalid(OPERATOR_URL_VAR))?;
+    Ok(Some(OperatorApiConfig {
+        listen,
+        url: url.trim_end_matches('/').to_owned(),
+    }))
+}
+
 fn smtp(var: &impl Fn(&str) -> Option<String>) -> Result<Option<SmtpConfig>, ConfigError> {
     let Some(host) = var("OBSIDIAN_SMTP_HOST") else {
         return Ok(None);
@@ -312,6 +338,7 @@ impl Config {
         let audit_retention = audit_retention(&var)?;
         let deletion_record_secs = optional_days(&var, DELETION_RECORD_VAR)?;
         let hosted_keys_file = hosted_keys_file(&var, signup)?;
+        let operator_api = operator_api(&var)?;
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
             listen,
@@ -332,6 +359,7 @@ impl Config {
             audit_retention,
             deletion_record_secs,
             hosted_keys_file,
+            operator_api,
         })
     }
 }
