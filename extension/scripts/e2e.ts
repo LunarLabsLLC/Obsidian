@@ -16,7 +16,10 @@ const failed: string[] = [];
 async function lane(): Promise<void> {
   for (let next = queue.shift(); next; next = queue.shift()) {
     const { name, browser } = next;
-    const run = Bun.spawn(["sh", "-c", 'exec "$@" 2>&1', "sh", "bun", "test", join(dir, name), "--timeout", "60000"], { stdout: "pipe", env: { ...process.env, BROWSERS: browser } });
+    const run = Bun.spawn(["sh", "-c", 'exec "$@" 2>&1', "sh", "bun", "test", join(dir, name), "--timeout", "60000"], {
+      stdout: "pipe",
+      env: { ...process.env, BROWSERS: browser },
+    });
     const output = await new Response(run.stdout).text();
     if ((await run.exited) !== 0) failed.push(`${name} in ${browser}`);
     process.stdout.write(output);
