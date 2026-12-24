@@ -3,11 +3,11 @@ pub mod operations;
 use obsidian_account::AccountId;
 use obsidian_keys::OrgId;
 use obsidian_vault::AttachmentId;
-use sqlx::{Any, AnyConnection, Executor, Row};
+use sqlx::{Any, AnyConnection, AnyPool, Executor, Row};
 
-use super::Dialect;
 use super::blobs::BlobId;
 use super::sync::{SyncAccountId, array, int, uint};
+use super::{Dialect, begin_write};
 
 pub const DELETION_GRACE_SECS: u64 = 7 * 24 * 3600;
 
@@ -316,4 +316,35 @@ pub async fn erase(
     .execute(&mut *db)
     .await?;
     Ok(Erased::Deleted)
+}
+
+pub async fn retire_records(db: &AnyPool, deleted_before: u64) -> Result<u64, sqlx::Error> {
+    let mut tx = begin_write(db).await?;
+    sqlx::query(
+        "INSERT INTO retired_account_ids (account_id) \
+         SELECT account_id FROM account_deletions WHERE deleted_at <= $1 \
+         ON CONFLICT (account_id) DO NOTHING",
+    )
+    .bind(int(deleted_before))
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM account_deletion_devices \
+         WHERE account_id IN ( \
+             SELECT account_id FROM account_deletions WHERE deleted_at <= $1 \
+             UNION \
+             SELECT sync_account_id FROM account_deletions \
+             WHERE deleted_at <= $1 AND sync_account_id IS NOT NULL \
+         )",
+    )
+    .bind(int(deleted_before))
+    .execute(&mut *tx)
+    .await?;
+    let retired = sqlx::query("DELETE FROM account_deletions WHERE deleted_at <= $1")
+        .bind(int(deleted_before))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+    tx.commit().await?;
+    Ok(retired)
 }

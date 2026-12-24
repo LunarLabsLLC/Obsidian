@@ -1,4 +1,5 @@
 pub mod deletion;
+pub mod operator;
 pub mod recovery_confirmation;
 
 use axum::Extension;

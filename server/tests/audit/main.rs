@@ -1,6 +1,7 @@
 mod checkpoint;
 #[path = "../common/mod.rs"]
 mod common;
+mod retention;
 
 use std::process::{Command, Output};
 
@@ -125,7 +126,7 @@ fn audit_export_requires_an_existing_explicit_database() {
 }
 
 async fn assert_audit_json_lines(db: &AnyPool, url: &str) {
-    assert!(export_json_lines(db).await.unwrap().is_empty());
+    assert!(export_json_lines(db, None).await.unwrap().is_empty());
     let result = run_audit_export(Some(url));
     assert!(result.status.success());
     assert!(result.stdout.is_empty());
@@ -170,7 +171,10 @@ async fn assert_audit_json_lines(db: &AnyPool, url: &str) {
         common::hex(&first),
         common::hex(&second),
     );
-    assert_eq!(export_json_lines(db).await.unwrap(), expected.as_bytes());
+    assert_eq!(
+        export_json_lines(db, None).await.unwrap(),
+        expected.as_bytes()
+    );
     let result = run_audit_export(Some(url));
     assert!(result.status.success());
     assert_eq!(result.stdout, expected.as_bytes());
@@ -185,7 +189,7 @@ async fn assert_audit_json_lines(db: &AnyPool, url: &str) {
     .await
     .unwrap();
     assert!(matches!(
-        export_json_lines(db).await,
+        export_json_lines(db, None).await,
         Err(ExportError::Chain(ChainError::Broken(3)))
     ));
     let result = run_audit_export(Some(url));
@@ -285,7 +289,7 @@ async fn assert_bound_chain(server: &TestServer) {
         assert_ne!(hash, unbound.hash(HashFormat::Bound));
     }
 
-    let export = export_json_lines(db).await.unwrap();
+    let export = export_json_lines(db, None).await.unwrap();
     let text = String::from_utf8(export.clone()).unwrap();
     let lines: Vec<&str> = text.lines().collect();
     assert!(!lines[0].contains("format") && !lines[0].contains("org_id"));
@@ -300,10 +304,10 @@ async fn assert_bound_chain(server: &TestServer) {
     assert_eq!(result.stdout, export);
 
     let key = SigningKey::from_seed(SymmetricKey::from_bytes([0x41; KEY_LEN]));
-    let checkpoint = create_checkpoint_at(db, &key, 100).await.unwrap();
+    let checkpoint = create_checkpoint_at(db, &key, None, 100).await.unwrap();
     assert_eq!(checkpoint.seq, 3);
     checkpoint
-        .verify_against_export(&key.verifying_key(), &export)
+        .verify_against_export(&key.verifying_key(), &export, None)
         .unwrap();
     for (from, to) in [
         ("33".repeat(16), "44".repeat(16)),
@@ -311,13 +315,13 @@ async fn assert_bound_chain(server: &TestServer) {
     ] {
         let forged = text.replacen(&from, &to, 1);
         assert_eq!(
-            checkpoint.verify_against_export(&key.verifying_key(), forged.as_bytes()),
+            checkpoint.verify_against_export(&key.verifying_key(), forged.as_bytes(), None),
             Err(CheckpointError::BrokenExportChain(2))
         );
     }
     let downgraded = text.replacen(r#","format":2,"#, ",", 1);
     assert_eq!(
-        checkpoint.verify_against_export(&key.verifying_key(), downgraded.as_bytes()),
+        checkpoint.verify_against_export(&key.verifying_key(), downgraded.as_bytes(), None),
         Err(CheckpointError::MalformedExport(2))
     );
 
@@ -340,11 +344,11 @@ async fn assert_bound_chain(server: &TestServer) {
         set(forged).await.unwrap();
         assert!(matches!(verify_chain(db).await, Err(ChainError::Broken(2))));
         assert!(matches!(
-            export_org_json_lines(db, org).await,
+            export_org_json_lines(db, org, None).await,
             Err(ExportError::Chain(ChainError::Broken(2)))
         ));
         assert!(matches!(
-            create_checkpoint_at(db, &key, 101).await,
+            create_checkpoint_at(db, &key, None, 101).await,
             Err(CheckpointError::BrokenChain(2))
         ));
         set(original).await.unwrap();
@@ -363,20 +367,22 @@ async fn assert_bound_chain(server: &TestServer) {
         .await
         .unwrap();
     ledger.commit().await.unwrap();
-    let full_text = String::from_utf8(export_json_lines(db).await.unwrap()).unwrap();
+    let full_text = String::from_utf8(export_json_lines(db, None).await.unwrap()).unwrap();
     let org_hex = "33".repeat(16);
-    let org_report = export_org_json_lines(db, org).await.unwrap();
+    let org_report = export_org_json_lines(db, org, None).await.unwrap();
     assert_eq!(org_report, format!("{}\n", lines[1]).as_bytes());
     let result = run_audit_export_with(Some(&server.config.database_url), &["--org", &org_hex]);
     assert!(result.status.success());
     assert_eq!(result.stdout, org_report);
-    let other_report = export_org_json_lines(db, OrgId([0x66; 16])).await.unwrap();
+    let other_report = export_org_json_lines(db, OrgId([0x66; 16]), None)
+        .await
+        .unwrap();
     assert_eq!(
         other_report,
         format!("{}\n", full_text.lines().nth(3).unwrap()).as_bytes()
     );
     assert!(
-        export_org_json_lines(db, OrgId([0x77; 16]))
+        export_org_json_lines(db, OrgId([0x77; 16]), None)
             .await
             .unwrap()
             .is_empty()
@@ -442,13 +448,14 @@ async fn assert_bound_chain(server: &TestServer) {
 
     let short = "33".repeat(15);
     let upper = "AB".repeat(16);
-    let invalid: [&[&str]; 15] = [
+    let invalid: [&[&str]; 16] = [
         &["--org"],
         &["--org", &short],
         &["--org", &upper],
         &["--org", &org_hex, "--org", &org_hex],
         &["--org", &org_hex, "extra"],
         &["--account", &org_hex],
+        &["--start", "--org", &org_hex],
         &[&org_hex],
         &["--after"],
         &["--after", "-1"],
@@ -465,7 +472,7 @@ async fn assert_bound_chain(server: &TestServer) {
         assert!(result.stdout.is_empty());
         assert_eq!(
             result.stderr,
-            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>] [--out <file>]\n"
+            b"obsidian-server: usage: obsidian-server audit-export [--org <org id hex>] [--after <seq>] [--limit <count>] [--out <file>] | --start [--out <file>]\n"
         );
     }
 }

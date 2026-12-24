@@ -26,7 +26,7 @@ description: Adding database migrations, store queries, routes, and audit ledger
 
 - Every write path that records an audit event uses `state.ledger().await?`, which holds the process mutex and (on PostgreSQL) takes `pg_advisory_xact_lock(CHAIN_LOCK)` for serialized hash chaining.
 - Organization-scoped events use `ledger.append_for_org(event, org_id, actor_account, actor_device, subject_account)` so `org_id` and `subject_account_id` are bound directly into the versioned `HashFormat::Bound` (`obsidian/v2/audit-log`) entry hash as well as `org_audit_entries`.
-- `audit_log` and `org_audit_entries` carry append-only triggers blocking `UPDATE`/`DELETE` (and `TRUNCATE` on Postgres).
+- `audit_log` and `org_audit_entries` carry append-only triggers blocking `UPDATE`/`DELETE` (and `TRUNCATE` on Postgres). A `DELETE` passes only for rows covered by `audit_removals`, which `audit::retention` alone writes.
 - Never record plaintext vault data, passwords, keys, bearer tokens, or connection URLs in audit events, checkpoints, exports, or error variants.
 
 ## Verification

@@ -14,9 +14,11 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `obsidian-server maintenance on [--message <TEXT>] \| off \| status [--json]` | Enable, disable, or inspect instance maintenance mode directly against `OBSIDIAN_DATABASE_URL` |
 | `obsidian-server admin grant \| recover \| revoke <ACCOUNT_HEX>` | Grant, recover, or revoke an instance admin account (requires the server environment) |
 | `obsidian-server admin list [--json]` | List current instance admin account IDs and grant timestamps from `OBSIDIAN_DATABASE_URL` (read-only) |
+| `obsidian-server account delete \| cancel <ACCOUNT_HEX>` | Schedule the deletion of one account after the normal 7-day wait, or cancel it (requires the server environment) |
 | `obsidian-server audit-export [--org <ORG_HEX>] [--after <SEQ>] [--limit <COUNT>] [--out <FILE>]` | Verify the hash-chained audit ledger and export entries as JSON Lines |
-| `obsidian-server audit-checkpoint [--cbor] [--out <FILE>]` | Sign and emit an Ed25519 checkpoint over the current verified audit ledger |
-| `obsidian-server audit-verify --key <PUBKEY_HEX> --checkpoint <FILE> [--previous <FILE>] [--export <FILE>] [--cbor] [--json]` | Verify audit checkpoints, continuity, and exports offline without a database connection |
+| `obsidian-server audit-export --start [--out <FILE>]` | Print the signed checkpoint that a log with removed entries starts from |
+| `obsidian-server audit-checkpoint [--record] [--cbor] [--out <FILE>]` | Sign and emit an Ed25519 checkpoint over the current verified audit ledger; `--record` also stores it for audit log retention |
+| `obsidian-server audit-verify --key <PUBKEY_HEX> --checkpoint <FILE> [--previous <FILE>] [--export <FILE> [--start <FILE> --retention-days <DAYS>]] [--cbor] [--json]` | Verify audit checkpoints, continuity, and exports offline without a database connection |
 
 ## Environment variables
 
@@ -45,6 +47,10 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `OBSIDIAN_TWO_STEP_MINIMUM` | unset | Pins the two-step sign-in minimum: `none` or `required`. Reported by `GET /v1/instance/settings`. Enforced only with `OBSIDIAN_IDENTITY=hosted`, where `required` refuses an identity token without a second factor; not enforced yet for accounts this server creates |
 | `OBSIDIAN_IDENTITY` | `local` | `local`: this server creates its own accounts. `hosted`: an external account service vouches for every sign-up and sign-in with a signed identity token, `GET /v1/info` reports `identity: hosted`, and starting a recovery claim is refused. Cannot be combined with `OBSIDIAN_SIGNUP_MODE=open` |
 | `OBSIDIAN_HOSTED_KEYS_FILE` | required for `hosted` | One or two Ed25519 public keys of the account service, one per line as 64 lowercase hex digits; two while a key is replaced. Only its owner may be able to change the file. The token format is fixed by [`hosted-token.json`](../spec/vectors/identity/hosted-token.json) |
+| `OBSIDIAN_AUDIT_RETENTION_DAYS` | unset | Remove audit log entries after this many days, only up to a recorded checkpoint of that age; nothing is removed when unset. See [`SELF_HOSTING.md`](SELF_HOSTING.md#limit-how-long-the-audit-ledger-is-kept) |
+| `OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY` | required with a retention setting | The checkpoint signer, 64 lowercase hex characters |
+| `OBSIDIAN_AUDIT_RETENTION_FLOOR_DAYS` | `OBSIDIAN_AUDIT_RETENTION_DAYS` | The smallest limit this log was ever shortened with; set it before you raise or unset the limit |
+| `OBSIDIAN_DELETION_RECORD_DAYS` | unset | Reduce the record of a deleted account to its ID after this many days; records are kept whole when unset |
 
 ## Database
 

@@ -2,17 +2,25 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use data_encoding::HEXLOWER;
+use obsidian_crypto::VerifyingKey;
 pub use obsidian_sync::BreachSource;
 use obsidian_sync::{breach_source_matches_server, validate_server_url};
 
 use crate::api::client_ip::TrustedProxies;
+use crate::audit::{AuditRetention, StartCheck};
 use crate::state::{ENROLMENT_TTL_SECS, PENDING_CAPACITY};
 use crate::store::blobs::S3Config;
 
 const MIB: u64 = 1024 * 1024;
+const DAY_SECS: u64 = 24 * 3600;
 
 pub const BREACH_SOURCE_VAR: &str = "OBSIDIAN_BREACH_SOURCE";
 pub const TWO_STEP_MINIMUM_VAR: &str = "OBSIDIAN_TWO_STEP_MINIMUM";
+pub const AUDIT_RETENTION_VAR: &str = "OBSIDIAN_AUDIT_RETENTION_DAYS";
+pub const AUDIT_RETENTION_FLOOR_VAR: &str = "OBSIDIAN_AUDIT_RETENTION_FLOOR_DAYS";
+pub const AUDIT_CHECKPOINT_KEY_VAR: &str = "OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY";
+pub const DELETION_RECORD_VAR: &str = "OBSIDIAN_DELETION_RECORD_DAYS";
 pub const IDENTITY_VAR: &str = "OBSIDIAN_IDENTITY";
 pub const HOSTED_KEYS_FILE_VAR: &str = "OBSIDIAN_HOSTED_KEYS_FILE";
 
@@ -72,6 +80,8 @@ pub struct Config {
     pub smtp: Option<SmtpConfig>,
     pub pinned_breach_source: Option<BreachSource>,
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
+    pub audit_retention: Option<AuditRetention>,
+    pub deletion_record_secs: Option<u64>,
     pub hosted_keys_file: Option<PathBuf>,
 }
 
@@ -123,6 +133,61 @@ fn blob_backend(
         Some("s3") => Err(ConfigError::S3Unavailable),
         Some(_) => Err(ConfigError::Invalid("OBSIDIAN_BLOB_BACKEND")),
     }
+}
+
+pub fn days(value: &str) -> Option<u64> {
+    value
+        .parse::<u32>()
+        .ok()
+        .filter(|days| *days > 0)
+        .map(|days| u64::from(days) * DAY_SECS)
+}
+
+fn optional_days(
+    var: &impl Fn(&str) -> Option<String>,
+    name: &'static str,
+) -> Result<Option<u64>, ConfigError> {
+    var(name)
+        .map(|value| days(&value).ok_or(ConfigError::Invalid(name)))
+        .transpose()
+}
+
+fn audit_retention(
+    var: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<AuditRetention>, ConfigError> {
+    let keep_secs = optional_days(var, AUDIT_RETENTION_VAR)?;
+    let floor_secs = optional_days(var, AUDIT_RETENTION_FLOOR_VAR)?;
+    let Some(min_age_secs) = floor_secs.or(keep_secs) else {
+        return Ok(None);
+    };
+    if keep_secs.is_some_and(|keep| keep < min_age_secs) {
+        return Err(ConfigError::Invalid(AUDIT_RETENTION_FLOOR_VAR));
+    }
+    let signer = var(AUDIT_CHECKPOINT_KEY_VAR)
+        .ok_or(ConfigError::Missing(AUDIT_CHECKPOINT_KEY_VAR))
+        .and_then(|key| {
+            HEXLOWER
+                .decode(key.as_bytes())
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
+                .ok_or(ConfigError::Invalid(AUDIT_CHECKPOINT_KEY_VAR))
+        })?;
+    Ok(Some(AuditRetention {
+        check: StartCheck {
+            signer,
+            min_age_secs,
+        },
+        keep_secs,
+    }))
+}
+
+pub fn audit_retention_from_env() -> Result<Option<AuditRetention>, ConfigError> {
+    audit_retention(&env_var)
+}
+
+fn env_var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
 }
 
 fn breach_source(
@@ -182,7 +247,7 @@ fn smtp(var: &impl Fn(&str) -> Option<String>) -> Result<Option<SmtpConfig>, Con
 
 impl Config {
     pub fn from_env() -> Result<Self, ConfigError> {
-        Self::from_lookup(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        Self::from_lookup(env_var)
     }
 
     pub fn from_lookup(var: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
@@ -244,6 +309,8 @@ impl Config {
             Some("required") => Some(TwoStepMinimum::Required),
             Some(_) => return Err(ConfigError::Invalid(TWO_STEP_MINIMUM_VAR)),
         };
+        let audit_retention = audit_retention(&var)?;
+        let deletion_record_secs = optional_days(&var, DELETION_RECORD_VAR)?;
         let hosted_keys_file = hosted_keys_file(&var, signup)?;
         Ok(Self {
             public_url: public_url.trim_end_matches('/').to_owned(),
@@ -262,6 +329,8 @@ impl Config {
             smtp,
             pinned_breach_source,
             pinned_two_step_minimum,
+            audit_retention,
+            deletion_record_secs,
             hosted_keys_file,
         })
     }

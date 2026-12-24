@@ -19,6 +19,7 @@ pub async fn insert<'e>(
         "INSERT INTO accounts (id, opaque_record, stretching_profile, server_slot, recovery_slot, email, created_at) \
          SELECT $1, $2, $3, $4, $5, $6, $7 \
          WHERE NOT EXISTS (SELECT 1 FROM account_deletions WHERE account_id = $1) \
+         AND NOT EXISTS (SELECT 1 FROM retired_account_ids WHERE account_id = $1) \
          ON CONFLICT (id) DO NOTHING",
     )
     .bind(account.id.0.to_vec())

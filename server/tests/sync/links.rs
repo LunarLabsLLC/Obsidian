@@ -195,7 +195,7 @@ fn a_one_view_link_gives_out_its_copy_once() {
             assert_eq!(row.get::<Option<Vec<u8>>, _>("device_id"), actor);
         }
         let exported =
-            h.rt.block_on(export_json_lines(&h.server.state.db))
+            h.rt.block_on(export_json_lines(&h.server.state.db, None))
                 .unwrap();
         let json = std::str::from_utf8(&exported).unwrap();
         assert!(!json.contains(PASSCODE));

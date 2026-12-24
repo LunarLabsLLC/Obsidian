@@ -241,7 +241,7 @@ pub async fn audit_report(
     {
         return Err(SyncFailure::forbidden());
     }
-    let report = audit::export_org_json_lines(&state.db, org)
+    let report = audit::export_org_json_lines(&state.db, org, state.audit_check())
         .await
         .map_err(|_| SyncFailure::internal())?;
     let page = audit::page_json_lines(&report, after, audit::MAX_ORG_AUDIT_PAGE)

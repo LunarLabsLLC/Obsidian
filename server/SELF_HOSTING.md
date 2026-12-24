@@ -273,7 +273,7 @@ combined with `--org <org id>`:
 obsidian-server audit-export --after "$last_seq" --limit 500
 ```
 
-The command still verifies the entire hash chain from sequence 1 before writing
+The command still verifies the entire hash chain from its start before writing
 any lines, so tampering earlier in the ledger fails the export even when
 `--after` is past the modified entry. Advance your cursor to the highest `seq`
 written only after your SIEM collector confirms receipt.
@@ -331,6 +331,58 @@ rollbacks and same-sequence forks. `--export` (a JSON Lines file from
 that the export matches the checkpoint and passes through `--previous` when
 supplied. Both `--previous` and `--export` are optional; omitting both checks
 only the checkpoint's signature and state invariants.
+
+### Limit how long the audit ledger is kept
+
+By default the ledger keeps every entry. To remove old entries, give the server
+the number of days and the public key of your checkpoint signer:
+
+```sh
+OBSIDIAN_AUDIT_RETENTION_DAYS=365
+OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY=<signer pubkey hex>
+```
+
+Then record a signed checkpoint every day, for example from cron, in an
+environment that has the same two settings:
+
+```sh
+obsidian-server audit-checkpoint --record --out "checkpoint-$(date +%F).json"
+```
+
+`--record` stores the checkpoint in the database. Copy the file to another
+machine as well. The server never needs the private key: keep it away from the
+server process and from the database.
+
+Once an hour the server removes entries, but only up to a recorded checkpoint
+that is itself at least that many days old, and only if the entries still match
+what was signed. So an entry goes at most one checkpoint interval and one hour
+after the limit, and entries written before your first recorded checkpoint stay
+until that checkpoint is old enough. Without checkpoints nothing is removed, and
+the server logs a warning. Organization entries go together with the ledger
+entries they belong to. Each step appends `audit.entries.removed`.
+
+The checkpoint that covers the removed part is the new start of the ledger.
+`audit-export`, `audit-checkpoint` and organization reports check its signature
+and its age, and refuse a ledger that was shortened in any other way. They need
+the same two settings from then on. To verify offline, export the start as well.
+If an hourly removal ran between the commands, the check fails: run them again.
+
+```sh
+obsidian-server audit-checkpoint --record --out tip.json
+obsidian-server audit-export --start --out start.json
+obsidian-server audit-export --out instance-audit.jsonl
+obsidian-server audit-verify --key <signer pubkey hex> --checkpoint tip.json \
+    --export instance-audit.jsonl --start start.json --retention-days 365
+```
+
+- **Raising the limit or turning it off:** the start of the ledger is then
+  younger than the new limit. Set `OBSIDIAN_AUDIT_RETENTION_FLOOR_DAYS` to the
+  old limit first, and keep it. With only the floor set, nothing is removed and
+  the ledger can still be checked.
+- **Keep a backup of the signing key.** The server accepts one signer. If the key
+  is lost or replaced, removal and recording stop, and nothing is deleted.
+- Someone who can write to the database can still rewrite entries that no
+  checkpoint covers yet. Compare with the checkpoint files you keep elsewhere.
 
 ## Maintenance mode
 
@@ -392,6 +444,30 @@ Each change appends `instance.admin.granted`, `instance.admin.recovered` or
 `instance.admin.session.started` or `instance.admin.session.refused`, a used
 recovery code `instance.admin.recovery-code.used`, and sign-out
 `instance.admin.session.ended`. No entry contains a code or the key.
+
+## Delete an account from the host
+
+For a person who can no longer sign in, run these with the same environment as
+the server. Check first that the account belongs to the person who asks.
+
+- `obsidian-server account delete <account id>` schedules the deletion. The
+  account is deleted 7 days later, the same wait as in the apps, and the command
+  has no option to shorten it. If the account has a contact email and mail is
+  set up, the owner gets the usual notice. The command prints the date and
+  whether the notice was sent. The owner can cancel from any signed-in device.
+- `obsidian-server account cancel <account id>` stops it.
+
+An account that owns an organization with other members is refused, and so is
+every change during maintenance. The audit ledger gets
+`account.deletion.scheduled` or `account.deletion.cancelled` without a device ID,
+which means the host did it.
+
+After a deletion the server keeps a record with the account ID, an internal ID,
+the dates and the active sync devices' public signing keys.
+`OBSIDIAN_DELETION_RECORD_DAYS` removes the record and those device keys after
+that many days, keeping only the account ID so that it cannot be registered
+again. Choose more days than you keep backups: a restored backup needs the
+record to delete the account again.
 
 ## Update
 

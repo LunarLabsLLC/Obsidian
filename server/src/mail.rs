@@ -134,7 +134,7 @@ fn format_duration(secs: u64) -> String {
     }
 }
 
-fn format_utc(unix_secs: u64) -> String {
+pub fn format_utc(unix_secs: u64) -> String {
     let days = unix_secs / 86_400;
     let seconds = unix_secs % 86_400;
     let shifted = i128::from(days) + 719_468;

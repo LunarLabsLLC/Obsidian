@@ -104,6 +104,8 @@ pub fn config(dir: &Path, database_url: String, signup: SignupMode) -> Config {
         smtp: None,
         pinned_breach_source: None,
         pinned_two_step_minimum: None,
+        audit_retention: None,
+        deletion_record_secs: None,
         hosted_keys_file: None,
     }
 }

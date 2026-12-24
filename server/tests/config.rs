@@ -39,7 +39,54 @@ fn defaults_are_closed_signup_no_trusted_proxies_and_sqlite_in_the_data_dir() {
     assert!(config.smtp.is_none());
     assert_eq!(config.pinned_breach_source, None);
     assert_eq!(config.pinned_two_step_minimum, None);
+    assert_eq!(config.audit_retention, None);
+    assert_eq!(config.deletion_record_secs, None);
     assert_eq!(config.hosted_keys_file, None);
+}
+
+#[test]
+fn retention_needs_whole_days_the_checkpoint_key_and_a_floor_below_the_limit() {
+    const DAY: u64 = 24 * 3600;
+    let url = ("OBSIDIAN_PUBLIC_URL", "https://vault.example.com");
+    let signer = obsidian_crypto::SigningKey::generate()
+        .unwrap()
+        .verifying_key();
+    let hex = data_encoding::HEXLOWER.encode(&signer.to_bytes());
+    let key = ("OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY", hex.as_str());
+    let days = |value| ("OBSIDIAN_AUDIT_RETENTION_DAYS", value);
+    let floor = |value| ("OBSIDIAN_AUDIT_RETENTION_FLOOR_DAYS", value);
+
+    assert_eq!(load(&[url, key]).unwrap().audit_retention, None);
+    for (pairs, keep, min_age) in [
+        (&[url, key, days("365")][..], Some(365), 365),
+        (&[url, key, days("365"), floor("90")], Some(365), 90),
+        (&[url, key, floor("90")], None, 90),
+    ] {
+        let retention = load(pairs).unwrap().audit_retention.unwrap();
+        assert_eq!(retention.keep_secs, keep.map(|days: u64| days * DAY));
+        assert_eq!(retention.check.min_age_secs, min_age * DAY);
+        assert_eq!(retention.check.signer, signer);
+    }
+    assert!(matches!(
+        load(&[url, days("365")]),
+        Err(ConfigError::Missing("OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY"))
+    ));
+    for pairs in [
+        &[url, key, days("0")][..],
+        &[url, key, days("-1")],
+        &[url, key, days("1.5")],
+        &[url, key, days("30"), floor("31")],
+        &[
+            url,
+            days("30"),
+            ("OBSIDIAN_AUDIT_CHECKPOINT_PUBLIC_KEY", "abc"),
+        ],
+        &[url, ("OBSIDIAN_DELETION_RECORD_DAYS", "0")],
+    ] {
+        assert!(matches!(load(pairs), Err(ConfigError::Invalid(_))));
+    }
+    let records = load(&[url, ("OBSIDIAN_DELETION_RECORD_DAYS", "365")]).unwrap();
+    assert_eq!(records.deletion_record_secs, Some(365 * DAY));
 }
 
 #[test]
