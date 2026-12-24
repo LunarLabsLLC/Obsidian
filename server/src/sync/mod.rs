@@ -79,18 +79,6 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/account/recovery-confirmation",
             put(crate::account::recovery_confirmation::store),
         )
-        .route(
-            "/v1/account/deletion",
-            post(crate::account::deletion::schedule).delete(crate::account::deletion::cancel),
-        )
-        .route(
-            "/v1/account/deletion/operations",
-            post(crate::account::deletion::operations::issue),
-        )
-        .route(
-            "/v1/account/deletion/operations/{id}",
-            post(crate::account::deletion::operations::execute),
-        )
         .route_layer(from_fn_with_state(
             state.clone(),
             crate::instance::writable_sync,
@@ -159,6 +147,32 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route("/v1/recovery/claims", get(recovery::list))
         .route(
+            "/v1/account/recovery-confirmation",
+            get(crate::account::recovery_confirmation::read),
+        )
+        .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
+        .merge(signed_writes)
+        .route_layer(from_fn_with_state(state.clone(), proof::require_sync_proof))
+        .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
+    let deletion_writes = Router::new()
+        .route(
+            "/v1/account/deletion",
+            post(crate::account::deletion::schedule).delete(crate::account::deletion::cancel),
+        )
+        .route(
+            "/v1/account/deletion/operations",
+            post(crate::account::deletion::operations::issue),
+        )
+        .route(
+            "/v1/account/deletion/operations/{id}",
+            post(crate::account::deletion::operations::execute),
+        )
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            crate::instance::writable_sync,
+        ));
+    let deletion = Router::new()
+        .route(
             "/v1/account/deletion",
             get(crate::account::deletion::status),
         )
@@ -166,13 +180,11 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/account/deletion/operations/{id}",
             get(crate::account::deletion::operations::lookup),
         )
-        .route(
-            "/v1/account/recovery-confirmation",
-            get(crate::account::recovery_confirmation::read),
-        )
-        .route("/v1/recovery/claims/{id}", delete(recovery::cancel))
-        .merge(signed_writes)
-        .route_layer(from_fn_with_state(state.clone(), proof::require_sync_proof))
+        .merge(deletion_writes)
+        .route_layer(from_fn_with_state(
+            state.clone(),
+            proof::require_deletion_proof,
+        ))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
     let rotation = Router::new()
         .route("/v1/epochs", post(epoch::write))
@@ -199,6 +211,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/recovery/claims", post(recovery::start))
         .route("/v1/recovery/claims/{id}/release", post(recovery::release))
         .merge(signed)
+        .merge(deletion)
         .merge(rotation)
         .merge(enrolled)
 }

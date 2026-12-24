@@ -7,6 +7,7 @@ use crate::audit::{Event, Ledger};
 use crate::instance::require_writable;
 use crate::mail::Mailer;
 use crate::state::now_secs;
+use crate::store::blocks::{self, BlockReason};
 use crate::store::deletion::{self as db, Cancelled};
 use crate::store::{accounts, sync};
 
@@ -18,6 +19,10 @@ pub enum OperatorError {
     Blocked(Vec<OrgId>),
     #[error("no deletion is scheduled")]
     NotScheduled,
+    #[error("the account is not blocked")]
+    NotBlocked,
+    #[error("reason code must be 1 to 32 lowercase letters, digits or hyphens")]
+    InvalidReason,
     #[error("the instance is in maintenance or could not be read")]
     Refused,
     #[error("database: {0}")]
@@ -28,6 +33,12 @@ pub enum OperatorError {
 pub struct Scheduled {
     pub due_at: u64,
     pub added: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountBlocked {
+    pub reason: String,
+    pub changed: bool,
 }
 
 async fn writable_ledger(db: &AnyPool) -> Result<Ledger<'static>, OperatorError> {
@@ -93,4 +104,40 @@ pub async fn notify(
         .await?;
     ledger.commit().await?;
     Ok(true)
+}
+
+pub async fn block_account(
+    db: &AnyPool,
+    account: AccountId,
+    reason: &str,
+) -> Result<AccountBlocked, OperatorError> {
+    let reason = BlockReason::parse(reason).ok_or(OperatorError::InvalidReason)?;
+    let mut ledger = writable_ledger(db).await?;
+    if accounts::login_record(&mut *ledger.tx, account)
+        .await?
+        .is_none()
+    {
+        return Err(OperatorError::UnknownAccount);
+    }
+    let changed = blocks::block(&mut ledger.tx, account, &reason, now_secs()).await?;
+    if changed {
+        ledger.append_account_blocked(account, &reason).await?;
+    }
+    ledger.commit().await?;
+    Ok(AccountBlocked {
+        reason: reason.as_str().to_owned(),
+        changed,
+    })
+}
+
+pub async fn unblock_account(db: &AnyPool, account: AccountId) -> Result<(), OperatorError> {
+    let mut ledger = writable_ledger(db).await?;
+    if !blocks::unblock(&mut ledger.tx, account).await? {
+        return Err(OperatorError::NotBlocked);
+    }
+    ledger
+        .append(Event::AccountUnblocked, Some(account), None)
+        .await?;
+    ledger.commit().await?;
+    Ok(())
 }

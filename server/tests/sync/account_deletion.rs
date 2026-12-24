@@ -163,7 +163,7 @@ where
     }
 }
 
-fn ffi_transport(
+pub(super) fn ffi_transport(
     h: &Harness,
     after_response: impl Fn(HttpMethod, &str, &mut HttpResponse) + Send + Sync + 'static,
 ) -> Arc<dyn SyncTransport> {
@@ -174,9 +174,9 @@ fn ffi_transport(
     })
 }
 
-struct FfiAccount {
-    store: Arc<ObsidianStore>,
-    id: AccountId,
+pub(super) struct FfiAccount {
+    pub(super) store: Arc<ObsidianStore>,
+    pub(super) id: AccountId,
     dir: Dir,
 }
 
@@ -203,7 +203,7 @@ impl FfiAccount {
         account
     }
 
-    fn sign_up(transport: Arc<dyn SyncTransport>) -> Arc<Self> {
+    pub(super) fn sign_up(transport: Arc<dyn SyncTransport>) -> Arc<Self> {
         let account = Self::new();
         let (secret_key, password) = account.credentials();
         account

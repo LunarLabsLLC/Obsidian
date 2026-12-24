@@ -205,9 +205,13 @@ async fn principal(
             .map(|key| (key, ())))
     })
     .await?;
+    let owner = AccountId(verified.account);
+    if crate::store::blocks::is_blocked(db, owner).await? {
+        return Err(ApiError::AccountBlocked);
+    }
     let mut parts = verified.parts;
     parts.extensions.insert(Principal {
-        account: AccountId(verified.account),
+        account: owner,
         device: verified.device,
     });
     Ok(next
