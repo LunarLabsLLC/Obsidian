@@ -28,6 +28,14 @@ function failureText(error: unknown): string {
   }
 }
 
+function fieldError(text: string): HTMLElement {
+  return h("p", { class: "field__error", id: "delete-account-error", role: "alert" }, icon("status.danger", 14), h("span", { text }));
+}
+
+function bannerBody(...kids: (Node | string | false | null)[]): HTMLElement {
+  return h("div", { class: "maintenance-notice grow" }, ...kids);
+}
+
 export function deletionBanner(
   state: SettingsState,
   busy: boolean,
@@ -42,12 +50,14 @@ export function deletionBanner(
       "div",
       { class: "banner status--danger", role: "alert" },
       icon("status.danger"),
-      h(
-        "div",
-        { class: "stack stack--8 grow" },
+      bannerBody(
         h("strong", { text: `This account was deleted on ${host}.` }),
         h("div", { text: "Your vault stays in this browser until you remove it. Save a copy before removing it." }),
-        h("div", { class: "cluster" }, h("button", { type: "button", class: "btn", text: "Save a copy", onclick: onSaveCopy })),
+        h(
+          "div",
+          { class: "cluster deletion-banner__actions" },
+          h("button", { type: "button", class: "btn", text: "Save a copy", onclick: onSaveCopy }),
+        ),
       ),
     );
   }
@@ -58,16 +68,14 @@ export function deletionBanner(
       "div",
       { class: "banner status--warning", role: "status" },
       icon("status.warning"),
-      h(
-        "div",
-        { class: "stack stack--8 grow" },
+      bannerBody(
         h("strong", { text: "Account deletion status unknown" }),
         h("div", {
           text: `Obsidian could not confirm whether your request to ${verb} your account reached ${host}. Nothing is assumed until the server answers.`,
         }),
         h(
           "div",
-          { class: "cluster" },
+          { class: "cluster deletion-banner__actions" },
           h("button", {
             type: "button",
             class: "btn",
@@ -86,22 +94,24 @@ export function deletionBanner(
       "div",
       { class: "banner status--warning", role: "status" },
       icon("status.warning"),
-      h(
-        "div",
-        { class: "stack stack--8 grow" },
+      bannerBody(
         h("strong", { text: `Your Obsidian account is set to be deleted on ${formatDeletionDate(deletion.dueAt)}.` }),
         h("div", {
           text: `Your vault is deleted from ${host} then.${
             deletion.blockingOrgs.length > 0 ? " Deletion waits while you are the only owner of an organization with other members." : ""
           }`,
         }),
-        h("button", {
-          type: "button",
-          class: "btn",
-          disabled: busy,
-          text: "Keep the account",
-          onclick: onKeep,
-        }),
+        h(
+          "div",
+          { class: "cluster deletion-banner__actions" },
+          h("button", {
+            type: "button",
+            class: "btn",
+            disabled: busy,
+            text: "Keep the account",
+            onclick: onKeep,
+          }),
+        ),
       ),
     );
   }
@@ -114,11 +124,13 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
   let loading = true;
   let loadError = "";
   let password = "";
+  let shown = false;
   let failure = "";
   let busy = false;
   const body = h("div", { class: "stack stack--16" });
   const foot = h("div", { class: "dialog__foot" });
   const box = dialog("Delete your account?", body, []);
+  box.classList.add("dialog--wide");
   box.querySelector(".dialog__foot")?.replaceWith(foot);
 
   const close = () => box.close();
@@ -172,7 +184,7 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
             text: `Obsidian could not confirm whether your request to ${pending.action === "schedule" ? "delete" : "keep"} your account reached ${host}. Nothing is assumed until the server answers.`,
           }),
         ),
-        ...(failure ? [h("p", { class: "field-error", text: failure })] : []),
+        ...(failure ? [fieldError(failure)] : []),
       );
       foot.replaceChildren(
         ...[
@@ -189,7 +201,7 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
         h("p", {
           text: `Your Obsidian account is set to be deleted on ${formatDeletionDate(scheduled)}. Your vault is deleted from ${host} then.`,
         }),
-        ...(failure ? [h("p", { class: "field-error", text: failure })] : []),
+        ...(failure ? [fieldError(failure)] : []),
       );
       foot.replaceChildren(
         h("button", { type: "button", class: "btn", disabled: busy, text: "Close", onclick: close }),
@@ -210,13 +222,13 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
         }),
         h(
           "ul",
-          { class: "facts" },
+          { class: "def-list" },
           blocking.map((org) =>
             h(
               "li",
               null,
               icon("nav.organization"),
-              h("span", null, h("strong", { class: "t-code", text: org }), " Other members have access to its vaults."),
+              h("div", null, h("strong", { class: "t-code", text: org }), h("span", { text: "Other members have access to its vaults." })),
             ),
           ),
         ),
@@ -235,17 +247,34 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
             : null;
     const input = h("input", {
       id: "delete-account-password",
-      type: "password",
+      type: shown ? "text" : "password",
       class: "t-secret",
       autocomplete: "current-password",
       value: password,
       readonly: busy,
       "aria-invalid": failure ? "true" : undefined,
+      "aria-describedby": failure ? "delete-account-error" : undefined,
       oninput: (event: Event) => {
         password = (event.target as HTMLInputElement).value;
         failure = "";
       },
     });
+    const reveal = h(
+      "button",
+      {
+        type: "button",
+        class: "icon-btn",
+        "aria-label": `${shown ? "Hide" : "Show"} master password`,
+        "aria-pressed": String(shown),
+        "aria-controls": "delete-account-password",
+        disabled: busy,
+        onclick: () => {
+          shown = !shown;
+          paint();
+        },
+      },
+      icon(shown ? "action.conceal" : "action.reveal", 20),
+    );
     const nodes: Node[] = [
       h("p", {
         class: "c-secondary",
@@ -260,16 +289,16 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
     nodes.push(
       h(
         "ul",
-        { class: "facts" },
+        { class: "def-list" },
         h(
           "li",
           null,
           icon("enforce.server"),
           h(
-            "span",
+            "div",
             null,
             h("strong", { text: `Your vault is deleted from ${host}` }),
-            " Items, attached files and share links. Each device keeps its copy until you log out there.",
+            h("span", { text: "Items, attached files and share links. Each device keeps its copy until you log out there." }),
           ),
         ),
         h(
@@ -277,10 +306,10 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
           null,
           icon("state.shared"),
           h(
-            "span",
+            "div",
             null,
             h("strong", { text: "People you share with keep what is on their devices" }),
-            " You leave the vaults and organizations you share.",
+            h("span", { text: "You leave the vaults and organizations you share." }),
           ),
         ),
         h(
@@ -288,23 +317,27 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
           null,
           icon("nav.organization"),
           h(
-            "span",
+            "div",
             null,
             h("strong", { text: "Organizations with no other members are deleted with it" }),
-            ` Organizations you own that have no other members are deleted from ${host} too.`,
+            h("span", { text: `Organizations you own that have no other members are deleted from ${host} too.` }),
           ),
         ),
       ),
       h(
         "div",
-        { class: "cluster cluster--12 cluster--wrap" },
-        h("span", { class: "c-secondary t-body-sm grow", text: "Save a copy before you delete your account." }),
+        { class: "deletion-backup" },
+        h("span", { class: "c-secondary t-body-sm", text: "Save a copy before you delete your account." }),
         h("button", { type: "button", class: "btn", disabled: busy, text: "Save a copy", onclick: onSaveCopy }),
       ),
-      h("label", { class: "setting__title", for: "delete-account-password", text: "Master password" }),
-      input,
+      h(
+        "div",
+        { class: "field" },
+        h("label", { class: "field__label", for: "delete-account-password", text: "Master password" }),
+        h("div", { class: "input-box" }, input, reveal),
+        ...(failure ? [fieldError(failure)] : []),
+      ),
     );
-    if (failure) nodes.push(h("p", { class: "field-error", id: "delete-account-error", text: failure }));
     body.replaceChildren(...nodes);
     foot.replaceChildren(
       h("button", { type: "button", class: "btn", disabled: busy, text: "Keep the account", onclick: close }),
@@ -359,6 +392,7 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
     try {
       const next = await ask<Deletion | { error: string; message?: string }>({ kind: "settings:deletion-schedule", password });
       password = "";
+      shown = false;
       if (!box.open) return;
       if ("error" in next) {
         if (next.error === "locked") return close();
@@ -381,6 +415,7 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
     } finally {
       busy = false;
       password = "";
+      shown = false;
       if (box.open) paint();
     }
   };

@@ -994,6 +994,52 @@ section:has(> .fields) + .popup__option {
     padding-top: 80px;
   }
 }
+.maintenance-notice {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.deletion-banner__actions {
+  margin-top: var(--space-8);
+  flex-wrap: wrap;
+}
+.deletion-backup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-12);
+  flex-wrap: wrap;
+}
+.def-list {
+  display: flex;
+  flex-direction: column;
+}
+.def-list > li {
+  display: flex;
+  gap: var(--space-12);
+  padding: var(--space-12) 0;
+  border-bottom: 1px solid var(--color-border-default);
+}
+.def-list > li:first-child {
+  border-top: 1px solid var(--color-border-default);
+}
+.def-list > li > div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.def-list strong {
+  font: var(--type-title-sm);
+}
+.def-list span {
+  color: var(--color-text-secondary);
+  font: var(--type-body-sm);
+}
+.def-list .icon {
+  margin-top: 2px;
+  color: var(--color-text-secondary);
+}
 @media (max-width: 520px) {
   #page {
     padding: 24px 16px 32px;

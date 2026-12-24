@@ -356,6 +356,18 @@ mod tests {
     }
 
     #[test]
+    fn pending_store_reads_the_released_operation_file() {
+        let released = br#"{"operations":[{"id":"01010101010101010101010101010101","account":"02020202020202020202020202020202","device":"03030303030303030303030303030303","server":"https://vault.example","action":"schedule","expires_at":1800000600,"execute_sent":true,"legacy_unknown":false}]}"#;
+        let decoded = PendingStore::from_bytes(released);
+        let kept = decoded.for_context([2; 16], [3; 16], "https://vault.example");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, [1; 16]);
+        assert_eq!(kept[0].expires_at, Some(1_800_000_600));
+        assert!(kept[0].execute_sent);
+        assert!(!kept[0].legacy_unknown);
+    }
+
+    #[test]
     fn classifiers_distinguish_old_servers_account_gone_and_unreadable_replies() {
         let id = [7; 16];
         let gone = HttpResponse {
