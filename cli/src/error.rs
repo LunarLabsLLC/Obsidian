@@ -23,6 +23,7 @@ pub enum CliError {
     Unreachable(String),
     Damaged(String),
     Undelivered(String, serde_json::Value),
+    UnknownOutcome(String, serde_json::Value),
     ServerOutdated,
     NotLinked,
     Vault(VaultError),
@@ -63,7 +64,7 @@ impl std::fmt::Display for CliError {
             Self::Agent(why) => write!(formatter, "agent: {why}"),
             Self::Server(why) | Self::Unreachable(why) => write!(formatter, "server: {why}"),
             Self::Damaged(why) => write!(formatter, "{why}"),
-            Self::Undelivered(why, _) => write!(formatter, "{why}"),
+            Self::Undelivered(why, _) | Self::UnknownOutcome(why, _) => write!(formatter, "{why}"),
             Self::ServerOutdated => write!(
                 formatter,
                 "the server runs an older version of Obsidian; update the server, then try again"
@@ -166,16 +167,22 @@ impl From<obsidian_sync::session::SessionError> for CliError {
             SessionError::Refused {
                 code: Some(obsidian_sync::SyncErrorCode::AccountGone),
                 ..
-            } => Self::Server(
-                "this account was deleted on the server; your local copy is still here — save a backup with `obsidian backup create --out <file>` before signing out"
-                    .to_owned(),
-            ),
+            } => Self::account_gone(),
             SessionError::Refused {
                 status: 403,
                 code: Some(obsidian_sync::SyncErrorCode::AccountBlocked),
             } => Self::AccountBlocked,
             error => Self::Server(error.to_string()),
         }
+    }
+}
+
+impl CliError {
+    pub fn account_gone() -> Self {
+        Self::Server(
+            "this account was deleted on the server; your local copy is still here — save a backup with `obsidian backup create --out <file>` before signing out"
+                .to_owned(),
+        )
     }
 }
 

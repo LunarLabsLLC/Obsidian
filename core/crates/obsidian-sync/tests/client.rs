@@ -2211,3 +2211,273 @@ fn only_a_confirmed_answer_cancels_a_recovery_or_denies_an_emergency_request() {
         }
     }
 }
+
+#[test]
+fn account_deletion_operation_requests_and_reply_checks() {
+    use obsidian_account::{AccountDeletion, AccountId as AuthAccountId, SessionKey};
+    use obsidian_sync::auth::{
+        AccountDeletionAction, AccountDeletionOperation, AccountDeletionOperationRequest,
+        AccountDeletionRequest, AccountDeletionState, DELETION_BLOCKED, DELETION_EXPIRED,
+        DELETION_SUPERSEDED, decode_account_deletion_operation,
+        execute_cancel_account_deletion_operation_request,
+        execute_schedule_account_deletion_operation_request,
+        issue_account_deletion_operation_request, lookup_account_deletion_operation_request,
+    };
+    use obsidian_sync::cbor::{decode_canonical, encode};
+    use serde_bytes::ByteArray;
+
+    let (_dir, store, client, _server, _vault) = fixture();
+    let op_id = [0x42; 16];
+    let hex_id = "42".repeat(16);
+    let stamp = RequestStamp {
+        now_secs: 1_800_000_000,
+        jti: [1; 16],
+    };
+
+    let issue = issue_account_deletion_operation_request(
+        &client,
+        &store,
+        op_id,
+        AccountDeletionAction::Schedule,
+        stamp,
+    )
+    .unwrap();
+    assert_eq!(issue.method(), HttpMethod::Post);
+    assert_eq!(
+        issue.url(),
+        format!("{SERVER}/v1/account/deletion/operations")
+    );
+    assert!(issue.proof().is_some());
+    let decoded_issue: AccountDeletionOperationRequest =
+        decode_canonical(issue.body(), 256).unwrap();
+    assert_eq!(decoded_issue.id.into_array(), op_id);
+    assert_eq!(decoded_issue.action, AccountDeletionAction::Schedule);
+
+    let account = AuthAccountId(client.state().account().0);
+    let login = [0x11; 16];
+    let session_key = SessionKey::from_bytes([0x22; 64]);
+    let exec_schedule = execute_schedule_account_deletion_operation_request(
+        &client,
+        &store,
+        op_id,
+        account,
+        login,
+        &session_key,
+        stamp,
+    )
+    .unwrap();
+    assert_eq!(exec_schedule.method(), HttpMethod::Post);
+    assert_eq!(
+        exec_schedule.url(),
+        format!("{SERVER}/v1/account/deletion/operations/{hex_id}")
+    );
+    assert!(exec_schedule.proof().is_some());
+    let decoded_exec: AccountDeletionRequest = decode_canonical(exec_schedule.body(), 256).unwrap();
+    assert_eq!(decoded_exec.login.into_array(), login);
+    AccountDeletion {
+        account,
+        login,
+        device: client.state().device().0,
+    }
+    .verify(&session_key, &decoded_exec.mac.into_array())
+    .unwrap();
+
+    let exec_cancel =
+        execute_cancel_account_deletion_operation_request(&client, &store, op_id, stamp).unwrap();
+    assert_eq!(exec_cancel.method(), HttpMethod::Post);
+    assert_eq!(
+        exec_cancel.url(),
+        format!("{SERVER}/v1/account/deletion/operations/{hex_id}")
+    );
+    assert!(exec_cancel.body().is_empty());
+    assert!(exec_cancel.proof().is_some());
+
+    let lookup = lookup_account_deletion_operation_request(&client, &store, op_id, stamp).unwrap();
+    assert_eq!(lookup.method(), HttpMethod::Get);
+    assert_eq!(
+        lookup.url(),
+        format!("{SERVER}/v1/account/deletion/operations/{hex_id}")
+    );
+    assert!(lookup.body().is_empty());
+    assert!(lookup.proof().is_some());
+
+    let open = AccountDeletionOperation {
+        id: ByteArray::new(op_id),
+        state: AccountDeletionState::Open,
+        action: AccountDeletionAction::Schedule,
+        due_at: None,
+        refusal: None,
+        expires_at: 1_800_000_600,
+    };
+    assert_eq!(
+        decode_account_deletion_operation(
+            &encode(&open),
+            op_id,
+            AccountDeletionAction::Schedule,
+            None,
+        ),
+        Ok(open)
+    );
+
+    let settled_schedule = AccountDeletionOperation {
+        id: ByteArray::new(op_id),
+        state: AccountDeletionState::Settled,
+        action: AccountDeletionAction::Schedule,
+        due_at: Some(1_800_600_000),
+        refusal: None,
+        expires_at: 1_800_000_600,
+    };
+    assert_eq!(
+        decode_account_deletion_operation(
+            &encode(&settled_schedule),
+            op_id,
+            AccountDeletionAction::Schedule,
+            Some(1_800_000_600),
+        ),
+        Ok(settled_schedule)
+    );
+
+    let settled_cancel = AccountDeletionOperation {
+        id: ByteArray::new(op_id),
+        state: AccountDeletionState::Settled,
+        action: AccountDeletionAction::Cancel,
+        due_at: None,
+        refusal: None,
+        expires_at: 1_800_000_600,
+    };
+    assert_eq!(
+        decode_account_deletion_operation(
+            &encode(&settled_cancel),
+            op_id,
+            AccountDeletionAction::Cancel,
+            Some(1_800_000_600),
+        ),
+        Ok(settled_cancel)
+    );
+
+    for refusal in [DELETION_EXPIRED, DELETION_SUPERSEDED, DELETION_BLOCKED] {
+        let refused = AccountDeletionOperation {
+            id: ByteArray::new(op_id),
+            state: AccountDeletionState::Refused,
+            action: AccountDeletionAction::Schedule,
+            due_at: None,
+            refusal: Some(refusal.to_owned()),
+            expires_at: 1_800_000_600,
+        };
+        assert_eq!(
+            decode_account_deletion_operation(
+                &encode(&refused),
+                op_id,
+                AccountDeletionAction::Schedule,
+                Some(1_800_000_600),
+            ),
+            Ok(refused)
+        );
+    }
+
+    assert_eq!(
+        decode_account_deletion_operation(
+            &encode(&AccountDeletionOperation {
+                id: ByteArray::new([0x99; 16]),
+                state: AccountDeletionState::Open,
+                action: AccountDeletionAction::Schedule,
+                due_at: None,
+                refusal: None,
+                expires_at: 1_800_000_600,
+            }),
+            op_id,
+            AccountDeletionAction::Schedule,
+            None,
+        ),
+        Err(SyncError::StaleResponse)
+    );
+    assert_eq!(
+        decode_account_deletion_operation(
+            &encode(&AccountDeletionOperation {
+                id: ByteArray::new(op_id),
+                state: AccountDeletionState::Open,
+                action: AccountDeletionAction::Cancel,
+                due_at: None,
+                refusal: None,
+                expires_at: 1_800_000_600,
+            }),
+            op_id,
+            AccountDeletionAction::Schedule,
+            None,
+        ),
+        Err(SyncError::StaleResponse)
+    );
+    assert_eq!(
+        decode_account_deletion_operation(
+            &encode(&AccountDeletionOperation {
+                id: ByteArray::new(op_id),
+                state: AccountDeletionState::Open,
+                action: AccountDeletionAction::Schedule,
+                due_at: None,
+                refusal: None,
+                expires_at: 1_800_000_700,
+            }),
+            op_id,
+            AccountDeletionAction::Schedule,
+            Some(1_800_000_600),
+        ),
+        Err(SyncError::StaleResponse)
+    );
+    for invalid in [
+        AccountDeletionOperation {
+            id: ByteArray::new(op_id),
+            state: AccountDeletionState::Settled,
+            action: AccountDeletionAction::Schedule,
+            due_at: None,
+            refusal: None,
+            expires_at: 1_800_000_600,
+        },
+        AccountDeletionOperation {
+            id: ByteArray::new(op_id),
+            state: AccountDeletionState::Settled,
+            action: AccountDeletionAction::Cancel,
+            due_at: Some(1_800_600_000),
+            refusal: None,
+            expires_at: 1_800_000_600,
+        },
+        AccountDeletionOperation {
+            id: ByteArray::new(op_id),
+            state: AccountDeletionState::Refused,
+            action: AccountDeletionAction::Schedule,
+            due_at: None,
+            refusal: Some("other".to_owned()),
+            expires_at: 1_800_000_600,
+        },
+        AccountDeletionOperation {
+            id: ByteArray::new(op_id),
+            state: AccountDeletionState::Refused,
+            action: AccountDeletionAction::Cancel,
+            due_at: None,
+            refusal: Some(DELETION_BLOCKED.to_owned()),
+            expires_at: 1_800_000_600,
+        },
+        AccountDeletionOperation {
+            id: ByteArray::new(op_id),
+            state: AccountDeletionState::Open,
+            action: AccountDeletionAction::Schedule,
+            due_at: None,
+            refusal: None,
+            expires_at: 0,
+        },
+    ] {
+        assert_eq!(
+            decode_account_deletion_operation(&encode(&invalid), op_id, invalid.action, None,),
+            Err(SyncError::InvalidField),
+            "{invalid:?}"
+        );
+    }
+    assert!(
+        decode_account_deletion_operation(
+            b"not-cbor",
+            op_id,
+            AccountDeletionAction::Schedule,
+            None,
+        )
+        .is_err()
+    );
+}

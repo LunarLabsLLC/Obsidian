@@ -6,7 +6,7 @@ use obsidian_vault::VaultStore;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
-use crate::cbor::encode;
+use crate::cbor::{decode_canonical, encode};
 use crate::client::Operation;
 use crate::{Client, ClientRequest, RequestStamp, SyncError};
 
@@ -215,6 +215,34 @@ pub struct AccountDeletionOperation {
 }
 
 const ACCOUNT_DELETION_PATH: &str = "/account/deletion";
+const ACCOUNT_DELETION_OPERATIONS_PATH: &str = "/account/deletion/operations";
+pub const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
+pub const MAX_DELETION_OPERATION_LEN: usize = 1024;
+
+fn account_deletion_operation_path(id: [u8; 16]) -> String {
+    format!(
+        "{ACCOUNT_DELETION_OPERATIONS_PATH}/{}",
+        data_encoding::HEXLOWER.encode(&id)
+    )
+}
+
+fn account_deletion_body(
+    client: &Client,
+    account: AccountId,
+    login: [u8; LOGIN_ID_LEN],
+    session: &SessionKey,
+) -> Vec<u8> {
+    let mac = AccountDeletion {
+        account,
+        login,
+        device: client.state().device().0,
+    }
+    .authenticate(session);
+    encode(&AccountDeletionRequest {
+        mac: ByteArray::new(mac),
+        login: ByteArray::new(login),
+    })
+}
 
 pub fn account_deletion_request(
     client: &Client,
@@ -238,21 +266,12 @@ pub fn schedule_account_deletion_request(
     session: &SessionKey,
     stamp: RequestStamp,
 ) -> Result<ClientRequest, SyncError> {
-    let mac = AccountDeletion {
-        account,
-        login,
-        device: client.state().device().0,
-    }
-    .authenticate(session);
     client.request(
         Some(&store.sync_signer()?),
         Operation::ScheduleAccountDeletion,
         ACCOUNT_DELETION_PATH,
         stamp,
-        encode(&AccountDeletionRequest {
-            mac: ByteArray::new(mac),
-            login: ByteArray::new(login),
-        }),
+        account_deletion_body(client, account, login, session),
     )
 }
 
@@ -268,6 +287,134 @@ pub fn cancel_account_deletion_request(
         stamp,
         Vec::new(),
     )
+}
+
+pub fn issue_account_deletion_operation_request(
+    client: &Client,
+    store: &VaultStore,
+    id: [u8; 16],
+    action: AccountDeletionAction,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::IssueAccountDeletion,
+        ACCOUNT_DELETION_OPERATIONS_PATH,
+        stamp,
+        encode(&AccountDeletionOperationRequest {
+            id: ByteArray::new(id),
+            action,
+        }),
+    )
+}
+
+pub fn execute_schedule_account_deletion_operation_request(
+    client: &Client,
+    store: &VaultStore,
+    id: [u8; 16],
+    account: AccountId,
+    login: [u8; LOGIN_ID_LEN],
+    session: &SessionKey,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ExecuteAccountDeletion,
+        &account_deletion_operation_path(id),
+        stamp,
+        account_deletion_body(client, account, login, session),
+    )
+}
+
+pub fn execute_cancel_account_deletion_operation_request(
+    client: &Client,
+    store: &VaultStore,
+    id: [u8; 16],
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ExecuteAccountDeletion,
+        &account_deletion_operation_path(id),
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn lookup_account_deletion_operation_request(
+    client: &Client,
+    store: &VaultStore,
+    id: [u8; 16],
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::LookupAccountDeletion,
+        &account_deletion_operation_path(id),
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn decode_account_deletion_status(bytes: &[u8]) -> Result<AccountDeletionStatus, SyncError> {
+    decode_canonical(bytes, MAX_DELETION_STATUS_LEN)
+}
+
+pub fn decode_account_deletion_operation(
+    bytes: &[u8],
+    expected_id: [u8; 16],
+    expected_action: AccountDeletionAction,
+    expected_expires_at: Option<u64>,
+) -> Result<AccountDeletionOperation, SyncError> {
+    let operation: AccountDeletionOperation = decode_canonical(bytes, MAX_DELETION_OPERATION_LEN)?;
+    if operation.id.into_array() != expected_id || operation.action != expected_action {
+        return Err(SyncError::StaleResponse);
+    }
+    if operation.expires_at == 0 {
+        return Err(SyncError::InvalidField);
+    }
+    if let Some(deadline) = expected_expires_at
+        && operation.expires_at != deadline
+    {
+        return Err(SyncError::StaleResponse);
+    }
+    let valid = matches!(
+        (
+            operation.state,
+            operation.action,
+            operation.due_at,
+            operation.refusal.as_deref(),
+        ),
+        (AccountDeletionState::Open, _, None, None)
+            | (
+                AccountDeletionState::Settled,
+                AccountDeletionAction::Schedule,
+                Some(_),
+                None,
+            )
+            | (
+                AccountDeletionState::Settled,
+                AccountDeletionAction::Cancel,
+                None,
+                None,
+            )
+            | (
+                AccountDeletionState::Refused,
+                AccountDeletionAction::Schedule,
+                None,
+                Some(DELETION_EXPIRED | DELETION_SUPERSEDED | DELETION_BLOCKED),
+            )
+            | (
+                AccountDeletionState::Refused,
+                AccountDeletionAction::Cancel,
+                None,
+                Some(DELETION_EXPIRED),
+            )
+    );
+    if !valid {
+        return Err(SyncError::InvalidField);
+    }
+    Ok(operation)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

@@ -1,5 +1,6 @@
 import { type FormEvent, useState } from 'react';
 import {
+  type AccountDeletionStatus,
   api,
   errorCode,
   errorText,
@@ -12,6 +13,7 @@ import { FieldError, RevealInput } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { ThemePicker } from '../kit/theme';
 import { Icon, Status } from '../kit/visual';
+import { AccountDeletionBanner, DeleteAccountDialog } from './DeleteAccount';
 import { DeviceUnlock } from './DeviceUnlock';
 import { onWindows } from './model';
 import { OpenObsidianShortcut } from './OpenObsidianShortcut';
@@ -104,6 +106,9 @@ export function Settings({
   status,
   syncLabel,
   maintenance,
+  deletion,
+  accountGone,
+  deletionBusy,
   onTab,
   onStatus,
   onLock,
@@ -112,12 +117,19 @@ export function Settings({
   onImport,
   onOpenBackup,
   onConnect,
-  onSignOut
+  onSignOut,
+  onCheckDeletion,
+  onCancelDeletion,
+  onDeletionChange,
+  onAccountGone
 }: {
   tab: SettingsTab;
   status: VaultStatus;
   syncLabel: string;
   maintenance: boolean;
+  deletion: AccountDeletionStatus | null;
+  accountGone: boolean;
+  deletionBusy: boolean;
   onTab: (tab: SettingsTab) => void;
   onStatus: () => void;
   onLock: () => void;
@@ -127,8 +139,13 @@ export function Settings({
   onOpenBackup: () => void;
   onConnect: () => void;
   onSignOut: () => void;
+  onCheckDeletion: () => void;
+  onCancelDeletion: () => void;
+  onDeletionChange: (next: AccountDeletionStatus) => void;
+  onAccountGone: () => void;
 }) {
   const deviceOn = status.deviceUnlock === 'on';
+  const [deleting, setDeleting] = useState(false);
   return (
     <div className={tab === 'appearance' ? 'page page--wide settings' : 'page settings settings-security'}>
       <header className="page__head">
@@ -225,8 +242,24 @@ export function Settings({
           </div>
           {/\bLinux\b/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent) && <OpenObsidianShortcut />}
           <h2 className="section-head">Account</h2>
+          {status.server && (accountGone || deletion?.dueAt != null || deletion?.pending != null) && (
+            <AccountDeletionBanner
+              server={status.server}
+              account={status.account}
+              deletion={deletion}
+              accountGone={accountGone}
+              busy={deletionBusy}
+              onKeepAccount={onCancelDeletion}
+              onCheckAgain={onCheckDeletion}
+              onLock={onLock}
+              onSignOut={onSignOut}
+            />
+          )}
           <div className="setting">
-            <Icon name={maintenance ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'} size={20} />
+            <Icon
+              name={maintenance || accountGone ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'}
+              size={20}
+            />
             <div className="setting__body">
               <span className="setting__title">{status.server ? serverHost(status.server) : 'This device only'}</span>
               <span className="setting__desc">
@@ -234,9 +267,11 @@ export function Settings({
               </span>
             </div>
             {status.server ? (
-              <button type="button" className="btn" onClick={onSync}>
-                Sync now
-              </button>
+              !accountGone && (
+                <button type="button" className="btn" onClick={onSync}>
+                  Sync now
+                </button>
+              )
             ) : (
               <button type="button" className="btn" onClick={onConnect}>
                 Connect to a server
@@ -276,6 +311,35 @@ export function Settings({
                 Sign out
               </button>
             </div>
+          )}
+          {status.server && !accountGone && deletion?.dueAt == null && (
+            <div className="setting">
+              <Icon name="action.delete" size={20} />
+              <div className="setting__body">
+                <span className="setting__title">Delete account</span>
+                <span className="setting__desc">
+                  Delete your account and vault from {serverHost(status.server)} after 7 days.
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn setting__danger"
+                aria-label="Delete account"
+                onClick={() => setDeleting(true)}
+              >
+                Delete
+              </button>
+            </div>
+          )}
+          {deleting && status.server && (
+            <DeleteAccountDialog
+              status={status}
+              initial={deletion}
+              onChange={onDeletionChange}
+              onAccountGone={onAccountGone}
+              onLock={onLock}
+              onClosed={() => setDeleting(false)}
+            />
           )}
           <h2 className="section-head">Import and export</h2>
           <div className="setting">

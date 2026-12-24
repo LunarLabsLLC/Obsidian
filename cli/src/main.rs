@@ -98,7 +98,9 @@ fn main() -> ExitCode {
 fn report(cli: &Cli, error: &CliError) {
     if cli.json {
         let mut body = match error {
-            CliError::Undelivered(_, details) => details.clone(),
+            CliError::Undelivered(_, details) | CliError::UnknownOutcome(_, details) => {
+                details.clone()
+            }
             _ => json!({}),
         };
         body["error"] = json!(error.to_string());
