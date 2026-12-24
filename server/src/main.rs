@@ -23,6 +23,7 @@ use obsidian_server::audit::{
 use obsidian_server::auth::sealed::Sealer;
 use obsidian_server::auth::setup_key;
 use obsidian_server::config::{audit_retention_from_env, days};
+use obsidian_server::entitlement::operator as plan_operator;
 use obsidian_server::instance::{MaintenanceUpdateError, maintenance_status, set_maintenance};
 use obsidian_server::mail::{Mailer, format_utc};
 use obsidian_server::operator::keys as operator_keys;
@@ -54,6 +55,7 @@ async fn main() -> ExitCode {
             Some("maintenance") => Some(maintenance(args).await.map_err(Cow::Borrowed)),
             Some("admin") => Some(admin(args).await.map_err(Cow::Borrowed)),
             Some("account") => Some(account(args).await),
+            Some("plan") => Some(plan(args).await),
             Some("operator-key") => Some(operator_key(args).await),
             _ => None,
         };
@@ -323,6 +325,200 @@ async fn account(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static
     };
     writeln!(std::io::stdout().lock(), "{message}")
         .map_err(|_| "account could not write stdout".into())
+}
+
+fn grant_id(hex: &str) -> Option<[u8; 16]> {
+    HEXLOWER
+        .decode(hex.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+}
+
+fn default_quota_bytes() -> u64 {
+    std::env::var("OBSIDIAN_DEFAULT_QUOTA_MB")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(1024)
+        .saturating_mul(1024 * 1024)
+}
+
+fn optional_limit(value: &str) -> Option<u64> {
+    value.parse().ok()
+}
+
+fn megabytes(value: u64) -> Option<u64> {
+    value.checked_mul(1024 * 1024)
+}
+
+fn limit_text(value: Option<u64>) -> String {
+    value.map_or_else(|| "none".to_owned(), |limit| limit.to_string())
+}
+
+async fn plan(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server plan define <id> [--aliases N] [--attachment-mb N] [--file-mb N] [--team-hosting] | retire <id> | default <id> | grant <account hex> <id> [--until <RFC 3339>] | revoke <grant hex> | list | show <account hex>";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let explain = |error: plan_operator::OperatorError| -> Cow<'static, str> {
+        match error {
+            plan_operator::OperatorError::Database(_) => {
+                "plan could not update the instance".into()
+            }
+            error => format!("plan: {error}").into(),
+        }
+    };
+    let message = match args.as_slice() {
+        ["define", id, flags @ ..] => {
+            let mut aliases = None;
+            let mut attachment_bytes = None;
+            let mut attachment_file_bytes = None;
+            let mut team_hosting = false;
+            let mut rest = flags.iter().copied();
+            while let Some(flag) = rest.next() {
+                match flag {
+                    "--aliases" => {
+                        aliases = Some(rest.next().and_then(optional_limit).ok_or(USAGE)?);
+                    }
+                    "--attachment-mb" => {
+                        attachment_bytes = Some(
+                            rest.next()
+                                .and_then(optional_limit)
+                                .and_then(megabytes)
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    "--file-mb" => {
+                        attachment_file_bytes = Some(
+                            rest.next()
+                                .and_then(optional_limit)
+                                .and_then(megabytes)
+                                .ok_or(USAGE)?,
+                        );
+                    }
+                    "--team-hosting" => team_hosting = true,
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            let url = database_url("plan define requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "plan could not open the database")?;
+            plan_operator::define(
+                &db,
+                plan_operator::DefinedPlan {
+                    id: (*id).to_owned(),
+                    alias_limit: aliases,
+                    attachment_bytes,
+                    attachment_file_bytes,
+                    team_hosting,
+                },
+                default_quota_bytes(),
+            )
+            .await
+            .map_err(explain)?;
+            format!("plan {id} defined")
+        }
+        ["retire", id] => {
+            let url = database_url("plan retire requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "plan could not open the database")?;
+            plan_operator::retire(&db, id).await.map_err(explain)?;
+            format!("plan {id} retired")
+        }
+        ["default", id] => {
+            let url = database_url("plan default requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "plan could not open the database")?;
+            plan_operator::set_default(&db, id).await.map_err(explain)?;
+            format!("default plan {id}")
+        }
+        ["grant", account, id] => grant_plan(account, id, None).await?,
+        ["grant", account, id, "--until", until] => {
+            let ends_at = plan_operator::parse_until(until).ok_or(USAGE)?;
+            grant_plan(account, id, Some(ends_at)).await?
+        }
+        ["revoke", id] => {
+            let grant = grant_id(id).ok_or(USAGE)?;
+            let url = database_url("plan revoke requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "plan could not open the database")?;
+            plan_operator::revoke(&db, grant).await.map_err(explain)?;
+            "plan grant revoked".to_owned()
+        }
+        ["list"] => {
+            let url = database_url("plan list requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_read(&url)
+                .await
+                .map_err(|_| "plan could not open the database")?;
+            let (default, plans) = plan_operator::list(&db).await.map_err(explain)?;
+            let mut lines = vec![format!("default {default}")];
+            for plan in plans {
+                lines.push(format!(
+                    "{} aliases={} attachment={} file={} team-hosting={}{}",
+                    plan.id,
+                    limit_text(plan.alias_limit),
+                    limit_text(plan.attachment_bytes),
+                    limit_text(plan.attachment_file_bytes),
+                    if plan.team_hosting { "yes" } else { "no" },
+                    if plan.retired_at.is_some() {
+                        " retired"
+                    } else {
+                        ""
+                    }
+                ));
+            }
+            lines.join("\n")
+        }
+        ["show", id] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let url = database_url("plan show requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_read(&url)
+                .await
+                .map_err(|_| "plan could not open the database")?;
+            let (resolved, used) = plan_operator::show(&db, account).await.map_err(explain)?;
+            format!(
+                "default={} plans={} aliases={} attachment={} file={} team-hosting={} used={}",
+                resolved.default_plan,
+                resolved.plans.join(","),
+                limit_text(resolved.alias_limit),
+                limit_text(resolved.attachment_bytes),
+                limit_text(resolved.attachment_file_bytes),
+                if resolved.team_hosting { "yes" } else { "no" },
+                used
+            )
+        }
+        _ => return Err(USAGE.into()),
+    };
+    writeln!(std::io::stdout().lock(), "{message}")
+        .map_err(|_| "plan could not write stdout".into())
+}
+
+async fn grant_plan(
+    account: &str,
+    plan_id: &str,
+    ends_at: Option<u64>,
+) -> Result<String, Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server plan define <id> [--aliases N] [--attachment-mb N] [--file-mb N] [--team-hosting] | retire <id> | default <id> | grant <account hex> <id> [--until <RFC 3339>] | revoke <grant hex> | list | show <account hex>";
+    let account = account_id(account).ok_or(USAGE)?;
+    let url = database_url("plan grant requires OBSIDIAN_DATABASE_URL")?;
+    let db = connect_for_operator(&url)
+        .await
+        .map_err(|_| "plan could not open the database")?;
+    let grant = plan_operator::grant(&db, account, plan_id, ends_at)
+        .await
+        .map_err(|error| match error {
+            plan_operator::OperatorError::Database(_) => {
+                Cow::Borrowed("plan could not update the instance")
+            }
+            error => Cow::Owned(format!("plan: {error}")),
+        })?;
+    Ok(format!("plan grant {}", HEXLOWER.encode(&grant.id)))
 }
 
 async fn operator_key(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {

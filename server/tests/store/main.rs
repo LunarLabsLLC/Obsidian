@@ -8,6 +8,7 @@ mod links;
 mod mailboxes;
 mod membership;
 mod perf;
+mod plans;
 mod registry;
 mod schema;
 

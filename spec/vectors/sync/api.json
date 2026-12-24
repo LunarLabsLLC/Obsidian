@@ -711,6 +711,42 @@
       "type": "sync_error_body"
     },
     {
+      "cbor_hex": "a2617601656572726f7272706c616e2d6c696d69742d616c6961736573",
+      "fields": {
+        "error": "plan-limit-aliases",
+        "v": 1
+      },
+      "name": "sync error body (plan-limit-aliases)",
+      "type": "sync_error_body"
+    },
+    {
+      "cbor_hex": "a2617601656572726f72781b706c616e2d6c696d69742d6174746163686d656e742d746f74616c",
+      "fields": {
+        "error": "plan-limit-attachment-total",
+        "v": 1
+      },
+      "name": "sync error body (plan-limit-attachment-total)",
+      "type": "sync_error_body"
+    },
+    {
+      "cbor_hex": "a2617601656572726f72781a706c616e2d6c696d69742d6174746163686d656e742d66696c65",
+      "fields": {
+        "error": "plan-limit-attachment-file",
+        "v": 1
+      },
+      "name": "sync error body (plan-limit-attachment-file)",
+      "type": "sync_error_body"
+    },
+    {
+      "cbor_hex": "a2617601656572726f7277706c616e2d6c696d69742d7465616d2d686f7374696e67",
+      "fields": {
+        "error": "plan-limit-team-hosting",
+        "v": 1
+      },
+      "name": "sync error body (plan-limit-team-hosting)",
+      "type": "sync_error_body"
+    },
+    {
       "cbor_hex": "a36176016468656164a26373657109646861736858205555555555555555555555555555555555555555555555555555555555555555656572726f726a686561642d6d6f766564",
       "fields": {
         "error": "head-moved",

@@ -7,11 +7,13 @@ use data_encoding::HEXLOWER;
 use obsidian_sync::attachment::{
     AttachmentSummary, MAX_ATTACHMENTS_PER_ACCOUNT, part_count, part_len,
 };
-use obsidian_vault::AttachmentId;
+use obsidian_vault::{AttachmentId, sealed_len};
 use sqlx::{Any, AnyPool, Executor, Row, Transaction};
 
-use crate::state::timestamp;
+use crate::entitlement::{self, ResolveError};
+use crate::state::{now_secs, timestamp};
 use crate::store::begin_write;
+use crate::store::plans;
 use crate::store::sync::{SyncAccountId, charge, int, uint};
 
 #[cfg(feature = "s3")]
@@ -69,6 +71,12 @@ pub enum AttachmentError {
     TooMany,
     #[error("the instance is in maintenance mode")]
     Maintenance,
+    #[error("the attachment is larger than the plan allows")]
+    PlanFile,
+    #[error("the plan attachment total is used up")]
+    PlanTotal,
+    #[error("plan limits could not be resolved")]
+    PlanUnavailable,
 }
 
 pub trait BlobStore: Send + Sync {
@@ -273,6 +281,23 @@ pub async fn reserve(
     }
     if !charge(&mut *tx, account, int(size)).await? {
         return Err(AttachmentError::Quota);
+    }
+    let (_, entitlements, _) = entitlement::resolve_sync_account(&mut tx, account, now_secs())
+        .await
+        .map_err(|error| match error {
+            ResolveError::Database(error) => AttachmentError::Database(error),
+            ResolveError::Unavailable => AttachmentError::PlanUnavailable,
+        })?;
+    if entitlements
+        .attachment_file_bytes
+        .is_some_and(|limit| size > sealed_len(limit))
+    {
+        return Err(AttachmentError::PlanFile);
+    }
+    if !plans::charge_attachments(&mut tx, account, int(size), entitlements.attachment_bytes)
+        .await?
+    {
+        return Err(AttachmentError::PlanTotal);
     }
     sqlx::query("INSERT INTO attachments (id, owner_id, created_at, size) VALUES ($1, $2, $3, $4)")
         .bind(id.to_vec())
@@ -480,6 +505,10 @@ async fn remove_attachment(
         .await?
         .rows_affected();
     if deleted == 1 && !charge(&mut *tx, account, -int(stored.size)).await? {
+        return Err(AttachmentError::Invalid);
+    }
+    if deleted == 1 && !plans::charge_attachments(&mut tx, account, -int(stored.size), None).await?
+    {
         return Err(AttachmentError::Invalid);
     }
     tx.commit().await?;

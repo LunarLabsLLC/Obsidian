@@ -502,7 +502,36 @@ record to delete the account again. Copies in server backups are removed when
 those backups expire (up to 56 days off-site on the Scala Studios hosted
 deployment).
 
+## Plans for paid services
+
+A self-hosted server starts on the `instance` plan: no alias cap, no attachment
+plan cap, and team hosting allowed. Safety ceilings such as
+`OBSIDIAN_DEFAULT_QUOTA_MB` and `OBSIDIAN_MAX_ATTACHMENT_MB` still apply to every
+account. Nothing is paywalled until you define a tighter plan and make it the
+default.
+
+Run these on the host with `OBSIDIAN_DATABASE_URL`:
+
+- `obsidian-server plan define <id> [--aliases N] [--attachment-mb N] [--file-mb N] [--team-hosting]`
+  creates a plan. An omitted limit means that capability has no plan cap.
+  `--attachment-mb` must stay below `OBSIDIAN_DEFAULT_QUOTA_MB`.
+- `obsidian-server plan default <id>` sets the plan every account receives.
+- `obsidian-server plan grant <account id> <plan id> [--until <RFC 3339>]` grants
+  a plan to one account. The most generous live grant wins over the default.
+- `obsidian-server plan revoke <grant id>` ends a grant.
+- `obsidian-server plan retire <id>` stops new grants of that plan.
+- `obsidian-server plan list` and `obsidian-server plan show <account id>`
+  inspect plans and one account's resolved limits.
+
+Each change appends `plan.defined`, `plan.retired`, `plan.default.changed`,
+`plan.grant.created` or `plan.grant.revoked` to the audit ledger with no secret
+values. Signed-in devices read the same summary from `GET /v1/entitlements`.
+When a paid attachment is refused the server answers `403` with
+`plan-limit-attachment-file` or `plan-limit-attachment-total`. Existing
+attachments stay downloadable and deletable. Vault items are never a plan limit.
+
 ## Block an account from the host
+
 
 To stop an abusive account without deleting its data, run these on the host
 with `OBSIDIAN_DATABASE_URL`:

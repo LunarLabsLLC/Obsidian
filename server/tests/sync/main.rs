@@ -5,6 +5,7 @@ mod common;
 mod deletion_operations;
 mod devices;
 mod emergency;
+mod entitlements;
 mod epochs;
 mod grants;
 mod held_requests;
