@@ -2,7 +2,8 @@
 
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    DirectoryEntry, IdentityKeys, MembershipChange, MembershipLog, Pin, Role, VerifiedIdentity,
+    DirectoryEntry, IdentityKeys, IssuerHead, MembershipChange, MembershipLog, Pin, Role,
+    VerifiedIdentity,
 };
 use obsidian_model::{Field, FieldKind, Item, ItemId, ItemKind, VaultId};
 
@@ -56,16 +57,22 @@ pub fn same(left: &Item, right: &Item) -> bool {
     left.to_cbor().unwrap().as_slice() == right.to_cbor().unwrap().as_slice()
 }
 
+pub const HEAD: IssuerHead = IssuerHead {
+    seq: 4,
+    hash: [0x11; 32],
+};
+
 pub fn shared_log(owner: &Person, epoch: u64, members: &[(&Person, Role)]) -> MembershipLog {
     let manager = (&owner.keys, &owner.verified());
-    let (mut log, _) = MembershipLog::genesis(VAULT, epoch, manager).unwrap();
+    let (mut log, _) = MembershipLog::genesis_at(VAULT, epoch, manager, HEAD).unwrap();
     for (member, role) in members {
-        log.issue(
+        log.issue_at(
             MembershipChange::Add {
                 member: member.account,
                 role: *role,
             },
             manager,
+            HEAD,
         )
         .unwrap();
     }
