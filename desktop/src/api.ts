@@ -302,6 +302,28 @@ export type SyncResult = {
   items: number;
 } & ({ state: 'synced' } | { state: 'maintenance'; banner: string | null });
 
+export type AccountDeletionAction = 'schedule' | 'cancel';
+
+export interface PendingDeletionOperation {
+  id: string;
+  action: AccountDeletionAction;
+  expiresAt: number | null;
+  legacyUnknown: boolean;
+}
+
+export interface DeletionResolution {
+  action: AccountDeletionAction;
+  outcome: string;
+  dueAt: number | null;
+}
+
+export interface AccountDeletionStatus {
+  dueAt: number | null;
+  blockingOrgs: string[];
+  pending: PendingDeletionOperation | null;
+  resolved: DeletionResolution | null;
+}
+
 export interface RecoveryClaim {
   id: string;
   startedAt: number;
@@ -424,6 +446,10 @@ export const api = {
   signIn: (server: string, account: string, password: string, secretKey: string) =>
     invoke<void>('sign_in', { server, account, password, secretKey }),
   syncNow: () => invoke<SyncResult | null>('sync_now'),
+  accountDeletionStatus: () => invoke<AccountDeletionStatus | null>('account_deletion_status'),
+  scheduleAccountDeletion: (password: string) =>
+    invoke<AccountDeletionStatus>('schedule_account_deletion', { password }),
+  cancelAccountDeletion: () => invoke<AccountDeletionStatus>('cancel_account_deletion'),
   restorePick: () => invoke<PickedBackup | null>('restore_pick'),
   restorePreview: (ticket: string, recoveryKey: string) =>
     invoke<RestoreReview>('restore_preview', { ticket, recoveryKey }),

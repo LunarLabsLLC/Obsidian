@@ -6,6 +6,7 @@ use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
 use crate::platform::{clipboard, files};
+use crate::sync::deletion::AccountDeletionView;
 use crate::sync::releases::{EmergencyRequest, RecoveryClaim};
 use crate::sync::server::Synced;
 use crate::transfer::import::Preview;
@@ -496,6 +497,27 @@ pub async fn deny_emergency_request(app: AppHandle, grant: String) -> AppResult<
 #[tauri::command]
 pub async fn sync_now(app: AppHandle) -> AppResult<Option<Synced>> {
     observe(app, |_, session| session.sync_now()).await
+}
+
+#[tauri::command]
+pub async fn account_deletion_status(app: AppHandle) -> AppResult<Option<AccountDeletionView>> {
+    observe(app, |_, session| session.account_deletion_status()).await
+}
+
+#[tauri::command]
+pub async fn schedule_account_deletion(
+    app: AppHandle,
+    password: Zeroizing<String>,
+) -> AppResult<AccountDeletionView> {
+    run(app, move |_, session| {
+        session.schedule_account_deletion(&password)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn cancel_account_deletion(app: AppHandle) -> AppResult<AccountDeletionView> {
+    run(app, |_, session| session.cancel_account_deletion()).await
 }
 
 #[tauri::command]

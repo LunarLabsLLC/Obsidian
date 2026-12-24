@@ -10,6 +10,7 @@ import {
   useState
 } from 'react';
 import {
+  type AccountDeletionStatus,
   accountName,
   api,
   type Detail,
@@ -40,6 +41,7 @@ import { SecurityCenter } from '../security/SecurityCenter';
 import { SharedLinks } from '../share/SharedLinks';
 import { canShare, shareSheet } from '../share/ShareSheet';
 import { connectServer } from './ConnectServer';
+import { AccountDeletionBanner } from './DeleteAccount';
 import { DetailView, showHistory } from './Detail';
 import { type FormMode, ItemForm } from './ItemForm';
 import { initials, matches, onWindows, recency, TYPES, typeOf, userLabel } from './model';
@@ -68,7 +70,7 @@ type Page =
   | { kind: 'settings'; tab: SettingsTab }
   | { kind: 'import'; back: Page }
   | { kind: 'restore'; back: Page };
-type Sync = 'local' | 'syncing' | 'synced' | 'maintenance' | 'offline' | 'unavailable' | 'failed';
+type Sync = 'local' | 'syncing' | 'synced' | 'maintenance' | 'offline' | 'unavailable' | 'account-gone' | 'failed';
 type Sort = 'recent' | 'title' | 'created';
 
 const SORTS: [Sort, string][] = [
@@ -84,6 +86,7 @@ const SYNC_LABEL: Record<Sync, string> = {
   maintenance: 'Maintenance',
   offline: 'Offline',
   unavailable: 'Server unavailable',
+  'account-gone': 'Account deleted',
   failed: 'Not synced'
 };
 const MOD = 'Ctrl+';
@@ -144,6 +147,10 @@ export function Vault({
   const [sync, setSync] = useState<Sync>('local');
   const [signingOut, setSigningOut] = useState(false);
   const [maintenanceBanner, setMaintenanceBanner] = useState<string | null>(null);
+  const [deletion, setDeletion] = useState<AccountDeletionStatus | null>(null);
+  const [deletionDismissed, setDeletionDismissed] = useState(false);
+  const [deletionBusy, setDeletionBusy] = useState(false);
+  const [accountGone, setAccountGone] = useState(false);
   const syncScope = useRef<{ latest: number } | null>(null);
   const [flash, setFlash] = useState<{ handle: number; text: string } | null>(null);
   const [failure, setFailure] = useState('');
@@ -168,7 +175,7 @@ export function Vault({
 
   const items = snapshot?.items ?? [];
   const vaults = snapshot?.vaults ?? [];
-  const linked = Boolean(status.server && snapshot?.linked && !signingOut);
+  const linked = Boolean(status.server && snapshot?.linked && !signingOut && !accountGone);
   const rail = collapsed || layout !== 'wide';
 
   useLayoutEffect(() => {
@@ -266,14 +273,64 @@ export function Vault({
     [onLock]
   );
 
+  const markAccountGone = useCallback(() => {
+    syncScope.current = null;
+    clearTimeout(syncTimer.current);
+    setAccountGone(true);
+    setDeletion(null);
+    setMaintenanceBanner(null);
+    setSync('account-gone');
+  }, []);
+
+  const applyDeletion = useCallback((next: AccountDeletionStatus | null) => {
+    setDeletion(next);
+    if (next?.dueAt == null) setDeletionDismissed(false);
+  }, []);
+
+  const refreshDeletion = useCallback(async () => {
+    if (!status.server || accountGone || signingOut) return;
+    setDeletionBusy(true);
+    try {
+      const next = await api.accountDeletionStatus();
+      if (!mounted.current) return;
+      applyDeletion(next);
+    } catch (error) {
+      if (!mounted.current) return;
+      const code = errorCode(error);
+      if (code === 'locked') onLock();
+      else if (code === 'account-gone') markAccountGone();
+    } finally {
+      if (mounted.current) setDeletionBusy(false);
+    }
+  }, [status.server, accountGone, signingOut, applyDeletion, onLock, markAccountGone]);
+
+  const cancelDeletion = useCallback(async () => {
+    if (deletionBusy) return;
+    setDeletionBusy(true);
+    try {
+      const next = await api.cancelAccountDeletion();
+      if (!mounted.current) return;
+      applyDeletion(next);
+      if (!next.pending && next.dueAt == null) announce('Your account stays');
+    } catch (error) {
+      if (!mounted.current) return;
+      const code = errorCode(error);
+      if (code === 'locked') onLock();
+      else if (code === 'account-gone') markAccountGone();
+      else setFailure(errorText(error));
+    } finally {
+      if (mounted.current) setDeletionBusy(false);
+    }
+  }, [deletionBusy, applyDeletion, onLock, markAccountGone]);
+
   useLayoutEffect(() => {
     syncScope.current = linked ? { latest: 0 } : null;
-    setSync(linked ? 'syncing' : 'local');
+    setSync(accountGone ? 'account-gone' : linked ? 'syncing' : 'local');
     setMaintenanceBanner(null);
     return () => {
       syncScope.current = null;
     };
-  }, [linked, status.server]);
+  }, [linked, status.server, accountGone]);
 
   const runSync = useCallback(async () => {
     const scope = syncScope.current;
@@ -286,16 +343,25 @@ export function Vault({
       if (!isCurrent()) return;
       setSync(result?.state ?? 'local');
       setMaintenanceBanner(result?.state === 'maintenance' ? result.banner : null);
-      if (result) await reload(isCurrent);
+      if (result) {
+        await reload(isCurrent);
+        if (isCurrent()) void refreshDeletion();
+      }
     } catch (error) {
       if (!isCurrent()) return;
       const code = errorCode(error);
       if (code === 'locked') return onLock();
+      if (code === 'account-gone') {
+        markAccountGone();
+        await reload();
+        return;
+      }
       setMaintenanceBanner(null);
       setSync(code === 'unreachable' ? 'offline' : code === 'sync-unavailable' ? 'unavailable' : 'failed');
       await reload(isCurrent);
+      if (isCurrent()) void refreshDeletion();
     }
-  }, [reload, onLock]);
+  }, [reload, onLock, refreshDeletion, markAccountGone]);
 
   const changed = useCallback(async () => {
     await reload();
@@ -1339,7 +1405,7 @@ export function Vault({
                   {sync !== 'local' && (
                     <Icon
                       name={
-                        sync === 'maintenance'
+                        sync === 'maintenance' || sync === 'account-gone'
                           ? 'status.warning'
                           : sync === 'offline' || sync === 'unavailable' || sync === 'failed'
                             ? 'state.offline'
@@ -1506,6 +1572,21 @@ export function Vault({
               </div>
             </div>
             <div className="list-pane__tools">
+              {status.server &&
+                (accountGone || deletion?.pending != null || (deletion?.dueAt != null && !deletionDismissed)) && (
+                  <AccountDeletionBanner
+                    server={status.server}
+                    account={status.account}
+                    deletion={deletion}
+                    accountGone={accountGone}
+                    busy={deletionBusy}
+                    onKeepAccount={() => void cancelDeletion()}
+                    onCheckAgain={() => void refreshDeletion()}
+                    onLater={deletion?.dueAt != null ? () => setDeletionDismissed(true) : undefined}
+                    onLock={onLock}
+                    onSignOut={signOut}
+                  />
+                )}
               {notKept && (
                 <div className="banner status--warning">
                   <Icon name="status.warning" />
@@ -1679,6 +1760,9 @@ export function Vault({
               status={status}
               syncLabel={syncLabel}
               maintenance={sync === 'maintenance'}
+              deletion={deletion}
+              accountGone={accountGone}
+              deletionBusy={deletionBusy}
               onTab={showSettings}
               onStatus={onStatus}
               onLock={onLock}
@@ -1695,6 +1779,10 @@ export function Vault({
               onOpenBackup={() => setPage({ kind: 'restore', back: page })}
               onConnect={connect}
               onSignOut={signOut}
+              onCheckDeletion={() => void refreshDeletion()}
+              onCancelDeletion={() => void cancelDeletion()}
+              onDeletionChange={applyDeletion}
+              onAccountGone={markAccountGone}
             />
           )}
           {page?.kind === 'import' && (
