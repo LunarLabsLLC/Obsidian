@@ -103,6 +103,7 @@ async fn a_free_limit_stops_the_newest_aliases_and_restores_them_inside_thirty_d
         );
         drop(connection);
         grant(&db.pool, owner, "plus", None).await.unwrap();
+        let now = obsidian_server::state::now_secs();
         let mut connection = db.pool.acquire().await.unwrap();
         let restored = aliases::states(&mut connection, owner, now).await.unwrap();
         assert!(
@@ -115,6 +116,7 @@ async fn a_free_limit_stops_the_newest_aliases_and_restores_them_inside_thirty_d
             .await
             .unwrap();
         revoke(&db.pool, live[0].id).await.unwrap();
+        let now = obsidian_server::state::now_secs();
         let mut connection = db.pool.acquire().await.unwrap();
         aliases::states(&mut connection, owner, now).await.unwrap();
         drop(connection);
