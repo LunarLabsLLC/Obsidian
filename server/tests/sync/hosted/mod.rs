@@ -1,4 +1,5 @@
 mod deletion;
+mod recovery;
 mod registration;
 mod self_hosted;
 mod sessions;
@@ -122,11 +123,6 @@ impl Hosted {
         Self::open(|dir| Some(sqlite_url(dir)), |_| {}).unwrap()
     }
 
-    fn postgres() -> Option<Self> {
-        let url = Runtime::new().unwrap().block_on(postgres_url())?;
-        Self::open(|_| Some(url), |_| {})
-    }
-
     fn db(&self) -> &AnyPool {
         &self.h.server.state.db
     }
@@ -247,9 +243,13 @@ impl Hosted {
 }
 
 fn on_both(check: impl Fn(&Hosted)) {
-    check(&Hosted::sqlite());
-    if let Some(hosted) = Hosted::postgres() {
-        check(&hosted);
+    on_both_with(|_| {}, check);
+}
+
+fn on_both_with(change: fn(&mut Config), check: impl Fn(&Hosted)) {
+    check(&Hosted::open(|dir| Some(sqlite_url(dir)), change).unwrap());
+    if let Some(url) = Runtime::new().unwrap().block_on(postgres_url()) {
+        check(&Hosted::open(|_| Some(url), change).unwrap());
     }
 }
 

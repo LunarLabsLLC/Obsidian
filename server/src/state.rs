@@ -92,6 +92,7 @@ impl SessionGrant {
     pub const fn allows(self, action: SessionUse, hosted: bool) -> bool {
         match (self, hosted) {
             (Self::Password | Self::Recovery(_), false) => true,
+            (Self::Recovery(_), true) => matches!(action, SessionUse::ChangeCredential),
             (Self::Hosted { ticket, .. }, true) => matches!(
                 (ticket, action),
                 (

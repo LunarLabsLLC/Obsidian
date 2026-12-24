@@ -382,12 +382,12 @@ mod tests {
             ticket,
             registration: [3; 16],
         };
-        let local = [SessionGrant::Password, SessionGrant::Recovery([3; 16])];
+        let recovery = SessionGrant::Recovery([3; 16]);
         for action in [EnrolDevice, OpenConsole, ChangeCredential, DeleteAccount] {
-            for grant in local {
-                assert!(grant.allows(action, false));
-                assert!(!grant.allows(action, true));
-            }
+            assert!(SessionGrant::Password.allows(action, false));
+            assert!(!SessionGrant::Password.allows(action, true));
+            assert!(recovery.allows(action, false));
+            assert_eq!(recovery.allows(action, true), action == ChangeCredential);
             let signs_in = matches!(action, EnrolDevice | OpenConsole);
             assert_eq!(hosted(TicketKind::SignIn).allows(action, true), signs_in);
             assert_eq!(hosted(TicketKind::Confirm).allows(action, true), !signs_in);

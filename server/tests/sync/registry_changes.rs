@@ -994,10 +994,18 @@ fn device_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Device, R
 }
 
 fn owner_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Owner, Device, RecoveryKey) {
-    let mut session = h.session();
     let owner = h.owner();
+    let (session, device, recovery) = with_recovery_key(h, &owner);
+    (session, owner, device, recovery)
+}
+
+pub(super) fn with_recovery_key<'h>(
+    h: &'h Harness,
+    owner: &Owner,
+) -> (Session<Wire<'h>>, Device, RecoveryKey) {
+    let mut session = h.session();
     let recovery = RecoveryKey::generate().unwrap();
-    let mut device = registered_device(h, &mut session, &owner, |store| {
+    let mut device = registered_device(h, &mut session, owner, |store| {
         store.install_recovery_key(&recovery, true).unwrap();
     });
     session.push(&mut device.client, &mut device.store).unwrap();
@@ -1005,7 +1013,7 @@ fn owner_with_recovery_key<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Owner, Dev
         stored_recovery(h, device.client.state().account().0).is_some(),
         "the account was created without a cached recovery key"
     );
-    (session, owner, device, recovery)
+    (session, device, recovery)
 }
 
 fn stored_recovery(h: &Harness, account: [u8; 16]) -> Option<([u8; 32], [u8; 32])> {
@@ -1033,6 +1041,17 @@ fn recovery_post(
     recovery_id: RecoveryId,
     path: &str,
 ) -> HttpResponse {
+    session
+        .send(recovery_request(account, key, recovery_id, path))
+        .unwrap()
+}
+
+pub(super) fn recovery_request(
+    account: [u8; 16],
+    key: &SigningKey,
+    recovery_id: RecoveryId,
+    path: &str,
+) -> HttpRequest {
     let body = RecoveryStartRequest { account }.to_cbor();
     let url = format!("{PUBLIC_URL}{path}");
     let stamp = stamp();
@@ -1046,9 +1065,7 @@ fn recovery_post(
         recovery_id,
     )
     .unwrap();
-    session
-        .send(HttpRequest::from_recovery(&proof, body))
-        .unwrap()
+    HttpRequest::from_recovery(&proof, body)
 }
 
 #[test]
@@ -1260,25 +1277,33 @@ fn release(
         account,
         &recovery.signing_key(),
         recovery.recovery_id(),
-        &format!(
-            "/v1/recovery/claims/{}/release",
-            data_encoding::HEXLOWER.encode(&id)
-        ),
+        &release_path(id),
     );
     assert_eq!(released.status, 200);
     RecoveryRelease::from_cbor(&released.body).unwrap()
 }
 
+pub(super) fn release_path(id: [u8; 16]) -> String {
+    format!(
+        "/v1/recovery/claims/{}/release",
+        data_encoding::HEXLOWER.encode(&id)
+    )
+}
+
 fn owner_ready_for_release<'h>(h: &'h Harness) -> (Session<Wire<'h>>, Owner, Device, RecoveryKey) {
     let ready = owner_with_recovery_key(h);
+    store_identity(h, &ready.1);
+    ready
+}
+
+pub(super) fn store_identity(h: &Harness, owner: &Owner) {
     h.rt.block_on(obsidian_server::store::accounts::set_sign_in(
         &h.server.state.db,
-        ready.1.account.id,
+        owner.account.id,
         b"sign-in identity",
         None,
     ))
     .unwrap();
-    ready
 }
 
 fn enrol_released(
