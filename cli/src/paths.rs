@@ -60,6 +60,10 @@ impl Paths {
     pub fn ssh_agent_socket(&self) -> PathBuf {
         self.runtime.join("ssh-agent.sock")
     }
+
+    pub fn deletion_operation(&self) -> PathBuf {
+        self.data.join("account-deletion-operation.json")
+    }
 }
 
 pub fn private_dir(path: &Path) -> Result<(), CliError> {
