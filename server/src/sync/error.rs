@@ -72,6 +72,28 @@ impl SyncFailure {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, SyncErrorCode::QuotaExceeded)
     }
 
+    pub const fn plan_limit_aliases() -> Self {
+        Self::new(StatusCode::FORBIDDEN, SyncErrorCode::PlanLimitAliases)
+    }
+
+    pub const fn plan_limit_attachment_total() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            SyncErrorCode::PlanLimitAttachmentTotal,
+        )
+    }
+
+    pub const fn plan_limit_attachment_file() -> Self {
+        Self::new(
+            StatusCode::FORBIDDEN,
+            SyncErrorCode::PlanLimitAttachmentFile,
+        )
+    }
+
+    pub const fn plan_limit_team_hosting() -> Self {
+        Self::new(StatusCode::FORBIDDEN, SyncErrorCode::PlanLimitTeamHosting)
+    }
+
     pub const fn rate_limited() -> Self {
         Self::new(StatusCode::TOO_MANY_REQUESTS, SyncErrorCode::RateLimited)
     }

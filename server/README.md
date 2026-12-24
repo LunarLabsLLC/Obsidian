@@ -16,6 +16,7 @@ Run `obsidian-server healthcheck` with the same environment to check that a runn
 | `obsidian-server admin grant \| recover \| revoke <ACCOUNT_HEX>` | Grant, recover, or revoke an instance admin account (requires the server environment) |
 | `obsidian-server admin list [--json]` | List current instance admin account IDs and grant timestamps from `OBSIDIAN_DATABASE_URL` (read-only) |
 | `obsidian-server account delete \| cancel <ACCOUNT_HEX>` | Schedule the deletion of one account after the normal 7-day wait, or cancel it (requires the server environment) |
+| `obsidian-server plan define \| retire \| default \| grant \| revoke \| list \| show` | Define paid-service plans, grant or revoke them on an account, and inspect the resolved limits. A fresh instance defaults to `instance`, which sets no plan limit |
 | `obsidian-server operator-key add <NAME> <PUBKEY_HEX> <SCOPE> \| revoke <CREDENTIAL_HEX> \| list [--json]` | Register, revoke, or list Ed25519 credentials for the private operator API (`identity`, `identity:read`, `identity:write`) |
 | `obsidian-server audit-export [--org <ORG_HEX>] [--after <SEQ>] [--limit <COUNT>] [--out <FILE>]` | Verify the hash-chained audit ledger and export entries as JSON Lines |
 | `obsidian-server audit-export --start [--out <FILE>]` | Print the signed checkpoint that a log with removed entries starts from |

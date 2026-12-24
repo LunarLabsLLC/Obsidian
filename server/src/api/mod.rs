@@ -17,6 +17,7 @@ use crate::serve::slow_body::refuse_slow_bodies;
 pub fn router(state: AppState) -> Router {
     let signed = Router::new()
         .route("/v1/devices", get(device::list))
+        .route("/v1/entitlements", get(crate::entitlement::read))
         .route("/v1/instance/settings", get(instance::settings))
         .route_layer(from_fn_with_state(state.clone(), proof::require_proof));
     let writes = Router::new()

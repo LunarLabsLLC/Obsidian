@@ -4,6 +4,7 @@ pub mod api;
 pub mod audit;
 pub mod auth;
 pub mod config;
+pub mod entitlement;
 pub mod instance;
 pub mod mail;
 pub mod operator;

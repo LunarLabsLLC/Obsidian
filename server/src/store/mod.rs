@@ -14,6 +14,7 @@ pub mod operator;
 pub mod org_recovery;
 pub mod orgs;
 pub mod pending;
+pub mod plans;
 pub mod recovery;
 pub mod service_accounts;
 pub mod sync;

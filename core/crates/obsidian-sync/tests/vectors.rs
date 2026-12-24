@@ -2070,6 +2070,74 @@ fn render_api() -> Value {
             "cbor_hex": hex::encode(err_rate.to_cbor().unwrap()),
         }),
         json!({
+            "name": "sync error body (plan-limit-aliases)",
+            "type": "sync_error_body",
+            "fields": {
+                "v": 1,
+                "error": "plan-limit-aliases",
+            },
+            "cbor_hex": hex::encode(
+                SyncErrorBody {
+                    error: SyncErrorCode::PlanLimitAliases,
+                    head: None,
+                    retry_after: None,
+                }
+                .to_cbor()
+                .unwrap()
+            ),
+        }),
+        json!({
+            "name": "sync error body (plan-limit-attachment-total)",
+            "type": "sync_error_body",
+            "fields": {
+                "v": 1,
+                "error": "plan-limit-attachment-total",
+            },
+            "cbor_hex": hex::encode(
+                SyncErrorBody {
+                    error: SyncErrorCode::PlanLimitAttachmentTotal,
+                    head: None,
+                    retry_after: None,
+                }
+                .to_cbor()
+                .unwrap()
+            ),
+        }),
+        json!({
+            "name": "sync error body (plan-limit-attachment-file)",
+            "type": "sync_error_body",
+            "fields": {
+                "v": 1,
+                "error": "plan-limit-attachment-file",
+            },
+            "cbor_hex": hex::encode(
+                SyncErrorBody {
+                    error: SyncErrorCode::PlanLimitAttachmentFile,
+                    head: None,
+                    retry_after: None,
+                }
+                .to_cbor()
+                .unwrap()
+            ),
+        }),
+        json!({
+            "name": "sync error body (plan-limit-team-hosting)",
+            "type": "sync_error_body",
+            "fields": {
+                "v": 1,
+                "error": "plan-limit-team-hosting",
+            },
+            "cbor_hex": hex::encode(
+                SyncErrorBody {
+                    error: SyncErrorCode::PlanLimitTeamHosting,
+                    head: None,
+                    retry_after: None,
+                }
+                .to_cbor()
+                .unwrap()
+            ),
+        }),
+        json!({
             "name": "sync error body (head-moved with head ref)",
             "type": "sync_error_body",
             "fields": {

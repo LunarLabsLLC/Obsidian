@@ -322,6 +322,13 @@ crates = ["obsidian-sync"]
 change = "operator proofs: obsidian-sync gained OPERATOR_PROOF_LABEL (obsidian/v1/operator-proof) and RequestProof::sign_operator, verify_operator_signature and verify_operator, fixing the account slot to zero and placing the operator credential ID in the device slot so device proofs and operator proofs never cross-verify"
 reason = "issue #729; operator API authentication for hosted account deletion"
 
+[[diverged]]
+date = "2026-12-24"
+crates = ["obsidian-sync"]
+change = "plan limits: SyncErrorCode gained PlanLimitAliases, PlanLimitAttachmentTotal, PlanLimitAttachmentFile and PlanLimitTeamHosting so a paid-service refusal is distinct from the instance safety ceiling"
+vectors = ["sync/api.json: plan-limit-aliases, plan-limit-attachment-total, plan-limit-attachment-file and plan-limit-team-hosting error bodies"]
+reason = "issue #698; entitlement checks fail closed on the server"
+
 [fuzz]
 ported = [
   "backup_decode",

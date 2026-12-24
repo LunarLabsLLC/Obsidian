@@ -1232,6 +1232,10 @@ pub enum SyncErrorCode {
     InviteInvalid,
     EpochRequired,
     Unsupported,
+    PlanLimitAliases,
+    PlanLimitAttachmentTotal,
+    PlanLimitAttachmentFile,
+    PlanLimitTeamHosting,
     Other(String),
 }
 
@@ -1253,6 +1257,10 @@ impl SyncErrorCode {
             Self::InviteInvalid => "invite-invalid",
             Self::EpochRequired => "epoch-required",
             Self::Unsupported => "unsupported",
+            Self::PlanLimitAliases => "plan-limit-aliases",
+            Self::PlanLimitAttachmentTotal => "plan-limit-attachment-total",
+            Self::PlanLimitAttachmentFile => "plan-limit-attachment-file",
+            Self::PlanLimitTeamHosting => "plan-limit-team-hosting",
             Self::Other(code) => code.as_str(),
         }
     }
@@ -1284,6 +1292,10 @@ impl SyncErrorCode {
             "invite-invalid" => Self::InviteInvalid,
             "epoch-required" => Self::EpochRequired,
             "unsupported" => Self::Unsupported,
+            "plan-limit-aliases" => Self::PlanLimitAliases,
+            "plan-limit-attachment-total" => Self::PlanLimitAttachmentTotal,
+            "plan-limit-attachment-file" => Self::PlanLimitAttachmentFile,
+            "plan-limit-team-hosting" => Self::PlanLimitTeamHosting,
             other => Self::Other(other.to_owned()),
         })
     }

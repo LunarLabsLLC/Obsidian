@@ -763,6 +763,22 @@ fn api_messages_round_trip_and_enforce_caps() {
         SyncErrorBody::from_cbor(&err_blocked.to_cbor().unwrap()).unwrap(),
         err_blocked
     );
+    for error in [
+        SyncErrorCode::PlanLimitAliases,
+        SyncErrorCode::PlanLimitAttachmentTotal,
+        SyncErrorCode::PlanLimitAttachmentFile,
+        SyncErrorCode::PlanLimitTeamHosting,
+    ] {
+        let body = SyncErrorBody {
+            error,
+            head: None,
+            retry_after: None,
+        };
+        assert_eq!(
+            SyncErrorBody::from_cbor(&body.to_cbor().unwrap()).unwrap(),
+            body
+        );
+    }
     let err_rate = SyncErrorBody {
         error: SyncErrorCode::RateLimited,
         head: None,

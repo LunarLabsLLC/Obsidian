@@ -2,6 +2,7 @@
 mod common;
 
 mod account;
+mod plan;
 
 use std::process::Output;
 use std::sync::atomic::{AtomicU8, Ordering};

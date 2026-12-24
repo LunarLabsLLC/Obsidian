@@ -23,6 +23,9 @@ impl From<AttachmentError> for SyncFailure {
             AttachmentError::Conflict => Self::conflict(),
             AttachmentError::Maintenance => crate::api::error::ApiError::Maintenance.into(),
             AttachmentError::Quota | AttachmentError::TooMany => Self::quota_exceeded(),
+            AttachmentError::PlanFile => Self::plan_limit_attachment_file(),
+            AttachmentError::PlanTotal => Self::plan_limit_attachment_total(),
+            AttachmentError::PlanUnavailable => Self::busy(),
             AttachmentError::Database(error) => error.into(),
             AttachmentError::Blob(error) => {
                 tracing::error!(%error, "attachment storage failed");
