@@ -467,7 +467,9 @@ the dates and the active sync devices' public signing keys.
 `OBSIDIAN_DELETION_RECORD_DAYS` removes the record and those device keys after
 that many days, keeping only the account ID so that it cannot be registered
 again. Choose more days than you keep backups: a restored backup needs the
-record to delete the account again.
+record to delete the account again. Copies in server backups are removed when
+those backups expire (up to 56 days off-site on the Scala Studios hosted
+deployment).
 
 ## Update
 

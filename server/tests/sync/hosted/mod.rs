@@ -1,3 +1,4 @@
+mod deletion;
 mod registration;
 mod self_hosted;
 mod sessions;
@@ -26,6 +27,7 @@ use super::common::{
 use super::*;
 
 const SIGN_IN: &str = "/v1/auth/hosted";
+const OPERATOR_URL: &str = "https://operator.obsidian.test";
 
 fn next_ip() -> String {
     static NEXT: AtomicU16 = AtomicU16::new(1);

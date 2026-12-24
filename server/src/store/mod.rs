@@ -9,6 +9,7 @@ pub mod hosted;
 pub(crate) mod instance;
 pub mod links;
 pub mod membership;
+pub mod operator;
 pub mod org_recovery;
 pub mod orgs;
 pub mod pending;

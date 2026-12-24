@@ -6,11 +6,13 @@ pub mod auth;
 pub mod config;
 pub mod instance;
 pub mod mail;
+pub mod operator;
 pub mod serve;
 pub mod state;
 pub mod store;
 pub mod sync;
 
 pub use api::router;
-pub use config::{Config, ConfigError, SignupMode};
+pub use config::{Config, ConfigError, OperatorApiConfig, SignupMode};
+pub use operator::router as operator_router;
 pub use state::{AppState, StartError};

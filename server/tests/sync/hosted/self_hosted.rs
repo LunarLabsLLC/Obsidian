@@ -104,3 +104,62 @@ fn a_closed_self_hosted_server_still_refuses_sign_up() {
     let started = start_sign_up(&server, CLIENT_IP, None, None, &headers);
     refused(&rt.block_on(started).err().unwrap(), 403, "signup-closed");
 }
+
+#[test]
+fn self_hosted_servers_never_expose_operator_identity_routes() {
+    use axum::body::Body;
+    use axum::extract::connect_info::MockConnectInfo;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use obsidian_server::{OperatorApiConfig, operator_router};
+    use tower::ServiceExt;
+
+    let check = |url: String| {
+        let rt = Runtime::new().unwrap();
+        let dir = temp_dir();
+        let mut cfg = config(&dir, url, SignupMode::Open);
+        cfg.operator_api = Some(OperatorApiConfig {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            url: OPERATOR_URL.to_owned(),
+        });
+        let server = rt.block_on(start(cfg));
+        let peer = std::net::SocketAddr::from(([127, 0, 0, 1], 42000));
+        let op_app = operator_router(server.state.clone()).layer(MockConnectInfo(peer));
+        let send_op = |method: Method, path: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .body(Body::empty())
+                .unwrap();
+            let response = rt.block_on(op_app.clone().oneshot(request)).unwrap();
+            let status = response.status().as_u16();
+            let body = rt
+                .block_on(response.into_body().collect())
+                .unwrap()
+                .to_bytes()
+                .to_vec();
+            (status, body)
+        };
+        let unknown = send_op(Method::GET, "/operator/v1/nothing-here");
+        assert_eq!(unknown.0, 404);
+        for (method, path) in [
+            (Method::POST, "/operator/v1/identity/delete"),
+            (Method::GET, "/operator/v1/identity/deletions"),
+            (
+                Method::GET,
+                "/operator/v1/identity/blockers?owner_ref=01010101010101010101010101010101",
+            ),
+        ] {
+            let op_reply = send_op(method.clone(), path);
+            assert_eq!(op_reply, unknown, "{method} {path}");
+            let pub_reply = rt.block_on(server.send(method, path, CLIENT_IP, &[], Vec::new()));
+            assert_eq!(pub_reply.status.as_u16(), 404);
+            assert_eq!(pub_reply.decode::<ErrorBody>().error, "not-found");
+        }
+    };
+    let dir = temp_dir();
+    check(sqlite_url(&dir));
+    if let Some(url) = Runtime::new().unwrap().block_on(postgres_url()) {
+        check(url);
+    }
+}

@@ -146,6 +146,9 @@ pub enum Event {
     AccountDeleted,
     AccountDeletionNoticeSent,
     AuditEntriesRemoved,
+    OperatorCredentialAdded,
+    OperatorCredentialRevoked,
+    OperatorRequestRefused,
 }
 
 impl Event {
@@ -214,6 +217,9 @@ impl Event {
             Self::AccountDeleted => "account.deleted",
             Self::AccountDeletionNoticeSent => "account.deletion.notice.sent",
             Self::AuditEntriesRemoved => "audit.entries.removed",
+            Self::OperatorCredentialAdded => "operator.credential.added",
+            Self::OperatorCredentialRevoked => "operator.credential.revoked",
+            Self::OperatorRequestRefused => "operator.request.refused",
         }
     }
 }

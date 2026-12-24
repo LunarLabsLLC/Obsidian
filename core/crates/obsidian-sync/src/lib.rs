@@ -54,8 +54,8 @@ pub use pairing_session::{
     PairingScan, PendingPairing, VerifiedPairing,
 };
 pub use proof::{
-    HttpMethod, MAX_PROOF_HEADER_LEN, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION, RECOVERY_PROOF_LABEL,
-    REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window,
+    HttpMethod, MAX_PROOF_HEADER_LEN, OPERATOR_PROOF_LABEL, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION,
+    RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window,
 };
 pub use sign_in::{SignIn, SignInAppend, SignInSetup};
 pub use url::{
