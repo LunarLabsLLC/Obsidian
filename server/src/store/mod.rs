@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod admins;
 pub mod blobs;
+pub mod blocks;
 pub mod deletion;
 pub mod devices;
 pub mod emergency;
@@ -9,6 +10,7 @@ pub mod hosted;
 pub(crate) mod instance;
 pub mod links;
 pub mod membership;
+pub mod operator;
 pub mod org_recovery;
 pub mod orgs;
 pub mod pending;

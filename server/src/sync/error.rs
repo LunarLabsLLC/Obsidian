@@ -41,6 +41,10 @@ impl SyncFailure {
         Self::new(StatusCode::GONE, SyncErrorCode::AccountGone)
     }
 
+    pub const fn account_blocked() -> Self {
+        Self::new(StatusCode::FORBIDDEN, SyncErrorCode::AccountBlocked)
+    }
+
     pub const fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, SyncErrorCode::NotFound)
     }
@@ -53,13 +57,6 @@ impl SyncFailure {
         Self::new(
             StatusCode::FORBIDDEN,
             SyncErrorCode::Other("forbidden".to_owned()),
-        )
-    }
-
-    pub fn hosted_recovery_unavailable() -> Self {
-        Self::new(
-            StatusCode::FORBIDDEN,
-            SyncErrorCode::Other("hosted-recovery-unavailable".to_owned()),
         )
     }
 
@@ -151,6 +148,7 @@ impl IntoResponse for SyncFailure {
 impl From<sqlx::Error> for SyncFailure {
     fn from(error: sqlx::Error) -> Self {
         match ApiError::from(error) {
+            ApiError::AccountBlocked => Self::account_blocked(),
             ApiError::Busy => Self::busy(),
             _ => Self::internal(),
         }
@@ -160,11 +158,16 @@ impl From<sqlx::Error> for SyncFailure {
 impl From<ApiError> for SyncFailure {
     fn from(error: ApiError) -> Self {
         match error {
+            ApiError::AccountBlocked => Self::account_blocked(),
             ApiError::Busy => Self::busy(),
             ApiError::RateLimited => Self::rate_limited(),
             ApiError::Maintenance => {
                 Self::new(StatusCode::SERVICE_UNAVAILABLE, SyncErrorCode::Maintenance)
             }
+            ApiError::TicketInvalid => Self::new(
+                error.status(),
+                SyncErrorCode::Other(error.code().to_owned()),
+            ),
             _ => Self::internal(),
         }
     }

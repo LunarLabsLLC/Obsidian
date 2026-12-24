@@ -50,6 +50,7 @@ pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
 pub const LINKS_PER_HOUR: u32 = 60;
 pub const DELETION_OPERATIONS_PER_HOUR: u32 = 60;
+pub const OPERATOR_REQUESTS_PER_MINUTE: u32 = 300;
 pub const LINK_REQUESTS_PER_SOURCE_PER_MINUTE: u32 = 240;
 pub const WRONG_PASSCODES_PER_LINK: u32 = 10;
 pub const SNAPSHOT_PULLS_PER_MINUTE: u32 = 2;
@@ -91,6 +92,7 @@ impl SessionGrant {
     pub const fn allows(self, action: SessionUse, hosted: bool) -> bool {
         match (self, hosted) {
             (Self::Password | Self::Recovery(_), false) => true,
+            (Self::Recovery(_), true) => matches!(action, SessionUse::ChangeCredential),
             (Self::Hosted { ticket, .. }, true) => matches!(
                 (ticket, action),
                 (
@@ -139,6 +141,7 @@ pub struct Inner {
     pub link_source_limiter: RateLimit,
     pub link_passcode_limiter: RateLimit,
     pub snapshot_limiter: RateLimit,
+    pub operator_limiter: RateLimit,
     pub receipt_key: SigningKey,
     pub ledger: Mutex<()>,
     pub writes: Option<Mutex<()>>,
@@ -151,6 +154,7 @@ pub struct Inner {
     pub pinned_two_step_minimum: Option<TwoStepMinimum>,
     pub audit_retention: Option<AuditRetention>,
     pub hosted: Option<TrustedKeys>,
+    pub operator_url: Option<String>,
 }
 
 #[derive(Clone)]
@@ -266,6 +270,7 @@ impl AppState {
                 snapshot_reads_per_minute(config.default_quota_bytes),
                 minute,
             ),
+            operator_limiter: RateLimit::new("operator", OPERATOR_REQUESTS_PER_MINUTE, minute),
             receipt_key,
             ledger: Mutex::new(()),
             writes: (store::Dialect::from_url(&config.database_url)
@@ -280,6 +285,10 @@ impl AppState {
             pinned_two_step_minimum: config.pinned_two_step_minimum,
             audit_retention: config.audit_retention,
             hosted,
+            operator_url: config
+                .operator_api
+                .as_ref()
+                .map(|operator| operator.url.clone()),
         })))
     }
 }

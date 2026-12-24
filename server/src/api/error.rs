@@ -11,10 +11,12 @@ pub enum ApiError {
     InvalidRequest,
     Unauthorized,
     SignupClosed,
+    AccountBlocked,
     TicketInvalid,
     SecondFactorRequired,
     AccountExists,
     NoAccount,
+    Conflict,
     NotFound,
     UnsupportedMediaType,
     RequestTimeout,
@@ -29,8 +31,10 @@ impl ApiError {
         match self {
             Self::Malformed | Self::InvalidRequest => StatusCode::BAD_REQUEST,
             Self::Unauthorized | Self::TicketInvalid => StatusCode::UNAUTHORIZED,
-            Self::SignupClosed | Self::SecondFactorRequired => StatusCode::FORBIDDEN,
-            Self::AccountExists | Self::NoAccount => StatusCode::CONFLICT,
+            Self::SignupClosed | Self::AccountBlocked | Self::SecondFactorRequired => {
+                StatusCode::FORBIDDEN
+            }
+            Self::AccountExists | Self::NoAccount | Self::Conflict => StatusCode::CONFLICT,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::UnsupportedMediaType => StatusCode::UNSUPPORTED_MEDIA_TYPE,
             Self::RequestTimeout => StatusCode::REQUEST_TIMEOUT,
@@ -46,10 +50,12 @@ impl ApiError {
             Self::InvalidRequest => "invalid-request",
             Self::Unauthorized => "unauthorized",
             Self::SignupClosed => "signup-closed",
+            Self::AccountBlocked => "account-blocked",
             Self::TicketInvalid => "ticket-invalid",
             Self::SecondFactorRequired => "second-factor-required",
             Self::AccountExists => "account-exists",
             Self::NoAccount => "no-account",
+            Self::Conflict => "conflict",
             Self::NotFound => "not-found",
             Self::UnsupportedMediaType => "unsupported-media-type",
             Self::RequestTimeout => "request-timeout",

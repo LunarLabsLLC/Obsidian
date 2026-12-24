@@ -89,6 +89,12 @@ impl SyncResponse {
             {
                 return Err(ObsidianError::AccountGone);
             }
+            if self.status == 403
+                && SyncErrorBody::from_cbor(&self.body)
+                    .is_ok_and(|body| body.error == SyncErrorCode::AccountBlocked)
+            {
+                return Err(ObsidianError::AccountBlocked);
+            }
             return Err(ObsidianError::SyncHttp {
                 status: self.status,
             });

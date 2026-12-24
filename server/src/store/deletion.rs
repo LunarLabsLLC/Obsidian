@@ -6,6 +6,7 @@ use obsidian_vault::AttachmentId;
 use sqlx::{Any, AnyConnection, AnyPool, Executor, Row};
 
 use super::blobs::BlobId;
+use super::hosted;
 use super::sync::{SyncAccountId, array, int, uint};
 use super::{Dialect, begin_write};
 
@@ -29,6 +30,12 @@ pub enum Erased {
     Deleted,
     NotDue,
     Blocked { first: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImmediateErased {
+    Deleted,
+    Blocked,
 }
 
 pub async fn due_at<'e>(
@@ -245,9 +252,49 @@ const ACCOUNT_ROWS: &[&str] = &[
     "DELETE FROM pending_auth WHERE account_id = $1",
     "DELETE FROM hosted_tickets WHERE account_id = $1",
     "DELETE FROM hosted_links WHERE account_id = $1",
+    "DELETE FROM account_blocks WHERE account_id = $1",
     "DELETE FROM devices WHERE account_id = $1",
     "DELETE FROM accounts WHERE id = $1",
 ];
+
+async fn erase_account_rows(
+    db: &mut AnyConnection,
+    dialect: Dialect,
+    owner: AccountId,
+    sync: Option<SyncAccountId>,
+    now: u64,
+) -> Result<(), sqlx::Error> {
+    let hosted_owner = hosted::owner_ref(&mut *db, owner).await?;
+    if let Some(sync) = sync {
+        for statement in SYNC_ACCOUNT_ROWS {
+            sqlx::query(*statement)
+                .bind(sync.to_vec())
+                .execute(&mut *db)
+                .await?;
+        }
+    }
+    if let Some(owner_ref) = hosted_owner {
+        hosted::delete_tickets_for_owner(&mut *db, owner_ref).await?;
+        hosted::record_deletion(&mut *db, owner_ref, now).await?;
+    }
+    for statement in ACCOUNT_ROWS {
+        sqlx::query(*statement)
+            .bind(owner.0.to_vec())
+            .execute(&mut *db)
+            .await?;
+    }
+    let windows = match dialect {
+        Dialect::Sqlite => "DELETE FROM rate_windows WHERE instr(limit_key, $1) > 0",
+        Dialect::Postgres => "DELETE FROM rate_windows WHERE position($1 in limit_key) > 0",
+    };
+    for id in [Some(owner.0), sync].into_iter().flatten() {
+        sqlx::query(windows)
+            .bind(id.to_vec())
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
 
 pub async fn erase(
     db: &mut AnyConnection,
@@ -282,30 +329,7 @@ pub async fn erase(
             first: !was_blocked,
         });
     }
-    if let Some(sync) = sync {
-        for statement in SYNC_ACCOUNT_ROWS {
-            sqlx::query(*statement)
-                .bind(sync.to_vec())
-                .execute(&mut *db)
-                .await?;
-        }
-    }
-    for statement in ACCOUNT_ROWS {
-        sqlx::query(*statement)
-            .bind(owner.0.to_vec())
-            .execute(&mut *db)
-            .await?;
-    }
-    let windows = match dialect {
-        Dialect::Sqlite => "DELETE FROM rate_windows WHERE instr(limit_key, $1) > 0",
-        Dialect::Postgres => "DELETE FROM rate_windows WHERE position($1 in limit_key) > 0",
-    };
-    for id in [Some(owner.0), sync].into_iter().flatten() {
-        sqlx::query(windows)
-            .bind(id.to_vec())
-            .execute(&mut *db)
-            .await?;
-    }
+    erase_account_rows(&mut *db, dialect, owner, sync, now).await?;
     sqlx::query(
         "UPDATE account_deletions SET deleted_at = $1, blocked_at = NULL, sync_account_id = $2 \
          WHERE account_id = $3 AND deleted_at IS NULL",
@@ -316,6 +340,37 @@ pub async fn erase(
     .execute(&mut *db)
     .await?;
     Ok(Erased::Deleted)
+}
+
+pub async fn erase_now(
+    db: &mut AnyConnection,
+    dialect: Dialect,
+    owner: AccountId,
+    now: u64,
+) -> Result<ImmediateErased, sqlx::Error> {
+    let sync = lock_sync_account(&mut *db, dialect, owner).await?;
+    if let Some(sync) = sync
+        && !blocking_orgs(&mut *db, owner, sync).await?.is_empty()
+    {
+        return Ok(ImmediateErased::Blocked);
+    }
+    erase_account_rows(&mut *db, dialect, owner, sync, now).await?;
+    sqlx::query(
+        "INSERT INTO account_deletions \
+         (account_id, requested_at, due_at, blocked_at, deleted_at, sync_account_id) \
+         VALUES ($1, $2, $2, NULL, $2, $3) \
+         ON CONFLICT (account_id) DO UPDATE SET \
+         requested_at = CASE WHEN account_deletions.requested_at > excluded.requested_at \
+         THEN excluded.requested_at ELSE account_deletions.requested_at END, \
+         due_at = excluded.due_at, blocked_at = NULL, deleted_at = excluded.deleted_at, \
+         sync_account_id = excluded.sync_account_id",
+    )
+    .bind(owner.0.to_vec())
+    .bind(int(now))
+    .bind(sync.map(|id| id.to_vec()))
+    .execute(&mut *db)
+    .await?;
+    Ok(ImmediateErased::Deleted)
 }
 
 pub async fn retire_records(db: &AnyPool, deleted_before: u64) -> Result<u64, sqlx::Error> {

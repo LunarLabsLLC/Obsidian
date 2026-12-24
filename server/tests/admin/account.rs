@@ -124,7 +124,7 @@ async fn the_command_has_no_way_around_the_wait() {
     let server = servers().await.remove(0);
     let account = sign_up(&server, CLIENT_IP).await;
     let id = hex(&account.id.0);
-    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex>";
+    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex> | block <account id hex> --reason <code> | unblock <account id hex>";
     for args in [
         &[][..],
         &["delete"],
@@ -132,6 +132,11 @@ async fn the_command_has_no_way_around_the_wait() {
         &["delete", &id, "--now"],
         &["delete", "--force", &id],
         &["erase", &id],
+        &["block", &id],
+        &["block", &id, "--reason"],
+        &["block", "abc", "--reason", "abuse"],
+        &["unblock"],
+        &["unblock", &id, "--reason", "abuse"],
     ] {
         refused(&run_account(&server, args, &[]), USAGE);
     }
@@ -207,7 +212,21 @@ async fn maintenance_refuses_the_host_too() {
             .status
             .success()
     );
+    assert!(
+        !run_account(
+            &server,
+            &["block", &hex(&account.id.0), "--reason", "abuse"],
+            &[]
+        )
+        .status
+        .success()
+    );
     assert_eq!(due(&server.state.db, account.id).await, None);
+    assert!(
+        !obsidian_server::store::blocks::is_blocked(&server.state.db, account.id)
+            .await
+            .unwrap()
+    );
 }
 
 #[tokio::test]
@@ -301,5 +320,129 @@ async fn an_old_deletion_record_shrinks_to_the_id_that_blocks_registration() {
         .await
         .unwrap();
         assert!(!again);
+    }
+}
+
+async fn block_events(db: &AnyPool, account: AccountId) -> Vec<Attributed> {
+    sqlx::query_as(
+        "SELECT event, device_id FROM audit_log \
+         WHERE account_id = $1 AND (event LIKE 'account.blocked.%' OR event = 'account.unblocked') \
+         ORDER BY seq",
+    )
+    .bind(account.0.to_vec())
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_host_blocks_and_unblocks_an_account_with_audited_reason_codes() {
+    for server in servers().await {
+        let db = &server.state.db;
+        let account = sign_up(&server, CLIENT_IP).await;
+        let id = hex(&account.id.0);
+
+        refused(
+            &run_account(
+                &server,
+                &["block", &"cd".repeat(16), "--reason", "abuse"],
+                &[],
+            ),
+            "account: no account has that id",
+        );
+        refused(
+            &run_account(&server, &["unblock", &id], &[]),
+            "account: the account is not blocked",
+        );
+        for bad in [
+            "",
+            "ABUSE",
+            "has space",
+            "-leading",
+            "trailing-",
+            "dot.inside",
+            "bad\nline",
+            &"a".repeat(33),
+        ] {
+            refused(
+                &run_account(&server, &["block", &id, "--reason", bad], &[]),
+                "account: reason code must be 1 to 32 lowercase letters, digits or hyphens",
+            );
+        }
+
+        let db_only = std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"))
+            .env_clear()
+            .env("OBSIDIAN_DATABASE_URL", &server.config.database_url)
+            .args(["account", "block", &id, "--reason", "abuse"])
+            .output()
+            .unwrap();
+        assert_eq!(printed(&db_only), "account blocked (reason=abuse)\n");
+        assert!(
+            obsidian_server::store::blocks::is_blocked(db, account.id)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            obsidian_server::store::blocks::reason(db, account.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("abuse")
+        );
+
+        let repeated = printed(&run_account(
+            &server,
+            &["block", &id, "--reason", "abuse"],
+            &[],
+        ));
+        assert!(repeated.contains("already blocked"), "{repeated}");
+
+        let updated = printed(&run_account(
+            &server,
+            &["block", &id, "--reason", "spam-2"],
+            &[],
+        ));
+        assert_eq!(updated, "account blocked (reason=spam-2)\n");
+        assert_eq!(
+            obsidian_server::store::blocks::reason(db, account.id)
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("spam-2")
+        );
+
+        let unblocked = std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"))
+            .env_clear()
+            .env("OBSIDIAN_DATABASE_URL", &server.config.database_url)
+            .args(["account", "unblock", &id])
+            .output()
+            .unwrap();
+        assert_eq!(printed(&unblocked), "account unblocked\n");
+        assert!(
+            !obsidian_server::store::blocks::is_blocked(db, account.id)
+                .await
+                .unwrap()
+        );
+        refused(
+            &run_account(&server, &["unblock", &id], &[]),
+            "account: the account is not blocked",
+        );
+
+        assert_eq!(
+            block_events(db, account.id).await,
+            [
+                ("account.blocked.abuse".to_owned(), None),
+                ("account.blocked.spam-2".to_owned(), None),
+                ("account.unblocked".to_owned(), None),
+            ]
+        );
+        obsidian_server::audit::verify_chain(db).await.unwrap();
+        let exported = obsidian_server::audit::export_json_lines(db, None)
+            .await
+            .unwrap();
+        let exported = String::from_utf8(exported).unwrap();
+        assert!(exported.contains("\"event\":\"account.blocked.abuse\""));
+        assert!(exported.contains("\"event\":\"account.blocked.spam-2\""));
+        assert!(exported.contains("\"event\":\"account.unblocked\""));
     }
 }

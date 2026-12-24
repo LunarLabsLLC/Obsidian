@@ -8,7 +8,7 @@ use obsidian_crypto::sha256;
 use obsidian_keys::{EmergencyGrant, EmergencyGrantId, MIN_WAITING_PERIOD_SECS};
 use obsidian_sync::emergency::{EmergencyRequests, MAX_EMERGENCY_REQUESTS};
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
-use sqlx::{Any, Executor};
+use sqlx::AnyConnection;
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
@@ -157,6 +157,9 @@ pub async fn request(
     if grant.denied_at.is_some() || grant.revoked_at.is_some() {
         return Err(SyncFailure::conflict());
     }
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, grant.owner_account).await? {
+        return Err(SyncFailure::forbidden());
+    }
     if grant.requested_at.is_some() {
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -273,18 +276,21 @@ pub async fn revoke(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn released_grant<'e>(
-    executor: impl Executor<'e, Database = Any>,
+async fn released_grant(
+    conn: &mut AnyConnection,
     grant_id: EmergencyGrantId,
     contact: AccountId,
 ) -> Result<db::StoredEmergencyGrant, SyncFailure> {
-    let Some(grant) = db::find(executor, grant_id)
+    let Some(grant) = db::find(&mut *conn, grant_id)
         .await?
         .filter(|grant| grant.contact_account == contact)
     else {
         return Err(SyncFailure::not_found());
     };
-    if grant.denied_at.is_some() || grant.revoked_at.is_some() {
+    if grant.denied_at.is_some()
+        || grant.revoked_at.is_some()
+        || crate::store::blocks::is_blocked(&mut *conn, grant.owner_account).await?
+    {
         return Err(SyncFailure::forbidden());
     }
     let Some(requested_at) = grant.requested_at else {
@@ -303,7 +309,7 @@ async fn record_release(
     read: Option<Event>,
 ) -> Result<(), SyncFailure> {
     let mut ledger = state.ledger().await?;
-    let grant = released_grant(&mut *ledger.tx, grant_id, principal.owner).await?;
+    let grant = released_grant(&mut ledger.tx, grant_id, principal.owner).await?;
     let first = grant.released_at.is_none()
         && db::mark_released(&mut *ledger.tx, grant_id, now_secs()).await?;
     if first {
@@ -343,7 +349,9 @@ pub async fn release(
     }
     require_empty(&body)?;
     let grant_id = EmergencyGrantId(route_id(&id)?);
-    let grant = released_grant(&state.db, grant_id, principal.owner).await?;
+    let mut conn = state.db.acquire().await?;
+    let grant = released_grant(&mut conn, grant_id, principal.owner).await?;
+    drop(conn);
     if grant.released_at.is_none() {
         record_release(&state, &principal, grant_id, None).await?;
     }
@@ -360,7 +368,9 @@ pub async fn read_registry(
     require_empty(&body)?;
     let after = after_cursor(query.as_deref())?;
     let grant_id = EmergencyGrantId(route_id(&id)?);
-    let grant = released_grant(&state.db, grant_id, principal.owner).await?;
+    let mut conn = state.db.acquire().await?;
+    let grant = released_grant(&mut conn, grant_id, principal.owner).await?;
+    drop(conn);
     let Some(source) = account_of_owner(&state.db, grant.owner_account).await? else {
         return Err(SyncFailure::not_found());
     };
@@ -390,7 +400,9 @@ pub async fn read_snapshot(
     require_empty(&body)?;
     let grant_id = EmergencyGrantId(route_id(&id)?);
     let vault = vault_id(&vault)?;
-    let stored = released_grant(&state.db, grant_id, principal.owner).await?;
+    let mut conn = state.db.acquire().await?;
+    let stored = released_grant(&mut conn, grant_id, principal.owner).await?;
+    drop(conn);
     let grant =
         EmergencyGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
     if !grant.vaults().any(|(granted, _)| granted == vault) {

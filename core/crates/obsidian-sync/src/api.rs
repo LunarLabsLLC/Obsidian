@@ -1218,6 +1218,7 @@ impl MailboxReadResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncErrorCode {
     AccountGone,
+    AccountBlocked,
     HeadMoved,
     Proof,
     RateLimited,
@@ -1238,6 +1239,7 @@ impl SyncErrorCode {
     pub fn as_str(&self) -> &str {
         match self {
             Self::AccountGone => "account-gone",
+            Self::AccountBlocked => "account-blocked",
             Self::HeadMoved => "head-moved",
             Self::Proof => "proof",
             Self::RateLimited => "rate-limited",
@@ -1268,6 +1270,7 @@ impl SyncErrorCode {
         }
         Ok(match value {
             "account-gone" => Self::AccountGone,
+            "account-blocked" => Self::AccountBlocked,
             "head-moved" => Self::HeadMoved,
             "proof" => Self::Proof,
             "rate-limited" => Self::RateLimited,

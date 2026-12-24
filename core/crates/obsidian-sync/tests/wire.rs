@@ -754,6 +754,15 @@ fn api_messages_round_trip_and_enforce_caps() {
         SyncErrorBody::from_cbor(&err_body.to_cbor().unwrap()).unwrap(),
         err_body
     );
+    let err_blocked = SyncErrorBody {
+        error: SyncErrorCode::AccountBlocked,
+        head: None,
+        retry_after: None,
+    };
+    assert_eq!(
+        SyncErrorBody::from_cbor(&err_blocked.to_cbor().unwrap()).unwrap(),
+        err_blocked
+    );
     let err_rate = SyncErrorBody {
         error: SyncErrorCode::RateLimited,
         head: None,

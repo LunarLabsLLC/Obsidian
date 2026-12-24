@@ -15,6 +15,7 @@ use obsidian_keys::OrgId;
 use obsidian_server::account::operator as account_operator;
 use obsidian_server::admin::factor::Enrolment;
 use obsidian_server::admin::operator::{self, OperatorError};
+use obsidian_server::api::client_ip::TrustedProxies;
 use obsidian_server::audit::{
     AuditCheckpoint, ChainError, ExportError, ExportStart, MAX_CHECKPOINT_LEN, create_checkpoint,
     export_json_lines, export_org_json_lines, export_start, page_json_lines, record_checkpoint_at,
@@ -24,11 +25,13 @@ use obsidian_server::auth::setup_key;
 use obsidian_server::config::{audit_retention_from_env, days};
 use obsidian_server::instance::{MaintenanceUpdateError, maintenance_status, set_maintenance};
 use obsidian_server::mail::{Mailer, format_utc};
+use obsidian_server::operator::keys as operator_keys;
 use obsidian_server::serve::connections::{Connections, connection_capacity};
 use obsidian_server::serve::serve;
 use obsidian_server::state::now_secs;
+use obsidian_server::store::operator::OperatorScope;
 use obsidian_server::store::{Dialect, connect_for_operator, connect_for_read};
-use obsidian_server::{AppState, Config, router};
+use obsidian_server::{AppState, Config, operator_router, router};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
@@ -51,6 +54,7 @@ async fn main() -> ExitCode {
             Some("maintenance") => Some(maintenance(args).await.map_err(Cow::Borrowed)),
             Some("admin") => Some(admin(args).await.map_err(Cow::Borrowed)),
             Some("account") => Some(account(args).await),
+            Some("operator-key") => Some(operator_key(args).await),
             _ => None,
         };
     if let Some(result) = operator {
@@ -220,31 +224,12 @@ fn account_id(hex: &str) -> Option<AccountId> {
 }
 
 async fn account(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex>";
+    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex> | block <account id hex> --reason <code> | unblock <account id hex>";
     let args: Vec<String> = args
         .map(OsString::into_string)
         .collect::<Result<_, _>>()
         .map_err(|_| USAGE)?;
-    let [command, id] = args.as_slice() else {
-        return Err(USAGE.into());
-    };
-    let account = account_id(id).ok_or(USAGE)?;
-    let delete = match command.as_str() {
-        "delete" => true,
-        "cancel" => false,
-        _ => return Err(USAGE.into()),
-    };
-    let config =
-        Config::from_env().map_err(|_| "account could not read the server configuration")?;
-    let mailer = config
-        .smtp
-        .as_ref()
-        .map(Mailer::new)
-        .transpose()
-        .map_err(|_| "account could not read the mail settings")?;
-    let db = connect_for_operator(&config.database_url)
-        .await
-        .map_err(|_| "account could not open the database")?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let explain = |error: account_operator::OperatorError| -> Cow<'static, str> {
         use account_operator::OperatorError;
         match error {
@@ -260,36 +245,180 @@ async fn account(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static
             error => format!("account: {error}").into(),
         }
     };
-    let message = if delete {
-        let scheduled = account_operator::schedule_deletion(&db, account)
-            .await
-            .map_err(explain)?;
-        let notice = match &mailer {
-            _ if !scheduled.added => "deletion was already scheduled, nothing changed",
-            None => "no notice was sent: mail is off",
-            Some(mailer) => match account_operator::notify(
-                &db,
-                mailer,
-                &config.public_url,
-                account,
-                scheduled.due_at,
-            )
-            .await
-            {
-                Ok(true) => "the owner was notified by mail",
-                Ok(false) => "no notice was sent: no contact email, or the mail failed",
-                Err(_) => "the owner was notified by mail, but the audit log has no entry for it",
-            },
-        };
-        format!("deletion due {}; {notice}", format_utc(scheduled.due_at))
-    } else {
-        account_operator::cancel_deletion(&db, account)
-            .await
-            .map_err(explain)?;
-        "deletion cancelled".to_owned()
+    let message = match args.as_slice() {
+        ["block", id, "--reason", reason] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let url = database_url("account block requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "account could not open the database")?;
+            let outcome = account_operator::block_account(&db, account, reason)
+                .await
+                .map_err(explain)?;
+            if outcome.changed {
+                format!("account blocked (reason={})", outcome.reason)
+            } else {
+                format!(
+                    "account was already blocked (reason={}), nothing changed",
+                    outcome.reason
+                )
+            }
+        }
+        ["unblock", id] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let url = database_url("account unblock requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "account could not open the database")?;
+            account_operator::unblock_account(&db, account)
+                .await
+                .map_err(explain)?;
+            "account unblocked".to_owned()
+        }
+        [command @ ("delete" | "cancel"), id] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let config = Config::from_env()
+                .map_err(|_| "account could not read the server configuration")?;
+            let mailer = config
+                .smtp
+                .as_ref()
+                .map(Mailer::new)
+                .transpose()
+                .map_err(|_| "account could not read the mail settings")?;
+            let db = connect_for_operator(&config.database_url)
+                .await
+                .map_err(|_| "account could not open the database")?;
+            if *command == "delete" {
+                let scheduled = account_operator::schedule_deletion(&db, account)
+                    .await
+                    .map_err(explain)?;
+                let notice = match &mailer {
+                    _ if !scheduled.added => "deletion was already scheduled, nothing changed",
+                    None => "no notice was sent: mail is off",
+                    Some(mailer) => match account_operator::notify(
+                        &db,
+                        mailer,
+                        &config.public_url,
+                        account,
+                        scheduled.due_at,
+                    )
+                    .await
+                    {
+                        Ok(true) => "the owner was notified by mail",
+                        Ok(false) => "no notice was sent: no contact email, or the mail failed",
+                        Err(_) => {
+                            "the owner was notified by mail, but the audit log has no entry for it"
+                        }
+                    },
+                };
+                format!("deletion due {}; {notice}", format_utc(scheduled.due_at))
+            } else {
+                account_operator::cancel_deletion(&db, account)
+                    .await
+                    .map_err(explain)?;
+                "deletion cancelled".to_owned()
+            }
+        }
+        _ => return Err(USAGE.into()),
     };
     writeln!(std::io::stdout().lock(), "{message}")
         .map_err(|_| "account could not write stdout".into())
+}
+
+async fn operator_key(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
+    const USAGE: &str = "usage: obsidian-server operator-key add <name> <pubkey hex> <scope> | revoke <credential hex> | list [--json]";
+    let args: Vec<String> = args
+        .map(OsString::into_string)
+        .collect::<Result<_, _>>()
+        .map_err(|_| USAGE)?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        ["list"] => list_operator_keys(false).await.map_err(Cow::Borrowed),
+        ["list", "--json"] => list_operator_keys(true).await.map_err(Cow::Borrowed),
+        ["add", name, pubkey_hex, scope_name] => {
+            let public_key = parse_verifying_key(pubkey_hex).map_err(|_| USAGE)?;
+            let scope = OperatorScope::from_name(scope_name).ok_or(USAGE)?;
+            let url = database_url("operator-key requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "operator-key could not open the database")?;
+            let id = operator_keys::add(&db, name, public_key, scope)
+                .await
+                .map_err(|error| match error {
+                    operator_keys::KeyError::Database(_) => {
+                        Cow::Borrowed("operator-key could not update the instance")
+                    }
+                    error => Cow::Owned(format!("operator-key: {error}")),
+                })?;
+            writeln!(std::io::stdout().lock(), "{}", HEXLOWER.encode(&id))
+                .map_err(|_| Cow::Borrowed("operator-key could not write stdout"))
+        }
+        ["revoke", id_hex] => {
+            let id: [u8; 16] = HEXLOWER
+                .decode(id_hex.as_bytes())
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or(USAGE)?;
+            let url = database_url("operator-key requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "operator-key could not open the database")?;
+            operator_keys::revoke(&db, id)
+                .await
+                .map_err(|error| match error {
+                    operator_keys::KeyError::Database(_) => {
+                        Cow::Borrowed("operator-key could not update the instance")
+                    }
+                    error => Cow::Owned(format!("operator-key: {error}")),
+                })
+        }
+        _ => Err(USAGE.into()),
+    }
+}
+
+async fn list_operator_keys(json_output: bool) -> Result<(), &'static str> {
+    let url = database_url("operator-key list requires OBSIDIAN_DATABASE_URL")?;
+    let db = connect_for_read(&url)
+        .await
+        .map_err(|_| "operator-key list could not open the database")?;
+    let credentials = operator_keys::list(&db)
+        .await
+        .map_err(|_| "operator-key list could not read the instance")?;
+    let mut stdout = std::io::stdout().lock();
+    if json_output {
+        let rows: Vec<serde_json::Value> = credentials
+            .iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "id": HEXLOWER.encode(&entry.id),
+                    "name": entry.name,
+                    "scope": entry.scope.name(),
+                    "created_at": entry.created_at,
+                    "revoked_at": entry.revoked_at,
+                })
+            })
+            .collect();
+        serde_json::to_writer(&mut stdout, &rows)
+            .and_then(|()| writeln!(stdout).map_err(serde_json::Error::io))
+            .map_err(|_| "operator-key list could not write stdout")?;
+    } else {
+        for entry in &credentials {
+            let status = match entry.revoked_at {
+                Some(revoked) => format!("revoked_at={revoked}"),
+                None => "active".to_owned(),
+            };
+            writeln!(
+                stdout,
+                "{} name={} scope={} created_at={} {status}",
+                HEXLOWER.encode(&entry.id),
+                entry.name,
+                entry.scope.name(),
+                entry.created_at
+            )
+            .map_err(|_| "operator-key list could not write stdout")?;
+        }
+    }
+    Ok(())
 }
 
 async fn list_admins(json_output: bool) -> Result<(), &'static str> {
@@ -982,6 +1111,11 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
                 Ok(removed) => tracing::info!(removed, "expired audit log entries removed"),
                 Err(error) => tracing::warn!(%error, "audit log retention failed"),
             }
+            match obsidian_server::store::operator::delete_old_requests(&collector.db, now).await {
+                Ok(0) => {}
+                Ok(removed) => tracing::info!(removed, "expired operator requests removed"),
+                Err(error) => tracing::warn!(%error, "operator request sweep failed"),
+            }
         }
     });
     let links = state.clone();
@@ -998,13 +1132,42 @@ async fn run(config: &Config) -> Result<(), Box<dyn std::error::Error>> {
         }
     });
     let listener = TcpListener::bind(config.listen).await?;
+    let operator_listener = match &config.operator_api {
+        Some(operator) => Some((TcpListener::bind(operator.listen).await?, operator.listen)),
+        None => None,
+    };
     tracing::info!(
         listen = %config.listen,
+        operator_listen = operator_listener.as_ref().map(|(_, addr)| tracing::field::display(addr)),
         database = Dialect::from_url(&config.database_url).map_or("unknown", Dialect::name),
         "obsidian-server ready"
     );
     let connections = Connections::new(config.trusted_proxies.clone(), connection_capacity());
-    serve(listener, router(state), connections, shutdown()).await;
+    if let Some((operator_listener, _)) = operator_listener {
+        let (tx, mut rx_public) = tokio::sync::watch::channel(false);
+        let mut rx_operator = tx.subscribe();
+        tokio::spawn(async move {
+            shutdown().await;
+            let _ = tx.send(true);
+        });
+        let operator_connections =
+            Connections::new(TrustedProxies::default(), connection_capacity());
+        tokio::join!(
+            serve(listener, router(state.clone()), connections, async move {
+                let _ = rx_public.wait_for(|stopped| *stopped).await;
+            }),
+            serve(
+                operator_listener,
+                operator_router(state),
+                operator_connections,
+                async move {
+                    let _ = rx_operator.wait_for(|stopped| *stopped).await;
+                }
+            ),
+        );
+    } else {
+        serve(listener, router(state), connections, shutdown()).await;
+    }
     Ok(())
 }
 

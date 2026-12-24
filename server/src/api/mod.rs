@@ -1,7 +1,7 @@
 pub mod cbor;
 pub mod client_ip;
 pub mod error;
-mod observe;
+pub(crate) mod observe;
 pub mod wire;
 
 use axum::Router;

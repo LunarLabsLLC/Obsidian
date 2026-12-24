@@ -157,6 +157,7 @@ pub fn refusal(response: &HttpResponse) -> CliError {
     let code = refusal_code(response);
     let why = match code.as_str() {
         "unauthorized" => return CliError::WrongCredentials,
+        "account-blocked" if response.status == 403 => return CliError::AccountBlocked,
         "conflict" => "the request conflicts with what the server already has",
         "signup-closed" => "it does not accept new accounts",
         "rate-limited" => "too many attempts; wait a minute and try again",
@@ -477,5 +478,42 @@ mod tests {
     #[test]
     fn a_short_server_error_code_is_still_printed() {
         assert!(refused_with("bad-request-7").contains("400 bad-request-7"));
+    }
+
+    #[test]
+    fn account_blocked_refusal_maps_to_distinct_error() {
+        let api_body = encode(&ErrorBody {
+            error: "account-blocked".to_owned(),
+        });
+        assert!(matches!(
+            refusal(&HttpResponse {
+                status: 403,
+                body: api_body,
+            }),
+            CliError::AccountBlocked
+        ));
+        let sync_body = obsidian_sync::SyncErrorBody {
+            error: obsidian_sync::SyncErrorCode::AccountBlocked,
+            head: None,
+            retry_after: None,
+        }
+        .to_cbor()
+        .unwrap();
+        assert!(matches!(
+            refusal(&HttpResponse {
+                status: 403,
+                body: sync_body,
+            }),
+            CliError::AccountBlocked
+        ));
+        assert!(!matches!(
+            refusal(&HttpResponse {
+                status: 400,
+                body: encode(&ErrorBody {
+                    error: "account-blocked".to_owned(),
+                }),
+            }),
+            CliError::AccountBlocked
+        ));
     }
 }

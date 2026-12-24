@@ -145,7 +145,11 @@ pub enum Event {
     AccountDeletionCancelled,
     AccountDeleted,
     AccountDeletionNoticeSent,
+    AccountUnblocked,
     AuditEntriesRemoved,
+    OperatorCredentialAdded,
+    OperatorCredentialRevoked,
+    OperatorRequestRefused,
 }
 
 impl Event {
@@ -213,7 +217,11 @@ impl Event {
             Self::AccountDeletionCancelled => "account.deletion.cancelled",
             Self::AccountDeleted => "account.deleted",
             Self::AccountDeletionNoticeSent => "account.deletion.notice.sent",
+            Self::AccountUnblocked => "account.unblocked",
             Self::AuditEntriesRemoved => "audit.entries.removed",
+            Self::OperatorCredentialAdded => "operator.credential.added",
+            Self::OperatorCredentialRevoked => "operator.credential.revoked",
+            Self::OperatorRequestRefused => "operator.request.refused",
         }
     }
 }
@@ -260,7 +268,18 @@ impl Ledger<'_> {
         account: Option<AccountId>,
         device: Option<DeviceId>,
     ) -> Result<i64, sqlx::Error> {
-        self.append_entry(event, account, device, None, None).await
+        self.append_named_entry(event.name(), account, device, None, None)
+            .await
+    }
+
+    pub async fn append_account_blocked(
+        &mut self,
+        account: AccountId,
+        reason: &crate::store::blocks::BlockReason,
+    ) -> Result<i64, sqlx::Error> {
+        let event = format!("account.blocked.{}", reason.as_str());
+        self.append_named_entry(&event, Some(account), None, None, None)
+            .await
     }
 
     pub async fn append_for_org(
@@ -271,14 +290,14 @@ impl Ledger<'_> {
         device: Option<DeviceId>,
         subject: Option<AccountId>,
     ) -> Result<(), sqlx::Error> {
-        self.append_entry(event, account, device, Some(org), subject)
+        self.append_named_entry(event.name(), account, device, Some(org), subject)
             .await
             .map(drop)
     }
 
-    async fn append_entry(
+    async fn append_named_entry(
         &mut self,
-        event: Event,
+        event: &str,
         account: Option<AccountId>,
         device: Option<DeviceId>,
         org: Option<OrgId>,
@@ -298,7 +317,7 @@ impl Ledger<'_> {
         let hash = bound_entry_hash(&ChainEntry {
             seq,
             at,
-            event: event.name(),
+            event,
             account: account.as_deref(),
             device: device.as_deref(),
             org: org.as_deref(),
@@ -312,7 +331,7 @@ impl Ledger<'_> {
         )
         .bind(seq)
         .bind(at)
-        .bind(event.name().to_owned())
+        .bind(event.to_owned())
         .bind(account)
         .bind(device)
         .bind(prev_hash)
