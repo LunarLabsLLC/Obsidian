@@ -252,7 +252,7 @@ jobs:
   docker:
     needs: [guard, release]
     if: needs.guard.outputs.should_release == 'true'
-    runs-on: [self-hosted, Linux, X64, obsidian-release]
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
       contents: read
