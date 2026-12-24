@@ -220,31 +220,12 @@ fn account_id(hex: &str) -> Option<AccountId> {
 }
 
 async fn account(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex>";
+    const USAGE: &str = "usage: obsidian-server account delete|cancel <account id hex> | block <account id hex> --reason <code> | unblock <account id hex>";
     let args: Vec<String> = args
         .map(OsString::into_string)
         .collect::<Result<_, _>>()
         .map_err(|_| USAGE)?;
-    let [command, id] = args.as_slice() else {
-        return Err(USAGE.into());
-    };
-    let account = account_id(id).ok_or(USAGE)?;
-    let delete = match command.as_str() {
-        "delete" => true,
-        "cancel" => false,
-        _ => return Err(USAGE.into()),
-    };
-    let config =
-        Config::from_env().map_err(|_| "account could not read the server configuration")?;
-    let mailer = config
-        .smtp
-        .as_ref()
-        .map(Mailer::new)
-        .transpose()
-        .map_err(|_| "account could not read the mail settings")?;
-    let db = connect_for_operator(&config.database_url)
-        .await
-        .map_err(|_| "account could not open the database")?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let explain = |error: account_operator::OperatorError| -> Cow<'static, str> {
         use account_operator::OperatorError;
         match error {
@@ -260,33 +241,81 @@ async fn account(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static
             error => format!("account: {error}").into(),
         }
     };
-    let message = if delete {
-        let scheduled = account_operator::schedule_deletion(&db, account)
-            .await
-            .map_err(explain)?;
-        let notice = match &mailer {
-            _ if !scheduled.added => "deletion was already scheduled, nothing changed",
-            None => "no notice was sent: mail is off",
-            Some(mailer) => match account_operator::notify(
-                &db,
-                mailer,
-                &config.public_url,
-                account,
-                scheduled.due_at,
-            )
-            .await
-            {
-                Ok(true) => "the owner was notified by mail",
-                Ok(false) => "no notice was sent: no contact email, or the mail failed",
-                Err(_) => "the owner was notified by mail, but the audit log has no entry for it",
-            },
-        };
-        format!("deletion due {}; {notice}", format_utc(scheduled.due_at))
-    } else {
-        account_operator::cancel_deletion(&db, account)
-            .await
-            .map_err(explain)?;
-        "deletion cancelled".to_owned()
+    let message = match args.as_slice() {
+        ["block", id, "--reason", reason] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let url = database_url("account block requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "account could not open the database")?;
+            let outcome = account_operator::block_account(&db, account, reason)
+                .await
+                .map_err(explain)?;
+            if outcome.changed {
+                format!("account blocked (reason={})", outcome.reason)
+            } else {
+                format!(
+                    "account was already blocked (reason={}), nothing changed",
+                    outcome.reason
+                )
+            }
+        }
+        ["unblock", id] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let url = database_url("account unblock requires OBSIDIAN_DATABASE_URL")?;
+            let db = connect_for_operator(&url)
+                .await
+                .map_err(|_| "account could not open the database")?;
+            account_operator::unblock_account(&db, account)
+                .await
+                .map_err(explain)?;
+            "account unblocked".to_owned()
+        }
+        [command @ ("delete" | "cancel"), id] => {
+            let account = account_id(id).ok_or(USAGE)?;
+            let config = Config::from_env()
+                .map_err(|_| "account could not read the server configuration")?;
+            let mailer = config
+                .smtp
+                .as_ref()
+                .map(Mailer::new)
+                .transpose()
+                .map_err(|_| "account could not read the mail settings")?;
+            let db = connect_for_operator(&config.database_url)
+                .await
+                .map_err(|_| "account could not open the database")?;
+            if *command == "delete" {
+                let scheduled = account_operator::schedule_deletion(&db, account)
+                    .await
+                    .map_err(explain)?;
+                let notice = match &mailer {
+                    _ if !scheduled.added => "deletion was already scheduled, nothing changed",
+                    None => "no notice was sent: mail is off",
+                    Some(mailer) => match account_operator::notify(
+                        &db,
+                        mailer,
+                        &config.public_url,
+                        account,
+                        scheduled.due_at,
+                    )
+                    .await
+                    {
+                        Ok(true) => "the owner was notified by mail",
+                        Ok(false) => "no notice was sent: no contact email, or the mail failed",
+                        Err(_) => {
+                            "the owner was notified by mail, but the audit log has no entry for it"
+                        }
+                    },
+                };
+                format!("deletion due {}; {notice}", format_utc(scheduled.due_at))
+            } else {
+                account_operator::cancel_deletion(&db, account)
+                    .await
+                    .map_err(explain)?;
+                "deletion cancelled".to_owned()
+            }
+        }
+        _ => return Err(USAGE.into()),
     };
     writeln!(std::io::stdout().lock(), "{message}")
         .map_err(|_| "account could not write stdout".into())

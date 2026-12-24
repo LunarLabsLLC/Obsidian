@@ -8,6 +8,7 @@ use obsidian_sync::{JTI_LEN, MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN};
 use super::error::SyncFailure;
 use crate::AppState;
 use crate::auth::proof::verify;
+use crate::store::blocks;
 use crate::store::deletion;
 use crate::store::sync::{self, SyncAccountId};
 
@@ -24,7 +25,15 @@ pub async fn require_sync_proof(
     request: Request,
     next: Next,
 ) -> Result<Response, SyncFailure> {
-    verified(state, request, next, MAX_COMMIT_REQUEST_LEN).await
+    verified(state, request, next, MAX_COMMIT_REQUEST_LEN, true).await
+}
+
+pub async fn require_deletion_proof(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Result<Response, SyncFailure> {
+    verified(state, request, next, MAX_COMMIT_REQUEST_LEN, false).await
 }
 
 pub async fn require_epoch_proof(
@@ -32,7 +41,7 @@ pub async fn require_epoch_proof(
     request: Request,
     next: Next,
 ) -> Result<Response, SyncFailure> {
-    verified(state, request, next, MAX_EPOCH_REQUEST_LEN).await
+    verified(state, request, next, MAX_EPOCH_REQUEST_LEN, true).await
 }
 
 async fn verified(
@@ -40,6 +49,7 @@ async fn verified(
     request: Request,
     next: Next,
     limit: usize,
+    reject_blocked: bool,
 ) -> Result<Response, SyncFailure> {
     let db = &state.db;
     let verified = verify(&state, request, limit, |account, device| async move {
@@ -52,6 +62,9 @@ async fn verified(
     })
     .await?;
     let owner = verified.found.ok_or_else(SyncFailure::account_gone)?;
+    if reject_blocked && blocks::is_blocked(db, owner).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     let mut parts = verified.parts;
     parts.extensions.insert(SyncPrincipal {
         account: verified.account,

@@ -18,6 +18,7 @@ export type ErrorCode =
   | 'unreachable'
   | 'sync-unavailable'
   | 'account-gone'
+  | 'account-blocked'
   | 'invalid'
   | 'recovery-key-mistyped'
   | 'backup-unopened'
@@ -355,8 +356,12 @@ export function errorCode(value: unknown): ErrorCode {
   return isAppError(value) ? value.code : 'failed';
 }
 
+export const ACCOUNT_BLOCKED_TEXT =
+  'This account is blocked on the server. What is already on this device stays available to view and export.';
+
 export function errorText(value: unknown): string {
   if (!isAppError(value)) return String(value);
+  if (value.code === 'account-blocked') return ACCOUNT_BLOCKED_TEXT;
   const text = value.message ?? '';
   return text ? text[0].toUpperCase() + text.slice(1) + (/[.!?]$/.test(text) ? '' : '.') : 'Something went wrong.';
 }

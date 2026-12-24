@@ -148,6 +148,9 @@ pub async fn start(
         .await?
         .ok_or_else(SyncFailure::not_found)?;
     let mut ledger = state.writable_ledger().await?;
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, AccountId(owner)).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     if let Some(ticket) = &ticket {
         hosted::spend_recovery_ticket(&mut ledger.tx, ticket, TicketKind::SignIn, AccountId(owner))
             .await?;
@@ -291,6 +294,9 @@ pub async fn release(
             .ok_or_else(SyncFailure::not_found)?,
     );
     let mut ledger = state.writable_ledger().await?;
+    if crate::store::blocks::is_blocked(&mut *ledger.tx, owner).await? {
+        return Err(SyncFailure::account_blocked());
+    }
     if let Some(ticket) = &ticket {
         hosted::spend_recovery_ticket(&mut ledger.tx, ticket, TicketKind::Confirm, owner).await?;
     }

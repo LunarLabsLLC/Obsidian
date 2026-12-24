@@ -7,7 +7,7 @@ use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
-use sqlx::{Any, Executor};
+use sqlx::AnyConnection;
 
 use super::emergency::require_native;
 use super::error::SyncFailure;
@@ -94,6 +94,9 @@ pub async fn read(
     if now_secs() >= grant.expires_at {
         return Err(SyncFailure::service_grant_ended(false));
     }
+    if crate::store::blocks::is_blocked(&state.db, grant.issuer_account).await? {
+        return Err(SyncFailure::forbidden());
+    }
     Ok(cbor(StatusCode::OK, grant.grant_cbor))
 }
 
@@ -144,7 +147,9 @@ pub async fn read_registry(
     require_empty(&body)?;
     let after = after_cursor(query.as_deref())?;
     let token_id = ServiceTokenId(route_id(&id)?);
-    let stored = live_service_grant(&state.db, token_id, principal.owner).await?;
+    let mut conn = state.db.acquire().await?;
+    let stored = live_service_grant(&mut conn, token_id, principal.owner).await?;
+    drop(conn);
     let Some(source) = account_of_owner(&state.db, stored.issuer_account).await? else {
         return Err(SyncFailure::not_found());
     };
@@ -168,7 +173,9 @@ pub async fn read_snapshot(
     require_empty(&body)?;
     let token_id = ServiceTokenId(route_id(&id)?);
     let vault = vault_id(&vault)?;
-    let stored = live_service_grant(&state.db, token_id, principal.owner).await?;
+    let mut conn = state.db.acquire().await?;
+    let stored = live_service_grant(&mut conn, token_id, principal.owner).await?;
+    drop(conn);
     let grant =
         ServiceAccountGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
     if !grant.scope().allows(vault, Permission::ReadItems) {
@@ -189,7 +196,7 @@ async fn record_read(
     event: Event,
 ) -> Result<(), SyncFailure> {
     let mut ledger = state.ledger().await?;
-    live_service_grant(&mut *ledger.tx, token_id, principal.owner).await?;
+    live_service_grant(&mut ledger.tx, token_id, principal.owner).await?;
     ledger
         .append(event, Some(principal.owner), Some(principal.device))
         .await?;
@@ -197,12 +204,12 @@ async fn record_read(
     Ok(())
 }
 
-async fn live_service_grant<'e>(
-    executor: impl Executor<'e, Database = Any>,
+async fn live_service_grant(
+    conn: &mut AnyConnection,
     token_id: ServiceTokenId,
     account: AccountId,
 ) -> Result<db::StoredServiceGrant, SyncFailure> {
-    let Some(stored) = db::find(executor, token_id)
+    let Some(stored) = db::find(&mut *conn, token_id)
         .await?
         .filter(|grant| grant.service_account == account)
     else {
@@ -213,6 +220,9 @@ async fn live_service_grant<'e>(
     }
     if now_secs() >= stored.expires_at {
         return Err(SyncFailure::service_grant_ended(false));
+    }
+    if crate::store::blocks::is_blocked(&mut *conn, stored.issuer_account).await? {
+        return Err(SyncFailure::forbidden());
     }
     Ok(stored)
 }
