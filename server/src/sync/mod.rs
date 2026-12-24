@@ -96,6 +96,11 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/epochs/{epoch}", get(epoch::read))
         .route("/v1/pairing/reveals/{id}", get(mailbox::read_reveal))
         .route(
+            "/v1/aliases",
+            get(crate::alias::list).post(crate::alias::create),
+        )
+        .route("/v1/aliases/{id}", delete(crate::alias::delete))
+        .route(
             "/v1/attachments",
             get(attachment::list).post(attachment::create),
         )

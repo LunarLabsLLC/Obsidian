@@ -215,8 +215,8 @@ do
   fi
 done
 
-if grep -q 'ubuntu-24.04' "$workflow"; then
-  fail "workflow still uses a GitHub-hosted runner"
+if [ "$(grep -Fc 'runs-on: ubuntu-24.04' "$workflow")" != "2" ]; then
+  fail "only the image and docker jobs may use a GitHub-hosted runner"
 fi
 if ! grep -Fq 'REF_PROTECTED: ${{ github.ref_protected }}' "$workflow"; then
   fail "workflow does not check ref protection"

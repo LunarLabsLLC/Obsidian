@@ -5,6 +5,7 @@ use obsidian_keys::OrgId;
 use obsidian_vault::AttachmentId;
 use sqlx::{Any, AnyConnection, AnyPool, Executor, Row};
 
+use super::aliases;
 use super::blobs::BlobId;
 use super::hosted;
 use super::sync::{SyncAccountId, array, int, uint};
@@ -254,6 +255,8 @@ const ACCOUNT_ROWS: &[&str] = &[
     "DELETE FROM hosted_links WHERE account_id = $1",
     "DELETE FROM account_blocks WHERE account_id = $1",
     "DELETE FROM plan_grants WHERE account_id = $1",
+    "DELETE FROM email_alias_over_limit WHERE account_id = $1",
+    "DELETE FROM email_aliases WHERE account_id = $1",
     "DELETE FROM devices WHERE account_id = $1",
     "DELETE FROM accounts WHERE id = $1",
 ];
@@ -266,6 +269,7 @@ async fn erase_account_rows(
     now: u64,
 ) -> Result<(), sqlx::Error> {
     let hosted_owner = hosted::owner_ref(&mut *db, owner).await?;
+    aliases::release_account(&mut *db, owner, now).await?;
     if let Some(sync) = sync {
         for statement in SYNC_ACCOUNT_ROWS {
             sqlx::query(*statement)

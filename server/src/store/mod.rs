@@ -1,5 +1,6 @@
 pub mod accounts;
 pub mod admins;
+pub mod aliases;
 pub mod blobs;
 pub mod blocks;
 pub mod deletion;
