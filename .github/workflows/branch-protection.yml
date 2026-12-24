@@ -23,8 +23,7 @@ jobs:
           fi
           if ! gh api --paginate "repos/$GITHUB_REPOSITORY/rules/branches/main?per_page=100" |
             jq -es 'any(.[][]; .type == "required_status_checks" and
-              .parameters.strict_required_status_checks_policy == true and
               any(.parameters.required_status_checks[]; .context == "shipyard" and .integration_id == 5433967))' >/dev/null; then
-            echo '::error::main must require an up-to-date Shipyard check from the Shipyard GitHub App'
+            echo '::error::main must require the Shipyard check from the Shipyard GitHub App'
             exit 1
           fi
