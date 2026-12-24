@@ -530,6 +530,31 @@ When a paid attachment is refused the server answers `403` with
 `plan-limit-attachment-file` or `plan-limit-attachment-total`. Existing
 attachments stay downloadable and deletable. Vault items are never a plan limit.
 
+## Email aliases
+
+Set `OBSIDIAN_ALIAS_DOMAIN` to a domain you control before accounts can create
+aliases. The server stores the alias address, the owning account and the
+creation time. It does not store message bodies. Released addresses are kept as
+tombstones and are never issued again.
+
+A signed-in device creates, lists and deletes aliases at `/v1/aliases`. The
+account's resolved `alias_limit` is the allowance. The default `instance` plan
+sets no alias cap. A tighter plan refuses a new alias with `403`
+`plan-limit-aliases` once the aliases still present, stopped ones included,
+reach the allowance.
+
+When a plan ends, the oldest aliases still present, up to the new allowance,
+keep working. Newer aliases stop. Mail to a stopped or released address is
+refused. Stopped aliases stay for 30 days: a new grant in that window turns
+them back on, oldest first. After 30 days they are deleted. Deleting a working
+alias turns the oldest stopped one on. Account deletion removes every alias
+and keeps the tombstones. A blocked account cannot list, create or delete
+aliases.
+
+This slice does not receive or forward mail. When forwarding is added, the
+alias service will see message contents while a message passes through. That
+is a deliberate exception to vault zero-knowledge.
+
 ## Block an account from the host
 
 

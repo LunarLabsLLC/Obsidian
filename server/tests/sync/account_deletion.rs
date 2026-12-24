@@ -962,6 +962,16 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
         vec![Bind::Text("deleted@example.test".to_owned()), bin(&owner)],
     )
     .await;
+    exec(
+        db,
+        "INSERT INTO email_aliases (id, account_id, address, created_at) VALUES ($1, $2, $3, 0)",
+        vec![
+            bin(&id()),
+            bin(&owner),
+            Bind::Text("gone@alias.test".to_owned()),
+        ],
+    )
+    .await;
     s
 }
 
@@ -1122,6 +1132,22 @@ fn erases_everything(h: &Harness) {
         )
         .unwrap();
     assert_eq!(emails, 0);
+    let aliases: i64 =
+        h.rt.block_on(
+            sqlx::query_scalar("SELECT COUNT(*) FROM email_aliases WHERE account_id = $1")
+                .bind(a.id().0.to_vec())
+                .fetch_one(db),
+        )
+        .unwrap();
+    assert_eq!(aliases, 0);
+    let tombstones: i64 =
+        h.rt.block_on(
+            sqlx::query_scalar("SELECT COUNT(*) FROM email_alias_tombstones WHERE address = $1")
+                .bind("gone@alias.test".to_owned())
+                .fetch_one(db),
+        )
+        .unwrap();
+    assert_eq!(tombstones, 1);
     assert!(
         h.rt.block_on(
             h.server

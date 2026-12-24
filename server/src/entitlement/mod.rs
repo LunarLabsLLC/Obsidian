@@ -164,5 +164,8 @@ pub async fn read(
         Some(_) => plans::attachment_usage_for_owner(&mut *db, principal.account).await?,
         None => 0,
     };
-    Ok(Cbor(EntitlementSummary::from_resolved(resolved, used)))
+    let alias_count = crate::store::aliases::count(&mut *db, principal.account).await?;
+    let mut summary = EntitlementSummary::from_resolved(resolved, used);
+    summary.alias_count = alias_count;
+    Ok(Cbor(summary))
 }
