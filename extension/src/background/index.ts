@@ -15,6 +15,7 @@ import {
 } from "../shared/messages.ts";
 import { parseSiteUrl, siteKey } from "../shared/site/site.ts";
 import { readPreference, readSecretKey, readStore, writePreference } from "../shared/store.ts";
+import * as deletion from "./deletion.ts";
 import { chooseFillFrame, type FrameProbe } from "./frames.ts";
 import { refreshIcon, scheduleClipboardClear, startLifecycle, vaultAdded } from "./lifecycle.ts";
 import * as passkey from "./passkey.ts";
@@ -142,6 +143,12 @@ async function popupState(): Promise<PopupState> {
     needsSecretKey: !vault.isUnlocked() && !unreadable && (await vault.needsSecretKey()),
     pending: tab?.id ? prompts.lockedFor(tab.id) : null,
     open: vault.isUnlocked() ? openTarget : null,
+    server: null,
+    deletion: null,
+    accountGone: false,
+    ...(vault.isUnlocked()
+      ? await deletion.readAccountDeletion().then(({ server, deletion, accountGone }) => ({ server, deletion, accountGone }))
+      : {}),
   };
 }
 
@@ -202,6 +209,15 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
     case "popup:lock":
       vault.lock();
       return true;
+    case "popup:deletion-status":
+      return deletion.readAccountDeletion();
+    case "popup:deletion-cancel":
+      try {
+        return await deletion.cancelDeletion();
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: string }).code) : "invalid";
+        return { error: code };
+      }
     case "generate":
       return vault.generate(request.options);
   }
@@ -479,6 +495,7 @@ async function settingsState(): Promise<SettingsState> {
       ? { added: typeof added === "number" ? added : null, bytes: bytes.byteLength, unreadable: !unlocked && (await vault.unreadable()) }
       : null,
     secretKey: await secretKeyRow(bytes),
+    ...(await deletion.readAccountDeletion().then(({ error, ...rest }) => ({ ...rest, deletionError: error }))),
   };
 }
 
@@ -497,8 +514,34 @@ async function onSettingsPage(request: SettingsRequest): Promise<unknown> {
       await vault.removeVault();
       await settings.clearNever();
       await writePreference("vaultAdded", null);
+      deletion.clearDeletionAccountGone();
       await refreshIcon();
       return true;
+    case "settings:deletion-status": {
+      if (!vault.isUnlocked()) return { error: "locked" };
+      const result = await deletion.readAccountDeletion();
+      if (result.accountGone) return { error: "account-gone" };
+      if (result.error) return { error: result.error };
+      return result.deletion;
+    }
+    case "settings:deletion-schedule":
+      if (!vault.isUnlocked()) return { error: "locked" };
+      try {
+        return await deletion.scheduleDeletion(String(request.password ?? ""));
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: string }).code) : "invalid";
+        const message = error instanceof Error ? error.message : code;
+        return { error: code, message };
+      }
+    case "settings:deletion-cancel":
+      if (!vault.isUnlocked()) return { error: "locked" };
+      try {
+        return await deletion.cancelDeletion();
+      } catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? String((error as { code: string }).code) : "invalid";
+        const message = error instanceof Error ? error.message : code;
+        return { error: code, message };
+      }
   }
   if (!vault.isUnlocked()) return false;
   switch (request.kind) {

@@ -54,6 +54,9 @@ export interface PopupState {
   needsSecretKey: boolean;
   pending: PendingSummary | null;
   open: { vault: string; id: string } | null;
+  server: string | null;
+  deletion: SettingsState["deletion"];
+  accountGone: boolean;
 }
 
 export type Notice =
@@ -90,6 +93,16 @@ export interface SettingsState {
   siteCount: number;
   vault: { added: number | null; bytes: number; unreadable: boolean } | null;
   secretKey: { kept: boolean; since: number | null } | null;
+  server: string | null;
+  account: string | null;
+  deletion: {
+    dueAt: number | null;
+    blockingOrgs: string[];
+    pending: { id: string; action: "schedule" | "cancel"; expiresAt: number | null; legacyUnknown: boolean } | null;
+    resolved: { action: "schedule" | "cancel"; outcome: string; dueAt: number | null } | null;
+  } | null;
+  accountGone: boolean;
+  deletionError: string | null;
 }
 
 export interface GeneratorOptions {
@@ -138,6 +151,8 @@ export type PopupRequest =
   | { kind: "popup:state" }
   | { kind: "popup:unlock"; password: string }
   | { kind: "popup:lock" }
+  | { kind: "popup:deletion-cancel" }
+  | { kind: "popup:deletion-status" }
   | { kind: "popup:list"; query: string; vault: string | null }
   | { kind: "popup:detail"; id: string; vault: string }
   | { kind: "popup:reveal"; id: string; vault: string; field: string }
@@ -188,7 +203,10 @@ export type SettingsRequest =
   | { kind: "settings:ask-again"; site: string }
   | { kind: "settings:flush" }
   | { kind: "settings:remove" }
-  | { kind: "settings:remove-key" };
+  | { kind: "settings:remove-key" }
+  | { kind: "settings:deletion-status" }
+  | { kind: "settings:deletion-schedule"; password: string }
+  | { kind: "settings:deletion-cancel" };
 
 export type SetupRequest = { kind: "setup:added" };
 

@@ -1,8 +1,10 @@
+import { serverHost } from "../shared/deletion.ts";
 import type { Settings, SettingsRequest, SettingsState } from "../shared/messages.ts";
 import { followOwnOffer, thisBrowsersOffer } from "../shared/own-offer.ts";
 import { readStore } from "../shared/store.ts";
 import { announce, dialog, flash, h, icon } from "../shared/ui/ui.ts";
 import { ENTER_KEY, KEY_PAGE } from "../shared/unlock.ts";
+import { deletionBanner, openDeleteAccountDialog } from "./delete-account.ts";
 import { latestOnly } from "./latest.ts";
 
 const root = document.getElementById("page") as HTMLElement;
@@ -103,7 +105,7 @@ async function download(button: HTMLButtonElement): Promise<void> {
 function saveCopy(): HTMLButtonElement {
   const button: HTMLButtonElement = h(
     "button",
-    { type: "button", class: "btn", onclick: () => void download(button) },
+    { type: "button", class: "btn", id: "save-copy", onclick: () => void download(button) },
     icon("action.download"),
     "Save a copy",
   );
@@ -344,6 +346,15 @@ function draw(state: SettingsState): void {
             ", then add your vault file again.",
           ),
         ),
+      deletionBanner(
+        state,
+        false,
+        () => {
+          void ask({ kind: "settings:deletion-cancel" }).then(() => render());
+        },
+        () => void render(),
+        () => document.getElementById("save-copy")?.click(),
+      ),
       locked &&
         !damaged &&
         h(
@@ -430,6 +441,25 @@ function draw(state: SettingsState): void {
           sites(state),
         ),
         group(VAULT_GROUP, ...vaultRows(state)),
+        state.server &&
+          !state.accountGone &&
+          state.deletion?.dueAt == null &&
+          group(
+            "Account",
+            setting(
+              "Delete account",
+              `Delete your account and vault from ${serverHost(state.server)} after 7 days.`,
+              h("button", {
+                type: "button",
+                class: "btn",
+                "aria-label": "Delete account",
+                "aria-haspopup": "dialog",
+                text: "Delete",
+                disabled: locked,
+                onclick: () => openDeleteAccountDialog(state, render, () => document.getElementById("save-copy")?.click()),
+              }),
+            ),
+          ),
       ),
       h("p", { class: "c-tertiary t-label", text: `Obsidian browser extension ${chrome.runtime.getManifest().version}` }),
     ].filter((node): node is HTMLElement => Boolean(node)),

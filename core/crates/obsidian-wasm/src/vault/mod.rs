@@ -1,8 +1,14 @@
+mod deletion;
 mod item;
 mod passkey;
 mod secret;
 mod security;
 
+pub use deletion::{
+    classify_deletion_execute, classify_deletion_issue, classify_deletion_lookup,
+    classify_legacy_deletion_cancel, classify_legacy_deletion_schedule, decode_deletion_status,
+    random_deletion_id,
+};
 pub use secret::check_secret_key;
 
 use obsidian_model::{Field, Item};
@@ -18,8 +24,9 @@ use crate::platform::{Storage, clock, js_error, unix_seconds};
 
 #[wasm_bindgen]
 pub struct Vault {
-    store: VaultStore,
+    pub(super) store: VaultStore,
     storage: Storage,
+    pub(super) login: deletion::LoginHold,
 }
 
 #[wasm_bindgen]
@@ -27,7 +34,11 @@ impl Vault {
     pub fn unlock(storage: Storage, password: &str) -> Result<Vault, JsError> {
         let store = VaultStore::unlock_in(&storage, clock(), Unlock::Password(password.as_bytes()))
             .map_err(secret::unlock_error)?;
-        Ok(Self { store, storage })
+        Ok(Self {
+            store,
+            storage,
+            login: deletion::LoginHold::default(),
+        })
     }
 
     #[wasm_bindgen(js_name = unlockWithSecretKey)]
@@ -43,7 +54,11 @@ impl Vault {
         };
         let store = VaultStore::unlock_in(&storage, clock(), Unlock::Account(credential))
             .map_err(secret::unlock_error)?;
-        Ok(Self { store, storage })
+        Ok(Self {
+            store,
+            storage,
+            login: deletion::LoginHold::default(),
+        })
     }
 
     pub fn describe(storage: Storage) -> Result<String, JsError> {

@@ -1,3 +1,4 @@
+import { deletionBanner } from "../settings/delete-account.ts";
 import { latestOnly } from "../settings/latest.ts";
 import type {
   Candidate,
@@ -351,7 +352,7 @@ function pickVault(id: string | null): void {
   void render();
 }
 
-async function renderList(): Promise<void> {
+async function renderList(state: PopupState): Promise<void> {
   const list = h("div", { class: "popup__scroll", id: "results" });
   const dock = h("div", { class: "popup__fill", hidden: true });
   const search = h("input", {
@@ -510,6 +511,28 @@ async function renderList(): Promise<void> {
   const vaults = (await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: "", vault: null })) as ListResponse;
   const filter = vaults.vaults?.length > 1;
   const vault = vaults.vaults?.find((entry) => entry.id === S.vault);
+  const banner = deletionBanner(
+    {
+      unlocked: true,
+      hasVault: true,
+      settings: { lockMinutes: 15, clearSeconds: 30, offer: true },
+      sites: null,
+      siteCount: 0,
+      vault: null,
+      secretKey: null,
+      server: state.server,
+      account: null,
+      deletion: state.deletion,
+      accountGone: state.accountGone,
+      deletionError: null,
+    },
+    false,
+    () => {
+      void ask({ kind: "popup:deletion-cancel" }).then(() => render());
+    },
+    () => void render(),
+    () => void chrome.runtime.openOptionsPage(),
+  );
   root.replaceChildren(
     h(
       "header",
@@ -553,6 +576,7 @@ async function renderList(): Promise<void> {
         iconButton("action.add", "New login", { class: "icon-btn search-key", onclick: () => void show("new") }),
       ),
     ),
+    ...(banner ? [banner] : []),
     list,
     dock,
     h(
@@ -1420,7 +1444,7 @@ async function render(): Promise<void> {
   else if (S.view === "detail") renderDetail();
   else if (S.view === "generator") renderGenerator();
   else if (S.view === "new") await renderNew();
-  else await renderList();
+  else await renderList(state);
 }
 
 root.addEventListener("keydown", (event) => {

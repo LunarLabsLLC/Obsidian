@@ -3,6 +3,7 @@ pub mod attachment;
 pub mod auth;
 pub mod cbor;
 mod client;
+pub mod deletion;
 pub mod emergency;
 mod error;
 pub mod link;

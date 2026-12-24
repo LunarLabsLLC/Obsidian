@@ -92,6 +92,10 @@ export function isUnlocked(): boolean {
   return open !== null;
 }
 
+export function core(): Vault {
+  return current().vault;
+}
+
 export function lockEpoch(): number {
   return open?.epoch ?? 0;
 }

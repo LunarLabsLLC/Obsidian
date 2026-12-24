@@ -41,13 +41,14 @@ export async function writeStore(bytes: Uint8Array): Promise<void> {
 export async function removeStore(): Promise<void> {
   await run("readwrite", (table) => {
     table.delete(KEY);
+    table.delete("accountDeletion");
     return table.put(null, SECRET_KEY);
   });
   await removeLegacySecretKey();
 }
 
 type KeptSecretKey = { key: string; kept: number | null };
-type Preference = "settings" | "neverSites" | "clipboardClearPending" | "vaultAdded";
+type Preference = "settings" | "neverSites" | "clipboardClearPending" | "vaultAdded" | "accountDeletion";
 
 function removeLegacySecretKey(): Promise<void> {
   return chrome.storage.local.remove([SECRET_KEY, SECRET_KEY_KEPT]);
