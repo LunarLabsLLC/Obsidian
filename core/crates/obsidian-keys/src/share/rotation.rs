@@ -7,8 +7,8 @@ use serde_bytes::ByteArray;
 
 use crate::cbor::{decode_canonical, encode};
 use crate::{
-    FORMAT_VERSION, IdentityKeys, ItemKey, ItemRecord, KeyError, MembershipChange, MembershipEntry,
-    MembershipLog, ShareGrant, VaultKey, VerifiedIdentity, WrappedItemKey,
+    FORMAT_VERSION, IdentityKeys, IssuerHead, ItemKey, ItemRecord, KeyError, MembershipChange,
+    MembershipEntry, MembershipLog, ShareGrant, VaultKey, VerifiedIdentity, WrappedItemKey,
 };
 
 const MAX_JOB_LEN: usize = 512 * 1024;
@@ -27,6 +27,7 @@ impl Rotation {
         removed: &[AccountId],
         remaining: &[VerifiedIdentity],
         sender: (&IdentityKeys, &VerifiedIdentity),
+        head: IssuerHead,
         items: impl IntoIterator<Item = ItemId>,
     ) -> Result<Self, KeyError> {
         if current.vault() != log.vault() || current.epoch() != log.epoch() {
@@ -44,7 +45,7 @@ impl Rotation {
             .iter()
             .map(|member| MembershipChange::Remove { member: *member })
             .chain([MembershipChange::Epoch { epoch }])
-            .map(|change| next.issue(change, sender))
+            .map(|change| next.issue_at(change, sender, head))
             .collect::<Result<Vec<_>, _>>()?;
         let accounts: HashSet<_> = remaining.iter().map(VerifiedIdentity::account).collect();
         let expected: HashSet<_> = next
