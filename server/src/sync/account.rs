@@ -3,7 +3,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use obsidian_account::DeviceKind;
+use obsidian_account::{AccountId, DeviceKind};
 use obsidian_crypto::random_bytes;
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, AccountIdentity, ServerInfo, ServerLimits,
@@ -47,6 +47,19 @@ pub async fn info(State(state): State<AppState>) -> Result<Response, SyncFailure
     Ok(cbor(StatusCode::OK, body))
 }
 
+async fn remove_refused(state: &AppState, account: AccountId) -> Result<(), SyncFailure> {
+    let mut ledger = state.writable_ledger().await?;
+    if hosted::set_up(&mut *ledger.tx, account).await? {
+        return Ok(());
+    }
+    hosted::remove_unfinished(&mut ledger.tx, account).await?;
+    ledger
+        .append(Event::AccountSignUpRefused, Some(account), None)
+        .await?;
+    ledger.commit().await?;
+    Ok(())
+}
+
 pub async fn create(
     State(state): State<AppState>,
     Extension(principal): Extension<Principal>,
@@ -56,6 +69,7 @@ pub async fn create(
     require_cbor(&headers)?;
     let request = AccountCreateRequest::from_cbor(&body)?;
     if request.invite.is_some() || !request.restored_vault_keyring {
+        remove_refused(&state, principal.account).await?;
         return Err(SyncFailure::unsupported());
     }
     let (registry, signer) = RelayRegistry::register(&request.entries)?;

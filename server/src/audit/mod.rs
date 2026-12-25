@@ -85,6 +85,7 @@ impl ChainEntry<'_> {
 pub enum Event {
     AccountRegistered,
     AccountSignUpReplaced,
+    AccountSignUpRefused,
     LoginSucceeded,
     LoginFailed,
     LoginAbandoned,
@@ -164,6 +165,7 @@ impl Event {
         match self {
             Self::AccountRegistered => "account.registered",
             Self::AccountSignUpReplaced => "account.sign-up.replaced",
+            Self::AccountSignUpRefused => "account.sign-up.refused",
             Self::LoginSucceeded => "login.succeeded",
             Self::LoginFailed => "login.failed",
             Self::LoginAbandoned => "login.abandoned",
