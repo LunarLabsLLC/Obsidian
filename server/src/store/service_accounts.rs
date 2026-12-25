@@ -94,6 +94,26 @@ pub async fn insert<'e>(
     .map(drop)
 }
 
+pub async fn renew<'e>(
+    db: impl Executor<'e, Database = Any>,
+    token_id: ServiceTokenId,
+    grant_cbor: &[u8],
+    request_hash: Hash,
+    previous: Hash,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "UPDATE service_account_grants SET grant_cbor = $1, request_hash = $2 \
+         WHERE token_id = $3 AND request_hash = $4 AND revoked_at IS NULL",
+    )
+    .bind(grant_cbor.to_vec())
+    .bind(request_hash.to_vec())
+    .bind(token_id.0.to_vec())
+    .bind(previous.to_vec())
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
 pub async fn mark_revoked<'e>(
     db: impl Executor<'e, Database = Any>,
     token_id: ServiceTokenId,

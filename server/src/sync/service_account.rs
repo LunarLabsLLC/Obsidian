@@ -6,12 +6,15 @@ use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
-use obsidian_sync::service_account::{MAX_ACTIVE_SERVICE_GRANTS, RevokedServiceGrant};
+use obsidian_sync::service_account::{
+    LiveServiceGrant, MAX_ACTIVE_SERVICE_GRANTS, RevokedServiceGrant,
+};
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
 use sqlx::AnyConnection;
 
 use super::emergency::require_native;
 use super::error::SyncFailure;
+use super::membership::registered_identity;
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id, vault_id};
 use super::registry::after_cursor;
@@ -49,10 +52,33 @@ pub async fn create(
     let mut ledger = state.writable_ledger().await?;
     require_native(&state, &mut ledger.tx, &principal).await?;
     if let Some(existing) = db::find(&mut *ledger.tx, grant.token_id()).await? {
-        if existing.issuer_account != principal.owner || existing.request_hash != request_hash {
+        if existing.issuer_account != principal.owner {
             return Err(SyncFailure::conflict());
         }
-        return Ok(cbor(StatusCode::OK, existing.grant_cbor));
+        if existing.request_hash == request_hash {
+            return Ok(cbor(StatusCode::OK, existing.grant_cbor));
+        }
+        if !grant.renews(&stored_grant(&existing.grant_cbor)?)
+            || !db::renew(
+                &mut *ledger.tx,
+                grant.token_id(),
+                &body,
+                request_hash,
+                existing.request_hash,
+            )
+            .await?
+        {
+            return Err(SyncFailure::conflict());
+        }
+        ledger
+            .append(
+                Event::ServiceGrantRenewed,
+                Some(principal.owner),
+                Some(principal.device),
+            )
+            .await?;
+        ledger.commit().await?;
+        return Ok(cbor(StatusCode::OK, body.to_vec()));
     }
     if db::active_for_issuer(&mut *ledger.tx, principal.owner, now).await?
         >= MAX_ACTIVE_SERVICE_GRANTS as u64
@@ -121,12 +147,14 @@ pub async fn revoke(
     };
     require_native(&state, &mut ledger.tx, &principal).await?;
     let now = now_secs();
-    let live = db::live_for_issuer(&mut *ledger.tx, principal.owner, now)
-        .await?
-        .iter()
-        .map(|bytes| stored_grant(bytes))
-        .filter(|live| !matches!(live, Ok(live) if live.token_id() == token_id))
-        .collect::<Result<_, _>>()?;
+    let mut live = Vec::new();
+    for bytes in db::live_for_issuer(&mut *ledger.tx, principal.owner, now).await? {
+        let grant = stored_grant(&bytes)?;
+        if grant.token_id() != token_id {
+            let service = registered_identity(&state, &mut ledger.tx, grant.account()).await?;
+            live.push(LiveServiceGrant { grant, service });
+        }
+    }
     let revoked = RevokedServiceGrant {
         grant: stored_grant(&grant.grant_cbor)?,
         live,

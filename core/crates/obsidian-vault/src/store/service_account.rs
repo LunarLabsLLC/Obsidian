@@ -1,6 +1,6 @@
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    DirectoryEntry, IssuerHead, MembershipChange, MembershipEntry, MembershipLog, Pin,
+    DirectoryEntry, Fingerprint, IssuerHead, MembershipChange, MembershipEntry, MembershipLog, Pin,
     ScopedVaultKey, ServiceAccount, ServiceAccountGrant, ShareGrant, VerifiedIdentity,
 };
 
@@ -13,6 +13,7 @@ use crate::{ItemId, Record, Vault, VaultError, VaultId};
 
 pub struct ServiceReader {
     service: ServiceAccount,
+    pinned: Fingerprint,
     issuer: VerifiedIdentity,
     registry: Registry,
     pin: ServicePin,
@@ -107,7 +108,7 @@ impl VaultStore {
     pub fn service_reader(
         &self,
         grant: ServiceAccountGrant,
-        issuer: VerifiedIdentity,
+        pinned: &VerifiedIdentity,
         registry: &[Vec<u8>],
         now: u64,
         pin: Option<ServicePin>,
@@ -115,11 +116,15 @@ impl VaultStore {
         let keys = self.identity_keys()?;
         let entry = DirectoryEntry::first(self.own_account(), &keys);
         let (_, identity, _) = Pin::trust_on_first_use(&entry)?;
-        let service = ServiceAccount::from_grant(keys, identity, grant, &issuer, now)?;
         let registry = Registry::from_entries(registry.iter().map(Vec::as_slice))?;
-        if registry.account().0 != issuer.account().0 {
+        if registry.account().0 != pinned.account().0 {
             return Err(VaultError::Tampered);
         }
+        let pinned = pinned.fingerprint();
+        let issuer = registry
+            .successor(pinned, grant.issuer_fingerprint())
+            .ok_or(VaultError::Tampered)?;
+        let service = ServiceAccount::from_grant(keys, identity, grant, &issuer, now)?;
         let pin = match pin {
             Some(pin) if !pin.belongs_to(service.grant()) => return Err(VaultError::Tampered),
             Some(mut pin) => {
@@ -130,6 +135,7 @@ impl VaultStore {
         };
         Ok(ServiceReader {
             service,
+            pinned,
             issuer,
             registry,
             pin,
@@ -154,7 +160,7 @@ impl ServiceReader {
             .iter()
             .filter_map(MembershipEntry::issuer_head)
             .filter_map(|head| self.registry.identity_at(head))
-            .any(|identity| identity.fingerprint() == self.issuer.fingerprint());
+            .any(|identity| identity.fingerprint() == self.pinned);
         if !pinned || share.vault() != vault {
             return Err(VaultError::Tampered);
         }
@@ -252,7 +258,7 @@ mod tests {
         service
             .service_reader(
                 grant(issuer, service, vault),
-                verified(issuer),
+                &verified(issuer),
                 &entries,
                 NOW,
                 None,
@@ -365,7 +371,7 @@ mod tests {
             service
                 .service_reader(
                     grant(&issuer, &service, work),
-                    verified(&issuer),
+                    &verified(&issuer),
                     &forged,
                     NOW,
                     None
@@ -409,7 +415,7 @@ mod tests {
     ) -> Result<ServiceReader, VaultError> {
         let entries = db::registry(&issuer.connection).unwrap();
         let pin = ServicePin::from_cbor(&pin.to_cbor()).unwrap();
-        service.service_reader(grant.clone(), verified(issuer), &entries, now, Some(pin))
+        service.service_reader(grant.clone(), &verified(issuer), &entries, now, Some(pin))
     }
 
     fn grant_at(
@@ -437,7 +443,7 @@ mod tests {
         let newer = grant_at(&issuer, &service, work, 2);
         let registry = db::registry(&issuer.connection).unwrap();
         let mut reader = service
-            .service_reader(newer.clone(), verified(&issuer), &registry, NOW + 5, None)
+            .service_reader(newer.clone(), &verified(&issuer), &registry, NOW + 5, None)
             .unwrap();
         reader.open_key(work, &entries, &share, NOW + 5).unwrap();
         let pin = reader.pin().clone();
@@ -533,7 +539,7 @@ mod tests {
             service
                 .service_reader(
                     work_grant.clone(),
-                    VerifiedIdentity::registered(
+                    &VerifiedIdentity::registered(
                         work_grant.issuer(),
                         Registry::from_entries(old_registry.iter().map(Vec::as_slice))
                             .unwrap()
@@ -570,5 +576,64 @@ mod tests {
             pinned_reader(&issuer, &other, &foreign, NOW, &pin).err(),
             Some(VaultError::Tampered)
         );
+    }
+    #[test]
+    fn a_pinned_issuer_is_followed_through_its_own_registry_and_no_other() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let (work, mut issuer) = (issuer.work, issuer.party.store);
+        let trusted = verified(&issuer);
+        let (mut entries, _) = seal(&issuer, &service, work, &[]);
+        rotate(&mut issuer, &key);
+        assert_ne!(verified(&issuer).fingerprint(), trusted.fingerprint());
+        let (fresh, share) = seal(&issuer, &service, work, &entries);
+        entries.extend(fresh);
+        let registry = db::registry(&issuer.connection).unwrap();
+        let read = |grant: ServiceAccountGrant, pinned: &VerifiedIdentity, registry: &[Vec<u8>]| {
+            service.service_reader(grant, pinned, registry, NOW, None)
+        };
+        let renewed = grant(&issuer, &service, work);
+        let mut followed = read(renewed.clone(), &trusted, &registry).unwrap();
+        let opened = followed.open_key(work, &entries, &share, NOW).unwrap();
+        let (head, commit, records) = snapshot(&issuer, work);
+        assert!(
+            followed
+                .open_snapshot(&opened, head, &commit, records)
+                .is_ok()
+        );
+
+        let unanchored = seal(&issuer, &service, work, &[]).0;
+        assert_eq!(
+            followed.open_key(work, &unanchored, &share, NOW).err(),
+            Some(VaultError::Tampered)
+        );
+        assert_eq!(
+            read(renewed, &trusted, &registry[..1]).err(),
+            Some(VaultError::Tampered)
+        );
+        let forger = party(&key).store;
+        let foreign = ServiceAccountGrant::issue(
+            &verified(&service),
+            ServiceAccountSpec::new(
+                ServiceTokenId([7; 16]),
+                2,
+                NOW,
+                NOW + 60,
+                ServiceScope::from_roles([(work, Role::View)]).unwrap(),
+            )
+            .unwrap(),
+            (&forger.identity_keys().unwrap(), &verified(&forger)),
+        )
+        .unwrap();
+        assert_eq!(
+            read(foreign, &trusted, &registry).err(),
+            Some(VaultError::Tampered)
+        );
+        let registry = Registry::from_entries(registry.iter().map(Vec::as_slice)).unwrap();
+        let (old, new) = (trusted.fingerprint(), verified(&issuer).fingerprint());
+        assert!(registry.successor(old, old).is_some());
+        assert!(registry.successor(old, new).is_some());
+        assert!(registry.successor(new, old).is_none());
     }
 }

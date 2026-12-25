@@ -233,12 +233,14 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
         }
         Command::ServiceAccount(ServiceAccountCommand::Revoke {
             token,
+            keep,
             end_other_grants,
         }) => {
             initialised(&paths)?;
             lock_agent(&paths)?;
             let password = master_password(cli)?;
-            commands::service_account::revoke(&paths, &password, token, *end_other_grants, || {
+            let others = (keep.as_slice(), *end_other_grants);
+            commands::service_account::revoke(&paths, &password, token, others, || {
                 prompt::secret(
                     "Replacing the keys also ends emergency access you gave; leave this empty to stop here.\nRecovery Key: ",
                     cli.password_stdin,

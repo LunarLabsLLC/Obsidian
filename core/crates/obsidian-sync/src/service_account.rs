@@ -1,9 +1,10 @@
 use data_encoding::HEXLOWER;
-use obsidian_keys::{ServiceAccountGrant, ServiceTokenId};
+use obsidian_crypto::{PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SignatureAlgorithm, Suite};
+use obsidian_keys::{IdentityPublic, ServiceAccountGrant, ServiceTokenId, VerifiedIdentity};
 use obsidian_vault::{VaultId, VaultStore};
 use percent_encoding::utf8_percent_encode;
 use serde::{Deserialize, Serialize};
-use serde_bytes::ByteBuf;
+use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::api::WIRE_VERSION;
 use crate::cbor::{decode_canonical, encode};
@@ -19,9 +20,15 @@ pub const MAX_ACTIVE_SERVICE_GRANTS: usize = 64;
 const MAX_REVOKED_GRANT_LEN: usize = 300 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveServiceGrant {
+    pub grant: ServiceAccountGrant,
+    pub service: Option<VerifiedIdentity>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RevokedServiceGrant {
     pub grant: ServiceAccountGrant,
-    pub live: Vec<ServiceAccountGrant>,
+    pub live: Vec<LiveServiceGrant>,
 }
 
 impl RevokedServiceGrant {
@@ -31,7 +38,13 @@ impl RevokedServiceGrant {
             live: self
                 .live
                 .iter()
-                .map(|grant| ByteBuf::from(grant.to_cbor()))
+                .map(|live| WireLiveServiceGrant {
+                    keys: live.service.as_ref().map(|service| WireServiceKeys {
+                        ask: ByteArray::new(service.keys().ask().to_bytes()),
+                        uek: ByteArray::new(service.keys().uek().to_bytes()),
+                    }),
+                    grant: ByteBuf::from(live.grant.to_cbor()),
+                })
                 .collect(),
             grant: ByteBuf::from(self.grant.to_cbor()),
         })
@@ -50,7 +63,27 @@ impl RevokedServiceGrant {
         };
         Ok(Self {
             grant: grant(&wire.grant)?,
-            live: wire.live.iter().map(grant).collect::<Result<_, _>>()?,
+            live: wire
+                .live
+                .iter()
+                .map(|live| {
+                    let grant = grant(&live.grant)?;
+                    let service = live
+                        .keys
+                        .as_ref()
+                        .map(|keys| {
+                            IdentityPublic::from_bytes(
+                                keys.uek.into_array(),
+                                &keys.ask,
+                                (Suite::Two.id(), SignatureAlgorithm::Ed25519.id()),
+                            )
+                            .map(|keys| VerifiedIdentity::registered(grant.account(), keys))
+                            .map_err(|_| SyncError::InvalidField)
+                        })
+                        .transpose()?;
+                    Ok(LiveServiceGrant { grant, service })
+                })
+                .collect::<Result<_, SyncError>>()?,
         })
     }
 }
@@ -58,8 +91,21 @@ impl RevokedServiceGrant {
 #[derive(Serialize, Deserialize)]
 struct WireRevokedServiceGrant {
     v: u64,
-    live: Vec<ByteBuf>,
+    live: Vec<WireLiveServiceGrant>,
     grant: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireLiveServiceGrant {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    keys: Option<WireServiceKeys>,
+    grant: ByteBuf,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireServiceKeys {
+    ask: ByteArray<PUBLIC_KEY_LEN>,
+    uek: ByteArray<SEALING_PUBLIC_KEY_LEN>,
 }
 
 pub fn create_grant(
