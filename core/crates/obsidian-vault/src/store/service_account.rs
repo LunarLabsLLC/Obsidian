@@ -6,6 +6,7 @@ use obsidian_keys::{
 
 use super::VaultStore;
 use super::emergency::{open_items, verify_snapshot};
+use super::service_pin::{ServicePin, pin_refusal};
 use super::sync::SyncRecord;
 use crate::registry::{Hash, Registry};
 use crate::{ItemId, Record, Vault, VaultError, VaultId};
@@ -14,6 +15,7 @@ pub struct ServiceReader {
     service: ServiceAccount,
     issuer: VerifiedIdentity,
     registry: Registry,
+    pin: ServicePin,
 }
 
 impl VaultStore {
@@ -108,6 +110,7 @@ impl VaultStore {
         issuer: VerifiedIdentity,
         registry: &[Vec<u8>],
         now: u64,
+        pin: Option<ServicePin>,
     ) -> Result<ServiceReader, VaultError> {
         let keys = self.identity_keys()?;
         let entry = DirectoryEntry::first(self.own_account(), &keys);
@@ -117,17 +120,30 @@ impl VaultStore {
         if registry.account().0 != issuer.account().0 {
             return Err(VaultError::Tampered);
         }
+        let pin = match pin {
+            Some(pin) if !pin.belongs_to(service.grant()) => return Err(VaultError::Tampered),
+            Some(mut pin) => {
+                pin.receive_registry(&registry)?;
+                pin
+            }
+            None => ServicePin::new(service.grant(), &registry, now)?,
+        };
         Ok(ServiceReader {
             service,
             issuer,
             registry,
+            pin,
         })
     }
 }
 
 impl ServiceReader {
+    pub fn pin(&self) -> &ServicePin {
+        &self.pin
+    }
+
     pub fn open_key(
-        &self,
+        &mut self,
         vault: VaultId,
         entries: &[MembershipEntry],
         share: &ShareGrant,
@@ -142,13 +158,20 @@ impl ServiceReader {
         if !pinned || share.vault() != vault {
             return Err(VaultError::Tampered);
         }
-        Ok(self
-            .service
-            .open_vault(share, &self.issuer, &log, &log.head(), now)?)
+        self.service
+            .open_vault_pinned(
+                share,
+                &self.issuer,
+                &log,
+                &log.head(),
+                now,
+                &mut self.pin.grants,
+            )
+            .map_err(pin_refusal)
     }
 
     pub fn open_snapshot(
-        &self,
+        &mut self,
         key: &ScopedVaultKey,
         receipt_head: (u64, Hash),
         commit: &[u8],
@@ -156,10 +179,12 @@ impl ServiceReader {
     ) -> Result<(Vault, Vec<(ItemId, Record)>), VaultError> {
         let source = (key.vault(), key.epoch());
         let head = verify_snapshot(&self.registry, source, receipt_head, commit, &records)?;
+        self.pin.check_commit(&head)?;
         let vault = head.open_meta_with(&key.manifest_key())?;
         let items = open_items(&head, records, |wrapped, item| {
             key.open_item_key(wrapped, item)
         })?;
+        self.pin.accept_commit(&head);
         Ok((vault, items))
     }
 }
@@ -230,8 +255,19 @@ mod tests {
                 verified(issuer),
                 &entries,
                 NOW,
+                None,
             )
             .unwrap()
+    }
+
+    fn rotate(store: &mut VaultStore, key: &FixedKey) {
+        store
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::None,
+                device_key: Some(key),
+                password: None,
+            })
+            .unwrap();
     }
 
     #[test]
@@ -244,7 +280,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert!(seal(&issuer, &service, work, &entries).0.is_empty());
 
-        let reader = reader(&issuer, &service, work);
+        let mut reader = reader(&issuer, &service, work);
         let opened = reader.open_key(work, &entries, &share, NOW).unwrap();
         assert_eq!(opened.role(), ServiceRole::View);
         let (head, commit, records) = snapshot(&issuer, work);
@@ -284,15 +320,9 @@ mod tests {
         assert_eq!(remove(&issuer, &[]), Ok(Vec::new()));
         assert_eq!(remove(&issuer, &entries), Err(VaultError::RotationRequired));
 
-        let before = reader(&issuer, &service, work);
+        let mut before = reader(&issuer, &service, work);
         let held = before.open_key(work, &entries, &share, NOW).unwrap();
-        issuer
-            .rotate_keys(Rotation {
-                recovery: RotationRecovery::None,
-                device_key: Some(&key),
-                password: None,
-            })
-            .unwrap();
+        rotate(&mut issuer, &key);
         let removed = remove(&issuer, &entries).unwrap();
         assert_eq!(
             removed
@@ -310,7 +340,7 @@ mod tests {
         assert!(!service.issued_service_grant(&grant));
 
         let registry = db::registry(&issuer.connection).unwrap();
-        let after = ServiceReader {
+        let mut after = ServiceReader {
             registry: Registry::from_entries(registry.iter().map(Vec::as_slice)).unwrap(),
             ..before
         };
@@ -337,7 +367,8 @@ mod tests {
                     grant(&issuer, &service, work),
                     verified(&issuer),
                     &forged,
-                    NOW
+                    NOW,
+                    None
                 )
                 .err(),
             Some(VaultError::Tampered)
@@ -365,6 +396,178 @@ mod tests {
         );
         assert_eq!(
             reader.open_key(work, &entries, &share, NOW).err(),
+            Some(VaultError::Tampered)
+        );
+    }
+
+    fn pinned_reader(
+        issuer: &VaultStore,
+        service: &VaultStore,
+        grant: &ServiceAccountGrant,
+        now: u64,
+        pin: &ServicePin,
+    ) -> Result<ServiceReader, VaultError> {
+        let entries = db::registry(&issuer.connection).unwrap();
+        let pin = ServicePin::from_cbor(&pin.to_cbor()).unwrap();
+        service.service_reader(grant.clone(), verified(issuer), &entries, now, Some(pin))
+    }
+
+    fn grant_at(
+        issuer: &VaultStore,
+        service: &VaultStore,
+        vault: VaultId,
+        epoch: u64,
+    ) -> ServiceAccountGrant {
+        let scope = ServiceScope::from_roles([(vault, Role::View)]).unwrap();
+        ServiceAccountGrant::issue(
+            &verified(service),
+            ServiceAccountSpec::new(ServiceTokenId([8; 16]), epoch, NOW, NOW + 60, scope).unwrap(),
+            (&issuer.identity_keys().unwrap(), &verified(issuer)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_pin_refuses_an_older_grant_epoch_and_a_clock_that_went_back() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let (work, issuer) = (issuer.work, issuer.party.store);
+        let (entries, share) = seal(&issuer, &service, work, &[]);
+        let newer = grant_at(&issuer, &service, work, 2);
+        let registry = db::registry(&issuer.connection).unwrap();
+        let mut reader = service
+            .service_reader(newer.clone(), verified(&issuer), &registry, NOW + 5, None)
+            .unwrap();
+        reader.open_key(work, &entries, &share, NOW + 5).unwrap();
+        let pin = reader.pin().clone();
+
+        let open = |grant: &ServiceAccountGrant, now| {
+            pinned_reader(&issuer, &service, grant, now, &pin)
+                .unwrap()
+                .open_key(work, &entries, &share, now)
+                .map(drop)
+        };
+        assert_eq!(open(&newer, NOW + 6), Ok(()));
+        let older = grant_at(&issuer, &service, work, 1);
+        assert_eq!(open(&older, NOW + 6), Err(VaultError::Rollback));
+        assert_eq!(open(&newer, NOW + 4), Err(VaultError::Rollback));
+    }
+
+    #[test]
+    fn a_pin_refuses_an_older_or_forked_membership_log_and_an_older_vault_epoch() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let other = party(&key).store;
+        let (work, mut issuer) = (issuer.work, issuer.party.store);
+        let (first, share) = seal(&issuer, &service, work, &[]);
+        let extend = |issuer: &VaultStore, member: &VaultStore| {
+            let mut entries = first.clone();
+            entries.extend(seal(issuer, member, work, &first).0);
+            entries
+        };
+        let entries = extend(&issuer, &other);
+        let forked = extend(&issuer, &party(&key).store);
+        let work_grant = grant(&issuer, &service, work);
+        let mut current = reader(&issuer, &service, work);
+        current.open_key(work, &entries, &share, NOW).unwrap();
+        let pin = current.pin().clone();
+        let open = |entries: &[MembershipEntry]| {
+            let mut reader = pinned_reader(&issuer, &service, &work_grant, NOW, &pin).unwrap();
+            let opened = reader.open_key(work, entries, &share, NOW).map(drop);
+            assert!(opened.is_ok() || *reader.pin() == pin);
+            opened
+        };
+        assert_eq!(open(&entries), Ok(()));
+        assert_eq!(open(&first), Err(VaultError::Rollback));
+        assert_eq!(open(&forked), Err(VaultError::Fork));
+
+        rotate(&mut issuer, &key);
+        let (fresh, renewed) = seal(&issuer, &service, work, &entries);
+        let mut later = entries.clone();
+        later.extend(fresh);
+        let renewed_grant = grant(&issuer, &service, work);
+        let mut current = pinned_reader(&issuer, &service, &renewed_grant, NOW, &pin).unwrap();
+        current.open_key(work, &later, &renewed, NOW).unwrap();
+        let pin = current.pin().clone();
+        let mut stale = pinned_reader(&issuer, &service, &renewed_grant, NOW, &pin).unwrap();
+        assert_eq!(
+            stale.open_key(work, &later, &share, NOW).err(),
+            Some(VaultError::Rollback)
+        );
+        assert_eq!(*stale.pin(), pin);
+    }
+
+    #[test]
+    fn a_pin_refuses_an_older_vault_commit_and_an_older_registry() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let (work, mut issuer) = (issuer.work, issuer.party.store);
+        let (entries, share) = seal(&issuer, &service, work, &[]);
+        let old = snapshot(&issuer, work);
+        let old_registry = db::registry(&issuer.connection).unwrap();
+        let item = issuer.items(work).unwrap()[0].0;
+        issuer.trash_item(work, item).unwrap();
+        let new = snapshot(&issuer, work);
+        assert!(new.0.0 > old.0.0);
+
+        let work_grant = grant(&issuer, &service, work);
+        let mut current = reader(&issuer, &service, work);
+        let opened = current.open_key(work, &entries, &share, NOW).unwrap();
+        current
+            .open_snapshot(&opened, new.0, &new.1, new.2)
+            .unwrap();
+        let pin = current.pin().clone();
+        let mut stale = pinned_reader(&issuer, &service, &work_grant, NOW, &pin).unwrap();
+        assert_eq!(
+            stale.open_snapshot(&opened, old.0, &old.1, old.2).err(),
+            Some(VaultError::Rollback)
+        );
+        assert_eq!(*stale.pin(), pin);
+
+        rotate(&mut issuer, &key);
+        let renewed = reader(&issuer, &service, work).pin().clone();
+        assert_eq!(
+            service
+                .service_reader(
+                    work_grant.clone(),
+                    VerifiedIdentity::registered(
+                        work_grant.issuer(),
+                        Registry::from_entries(old_registry.iter().map(Vec::as_slice))
+                            .unwrap()
+                            .published_identities()
+                            .last()
+                            .unwrap()
+                            .keys()
+                            .clone(),
+                    ),
+                    &old_registry,
+                    NOW,
+                    Some(renewed),
+                )
+                .err(),
+            Some(VaultError::Rollback)
+        );
+    }
+
+    #[test]
+    fn a_damaged_or_foreign_pin_is_refused() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let other = party(&key).store;
+        let (work, issuer) = (issuer.work, issuer.party.store);
+        let pin = reader(&issuer, &service, work).pin().clone();
+        let bytes = pin.to_cbor();
+        assert_eq!(ServicePin::from_cbor(&bytes), Ok(pin.clone()));
+        assert!(ServicePin::from_cbor(&bytes[..bytes.len() - 1]).is_err());
+        assert!(ServicePin::from_cbor(&[]).is_err());
+        let foreign = grant(&issuer, &other, work);
+        assert!(!pin.belongs_to(&foreign));
+        assert_eq!(
+            pinned_reader(&issuer, &other, &foreign, NOW, &pin).err(),
             Some(VaultError::Tampered)
         );
     }

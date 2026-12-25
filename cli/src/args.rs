@@ -917,6 +917,19 @@ pub enum ServiceAccountCommand {
             help = "Expected 64-character lowercase hex fingerprint of the issuer identity"
         )]
         issuer_fingerprint: String,
+        #[arg(
+            long,
+            value_name = "FILE",
+            conflicts_with = "new_pin",
+            help = "Refuse server data older than the last read with this pin, then update the pin"
+        )]
+        pin: Option<PathBuf>,
+        #[arg(
+            long,
+            value_name = "FILE",
+            help = "Create a pin from this read, for later reads with --pin"
+        )]
+        new_pin: Option<PathBuf>,
         #[arg(long, help = "Print the value even when it would land on the terminal")]
         reveal: bool,
     },
@@ -1066,10 +1079,6 @@ impl Command {
                 service_identity: out,
                 ..
             })
-            | Command::ServiceAccount(ServiceAccountCommand::Read {
-                issuer_identity: out,
-                ..
-            })
             | Command::Emergency(EmergencyCommand::Create {
                 contact_identity: out,
                 ..
@@ -1078,6 +1087,19 @@ impl Command {
                 owner_identity: out,
                 ..
             }) => *out = directory.join(&*out),
+            Command::ServiceAccount(ServiceAccountCommand::Read {
+                issuer_identity,
+                pin,
+                new_pin,
+                ..
+            }) => {
+                for path in [Some(issuer_identity), pin.as_mut(), new_pin.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    *path = directory.join(&*path);
+                }
+            }
             Command::ServiceAccount(ServiceAccountCommand::Inspect {
                 issuer_identity,
                 service_identity,
