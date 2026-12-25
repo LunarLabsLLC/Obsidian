@@ -31,6 +31,51 @@ class ChangedTests(unittest.TestCase):
                 result = subprocess.run(["bash", str(SCRIPT), "rust"], cwd=repo, env=env, capture_output=True, text=True)
                 self.assertEqual(result.stdout.strip(), "run", result.stderr)
 
+    def main_after_merge(self, changed: str = "core/a.rs", state: str = "success", drift: bool = False, subject: str = "feat: change (#7)") -> str:
+        author = ("-c", "user.name=ci", "-c", "user.email=ci@example.com")
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, tools = Path(tmp) / "repo", Path(tmp) / "tools"
+            repo.mkdir()
+            tools.mkdir()
+            curl = tools / "curl"
+            curl.write_text(f"#!/bin/sh\nprintf '{{\\n  \"state\": \"{state}\",\\n  \"statuses\": [{{\"state\": \"success\"}}]\\n}}\\n'\n")
+            curl.chmod(0o755)
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, *author, "commit", "-q", "--allow-empty", "-m", "base")
+            git(repo, "remote", "add", "origin", str(repo))
+            path = repo / changed
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("tested")
+            git(repo, "add", "-A")
+            git(repo, *author, "commit", "-q", "-m", "work")
+            git(repo, "update-ref", "refs/pull/7/head", "HEAD")
+            git(repo, "reset", "-q", "--soft", "HEAD^")
+            if drift:
+                path.write_text("something else")
+                git(repo, "add", "-A")
+            git(repo, *author, "commit", "-q", "-m", subject)
+            env = dict(os.environ, SHIPYARD_EVENT="push", PATH=f"{tools}:{os.environ['PATH']}")
+            result = subprocess.run(["bash", str(SCRIPT), "rust"], cwd=repo, env=env, capture_output=True, text=True)
+            return result.stdout.strip()
+
+    def test_main_skips_what_its_pull_request_already_passed(self) -> None:
+        self.assertEqual(self.main_after_merge(), "skip")
+
+    def test_main_runs_when_the_pull_request_did_not_pass(self) -> None:
+        for state in ("pending", "failure", ""):
+            self.assertEqual(self.main_after_merge(state=state), "run", state)
+
+    def test_main_runs_when_the_files_differ_from_the_pull_request(self) -> None:
+        self.assertEqual(self.main_after_merge(drift=True), "run")
+
+    def test_main_runs_without_a_pull_request(self) -> None:
+        for subject in ("feat: change", "feat: change (#8)"):
+            self.assertEqual(self.main_after_merge(subject=subject), "run", subject)
+
+    def test_main_runs_when_the_change_refreshes_the_caches(self) -> None:
+        for changed in ("Cargo.lock", "core/crates/a/Cargo.toml", "rust-toolchain.toml", ".shipyard/versions"):
+            self.assertEqual(self.main_after_merge(changed=changed), "run", changed)
+
 
 if __name__ == "__main__":
     unittest.main()
