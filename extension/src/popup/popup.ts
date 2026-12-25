@@ -1,3 +1,4 @@
+import { deletionBanner } from "../settings/delete-account.ts";
 import { latestOnly } from "../settings/latest.ts";
 import type {
   Candidate,
@@ -351,7 +352,34 @@ function pickVault(id: string | null): void {
   void render();
 }
 
-async function renderList(): Promise<void> {
+let deletionChecked = false;
+
+function showDeletion(state: Pick<PopupState, "server" | "deletion" | "accountGone">, list: HTMLElement): void {
+  if (!list.isConnected) return;
+  document.getElementById("account-deletion")?.remove();
+  const check = () =>
+    void ask<Pick<PopupState, "server" | "deletion" | "accountGone"> & { error: string | null }>({ kind: "popup:deletion-status" }).then(
+      (next) => {
+        if (!next.error) showDeletion(next, list);
+      },
+    );
+  const banner = deletionBanner(
+    state,
+    () => void ask({ kind: "popup:deletion-cancel" }).then(check),
+    check,
+    () => void chrome.runtime.openOptionsPage(),
+  );
+  if (banner) {
+    banner.id = "account-deletion";
+    list.before(banner);
+  }
+  if (state.server && !deletionChecked) {
+    deletionChecked = true;
+    check();
+  }
+}
+
+async function renderList(state: PopupState): Promise<void> {
   const list = h("div", { class: "popup__scroll", id: "results" });
   const dock = h("div", { class: "popup__fill", hidden: true });
   const search = h("input", {
@@ -562,6 +590,7 @@ async function renderList(): Promise<void> {
       settingsButton(),
     ),
   );
+  showDeletion(state, list);
   sync = roving(list, ".popup-row .row");
   await paint();
 }
@@ -1420,7 +1449,7 @@ async function render(): Promise<void> {
   else if (S.view === "detail") renderDetail();
   else if (S.view === "generator") renderGenerator();
   else if (S.view === "new") await renderNew();
-  else await renderList();
+  else await renderList(state);
 }
 
 root.addEventListener("keydown", (event) => {

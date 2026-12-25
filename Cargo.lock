@@ -3599,6 +3599,7 @@ dependencies = [
  "obsidian-sync",
  "obsidian-vault",
  "serde",
+ "serde_bytes",
  "serde_json",
  "sqlite-wasm-rs",
  "wasm-bindgen",

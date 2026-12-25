@@ -24,4 +24,8 @@ pub use share::{ShareKey, ShareLink, SharedCopy};
 #[cfg(feature = "strength")]
 pub use strength::score;
 #[cfg(feature = "vault")]
-pub use vault::{Vault, check_secret_key};
+pub use vault::{
+    Vault, check_secret_key, classify_deletion_execute, classify_deletion_issue,
+    classify_deletion_lookup, classify_legacy_deletion_cancel, classify_legacy_deletion_schedule,
+    decode_deletion_status, random_deletion_id,
+};
