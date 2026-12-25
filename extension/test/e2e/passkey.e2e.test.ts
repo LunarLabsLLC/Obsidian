@@ -127,7 +127,7 @@ for (const name of browsers) {
       }
     });
 
-    test("a creation reaches the background ceremony and locking the vault aborts it in the page", async () => {
+    test("a creation reaches the background ceremony and locking the vault refuses it in the page", async () => {
       const unlock = await popup();
       await unlock.typeInto("#pw", PASSWORD);
       await unlock.press("Enter");
@@ -142,7 +142,7 @@ for (const name of browsers) {
       const lock = await popup();
       expect(await lock.evaluate<boolean>(`chrome.runtime.sendMessage({ kind: "popup:lock" })`)).toBe(true);
       await lock.close();
-      expect(await outcome(page)).toStartWith("AbortError: ");
+      expect(await outcome(page)).toStartWith("NotAllowedError: ");
       await page.close();
     });
   });

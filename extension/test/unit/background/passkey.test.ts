@@ -129,6 +129,9 @@ beforeEach(() => {
         publicKeyDer: "cHVia2V5",
       };
     },
+    trash: async (_vaultId: string, id: string) => {
+      storedPasskeys = storedPasskeys.filter((entry) => entry.id !== id);
+    },
     assertPasskey: async (vaultId: string, id: string, request: PasskeyAssertInput): Promise<PasskeyAssertion> => {
       assertCalls.push({ vaultId, id, request });
       if (holdWrites) await new Promise<void>((resolve) => pendingWrites.push(resolve));
@@ -248,6 +251,7 @@ describe("passkey ceremony orchestration", () => {
       request: {
         rpId: "login.example.com",
         origin: "https://login.example.com",
+        registrableDomain: "example.com",
         challenge: "Y3JlYXRlLWNoYWxsZW5nZQ",
         userHandle: "dXNlci1oYW5kbGU",
         username: "ada@example.com",
@@ -292,6 +296,7 @@ describe("passkey ceremony orchestration", () => {
         request: {
           rpId: "login.example.com",
           origin: "https://login.example.com",
+          registrableDomain: "example.com",
           challenge: "YXNzZXJ0LWNoYWxsZW5nZQ",
           credentialId: regResult.value.credentialId,
           verificationRequired: false,
@@ -492,6 +497,7 @@ describe("passkey ceremony orchestration", () => {
     expect(await approval).toEqual({ ok: false, error: "cancelled" });
     expect(await started.result).toEqual({ ok: false, error: "cancelled", reason: "navigation" });
     expect(registerCalls).toHaveLength(1);
+    expect(storedPasskeys).toEqual([]);
   });
 
   test("multiple assertion credentials require explicit selection and reject mismatched choices", async () => {

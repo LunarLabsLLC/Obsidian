@@ -72,6 +72,12 @@ describe("fill rule", () => {
     expect(fillsOn("http://10.0.0.1", false, "http://10.0.0.2/")).toBe(false);
   });
 
+  test("a host without a registrable domain needs the exact host and port", () => {
+    expect(fillsOn("http://nas:5000", false, "http://nas:5000/login")).toBe(true);
+    expect(fillsOn("http://nas:5000", false, "http://nas:8080/")).toBe(false);
+    expect(fillsOn("http://nas", false, "http://printer/")).toBe(false);
+  });
+
   test("an exact-host item needs the same port", () => {
     expect(fillsOn("https://example.com:8443", true, "https://example.com:8443/x")).toBe(true);
     expect(fillsOn("https://example.com:8443", true, "https://example.com:9999/")).toBe(false);

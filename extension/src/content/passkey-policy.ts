@@ -9,12 +9,7 @@ import {
 
 export type PasskeyOperation = "create" | "get";
 
-export type PasskeyPolicyDenial =
-  | "insecure-context"
-  | "opaque-origin"
-  | "user-activation-required"
-  | "policy-denied"
-  | "policy-unavailable";
+export type PasskeyPolicyDenial = "insecure-context" | "opaque-origin" | "cross-origin-frame" | "policy-denied";
 
 export type PasskeyRegisterWire = NormalizedRegister & { rpId?: string };
 export type PasskeyAssertWire = NormalizedAssert & { rpId?: string };
@@ -35,7 +30,6 @@ export interface PasskeyFrame {
   readonly origin?: string;
   readonly isSecureContext?: boolean;
   readonly document?: { permissionsPolicy?: FeaturePolicyLike | null; featurePolicy?: FeaturePolicyLike | null };
-  readonly navigator?: { userActivation?: { isActive?: boolean } | null };
 }
 
 const ES256 = -7;
@@ -70,12 +64,9 @@ export function passkeyPolicyDenial(operation: PasskeyOperation, frame: PasskeyF
   if (frame.isSecureContext !== true) return "insecure-context";
   const origin = frame.origin;
   if (!origin || origin === "null") return "opaque-origin";
-  const crossOrigin = !sameOriginWithAncestors(frame, origin);
-  if (operation === "create" && crossOrigin && frame.navigator?.userActivation?.isActive !== true) return "user-activation-required";
+  if (!sameOriginWithAncestors(frame, origin)) return "cross-origin-frame";
   const allowed = policyAllows(frame, operation === "create" ? "publickey-credentials-create" : "publickey-credentials-get");
-  if (allowed === false) return "policy-denied";
-  if (allowed === null && crossOrigin) return "policy-unavailable";
-  return null;
+  return allowed === false ? "policy-denied" : null;
 }
 
 export function isRpId(value: unknown): value is string | undefined {

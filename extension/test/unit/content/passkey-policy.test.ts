@@ -67,18 +67,12 @@ describe("passkey permissions policy", () => {
   test("a feature the browser does not list counts as an absent policy API", () => {
     const frame = topFrame({ document: { permissionsPolicy: policy([], []) } });
     expect(passkeyPolicyDenial("create", frame)).toBeNull();
-    const iframe = crossOriginFrame({ document: { permissionsPolicy: policy([], []) } });
-    expect(passkeyPolicyDenial("get", iframe)).toBe("policy-unavailable");
   });
 
-  test("without a policy API a top-level or same-origin frame is allowed and a cross-origin frame is not", () => {
+  test("without a policy API a top-level or same-origin frame is allowed", () => {
     expect(passkeyPolicyDenial("create", topFrame({ document: {} }))).toBeNull();
     expect(passkeyPolicyDenial("get", topFrame())).toBeNull();
     expect(passkeyPolicyDenial("get", sameOriginFrame())).toBeNull();
-    expect(passkeyPolicyDenial("get", crossOriginFrame())).toBe("policy-unavailable");
-    expect(passkeyPolicyDenial("create", crossOriginFrame({ navigator: { userActivation: { isActive: true } } }))).toBe(
-      "policy-unavailable",
-    );
   });
 
   test("an insecure context or opaque origin is denied", () => {
@@ -87,15 +81,10 @@ describe("passkey permissions policy", () => {
     expect(passkeyPolicyDenial("get", topFrame({ origin: "null" }))).toBe("opaque-origin");
   });
 
-  test("creation in a cross-origin iframe needs user activation and an allowing policy", () => {
+  test("a cross-origin iframe is denied even when its policy allows passkeys", () => {
     const document = { permissionsPolicy: policy(["publickey-credentials-create", "publickey-credentials-get"]) };
-    expect(passkeyPolicyDenial("create", crossOriginFrame({ document }))).toBe("user-activation-required");
-    expect(passkeyPolicyDenial("create", crossOriginFrame({ document, navigator: { userActivation: { isActive: false } } }))).toBe(
-      "user-activation-required",
-    );
-    expect(passkeyPolicyDenial("create", crossOriginFrame({ document, navigator: { userActivation: { isActive: true } } }))).toBeNull();
-    expect(passkeyPolicyDenial("get", crossOriginFrame({ document }))).toBeNull();
-    expect(passkeyPolicyDenial("get", crossOriginFrame({ document: { permissionsPolicy: policy([]) } }))).toBe("policy-denied");
+    for (const operation of ["create", "get"] as const)
+      expect(passkeyPolicyDenial(operation, crossOriginFrame({ document }))).toBe("cross-origin-frame");
   });
 
   test("a throwing policy API denies", () => {

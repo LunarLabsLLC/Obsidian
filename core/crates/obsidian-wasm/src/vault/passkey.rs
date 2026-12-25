@@ -14,6 +14,8 @@ use super::{Vault, ids, item};
 struct WebRequest {
     rp_id: String,
     origin: String,
+    #[serde(default)]
+    registrable_domain: Option<String>,
     challenge: String,
     #[serde(default)]
     verification_required: bool,
@@ -24,7 +26,7 @@ impl WebRequest {
         ClientData::Web {
             challenge,
             origin: &self.origin,
-            registrable_domain: None,
+            registrable_domain: self.registrable_domain.as_deref(),
             top_origin: None,
         }
     }
