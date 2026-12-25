@@ -120,6 +120,11 @@ impl ServiceAccountGrant {
         if service.account() != self.account || service.fingerprint() != self.account_fp {
             return Err(KeyError::WrongRecipient);
         }
+        self.verify_issuer(issuer)?;
+        self.check_time(now)
+    }
+
+    pub fn verify_issuer(&self, issuer: &VerifiedIdentity) -> Result<(), KeyError> {
         if issuer.account() != self.issuer || issuer.fingerprint() != self.issuer_fp {
             return Err(KeyError::WrongSender);
         }
@@ -130,7 +135,7 @@ impl ServiceAccountGrant {
             &labelled(SERVICE_ACCOUNT_LABEL, &self.body()),
             &self.signature,
         )?;
-        self.check_time(now)
+        Ok(())
     }
 
     pub fn check_time(&self, now: u64) -> Result<(), KeyError> {

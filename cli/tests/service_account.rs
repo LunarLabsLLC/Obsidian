@@ -616,13 +616,37 @@ fn service_account_create_inspect_and_revoke_lifecycle() {
     let service_revoke = service.run_with_password(&["service-account", "revoke", &token_id]);
     assert!(!service_revoke.status.success());
 
-    let revoked = issuer.json_with_password(&["service-account", "revoke", &token_id]);
+    let without_recovery_key =
+        issuer.run_with_password(&["--json", "service-account", "revoke", &token_id]);
+    assert!(!without_recovery_key.status.success());
+    let unfinished: serde_json::Value =
+        serde_json::from_slice(&without_recovery_key.stdout).unwrap();
+    assert_eq!(unfinished["revoked"], true);
+    assert_eq!(unfinished["finished"], false);
+    let mut vaults: Vec<_> = unfinished["unfinished_vaults"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    vaults.sort_unstable();
+    assert_eq!(vaults, ["Personal", "Work"]);
+
+    let with_recovery_key = format!(
+        "{PASSWORD}\n{}\n",
+        issuer_kit["recovery_key"].as_str().unwrap()
+    );
+    let revoke = ["--password-stdin", "service-account", "revoke", &token_id];
+    let revoked = issuer.json(&revoke, &with_recovery_key);
+    assert_no_secrets(&revoked.to_string(), &issuer_kit);
     assert_eq!(revoked["token_id"], token_id);
-    assert_eq!(revoked["revoked"], true);
+    assert_eq!(revoked["finished"], true);
+    assert_eq!(revoked["keys_replaced"], true);
 
     let revoked_again = issuer.with_password(&["service-account", "revoke", &token_id]);
     assert!(revoked_again.contains("Revoked"));
     assert!(revoked_again.contains("not erased"));
+    assert!(!revoked_again.contains("Replaced"));
 
     let after_revoke_service = service.run_with_password(&[
         "service-account",
@@ -1623,6 +1647,14 @@ impl Pipeline {
             .to_owned()
     }
 
+    fn revoke(&self, token: &str, flags: &[&str]) -> serde_json::Value {
+        let mut args = vec!["--password-stdin", "service-account", "revoke", token];
+        args.extend_from_slice(flags);
+        let recovery_key = self.issuer_kit["recovery_key"].as_str().unwrap();
+        self.issuer
+            .json(&args, &format!("{PASSWORD}\n{recovery_key}\n"))
+    }
+
     fn read(&self, token: &str, reference: &str, fingerprint: &str) -> Output {
         self.runner.run_with_password(&[
             "service-account",
@@ -1766,14 +1798,44 @@ fn service_account_read_prints_only_an_in_scope_value_until_the_grant_is_revoked
         assert!(stderr.contains("unexpected argument"), "{stderr}");
     }
 
-    let revoked = pipeline
-        .issuer
-        .with_password(&["service-account", "revoke", &token]);
-    assert!(revoked.contains("not erased"));
+    let revoked = pipeline.revoke(&token, &[]);
+    assert_eq!(revoked["keys_replaced"], true);
     pipeline.refuses(&token, Pipeline::REFERENCE, &fingerprint, "revoked");
 
     let log = std::fs::read_to_string(server.dir.with_extension("log")).unwrap();
     pipeline.assert_quiet(&log);
+}
+
+#[test]
+fn service_account_revoke_leaves_other_grants_working_until_told_to_end_them() {
+    let server = Server::start();
+    let mut pipeline = Pipeline::new(&server.url);
+    let fingerprint = pipeline.issuer_fingerprint();
+    let leaked = pipeline.grant("Work:view", "1h");
+    let mut other = Home::new();
+    other.init_and_signup(&server.url);
+    std::mem::swap(&mut pipeline.runner, &mut other);
+    let kept = pipeline.grant("Work:view", "1h");
+
+    let stopped = pipeline
+        .issuer
+        .run_with_password(&["service-account", "revoke", &leaked]);
+    assert!(!stopped.status.success());
+    let stderr = String::from_utf8(stopped.stderr).unwrap();
+    for expected in ["for Work", "--end-other-grants", &kept] {
+        assert!(stderr.contains(expected), "{stderr}");
+    }
+    pipeline.reads(&kept, Pipeline::REFERENCE, &fingerprint);
+    std::mem::swap(&mut pipeline.runner, &mut other);
+    pipeline.refuses(&leaked, Pipeline::REFERENCE, &fingerprint, "revoked");
+    std::mem::swap(&mut pipeline.runner, &mut other);
+
+    let finished = pipeline.revoke(&leaked, &["--end-other-grants"]);
+    assert_eq!(finished["ended_grants"], serde_json::json!([kept]));
+    pipeline.refuses(&kept, Pipeline::REFERENCE, &fingerprint, "new grant");
+    let fingerprint = pipeline.issuer_fingerprint();
+    let renewed = pipeline.grant("Work:view", "1h");
+    pipeline.reads(&renewed, Pipeline::REFERENCE, &fingerprint);
 }
 
 #[test]

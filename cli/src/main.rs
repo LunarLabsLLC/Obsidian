@@ -231,6 +231,20 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             let password = master_password(cli)?;
             commands::account::rotate_keys(&paths, &password, None, Some(device), cli.json)
         }
+        Command::ServiceAccount(ServiceAccountCommand::Revoke {
+            token,
+            end_other_grants,
+        }) => {
+            initialised(&paths)?;
+            lock_agent(&paths)?;
+            let password = master_password(cli)?;
+            commands::service_account::revoke(&paths, &password, token, *end_other_grants, || {
+                prompt::secret(
+                    "Replacing the keys also ends emergency access you gave; leave this empty to stop here.\nRecovery Key: ",
+                    cli.password_stdin,
+                )
+            })
+        }
         Command::Account(command) => {
             initialised(&paths)?;
             lock_agent(&paths)?;

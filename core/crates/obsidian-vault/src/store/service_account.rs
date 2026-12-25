@@ -1,3 +1,4 @@
+use obsidian_account::AccountId;
 use obsidian_keys::{
     DirectoryEntry, IssuerHead, MembershipChange, MembershipEntry, MembershipLog, Pin,
     ScopedVaultKey, ServiceAccount, ServiceAccountGrant, ShareGrant, VerifiedIdentity,
@@ -64,6 +65,41 @@ impl VaultStore {
         }
         log.check_grant(&share, &log.head())?;
         Ok((fresh, share))
+    }
+
+    pub fn issued_service_grant(&self, grant: &ServiceAccountGrant) -> bool {
+        self.registry
+            .published_identities()
+            .any(|issuer| grant.verify_issuer(&issuer).is_ok())
+    }
+
+    pub fn remove_service_member(
+        &self,
+        member: AccountId,
+        vault: VaultId,
+        issuer: &VerifiedIdentity,
+        entries: &[MembershipEntry],
+    ) -> Result<Vec<MembershipEntry>, VaultError> {
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut log = verified_log(&self.registry, vault, entries)?;
+        if log.role(member).is_none() {
+            return Ok(Vec::new());
+        }
+        let epoch = log.epoch() + 1;
+        if epoch > self.registry.epoch() {
+            return Err(VaultError::RotationRequired);
+        }
+        let keys = self.identity_keys()?;
+        let (seq, hash) = self.registry.head();
+        [
+            MembershipChange::Remove { member },
+            MembershipChange::Epoch { epoch },
+        ]
+        .into_iter()
+        .map(|change| Ok(log.issue_at(change, (&keys, issuer), IssuerHead { seq, hash })?))
+        .collect()
     }
 
     pub fn service_reader(
@@ -154,6 +190,7 @@ mod tests {
     use crate::store::db;
     use crate::store::emergency::tests::{Party, owner, party, snapshot, verified};
     use crate::store::tests::FixedKey;
+    use crate::store::{Rotation, RotationRecovery};
 
     const NOW: u64 = 1_800_000_000;
 
@@ -230,6 +267,59 @@ mod tests {
             Some(VaultError::Tampered)
         );
         assert!(reader.open_key(work, &entries, &share, NOW + 60).is_err());
+    }
+
+    #[test]
+    fn a_removed_service_account_cannot_open_what_was_written_after_the_key_rotation() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let (work, mut issuer) = (issuer.work, issuer.party.store);
+        let member = verified(&service).account();
+        let (mut entries, share) = seal(&issuer, &service, work, &[]);
+        let grant = grant(&issuer, &service, work);
+        let remove = |issuer: &VaultStore, entries: &[MembershipEntry]| {
+            issuer.remove_service_member(member, work, &verified(issuer), entries)
+        };
+        assert_eq!(remove(&issuer, &[]), Ok(Vec::new()));
+        assert_eq!(remove(&issuer, &entries), Err(VaultError::RotationRequired));
+
+        let before = reader(&issuer, &service, work);
+        let held = before.open_key(work, &entries, &share, NOW).unwrap();
+        issuer
+            .rotate_keys(Rotation {
+                recovery: RotationRecovery::None,
+                device_key: Some(&key),
+                password: None,
+            })
+            .unwrap();
+        let removed = remove(&issuer, &entries).unwrap();
+        assert_eq!(
+            removed
+                .iter()
+                .map(MembershipEntry::change)
+                .collect::<Vec<_>>(),
+            [
+                MembershipChange::Remove { member },
+                MembershipChange::Epoch { epoch: 1 },
+            ]
+        );
+        entries.extend(removed);
+        assert_eq!(remove(&issuer, &entries), Ok(Vec::new()));
+        assert!(issuer.issued_service_grant(&grant));
+        assert!(!service.issued_service_grant(&grant));
+
+        let registry = db::registry(&issuer.connection).unwrap();
+        let after = ServiceReader {
+            registry: Registry::from_entries(registry.iter().map(Vec::as_slice)).unwrap(),
+            ..before
+        };
+        assert_eq!(
+            after.open_key(work, &entries, &share, NOW).err(),
+            Some(VaultError::Tampered)
+        );
+        let (head, commit, records) = snapshot(&issuer, work);
+        assert!(after.open_snapshot(&held, head, &commit, records).is_err());
     }
 
     #[test]

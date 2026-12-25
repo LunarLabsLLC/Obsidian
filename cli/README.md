@@ -99,7 +99,7 @@ obsidian://<vault>/<item>/<field>
 | `obsidian service-account identity [--out <FILE>]` | Write this account's signed public identity, to exchange with the other side of a grant |
 | `obsidian service-account create --service-identity <FILE> --vault <V>:view [--expires <TIME>]` | Grant a service account signed up on the same server access to named vaults and seal their keys to it |
 | `obsidian service-account read <TOKEN> <REF> --issuer-identity <FILE> --issuer-fingerprint <HEX> [--reveal]` | Run as the service account: print one value from a granted vault, a field or a whole env-file item (`--reveal` overrides terminal hiding). Pass the password on stdin with `--password-stdin`, never as an argument |
-| `obsidian service-account revoke <TOKEN>` | Stop later server reads with this grant. It does not erase values or vault keys the service account already has |
+| `obsidian service-account revoke <TOKEN> [--end-other-grants]` | Stop later server reads with this grant, remove the service account from its vaults and replace the account keys (asks for the Recovery Key). If a step fails, run it again to finish. Replacing the keys ends your other service-account grants and emergency grants, so with other live grants it stops after the first step unless `--end-other-grants` is given. It does not erase values the service account already read. An expired grant only stops server reads; revoke it to replace the keys |
 | `obsidian emergency copy <GRANT> <VAULT> --into <V> [--again]` | Copy the items of a released emergency vault into one of your own vaults (refuses a release this device already copied unless `--again` is given) |
 
 In GitHub Actions, use the [service-account action](../.github/actions/service-account/README.md) to read granted values.

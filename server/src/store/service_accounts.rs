@@ -53,6 +53,22 @@ pub async fn active_for_issuer<'e>(
     .map(uint)
 }
 
+pub async fn live_for_issuer<'e>(
+    db: impl Executor<'e, Database = Any>,
+    issuer: AccountId,
+    now: u64,
+) -> Result<Vec<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT grant_cbor FROM service_account_grants \
+         WHERE issuer_account = $1 AND revoked_at IS NULL AND expires_at > $2 \
+         ORDER BY token_id",
+    )
+    .bind(issuer.0.to_vec())
+    .bind(int(now))
+    .fetch_all(db)
+    .await
+}
+
 pub async fn insert<'e>(
     db: impl Executor<'e, Database = Any>,
     grant: &ServiceAccountGrant,

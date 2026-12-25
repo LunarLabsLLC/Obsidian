@@ -6,6 +6,7 @@ use axum::response::Response;
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
 use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
+use obsidian_sync::service_account::{MAX_ACTIVE_SERVICE_GRANTS, RevokedServiceGrant};
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
 use sqlx::AnyConnection;
 
@@ -21,7 +22,6 @@ use crate::state::now_secs;
 use crate::store::service_accounts as db;
 use crate::store::sync::{account_of_owner, registry_entries};
 
-pub const MAX_ACTIVE_SERVICE_GRANTS: u64 = 64;
 pub const MAX_SERVICE_GRANT_LIFETIME_SECS: u64 = 366 * 24 * 60 * 60;
 
 pub async fn create(
@@ -55,7 +55,7 @@ pub async fn create(
         return Ok(cbor(StatusCode::OK, existing.grant_cbor));
     }
     if db::active_for_issuer(&mut *ledger.tx, principal.owner, now).await?
-        >= MAX_ACTIVE_SERVICE_GRANTS
+        >= MAX_ACTIVE_SERVICE_GRANTS as u64
     {
         return Err(SyncFailure::quota_exceeded());
     }
@@ -106,7 +106,7 @@ pub async fn revoke(
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
     body: Bytes,
-) -> Result<StatusCode, SyncFailure> {
+) -> Result<Response, SyncFailure> {
     if query.is_some() {
         return Err(SyncFailure::invalid());
     }
@@ -120,10 +120,22 @@ pub async fn revoke(
         return Err(SyncFailure::not_found());
     };
     require_native(&state, &mut ledger.tx, &principal).await?;
-    if grant.revoked_at.is_some() {
-        return Ok(StatusCode::NO_CONTENT);
+    let now = now_secs();
+    let live = db::live_for_issuer(&mut *ledger.tx, principal.owner, now)
+        .await?
+        .iter()
+        .map(|bytes| stored_grant(bytes))
+        .filter(|live| !matches!(live, Ok(live) if live.token_id() == token_id))
+        .collect::<Result<_, _>>()?;
+    let revoked = RevokedServiceGrant {
+        grant: stored_grant(&grant.grant_cbor)?,
+        live,
     }
-    if !db::mark_revoked(&mut *ledger.tx, token_id, principal.owner, now_secs()).await? {
+    .to_cbor();
+    if grant.revoked_at.is_some() {
+        return Ok(cbor(StatusCode::OK, revoked));
+    }
+    if !db::mark_revoked(&mut *ledger.tx, token_id, principal.owner, now).await? {
         return Err(SyncFailure::conflict());
     }
     ledger
@@ -134,7 +146,11 @@ pub async fn revoke(
         )
         .await?;
     ledger.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(cbor(StatusCode::OK, revoked))
+}
+
+fn stored_grant(bytes: &[u8]) -> Result<ServiceAccountGrant, SyncFailure> {
+    ServiceAccountGrant::from_cbor(bytes).map_err(|_| SyncFailure::internal())
 }
 
 pub async fn read_registry(
@@ -176,8 +192,7 @@ pub async fn read_snapshot(
     let mut conn = state.db.acquire().await?;
     let stored = live_service_grant(&mut conn, token_id, principal.owner).await?;
     drop(conn);
-    let grant =
-        ServiceAccountGrant::from_cbor(&stored.grant_cbor).map_err(|_| SyncFailure::internal())?;
+    let grant = stored_grant(&stored.grant_cbor)?;
     if !grant.scope().allows(vault, Permission::ReadItems) {
         return Err(SyncFailure::not_found());
     }

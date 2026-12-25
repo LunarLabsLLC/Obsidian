@@ -29,7 +29,10 @@ use crate::net::http::{Http, outdated};
 use crate::paths::{Paths, create_private, private_dir};
 use crate::secret::prompt;
 
-fn unlock(paths: &Paths, credential: AccountCredential<'_>) -> Result<VaultStore, VaultError> {
+pub(super) fn unlock(
+    paths: &Paths,
+    credential: AccountCredential<'_>,
+) -> Result<VaultStore, VaultError> {
     VaultStore::unlock(&paths.store(), Unlock::Account(credential))
 }
 
