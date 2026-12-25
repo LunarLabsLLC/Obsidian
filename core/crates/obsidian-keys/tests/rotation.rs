@@ -2,10 +2,11 @@ mod support;
 
 use obsidian_crypto::CryptoError;
 use obsidian_keys::{
-    ItemKey, ItemRecord, KeyError, RekeyJob, Role, Rotation, ShareGrant, VaultKey, WrappedItemKey,
+    ItemKey, ItemRecord, KeyError, MembershipChange, MembershipLog, RekeyJob, Role, Rotation,
+    ShareGrant, VaultKey, WrappedItemKey,
 };
 use obsidian_model::{ItemId, VaultId};
-use support::{Person, VAULT, item_id, login, same, shared_log};
+use support::{HEAD, Person, VAULT, item_id, login, same, shared_log};
 
 struct Stored {
     id: ItemId,
@@ -31,6 +32,29 @@ fn store(vault_key: &VaultKey, count: u8) -> Vec<Stored> {
 }
 
 #[test]
+fn a_revocation_keeps_an_anchored_log_verifiable_for_the_remaining_members() {
+    let (alice, bob) = (Person::new(1), Person::new(2));
+    let alice_id = alice.verified();
+    let manager = (&alice.keys, &alice_id);
+    let (mut log, genesis) = MembershipLog::genesis_at(VAULT, 1, manager, HEAD).unwrap();
+    let add = MembershipChange::Add {
+        member: bob.account,
+        role: Role::View,
+    };
+    let mut entries = vec![genesis, log.issue_at(add, manager, HEAD).unwrap()];
+    let current = VaultKey::generate(VAULT, 1).unwrap();
+    let rotation =
+        Rotation::revoke(&mut log, &current, &[bob.account], &[], manager, HEAD, []).unwrap();
+    entries.extend(rotation.entries);
+    let verified = MembershipLog::verify_with_heads(&entries, None, |account, head| {
+        (account == alice.account && head == HEAD).then(|| alice_id.clone())
+    })
+    .unwrap();
+    assert_eq!(verified, log);
+    assert_eq!((verified.epoch(), verified.role(bob.account)), (2, None));
+}
+
+#[test]
 fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_members() {
     let (alice, bob, carol) = (Person::new(1), Person::new(2), Person::new(3));
     let current = VaultKey::generate(VAULT, 1).unwrap();
@@ -41,6 +65,7 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
         &[carol.account],
         &[bob.verified()],
         (&alice.keys, &alice.verified()),
+        HEAD,
         [item_id(1)],
     )
     .unwrap();
@@ -78,6 +103,7 @@ fn revoking_a_member_rotates_the_vault_key_and_reseals_it_to_the_remaining_membe
             &[bob.account],
             &[bob.verified()],
             (&alice.keys, &alice.verified()),
+            HEAD,
             [],
         )
         .err(),
@@ -115,6 +141,7 @@ fn a_removed_member_cannot_open_items_rekeyed_or_written_after_rotation() {
         &[carol.account],
         &[],
         (&alice.keys, &alice.verified()),
+        HEAD,
         items.iter().map(|stored| stored.id),
     )
     .unwrap();
@@ -184,6 +211,7 @@ fn a_removed_member_keeps_what_it_already_synced() {
         &[carol.account],
         &[],
         (&alice.keys, &alice.verified()),
+        HEAD,
         [items[0].id],
     )
     .unwrap();
@@ -206,6 +234,7 @@ fn the_rekey_job_tracks_progress_until_every_item_is_done() {
         &[carol.account],
         &[],
         (&alice.keys, &alice.verified()),
+        HEAD,
         items.iter().map(|stored| stored.id).chain([item_id(9)]),
     )
     .unwrap();
