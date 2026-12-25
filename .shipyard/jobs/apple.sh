@@ -30,14 +30,6 @@ if [ "$CORE_SEED" = use ] && [ -d "$cores" ]; then
   cp -cpR "$cores" target
 fi
 sh apple/scripts/build-core.sh
-again="$(mktemp -d)"
-trap 'rm -rf "$again"' EXIT
-git clone -q . "$again"
-date
-cp -cpR target "$again/target"
-(cd "$again" && time sh apple/scripts/build-core.sh)
-date
-rm -rf "$again"
 if [ "$CORE_SEED" = save ]; then
   rm -rf "$cores.next"
   mkdir -p "${cores%/*}"
