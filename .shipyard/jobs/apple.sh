@@ -30,7 +30,7 @@ if [ "$CORE_SEED" = use ] && [ -d "$cores" ]; then
   cp -cpR "$cores" target
 fi
 sh apple/scripts/build-core.sh
-again="$PWD.again"
+again="$(mktemp -d)"
 trap 'rm -rf "$again"' EXIT
 git clone -q . "$again"
 date
