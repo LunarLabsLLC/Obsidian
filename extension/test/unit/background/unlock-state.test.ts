@@ -1,6 +1,7 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 
 import { mockIndexedDb } from "../indexed-db.ts";
+import { mockWasm } from "./wasm-mock.ts";
 
 const PASSWORD = "correct horse battery staple";
 const SECRET_KEY = "secret-key-fixture-aaaa-bbbb";
@@ -77,14 +78,7 @@ class FakeVault {
   }
 }
 
-mock.module("obsidian-vault", () => ({
-  default: async () => undefined,
-  Vault: FakeVault,
-  generatePassword: () => "",
-  generatePassphrase: () => "",
-  passwordEntropy: () => 0,
-  passphraseEntropy: () => 0,
-}));
+mockWasm({ Vault: FakeVault });
 
 const { indexed, failWrites } = mockIndexedDb();
 indexed.set("vault", new TextEncoder().encode(`${CIPHERTEXT}-before`));

@@ -5,6 +5,7 @@ type VaultMock = Record<string, (...args: never[]) => unknown>;
 const names = [
   "onLockChange",
   "isUnlocked",
+  "core",
   "lockEpoch",
   "hasVault",
   "shape",

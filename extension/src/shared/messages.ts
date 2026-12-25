@@ -94,7 +94,6 @@ export interface SettingsState {
   vault: { added: number | null; bytes: number; unreadable: boolean } | null;
   secretKey: { kept: boolean; since: number | null } | null;
   server: string | null;
-  account: string | null;
   deletion: {
     dueAt: number | null;
     blockingOrgs: string[];
@@ -102,7 +101,6 @@ export interface SettingsState {
     resolved: { action: "schedule" | "cancel"; outcome: string; dueAt: number | null } | null;
   } | null;
   accountGone: boolean;
-  deletionError: string | null;
 }
 
 export interface GeneratorOptions {

@@ -318,6 +318,12 @@ function vaultRows(state: SettingsState): HTMLElement[] {
 }
 
 const render = latestOnly(() => ask<SettingsState>({ kind: "settings:state" }), draw);
+let deletionChecked = false;
+
+async function checkDeletion(): Promise<void> {
+  await ask({ kind: "settings:deletion-status" });
+  if (!document.querySelector("dialog[open]")) await render();
+}
 
 function draw(state: SettingsState): void {
   const active = document.activeElement?.id;
@@ -348,11 +354,10 @@ function draw(state: SettingsState): void {
         ),
       deletionBanner(
         state,
-        false,
         () => {
           void ask({ kind: "settings:deletion-cancel" }).then(() => render());
         },
-        () => void render(),
+        () => void checkDeletion(),
         () => document.getElementById("save-copy")?.click(),
       ),
       locked &&
@@ -465,6 +470,11 @@ function draw(state: SettingsState): void {
     ].filter((node): node is HTMLElement => Boolean(node)),
   );
   if (active) document.getElementById(active)?.focus();
+  if (locked) deletionChecked = false;
+  else if (state.server && !deletionChecked) {
+    deletionChecked = true;
+    void checkDeletion();
+  }
 }
 
 chrome.runtime.onMessage.addListener((message: { kind?: string }) => {

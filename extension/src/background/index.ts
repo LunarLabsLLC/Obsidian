@@ -143,12 +143,7 @@ async function popupState(): Promise<PopupState> {
     needsSecretKey: !vault.isUnlocked() && !unreadable && (await vault.needsSecretKey()),
     pending: tab?.id ? prompts.lockedFor(tab.id) : null,
     open: vault.isUnlocked() ? openTarget : null,
-    server: null,
-    deletion: null,
-    accountGone: false,
-    ...(vault.isUnlocked()
-      ? await deletion.readAccountDeletion().then(({ server, deletion, accountGone }) => ({ server, deletion, accountGone }))
-      : {}),
+    ...deletion.knownAccountDeletion(),
   };
 }
 
@@ -495,7 +490,7 @@ async function settingsState(): Promise<SettingsState> {
       ? { added: typeof added === "number" ? added : null, bytes: bytes.byteLength, unreadable: !unlocked && (await vault.unreadable()) }
       : null,
     secretKey: await secretKeyRow(bytes),
-    ...(await deletion.readAccountDeletion().then(({ error, ...rest }) => ({ ...rest, deletionError: error }))),
+    ...deletion.knownAccountDeletion(),
   };
 }
 

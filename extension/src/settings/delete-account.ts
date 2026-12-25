@@ -10,7 +10,6 @@ function ask<T>(request: SettingsRequest): Promise<T> {
 
 function failureText(error: unknown): string {
   const code = error && typeof error === "object" && "code" in error ? String((error as { code: string }).code) : "";
-  const message = error && typeof error === "object" && "message" in error ? String((error as { message: string }).message) : "";
   switch (code) {
     case "wrong-password":
       return "That master password did not match. Try again.";
@@ -21,8 +20,6 @@ function failureText(error: unknown): string {
       return "Could not reach the server. Check your connection and try again.";
     case "sync-unavailable":
       return "The server is temporarily unavailable. Try again in a moment.";
-    case "invalid":
-      return message || "Could not request account deletion. Try again.";
     default:
       return "Could not request account deletion. Try again.";
   }
@@ -37,8 +34,7 @@ function bannerBody(...kids: (Node | string | false | null)[]): HTMLElement {
 }
 
 export function deletionBanner(
-  state: SettingsState,
-  busy: boolean,
+  state: Pick<SettingsState, "server" | "deletion" | "accountGone">,
   onKeep: () => void,
   onCheck: () => void,
   onSaveCopy: () => void,
@@ -79,12 +75,11 @@ export function deletionBanner(
           h("button", {
             type: "button",
             class: "btn",
-            disabled: busy,
             text: "Check again",
             onclick: onCheck,
           }),
           deletion.pending.action === "schedule" &&
-            h("button", { type: "button", class: "btn", disabled: busy, text: "Keep the account", onclick: onKeep }),
+            h("button", { type: "button", class: "btn", text: "Keep the account", onclick: onKeep }),
         ),
       ),
     );
@@ -107,7 +102,6 @@ export function deletionBanner(
           h("button", {
             type: "button",
             class: "btn",
-            disabled: busy,
             text: "Keep the account",
             onclick: onKeep,
           }),
@@ -135,7 +129,7 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
 
   const close = () => box.close();
 
-  const paint = () => {
+  const draw = () => {
     const pending = view?.pending ?? null;
     const scheduled = view?.dueAt ?? null;
     const blocking = view?.blockingOrgs ?? [];
@@ -228,13 +222,19 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
               "li",
               null,
               icon("nav.organization"),
-              h("div", null, h("strong", { class: "t-code", text: org }), h("span", { text: "Other members have access to its vaults." })),
+              h(
+                "div",
+                null,
+                h("strong", { text: "An organization you own" }),
+                h("span", { text: "Other members have access to its vaults." }),
+                h("span", { class: "t-code", text: org }),
+              ),
             ),
           ),
         ),
         h("p", { class: "c-secondary", text: "If you remove the other members instead, they lose the organization’s shared vaults." }),
       );
-      foot.replaceChildren(h("button", { type: "button", class: "btn btn--primary", autofocus: true, text: "Back", onclick: close }));
+      foot.replaceChildren(h("button", { type: "button", class: "btn btn--primary", text: "Back", onclick: close }));
       return;
     }
     const resolutionNote =
@@ -350,6 +350,11 @@ export function openDeleteAccountDialog(state: SettingsState, onChanged: () => P
       }),
     );
     input.focus();
+  };
+
+  const paint = () => {
+    draw();
+    if (!body.contains(document.activeElement)) foot.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
   };
 
   const refresh = async () => {

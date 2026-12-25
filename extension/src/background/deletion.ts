@@ -22,7 +22,28 @@ import { loadModule } from "../shared/module.ts";
 import { readPreference, readSecretKey, writePreference } from "../shared/store.ts";
 import * as vault from "./vault.ts";
 
+const TIMEOUT = 30_000;
+
+export interface DeletionReading {
+  server: string | null;
+  deletion: AccountDeletionStatus | null;
+  accountGone: boolean;
+}
+
 let accountGone = false;
+let known: { epoch: number; deletion: AccountDeletionStatus | null } | null = null;
+let turn: Promise<unknown> = Promise.resolve();
+
+function inTurn<T>(work: () => Promise<T>): Promise<T> {
+  const next = turn.then(work);
+  turn = next.catch(() => undefined);
+  return next;
+}
+
+function remember(deletion: AccountDeletionStatus | null): void {
+  accountGone = false;
+  known = { epoch: vault.lockEpoch(), deletion };
+}
 
 function parse<T>(raw: string): T {
   return JSON.parse(raw) as T;
@@ -66,6 +87,7 @@ async function exchange(request: DeletionRequest) {
       method: request.method,
       headers: request.headers,
       body: request.body.length ? Uint8Array.from(request.body) : undefined,
+      signal: AbortSignal.timeout(TIMEOUT),
     });
     return { status: response.status, body: new Uint8Array(await response.arrayBuffer()) };
   } catch {
@@ -79,6 +101,7 @@ async function loginExchange(server: string, path: string, body: Uint8Array) {
       method: "POST",
       headers: { "content-type": "application/cbor" },
       body: Uint8Array.from(body),
+      signal: AbortSignal.timeout(TIMEOUT),
     });
     return { status: response.status, body: new Uint8Array(await response.arrayBuffer()) };
   } catch {
@@ -107,6 +130,7 @@ async function ready(): Promise<DeletionHost> {
 
 function asResult(error: unknown): never {
   if (error instanceof DeletionError) throw error;
+  if (!vault.isUnlocked()) throw new DeletionError("locked");
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes("wrong-password")) throw new DeletionError("wrong-password");
   if (message.includes("not linked")) throw new DeletionError("invalid", "not linked");
@@ -114,43 +138,45 @@ function asResult(error: unknown): never {
   throw new DeletionError("invalid", message);
 }
 
-export function deletionAccountGone(): boolean {
-  return accountGone;
-}
-
 export function clearDeletionAccountGone(): void {
   accountGone = false;
+  known = null;
 }
 
-export async function readAccountDeletion(): Promise<{
-  server: string | null;
-  account: string | null;
-  deletion: AccountDeletionStatus | null;
-  accountGone: boolean;
-  error: string | null;
-}> {
+export function knownAccountDeletion(): DeletionReading {
+  const unlocked = vault.isUnlocked();
+  return {
+    server: unlocked ? (vault.core().linkedServer() ?? null) : null,
+    deletion: unlocked && known?.epoch === vault.lockEpoch() ? known.deletion : null,
+    accountGone,
+  };
+}
+
+export function readAccountDeletion(): Promise<DeletionReading & { error: string | null }> {
+  return inTurn(readStatus);
+}
+
+async function readStatus(): Promise<DeletionReading & { error: string | null }> {
   if (!vault.isUnlocked()) {
-    return { server: null, account: null, deletion: null, accountGone, error: null };
+    return { server: null, deletion: null, accountGone, error: null };
   }
   try {
     const current = await ready();
     const server = current.core.linkedServer() ?? null;
-    if (!server) return { server: null, account: null, deletion: null, accountGone: false, error: null };
-    const context = current.core.deletionContext();
+    if (!server) return { server: null, deletion: null, accountGone: false, error: null };
     const deletion = await accountDeletionStatus(current);
-    accountGone = false;
-    return { server, account: context.account, deletion, accountGone: false, error: null };
+    remember(deletion);
+    return { server, deletion, accountGone: false, error: null };
   } catch (error) {
     if (error instanceof DeletionError && error.code === "account-gone") {
       accountGone = true;
-      return { server: vault.core().linkedServer() ?? null, account: null, deletion: null, accountGone: true, error: null };
+      return { server: vault.core().linkedServer() ?? null, deletion: null, accountGone: true, error: null };
     }
     if (error instanceof DeletionError && error.code === "locked") {
-      return { server: null, account: null, deletion: null, accountGone, error: null };
+      return { server: null, deletion: null, accountGone, error: null };
     }
     return {
       server: vault.isUnlocked() ? (vault.core().linkedServer() ?? null) : null,
-      account: null,
       deletion: null,
       accountGone,
       error: error instanceof DeletionError ? error.code : "invalid",
@@ -158,10 +184,14 @@ export async function readAccountDeletion(): Promise<{
   }
 }
 
-export async function scheduleDeletion(password: string): Promise<AccountDeletionStatus> {
+export function scheduleDeletion(password: string): Promise<AccountDeletionStatus> {
+  return inTurn(() => schedule(password));
+}
+
+async function schedule(password: string): Promise<AccountDeletionStatus> {
   try {
     const next = await scheduleAccountDeletion(await ready(), password);
-    accountGone = false;
+    remember(next);
     return next;
   } catch (error) {
     if (error instanceof DeletionError && error.code === "account-gone") accountGone = true;
@@ -169,10 +199,14 @@ export async function scheduleDeletion(password: string): Promise<AccountDeletio
   }
 }
 
-export async function cancelDeletion(): Promise<AccountDeletionStatus> {
+export function cancelDeletion(): Promise<AccountDeletionStatus> {
+  return inTurn(cancel);
+}
+
+async function cancel(): Promise<AccountDeletionStatus> {
   try {
     const next = await cancelAccountDeletion(await ready());
-    accountGone = false;
+    remember(next);
     return next;
   } catch (error) {
     if (error instanceof DeletionError && error.code === "account-gone") accountGone = true;

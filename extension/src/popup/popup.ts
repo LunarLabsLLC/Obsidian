@@ -352,6 +352,33 @@ function pickVault(id: string | null): void {
   void render();
 }
 
+let deletionChecked = false;
+
+function showDeletion(state: Pick<PopupState, "server" | "deletion" | "accountGone">, list: HTMLElement): void {
+  if (!list.isConnected) return;
+  document.getElementById("account-deletion")?.remove();
+  const check = () =>
+    void ask<Pick<PopupState, "server" | "deletion" | "accountGone"> & { error: string | null }>({ kind: "popup:deletion-status" }).then(
+      (next) => {
+        if (!next.error) showDeletion(next, list);
+      },
+    );
+  const banner = deletionBanner(
+    state,
+    () => void ask({ kind: "popup:deletion-cancel" }).then(check),
+    check,
+    () => void chrome.runtime.openOptionsPage(),
+  );
+  if (banner) {
+    banner.id = "account-deletion";
+    list.before(banner);
+  }
+  if (state.server && !deletionChecked) {
+    deletionChecked = true;
+    check();
+  }
+}
+
 async function renderList(state: PopupState): Promise<void> {
   const list = h("div", { class: "popup__scroll", id: "results" });
   const dock = h("div", { class: "popup__fill", hidden: true });
@@ -511,28 +538,6 @@ async function renderList(state: PopupState): Promise<void> {
   const vaults = (await ask<ListResponse | { locked: true }>({ kind: "popup:list", query: "", vault: null })) as ListResponse;
   const filter = vaults.vaults?.length > 1;
   const vault = vaults.vaults?.find((entry) => entry.id === S.vault);
-  const banner = deletionBanner(
-    {
-      unlocked: true,
-      hasVault: true,
-      settings: { lockMinutes: 15, clearSeconds: 30, offer: true },
-      sites: null,
-      siteCount: 0,
-      vault: null,
-      secretKey: null,
-      server: state.server,
-      account: null,
-      deletion: state.deletion,
-      accountGone: state.accountGone,
-      deletionError: null,
-    },
-    false,
-    () => {
-      void ask({ kind: "popup:deletion-cancel" }).then(() => render());
-    },
-    () => void render(),
-    () => void chrome.runtime.openOptionsPage(),
-  );
   root.replaceChildren(
     h(
       "header",
@@ -576,7 +581,6 @@ async function renderList(state: PopupState): Promise<void> {
         iconButton("action.add", "New login", { class: "icon-btn search-key", onclick: () => void show("new") }),
       ),
     ),
-    ...(banner ? [banner] : []),
     list,
     dock,
     h(
@@ -586,6 +590,7 @@ async function renderList(state: PopupState): Promise<void> {
       settingsButton(),
     ),
   );
+  showDeletion(state, list);
   sync = roving(list, ".popup-row .row");
   await paint();
 }
