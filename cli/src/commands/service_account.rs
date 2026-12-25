@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -15,9 +16,9 @@ use obsidian_sync::membership::{
     read_request, store_grants_request,
 };
 use obsidian_sync::service_account::{
-    MAX_SERVICE_GRANT_LIFETIME_SECS, RevokedServiceGrant, SERVICE_GRANT_EXPIRED_CODE,
-    SERVICE_GRANT_REVOKED_CODE, create_grant, read_grant, read_registry, read_snapshot,
-    revoke_grant,
+    LiveServiceGrant, MAX_SERVICE_GRANT_LIFETIME_SECS, RevokedServiceGrant,
+    SERVICE_GRANT_EXPIRED_CODE, SERVICE_GRANT_REVOKED_CODE, create_grant, read_grant,
+    read_registry, read_snapshot, revoke_grant,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody};
@@ -172,7 +173,16 @@ fn create(
             (&issuer_id, &service_id),
         )?;
     }
-    let request = create_grant(&client, store, &grant, stamp()?)?;
+    register_grant(store, (&client, &http), &grant)?;
+    Ok(format_grant(store, &grant, false))
+}
+
+fn register_grant(
+    store: &VaultStore,
+    (client, http): (&Client, &Http),
+    grant: &ServiceAccountGrant,
+) -> Result<(), CliError> {
+    let request = create_grant(client, store, grant, stamp()?)?;
     let body = service_account_response(
         http.exchange(HttpRequest::from_client(&request))?,
         grant.token_id(),
@@ -180,13 +190,13 @@ fn create(
     let stored = ServiceAccountGrant::from_cbor(&body).map_err(|_| {
         CliError::Damaged("the server returned an invalid service account grant".to_owned())
     })?;
-    if stored != grant {
+    if stored != *grant {
         return Err(CliError::Damaged(
             "the server returned a different service account grant than the one registered"
                 .to_owned(),
         ));
     }
-    Ok(format_grant(store, &stored, false))
+    Ok(())
 }
 
 fn inspect(
@@ -378,9 +388,7 @@ fn read(
     )?;
     reference.check_account(|| Ok(Some(issuer.account())))?;
     let (client, http) = linked(store)?;
-    let (_, own) = own_directory(store, AccountId(client.state().account().0))?;
     let grant = fetch_grant(store, &client, &http, token_id)?;
-    verify_grant(&grant, &own, &issuer)?;
     let pin = pin_file.as_ref().and_then(|file| file.pin.clone());
     if pin.as_ref().is_some_and(|pin| !pin.belongs_to(&grant)) {
         return Err(CliError::Invalid(
@@ -401,7 +409,7 @@ fn read(
     let registry =
         granted_registry(|after| send(&read_registry(&client, store, token_id, after, stamp()?)?))?;
     let mut reader = store
-        .service_reader(grant, issuer, &registry, unix_now(), pin)
+        .service_reader(grant, &issuer, &registry, unix_now(), pin)
         .map_err(unverified)?;
     let mut opened = Vec::new();
     for vault in candidates {
@@ -561,10 +569,19 @@ pub fn revoke(
     paths: &Paths,
     password: &str,
     token: &str,
-    end_other_grants: bool,
+    (keep, end_other_grants): (&[String], bool),
     recovery: impl FnOnce() -> Result<Zeroizing<String>, CliError>,
 ) -> Result<Reply, CliError> {
     let token_id = parse_token_id(token)?;
+    let keep = keep
+        .iter()
+        .map(|kept| parse_token_id(kept))
+        .collect::<Result<BTreeSet<_>, _>>()?;
+    if keep.contains(&token_id) {
+        return Err(CliError::Invalid(
+            "a grant cannot be revoked and kept at the same time".to_owned(),
+        ));
+    }
     let secret_key = read_secret_key(paths)?;
     let credential = AccountCredential {
         secret_key: &secret_key,
@@ -584,7 +601,7 @@ pub fn revoke(
         };
         CliError::Undelivered(
             format!(
-                "revoked service account grant {token_hex}, so the server refuses it from now on, but the vault key is not replaced yet{named}: {why}. Run `obsidian service-account revoke {token_hex}` again to finish. Values it already read are not erased"
+                "revoked service account grant {token_hex}, so the server refuses it from now on, but this is not finished yet{named}: {why}. Run `obsidian service-account revoke {token_hex}` again with the same options to finish. Values it already read are not erased"
             ),
             json!({"token_id": token_hex, "revoked": true, "finished": false, "unfinished_vaults": vaults}),
         )
@@ -606,50 +623,77 @@ pub fn revoke(
             (id, name)
         })
         .collect();
-    let finish = || -> Result<bool, CliError> {
+    let (kept, others): (Vec<_>, Vec<_>) = revoked
+        .live
+        .into_iter()
+        .partition(|live| keep.contains(&live.grant.token_id()));
+    let finish = || -> Result<_, CliError> {
         let (mut client, http) = linked(&store)?;
         Session::new(&http).sync_unless_maintenance(&mut client, &mut store)?;
         if revoked.grant.token_id() != token_id
             || !std::iter::once(&revoked.grant)
-                .chain(&revoked.live)
+                .chain(kept.iter().chain(&others).map(|live| &live.grant))
                 .all(|grant| store.issued_service_grant(grant))
         {
             return Err(CliError::Damaged(
                 "the server returned a service account grant this account did not sign".to_owned(),
             ));
         }
-        match remove_member(&store, revoked.grant.account(), &mut pending) {
-            Err(CliError::Vault(VaultError::RotationRequired)) => {}
-            done => return done.map(|()| false),
-        }
-        if !revoked.live.is_empty() && !end_other_grants {
-            return Err(CliError::Invalid(format!(
-                "replacing the keys also ends {}, and each needs a new grant and your new identity file afterwards; pass --end-other-grants to go on",
-                other_grants(&revoked.live)
-            )));
-        }
-        super::account::rotate_keys(paths, password, Some(&recovery()?), None, false)?;
-        store = super::account::unlock(paths, credential)?;
-        remove_member(&store, revoked.grant.account(), &mut pending).map(|()| true)
+        let kept = kept_grants(&keep, kept)?;
+        let member = revoked.grant.account();
+        pending.retain(|(vault, _)| {
+            !kept
+                .iter()
+                .any(|(grant, _)| grant.account() == member && grant.scope().contains(*vault))
+        });
+        let replaced = match remove_member(&store, member, &mut pending) {
+            Err(CliError::Vault(VaultError::RotationRequired)) => {
+                let working = outdated(&store, &others, false)?;
+                if !working.is_empty() && !end_other_grants {
+                    return Err(CliError::Invalid(format!(
+                        "replacing the keys also ends {}. Pass --keep <TOKEN> for each one you still trust, and --end-other-grants to let the rest end. Never keep a grant you revoked before",
+                        other_grants(&store, &working)
+                    )));
+                }
+                super::account::rotate_keys(paths, password, Some(&recovery()?), None, false)?;
+                store = super::account::unlock(paths, credential)?;
+                remove_member(&store, member, &mut pending)?;
+                true
+            }
+            done => done.map(|()| false)?,
+        };
+        renew_grants(&store, &kept)?;
+        let ended = outdated(&store, &others, true)?;
+        let still_reads = kept.iter().any(|(grant, _)| grant.account() == member);
+        Ok((replaced, still_reads, ended))
     };
-    let replaced = finish();
-    let replaced = replaced
+    let finished = finish();
+    let (replaced, still_reads, ended) = finished
         .map_err(|why| unfinished(why, pending.into_iter().map(|(_, name)| name).collect()))?;
-    let mut text = format!(
-        "Revoked service account grant {token_hex}. The service account can no longer read its vaults or get their keys. Values it already read are not erased.\n"
-    );
-    let ended = if replaced {
-        revoked.live.as_slice()
+    let access = if still_reads {
+        "The service account still reads the vaults of its other grants that you kept."
     } else {
-        &[]
+        "The service account can no longer read its vaults or get their keys."
     };
+    let mut text = format!(
+        "Revoked service account grant {token_hex}. {access} Values it already read are not erased.\n"
+    );
     if replaced {
         text.push_str(
             "Replaced the account keys. Your other devices switch to them on their next sync. Your identity file changed too: export it again before you create a grant. Emergency access you gave has to be created again.\n",
         );
     }
+    if !keep.is_empty() {
+        text.push_str(&format!(
+            "Renewed {} for the new keys.\n",
+            super::count(keep.len(), "other grant")
+        ));
+    }
     if !ended.is_empty() {
-        text.push_str(&format!("This also ended {}.\n", other_grants(ended)));
+        text.push_str(&format!(
+            "No longer working, because the account keys changed: {}. Create a new grant for each one you still need.\n",
+            other_grants(&store, &ended)
+        ));
     }
     Ok(Reply::new(
         text,
@@ -658,18 +702,119 @@ pub fn revoke(
             "revoked": true,
             "finished": true,
             "keys_replaced": replaced,
+            "kept_grants": keep.iter().map(|token| hex(token.0)).collect::<Vec<_>>(),
             "ended_grants": ended.iter().map(|grant| hex(grant.token_id().0)).collect::<Vec<_>>(),
         }),
     ))
 }
 
-fn other_grants(grants: &[ServiceAccountGrant]) -> String {
-    let tokens: Vec<_> = grants.iter().map(|grant| hex(grant.token_id().0)).collect();
+fn other_grants(store: &VaultStore, grants: &[&ServiceAccountGrant]) -> String {
+    let named: Vec<_> = grants
+        .iter()
+        .map(|grant| {
+            let vaults: Vec<_> = grant
+                .scope()
+                .vaults()
+                .map(|entry| {
+                    store
+                        .vault(entry.vault())
+                        .map_or_else(|| hex(entry.vault().0), |vault| vault.name().to_owned())
+                })
+                .collect();
+            format!(
+                "{} (service account {}, {})",
+                hex(grant.token_id().0),
+                hex(grant.account().0),
+                vaults.join(", ")
+            )
+        })
+        .collect();
     format!(
-        "{} ({})",
-        super::count(tokens.len(), "other service account grant"),
-        tokens.join(", ")
+        "{}: {}",
+        super::count(named.len(), "other service account grant"),
+        named.join("; ")
     )
+}
+
+fn outdated<'a>(
+    store: &VaultStore,
+    grants: &'a [LiveServiceGrant],
+    outdated: bool,
+) -> Result<Vec<&'a ServiceAccountGrant>, CliError> {
+    let (_, own) = own_directory(store, AccountId(store.sync_state()?.account().0))?;
+    Ok(grants
+        .iter()
+        .map(|live| &live.grant)
+        .filter(|grant| (grant.issuer_fingerprint() != own.fingerprint()) == outdated)
+        .collect())
+}
+
+fn kept_grants(
+    keep: &BTreeSet<ServiceTokenId>,
+    live: Vec<LiveServiceGrant>,
+) -> Result<Vec<(ServiceAccountGrant, VerifiedIdentity)>, CliError> {
+    if let Some(missing) = keep
+        .iter()
+        .find(|token| !live.iter().any(|live| live.grant.token_id() == **token))
+    {
+        return Err(CliError::NotFound(format!(
+            "live service account grant {} to keep",
+            hex(missing.0)
+        )));
+    }
+    live.into_iter()
+        .map(|LiveServiceGrant { grant, service }| {
+            let token = hex(grant.token_id().0);
+            grant.check_time(unix_now()).map_err(|error| {
+                CliError::Invalid(format!("grant {token} cannot be kept: {error}"))
+            })?;
+            let service = service
+                .filter(|service| service.fingerprint() == grant.account_fingerprint())
+                .ok_or_else(|| {
+                    CliError::Invalid(format!(
+                        "grant {token} cannot be kept: its service account changed its own keys and needs a new grant"
+                    ))
+                })?;
+            Ok((grant, service))
+        })
+        .collect()
+}
+
+fn renew_grants(
+    store: &VaultStore,
+    kept: &[(ServiceAccountGrant, VerifiedIdentity)],
+) -> Result<(), CliError> {
+    let (client, http) = linked(store)?;
+    let (keys, _, issuer) = account_identity(store, AccountId(client.state().account().0))?;
+    let mut seals = BTreeMap::new();
+    for (grant, service) in kept {
+        let renewed = if grant.issuer_fingerprint() == issuer.fingerprint() {
+            grant.clone()
+        } else {
+            let spec = ServiceAccountSpec::new(
+                grant.token_id(),
+                grant.epoch().saturating_add(1),
+                grant.issued_at(),
+                grant.expires_at(),
+                grant.scope().clone(),
+            )?;
+            let renewed = ServiceAccountGrant::issue(service, spec, (&keys, &issuer))?;
+            register_grant(store, (&client, &http), &renewed)?;
+            renewed
+        };
+        for entry in grant.scope().vaults() {
+            let place = (entry.vault(), grant.account().0);
+            if store.vault(entry.vault()).is_some()
+                && (entry.role() == ServiceRole::View || !seals.contains_key(&place))
+            {
+                seals.insert(place, (renewed.clone(), service));
+            }
+        }
+    }
+    for ((vault, _), (grant, service)) in &seals {
+        seal_vault(store, (&client, &http), grant, *vault, (&issuer, service))?;
+    }
+    Ok(())
 }
 
 fn remove_member(

@@ -249,13 +249,12 @@ fn fresh_service_client_opens_only_scoped_vaults_until_the_issuer_revokes() {
         for _ in 0..2 {
             let reply = revoke(&mut session, &issuer_dev, token);
             assert_eq!(reply.status, 200);
-            assert_eq!(
-                RevokedServiceGrant::from_cbor(&reply.body).unwrap(),
-                RevokedServiceGrant {
-                    grant: grant.clone(),
-                    live: vec![kept.clone()],
-                }
-            );
+            let reply = RevokedServiceGrant::from_cbor(&reply.body).unwrap();
+            assert_eq!(reply.grant, grant);
+            assert_eq!(reply.live.len(), 1);
+            assert_eq!(reply.live[0].grant, kept);
+            let registered = reply.live[0].service.as_ref().unwrap();
+            assert_eq!(registered.account(), service.account.id);
         }
 
         let mut after = h.session();
@@ -377,25 +376,57 @@ fn creation_refuses_unrestricted_unbounded_foreign_and_conflicting_grants() {
         assert_eq!((repeat.status, &repeat.body), (200, &again.body));
 
         let stored = stored_grants(h);
-        let rewritten = ServiceAccountGrant::issue(
-            &service_id.verified,
-            ServiceAccountSpec::new(
-                grant.token_id(),
-                2,
-                now - 10,
-                now + 60,
-                grant.scope().clone(),
+        let rewrite = |epoch, expires_at, service: &Identity, issuer: &Identity, scope| {
+            ServiceAccountGrant::issue(
+                &service.verified,
+                ServiceAccountSpec::new(grant.token_id(), epoch, now - 10, expires_at, scope)
+                    .unwrap(),
+                (&issuer.keys, &issuer.verified),
             )
-            .unwrap(),
-            (&issuer_id.keys, &issuer_id.verified),
-        )
-        .unwrap();
+            .unwrap()
+        };
+        let scope = || grant.scope().clone();
+        let wider = ServiceScope::from_roles([(READ_VAULT, Role::Edit)]).unwrap();
+        let new_keys = Identity::of(issuer.account.id);
+        let other = Identity::of(service.account.id);
+        let conflict = (409, "conflict".to_owned());
+        for changed in [
+            rewrite(1, now + 60, &service_id, &new_keys, scope()),
+            rewrite(2, now + 61, &service_id, &new_keys, scope()),
+            rewrite(2, now + 60, &other, &new_keys, scope()),
+            rewrite(2, now + 60, &service_id, &new_keys, wider),
+        ] {
+            assert_eq!(
+                refusal(&create(&mut session, &issuer_dev, &changed)),
+                conflict
+            );
+        }
+        let events = service_events(h).len();
+        let renewed = rewrite(2, now + 60, &service_id, &new_keys, scope());
+        for _ in 0..2 {
+            let reply = create(&mut session, &issuer_dev, &renewed);
+            assert_eq!((reply.status, reply.body), (200, renewed.to_cbor()));
+        }
         assert_eq!(
-            refusal(&create(&mut session, &issuer_dev, &rewritten)),
-            (409, "conflict".to_owned())
+            service_events(h)[events..],
+            ["service-account.grant.renewed"]
         );
+        assert_eq!(
+            refusal(&create(&mut session, &issuer_dev, &grant)),
+            conflict
+        );
+        assert_eq!(
+            read(&mut session, &issuer_dev, grant.token_id()).body,
+            renewed.to_cbor()
+        );
+        assert_eq!(
+            revoke(&mut session, &issuer_dev, grant.token_id()).status,
+            200
+        );
+        let late = rewrite(3, now + 60, &service_id, &new_keys, scope());
+        assert_eq!(refusal(&create(&mut session, &issuer_dev, &late)), conflict);
         assert_eq!(stored_grants(h), stored);
-        assert_eq!(service_events(h).len(), 2);
+        assert_eq!(service_events(h).len(), 4);
     });
 }
 

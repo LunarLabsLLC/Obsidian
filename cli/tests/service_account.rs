@@ -383,7 +383,7 @@ fn forward_once(
     upstream.read_to_end(&mut raw_response).unwrap();
 
     let grant = method == "GET"
-        && (path.starts_with("/v1/service-accounts/grants/")
+        && (path.starts_with("/v1/service-accounts/grants/") && !path.contains("/registry")
             || path.starts_with("/v1/emergency/grants/") && path.ends_with("/release"));
     let registry_read =
         method == "GET" && path.starts_with("/v1/emergency/grants/") && path.contains("/registry");
@@ -1896,7 +1896,7 @@ fn service_account_read_moves_a_saved_pin_only_after_a_successful_read() {
 }
 
 #[test]
-fn service_account_revoke_leaves_other_grants_working_until_told_to_end_them() {
+fn service_account_revoke_carries_over_only_the_grants_it_is_told_to_keep() {
     let server = Server::start();
     let mut pipeline = Pipeline::new(&server.url);
     let fingerprint = pipeline.issuer_fingerprint();
@@ -1905,26 +1905,83 @@ fn service_account_revoke_leaves_other_grants_working_until_told_to_end_them() {
     other.init_and_signup(&server.url);
     std::mem::swap(&mut pipeline.runner, &mut other);
     let kept = pipeline.grant("Work:view", "1h");
+    let mut third = Home::new();
+    third.init_and_signup(&server.url);
+    std::mem::swap(&mut pipeline.runner, &mut third);
+    let dropped = pipeline.grant("Work:view", "1h");
+    std::mem::swap(&mut pipeline.runner, &mut third);
+    let pin = pipeline.runner.root.join("reads.pin");
+    let pinned = |flag: &str| {
+        let output = pipeline.read_with(
+            &kept,
+            Pipeline::REFERENCE,
+            &fingerprint,
+            &[flag, pin.to_str().unwrap()],
+        );
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            Pipeline::DEPLOY_TOKEN
+        );
+    };
+    pinned("--new-pin");
 
-    let stopped = pipeline
-        .issuer
-        .run_with_password(&["service-account", "revoke", &leaked]);
-    assert!(!stopped.status.success());
-    let stderr = String::from_utf8(stopped.stderr).unwrap();
-    for expected in ["for Work", "--end-other-grants", &kept] {
-        assert!(stderr.contains(expected), "{stderr}");
-    }
+    let stopped = |flags: &[&str], expected: &[&str]| {
+        let mut args = vec!["service-account", "revoke", &leaked];
+        args.extend_from_slice(flags);
+        let output = pipeline.issuer.run_with_password(&args);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        for expected in expected {
+            assert!(stderr.contains(expected), "{stderr}");
+        }
+    };
+    stopped(&["--keep", &leaked], &["at the same time"]);
+    stopped(
+        &[],
+        &["for Work", "--end-other-grants", "--keep", &kept, &dropped],
+    );
+    stopped(
+        &["--keep", &kept],
+        &["1 other service account grant", &dropped],
+    );
+    stopped(&["--keep", &"ab".repeat(16)], &["to keep"]);
     pipeline.reads(&kept, Pipeline::REFERENCE, &fingerprint);
+
+    let finished = pipeline.revoke(&leaked, &["--keep", &kept, "--end-other-grants"]);
+    assert_eq!(finished["keys_replaced"], true);
+    assert_eq!(finished["kept_grants"], serde_json::json!([kept]));
+    assert_eq!(finished["ended_grants"], serde_json::json!([dropped]));
+    pipeline.reads(&kept, Pipeline::REFERENCE, &fingerprint);
+    pinned("--pin");
+
+    let rerun = pipeline.revoke(&leaked, &["--keep", &kept, "--keep", &dropped]);
+    assert_eq!(rerun["keys_replaced"], false);
+    assert_eq!(rerun["ended_grants"], serde_json::json!([]));
+    pinned("--pin");
+
+    std::mem::swap(&mut pipeline.runner, &mut third);
+    pipeline.reads(&dropped, Pipeline::REFERENCE, &fingerprint);
+    std::mem::swap(&mut pipeline.runner, &mut third);
     std::mem::swap(&mut pipeline.runner, &mut other);
     pipeline.refuses(&leaked, Pipeline::REFERENCE, &fingerprint, "revoked");
-    std::mem::swap(&mut pipeline.runner, &mut other);
+}
 
-    let finished = pipeline.revoke(&leaked, &["--end-other-grants"]);
-    assert_eq!(finished["ended_grants"], serde_json::json!([kept]));
-    pipeline.refuses(&kept, Pipeline::REFERENCE, &fingerprint, "new grant");
+#[test]
+fn service_account_keeps_its_other_grant_for_the_same_vault_when_told_to() {
+    let server = Server::start();
+    let pipeline = Pipeline::new(&server.url);
     let fingerprint = pipeline.issuer_fingerprint();
-    let renewed = pipeline.grant("Work:view", "1h");
-    pipeline.reads(&renewed, Pipeline::REFERENCE, &fingerprint);
+    let first = pipeline.grant("Work:view", "1h");
+    let second = pipeline.grant("Work:view", "1h");
+    let revoked = pipeline.revoke(&first, &["--keep", &second]);
+    assert_eq!(revoked["keys_replaced"], false);
+    pipeline.refuses(&first, Pipeline::REFERENCE, &fingerprint, "revoked");
+    pipeline.reads(&second, Pipeline::REFERENCE, &fingerprint);
+    let revoked = pipeline.revoke(&second, &[]);
+    assert_eq!(revoked["keys_replaced"], true);
+    pipeline.refuses(&second, Pipeline::REFERENCE, &fingerprint, "revoked");
 }
 
 #[test]
@@ -1954,7 +2011,7 @@ fn service_account_read_refuses_tampered_grants_and_needs_a_new_grant_after_key_
         &token,
         Pipeline::REFERENCE,
         &fingerprint,
-        "verification failed",
+        "failed verification",
     );
     proxy.set_mode(TamperMode::PassThrough);
 

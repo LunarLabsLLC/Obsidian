@@ -5,7 +5,7 @@ use obsidian_crypto::{
     SealingPublicKey, Signature, SignatureAlgorithm, SigningKey, Suite, TAG_LEN, VerifyingKey,
     sha256,
 };
-use obsidian_keys::{IdentityPublic, IssuerHead, VerifiedIdentity};
+use obsidian_keys::{Fingerprint, IdentityPublic, IssuerHead, VerifiedIdentity};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -1041,6 +1041,16 @@ impl Registry {
         self.key_history
             .iter()
             .filter_map(|(_, uek, ask)| self.identity_of(uek, ask))
+    }
+
+    pub(crate) fn successor(
+        &self,
+        pinned: Fingerprint,
+        current: Fingerprint,
+    ) -> Option<VerifiedIdentity> {
+        self.published_identities()
+            .skip_while(|identity| identity.fingerprint() != pinned)
+            .find(|identity| identity.fingerprint() == current)
     }
 
     fn identity_of(&self, uek: &SealingPublicKey, ask: &VerifyingKey) -> Option<VerifiedIdentity> {

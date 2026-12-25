@@ -138,6 +138,17 @@ impl ServiceAccountGrant {
         Ok(())
     }
 
+    pub fn renews(&self, previous: &Self) -> bool {
+        self.epoch > previous.epoch
+            && self.token_id == previous.token_id
+            && self.account == previous.account
+            && self.account_fp == previous.account_fp
+            && self.issuer == previous.issuer
+            && self.scope == previous.scope
+            && self.issued_at == previous.issued_at
+            && self.expires_at == previous.expires_at
+    }
+
     pub fn check_time(&self, now: u64) -> Result<(), KeyError> {
         check_epoch_and_window(self.epoch, self.issued_at, self.expires_at)?;
         if now == 0 || now < self.issued_at {

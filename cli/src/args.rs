@@ -941,7 +941,13 @@ pub enum ServiceAccountCommand {
         token: String,
         #[arg(
             long,
-            help = "Replace the keys even if that ends your other service-account grants"
+            value_name = "TOKEN",
+            help = "Another live grant to carry over to the new keys; repeat it for each one you still trust"
+        )]
+        keep: Vec<String>,
+        #[arg(
+            long,
+            help = "Replace the keys even if that ends the service-account grants you did not keep"
         )]
         end_other_grants: bool,
     },
