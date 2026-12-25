@@ -464,7 +464,11 @@ impl MembershipLog {
 
     fn issuer_head_follows(&self, entry: &MembershipEntry) -> Result<(), KeyError> {
         let Some(head) = entry.issuer_head else {
-            return Ok(());
+            return if self.issuer_heads.is_empty() {
+                Ok(())
+            } else {
+                Err(KeyError::IssuerHeadOutOfOrder)
+            };
         };
         let Some(previous) = self.issuer_heads.get(&entry.issuer) else {
             return Ok(());
@@ -1161,6 +1165,45 @@ mod tests {
             first,
             rotated,
         )
+    }
+
+    #[test]
+    fn an_anchored_log_refuses_an_entry_that_names_no_registry_head() {
+        let fixture = Fixture::new();
+        let (alice, bob) = (&fixture.people[0], &fixture.people[1]);
+        let head = IssuerHead {
+            seq: 4,
+            hash: [0x11; KEY_LEN],
+        };
+        let (mut log, genesis) = MembershipLog::genesis_at(VAULT, 1, alice.signer(), head).unwrap();
+        let add = |person: &Person, role| MembershipChange::Add {
+            member: person.account(),
+            role,
+        };
+        let add_bob = log
+            .issue_at(add(bob, Role::Manage), alice.signer(), head)
+            .unwrap();
+        let before = log.clone();
+        for by in [alice, bob] {
+            let bare = MembershipEntry::sign(
+                VAULT,
+                (log.head().seq + 1, log.head().hash),
+                add(&fixture.people[2], Role::View),
+                by.signer(),
+            )
+            .unwrap();
+            assert_eq!(
+                log.accept(&bare, &by.identity).err(),
+                Some(KeyError::IssuerHeadOutOfOrder)
+            );
+            assert_eq!(
+                refuse_anchored(&[genesis.clone(), add_bob.clone()], &bare, |account, _| {
+                    fixture.identity()(account)
+                }),
+                Some(KeyError::Malformed)
+            );
+        }
+        assert_eq!(log, before);
     }
 
     #[test]

@@ -145,6 +145,38 @@ test('vault markers are item scoped, ordered by priority, and read locally', asy
   await expect(guidance).toHaveCount(0);
 });
 
+test('changing one reused password clears both vault markers and starts no lookup', async ({ page }) => {
+  let lookups = 0;
+  page.on('request', request => {
+    if (request.url().startsWith('https://api.pwnedpasswords.com/')) lookups += 1;
+  });
+  await rangeServer(page);
+  await unlock(page);
+  await openCentre(page);
+  await nav(page)
+    .getByRole('button', { name: /^Found in a breach/ })
+    .click();
+  await centre(page).getByRole('button', { name: 'Start checking' }).click();
+  await expect(row(page, 'Shop Example')).toContainText('In a breach list');
+  await page.getByRole('button', { name: 'All items' }).click();
+
+  const marker = (title: string) => page.getByRole('option', { name: new RegExp(title) }).locator('.status');
+  await expect(marker('Git Forge')).toHaveText('Reused');
+  await expect(marker('Example Works SSO')).toHaveText('Reused');
+  const checked = lookups;
+  expect(checked).toBeGreaterThan(0);
+
+  await page.getByRole('option', { name: /Git Forge/ }).click();
+  await page.getByRole('region', { name: 'Item details' }).getByRole('button', { name: 'Edit' }).click();
+  await page.getByRole('textbox', { name: 'Password', exact: true }).fill('tidal-gravel-orbit-ember-52');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  await expect(marker('Shop Example')).toHaveText('Breached');
+  await expect(marker('Git Forge')).toHaveCount(0);
+  await expect(marker('Example Works SSO')).toHaveCount(0);
+  expect(lookups).toBe(checked);
+});
+
 test('Fair stays in item details and Security check without a vault marker', async ({ page }) => {
   await unlock(page, { items: [...ITEMS, login('Archive', 'mara', 'archive-12345')] });
   const archive = page.getByRole('option', { name: /Archive/ });
