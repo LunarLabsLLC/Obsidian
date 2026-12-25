@@ -920,10 +920,17 @@ pub enum ServiceAccountCommand {
         #[arg(long, help = "Print the value even when it would land on the terminal")]
         reveal: bool,
     },
-    #[command(about = "Revoke a service-account grant on the server")]
+    #[command(
+        about = "Revoke a service-account grant, remove the service account from its vaults and replace the account keys"
+    )]
     Revoke {
         #[arg(help = "Service-account grant token ID in lowercase hex")]
         token: String,
+        #[arg(
+            long,
+            help = "Replace the keys even if that ends your other service-account grants"
+        )]
+        end_other_grants: bool,
     },
 }
 

@@ -13,22 +13,25 @@ use obsidian_sync::membership::{
     read_request, store_grants_request,
 };
 use obsidian_sync::service_account::{
-    MAX_SERVICE_GRANT_LIFETIME_SECS, SERVICE_GRANT_EXPIRED_CODE, SERVICE_GRANT_REVOKED_CODE,
-    create_grant, read_grant, read_registry, read_snapshot, revoke_grant,
+    MAX_SERVICE_GRANT_LIFETIME_SECS, RevokedServiceGrant, SERVICE_GRANT_EXPIRED_CODE,
+    SERVICE_GRANT_REVOKED_CODE, create_grant, read_grant, read_registry, read_snapshot,
+    revoke_grant,
 };
-use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody};
-use obsidian_vault::{VaultError, VaultId, VaultStore};
+use obsidian_vault::{AccountCredential, VaultError, VaultId, VaultStore};
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 use super::emergency::{granted_registry, granted_snapshot, released_item};
+use super::init::read_secret_key;
 use super::reference::{self, Reference};
-use super::server::linked;
+use super::server::{expect_ok, linked};
 use super::{Reply, date_time, hex, same_name, unix_now, vault};
 use crate::args::ServiceAccountCommand;
 use crate::error::CliError;
 use crate::net::http::{Http, refusal};
-use crate::paths::create_private;
+use crate::paths::{Paths, create_private};
 
 const MAX_IDENTITY_FILE_LEN: usize = 4096;
 const MAX_MEMBERSHIP_ENTRIES: usize = 4096;
@@ -71,7 +74,9 @@ pub fn execute(command: &ServiceAccountCommand, store: &VaultStore) -> Result<Re
             issuer_fingerprint,
             ..
         } => read(store, token, reference, issuer_identity, issuer_fingerprint),
-        ServiceAccountCommand::Revoke { token } => revoke(store, token),
+        ServiceAccountCommand::Revoke { .. } => Err(CliError::Invalid(
+            "this command does not use the store".to_owned(),
+        )),
     }
 }
 
@@ -426,21 +431,139 @@ fn unverified(error: VaultError) -> CliError {
     }
 }
 
-fn revoke(store: &VaultStore, token: &str) -> Result<Reply, CliError> {
+pub fn revoke(
+    paths: &Paths,
+    password: &str,
+    token: &str,
+    end_other_grants: bool,
+    recovery: impl FnOnce() -> Result<Zeroizing<String>, CliError>,
+) -> Result<Reply, CliError> {
     let token_id = parse_token_id(token)?;
-    let (client, http) = linked(store)?;
-    let request = revoke_grant(&client, store, token_id, stamp()?)?;
-    service_account_response(http.exchange(HttpRequest::from_client(&request))?, token_id)?;
+    let secret_key = read_secret_key(paths)?;
+    let credential = AccountCredential {
+        secret_key: &secret_key,
+        password,
+    };
+    let mut store = super::account::unlock(paths, credential)?;
+    let (client, http) = linked(&store)?;
+    let request = revoke_grant(&client, &store, token_id, stamp()?)?;
+    let body =
+        service_account_response(http.exchange(HttpRequest::from_client(&request))?, token_id)?;
     let token_hex = hex(token_id.0);
+    let unfinished = |why: CliError, vaults: Vec<String>| {
+        let named = if vaults.is_empty() {
+            String::new()
+        } else {
+            format!(" for {}", vaults.join(", "))
+        };
+        CliError::Undelivered(
+            format!(
+                "revoked service account grant {token_hex}, so the server refuses it from now on, but the vault key is not replaced yet{named}: {why}. Run `obsidian service-account revoke {token_hex}` again to finish. Values it already read are not erased"
+            ),
+            json!({"token_id": token_hex, "revoked": true, "finished": false, "unfinished_vaults": vaults}),
+        )
+    };
+    if body.is_empty() {
+        return Err(unfinished(CliError::ServerOutdated, Vec::new()));
+    }
+    let revoked = RevokedServiceGrant::from_cbor(&body)
+        .map_err(|error| unfinished(error.into(), Vec::new()))?;
+    let mut pending: Vec<_> = revoked
+        .grant
+        .scope()
+        .vaults()
+        .map(|entry| {
+            let id = entry.vault();
+            let name = store
+                .vault(id)
+                .map_or_else(|| hex(id.0), |vault| vault.name().to_owned());
+            (id, name)
+        })
+        .collect();
+    let finish = || -> Result<bool, CliError> {
+        let (mut client, http) = linked(&store)?;
+        Session::new(&http).sync_unless_maintenance(&mut client, &mut store)?;
+        if revoked.grant.token_id() != token_id
+            || !std::iter::once(&revoked.grant)
+                .chain(&revoked.live)
+                .all(|grant| store.issued_service_grant(grant))
+        {
+            return Err(CliError::Damaged(
+                "the server returned a service account grant this account did not sign".to_owned(),
+            ));
+        }
+        match remove_member(&store, revoked.grant.account(), &mut pending) {
+            Err(CliError::Vault(VaultError::RotationRequired)) => {}
+            done => return done.map(|()| false),
+        }
+        if !revoked.live.is_empty() && !end_other_grants {
+            return Err(CliError::Invalid(format!(
+                "replacing the keys also ends {}, and each needs a new grant and your new identity file afterwards; pass --end-other-grants to go on",
+                other_grants(&revoked.live)
+            )));
+        }
+        super::account::rotate_keys(paths, password, Some(&recovery()?), None, false)?;
+        store = super::account::unlock(paths, credential)?;
+        remove_member(&store, revoked.grant.account(), &mut pending).map(|()| true)
+    };
+    let replaced = finish();
+    let replaced = replaced
+        .map_err(|why| unfinished(why, pending.into_iter().map(|(_, name)| name).collect()))?;
+    let mut text = format!(
+        "Revoked service account grant {token_hex}. The service account can no longer read its vaults or get their keys. Values it already read are not erased.\n"
+    );
+    let ended = if replaced {
+        revoked.live.as_slice()
+    } else {
+        &[]
+    };
+    if replaced {
+        text.push_str(
+            "Replaced the account keys. Your other devices switch to them on their next sync. Your identity file changed too: export it again before you create a grant. Emergency access you gave has to be created again.\n",
+        );
+    }
+    if !ended.is_empty() {
+        text.push_str(&format!("This also ended {}.\n", other_grants(ended)));
+    }
     Ok(Reply::new(
-        format!(
-            "Revoked service account grant {token_hex}. Future server access is stopped; already-read secrets are not erased.\n"
-        ),
+        text,
         json!({
             "token_id": token_hex,
             "revoked": true,
+            "finished": true,
+            "keys_replaced": replaced,
+            "ended_grants": ended.iter().map(|grant| hex(grant.token_id().0)).collect::<Vec<_>>(),
         }),
     ))
+}
+
+fn other_grants(grants: &[ServiceAccountGrant]) -> String {
+    let tokens: Vec<_> = grants.iter().map(|grant| hex(grant.token_id().0)).collect();
+    format!(
+        "{} ({})",
+        super::count(tokens.len(), "other service account grant"),
+        tokens.join(", ")
+    )
+}
+
+fn remove_member(
+    store: &VaultStore,
+    member: AccountId,
+    pending: &mut Vec<(VaultId, String)>,
+) -> Result<(), CliError> {
+    let (client, http) = linked(store)?;
+    let (_, issuer) = own_directory(store, AccountId(client.state().account().0))?;
+    while let Some((vault, _)) = pending.last() {
+        let entries = membership(store, &client, &http, *vault)?;
+        let fresh = store.remove_service_member(member, *vault, &issuer, &entries)?;
+        if !fresh.is_empty() {
+            let batch = MembershipBatch { entries: fresh };
+            let request = append_request(&client, store, *vault, &batch, stamp()?)?;
+            expect_ok(http.exchange(HttpRequest::from_client(&request))?)?;
+        }
+        pending.pop();
+    }
+    Ok(())
 }
 
 pub(super) fn own_directory(

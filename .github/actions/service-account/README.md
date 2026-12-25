@@ -60,6 +60,7 @@ Reads named values from a vault as an Obsidian service account and sets them as 
 ## Limits
 
 - Every later step of the job can read the values, third-party actions included. GitHub hides exact matches in the log, not encoded or partial ones.
-- `obsidian service-account revoke` stops later reads. It does not erase what a runner already read, and it does not rotate the vault key. Change the values after a leak.
+- `obsidian service-account revoke` stops later reads and replaces the account keys, which also changes your issuer identity file and fingerprint. It does not erase what a runner already read. Change the values after a leak.
+- An expired grant stops later reads but does not replace a key. Revoke it to do that.
 - A fresh runner cannot tell whether the server sent the newest version of the vault.
 - Secrets are not passed to workflows from forks, so the step fails there.

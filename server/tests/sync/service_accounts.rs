@@ -9,6 +9,7 @@ use obsidian_keys::{
 use obsidian_model::VaultId as ModelVaultId;
 use obsidian_server::audit::export_json_lines;
 use obsidian_server::state::now_secs;
+use obsidian_sync::service_account::RevokedServiceGrant;
 use obsidian_sync::{RegistryResponse, service_account};
 
 const LIFETIME_CAP_SECS: u64 = 366 * 24 * 60 * 60;
@@ -177,6 +178,8 @@ fn fresh_service_client_opens_only_scoped_vaults_until_the_issuer_revokes() {
         let now = now_secs();
         let grant = issuer_id.issue(&service_id, now - 10, now + 3_600);
         let token = grant.token_id();
+        let kept = issuer_id.issue(&service_id, now - 10, now + 3_600);
+        let expired = issuer_id.issue(&service_id, now - 10, now + 3_600);
 
         assert_eq!(create(&mut session, &issuer_dev, &grant).status, 201);
 
@@ -239,8 +242,21 @@ fn fresh_service_client_opens_only_scoped_vaults_until_the_issuer_revokes() {
             refusal(&revoke(&mut session, &service_dev, token)),
             (404, "not-found".to_owned())
         );
-        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
-        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
+        for grant in [&kept, &expired] {
+            assert_eq!(create(&mut session, &issuer_dev, grant).status, 201);
+        }
+        expire(h, expired.token_id());
+        for _ in 0..2 {
+            let reply = revoke(&mut session, &issuer_dev, token);
+            assert_eq!(reply.status, 200);
+            assert_eq!(
+                RevokedServiceGrant::from_cbor(&reply.body).unwrap(),
+                RevokedServiceGrant {
+                    grant: grant.clone(),
+                    live: vec![kept.clone()],
+                }
+            );
+        }
 
         let mut after = h.session();
         assert_eq!(
@@ -250,6 +266,8 @@ fn fresh_service_client_opens_only_scoped_vaults_until_the_issuer_revokes() {
         assert_eq!(
             service_events(h),
             [
+                "service-account.grant.created",
+                "service-account.grant.created",
                 "service-account.grant.created",
                 "service-account.grant.revoked"
             ]
@@ -484,7 +502,7 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
             (410, "service-grant-expired".to_owned())
         );
 
-        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 204);
+        assert_eq!(revoke(&mut session, &issuer_dev, token).status, 200);
         let mut after = h.session();
         assert_eq!(
             refusal(&read_registry(&mut after, &service_dev, token)),

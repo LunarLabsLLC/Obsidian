@@ -1034,6 +1034,16 @@ impl Registry {
 
     pub(crate) fn identity_at(&self, head: IssuerHead) -> Option<VerifiedIdentity> {
         let (uek, ask) = self.account_key_at((head.seq, head.hash)).ok()??;
+        self.identity_of(&uek, &ask)
+    }
+
+    pub(crate) fn published_identities(&self) -> impl Iterator<Item = VerifiedIdentity> + '_ {
+        self.key_history
+            .iter()
+            .filter_map(|(_, uek, ask)| self.identity_of(uek, ask))
+    }
+
+    fn identity_of(&self, uek: &SealingPublicKey, ask: &VerifyingKey) -> Option<VerifiedIdentity> {
         let keys = IdentityPublic::from_bytes(
             uek.to_bytes(),
             &ask.to_bytes(),
