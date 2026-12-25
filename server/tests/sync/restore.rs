@@ -1,5 +1,5 @@
 use super::*;
-use obsidian_sync::{CommitWriteRequest, VaultCreate};
+use obsidian_sync::{ClientRequest, CommitWriteRequest, VaultCreate};
 use obsidian_vault::{BackupContents, BackupFile, BackupProtection, BackupUnlock, RestoreReport};
 
 const BACKUP_PASSWORD: &[u8] = b"a long passphrase for the restore tests";
@@ -330,51 +330,122 @@ fn a_local_restore_that_signs_up_keeps_its_vault_ids_after_another_device_rotate
     assert_eq!(contents(&b), restored(&personal_name(&a)));
 }
 
-#[test]
-fn the_server_refuses_sign_up_without_restored_vault_keyring_capability() {
-    let h = Harness::sqlite();
-    let mut session = h.session();
-    let owner = h.owner();
+fn legacy_sign_up(session: &mut Session<Wire<'_>>, request: &ClientRequest, owner: &Owner) -> u16 {
+    let mut legacy = obsidian_sync::AccountCreateRequest::from_cbor(request.body()).unwrap();
+    assert!(legacy.restored_vault_keyring);
+    legacy.restored_vault_keyring = false;
+    let mut wire = HttpRequest::from_client(request);
+    wire.body = legacy.to_cbor().unwrap();
+    wire.headers.push((
+        obsidian_sync::session::PROOF_HEADER,
+        common::proof(
+            &owner.key,
+            owner.account.id,
+            owner.device,
+            wire.method,
+            wire.url.strip_prefix(PUBLIC_URL).unwrap(),
+            &wire.body,
+            common::now_secs(),
+        ),
+    ));
+    session.transport.send(wire).unwrap().status
+}
+
+fn legacy_request(h: &Harness) -> ClientRequest {
     let dir = Dir(temp_dir());
     let mut store = VaultStore::create(
         &dir.0.join("vault.sqlite"),
         Protection::Account(credential(), Argon2Profile::Constrained),
     )
     .unwrap();
-    let mut client =
-        Client::turn_on_sync(&mut store, PUBLIC_URL, h.receipt_key().verifying_key()).unwrap();
-    let request = client.register(None, stamp()).unwrap();
-    let mut legacy = obsidian_sync::AccountCreateRequest::from_cbor(request.body()).unwrap();
-    assert!(legacy.restored_vault_keyring);
-    legacy.restored_vault_keyring = false;
-    let legacy_body = legacy.to_cbor().unwrap();
-    let mut legacy_wire = HttpRequest::from_client(&request);
-    legacy_wire.body = legacy_body;
-    legacy_wire.headers.push((
-        obsidian_sync::session::PROOF_HEADER,
-        common::proof(
-            &owner.key,
-            owner.account.id,
-            owner.device,
-            legacy_wire.method,
-            legacy_wire.url.strip_prefix(PUBLIC_URL).unwrap(),
-            &legacy_wire.body,
-            common::now_secs(),
-        ),
-    ));
-    let refused = session.transport.send(legacy_wire).unwrap();
-    assert_eq!(refused.status, 403);
-    session
-        .register(&mut client, &mut store, |http| {
-            Ok(common::proof(
-                &owner.key,
-                owner.account.id,
-                owner.device,
-                http.method,
-                http.url.strip_prefix(PUBLIC_URL).unwrap(),
-                &http.body,
-                common::now_secs(),
-            ))
-        })
+    Client::turn_on_sync(&mut store, PUBLIC_URL, h.receipt_key().verifying_key())
+        .unwrap()
+        .register(None, stamp())
+        .unwrap()
+}
+
+fn rows(h: &Harness, query: &'static str, account: obsidian_account::AccountId) -> i64 {
+    h.rt.block_on(
+        sqlx::query_scalar(query)
+            .bind(account.0.to_vec())
+            .fetch_one(&h.server.state.db),
+    )
+    .unwrap()
+}
+
+const ACCOUNTS: &str = "SELECT COUNT(*) FROM accounts WHERE id = $1";
+const DEVICES: &str = "SELECT COUNT(*) FROM devices WHERE account_id = $1";
+const REFUSED: &str =
+    "SELECT COUNT(*) FROM audit_log WHERE event = 'account.sign-up.refused' AND account_id = $1";
+
+fn both(check: impl Fn(&Harness)) {
+    check(&Harness::sqlite());
+    if let Some(h) = Harness::postgres() {
+        check(&h);
+    }
+}
+
+#[test]
+fn a_refused_legacy_sign_up_leaves_nothing_and_the_account_id_can_sign_up_again() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let id = owner.account.id;
+        assert_eq!(
+            legacy_sign_up(&mut session, &legacy_request(h), &owner),
+            403
+        );
+        assert_eq!(
+            (
+                rows(h, ACCOUNTS, id),
+                rows(h, DEVICES, id),
+                rows(h, REFUSED, id)
+            ),
+            (0, 0, 1)
+        );
+        assert_eq!(
+            legacy_sign_up(&mut session, &legacy_request(h), &owner),
+            401
+        );
+        let again = h.owner_as(Some(id));
+        let mut device = registered_device(h, &mut session, &again, |_| {});
+        sync(&mut session, &mut device).unwrap();
+    });
+}
+
+#[test]
+fn a_legacy_sign_up_never_removes_an_account_that_finished_or_holds_data() {
+    both(|h| {
+        let mut session = h.session();
+        let finished = h.owner();
+        let mut device = registered_device(h, &mut session, &finished, |_| {});
+        assert_eq!(
+            legacy_sign_up(&mut session, &legacy_request(h), &finished),
+            403
+        );
+        sync(&mut session, &mut device).unwrap();
+
+        let admin = h.owner();
+        let state = &h.server.state;
+        h.rt.block_on(obsidian_server::admin::operator::grant(
+            &state.db,
+            &state.sealer,
+            admin.account.id,
+        ))
         .unwrap();
+        assert_eq!(
+            legacy_sign_up(&mut session, &legacy_request(h), &admin),
+            403
+        );
+        for id in [finished.account.id, admin.account.id] {
+            assert_eq!(
+                (
+                    rows(h, ACCOUNTS, id),
+                    rows(h, DEVICES, id),
+                    rows(h, REFUSED, id)
+                ),
+                (1, 1, 0)
+            );
+        }
+    });
 }
