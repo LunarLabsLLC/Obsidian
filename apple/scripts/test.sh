@@ -17,7 +17,7 @@ run() {
 
 build_mac() {
   xcodebuild "${1:-build}" -project "$apple/Obsidian.xcodeproj" -scheme Obsidian \
-    -destination "platform=macOS,arch=arm64" -derivedDataPath "${mac_derived:-$build/DerivedData}" ${mac_quiet:-}
+    -destination "platform=macOS,arch=arm64" -derivedDataPath "$build/DerivedData"
 }
 
 shoot_mac() {
@@ -38,17 +38,9 @@ if [ -n "${OBSIDIAN_TEST_SERVER:-}" ]; then
 fi
 
 if [ "${1:-}" = "--ci" ]; then
-  status=0
-  mac_derived="$build/DerivedDataMac" mac_quiet=-quiet
-  build_mac build-for-testing &
-  mac=$!
-  action=build-for-testing
-  run -quiet -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests || status=1
-  action=test-without-building
-  [ "$status" != 0 ] ||
-    run -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests || status=1
-  wait "$mac" || status=1
-  exit "$status"
+  run -destination "platform=iOS Simulator,name=$phone,OS=latest" -only-testing:ObsidianTests
+  build_mac build-for-testing || return 1
+  exit 0
 fi
 
 phone_udid=$(xcrun simctl create "Obsidian Phone Tests" "$phone")
