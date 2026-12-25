@@ -239,7 +239,10 @@ fn run(cli: &Cli) -> Result<Reply, CliError> {
             lock_agent(&paths)?;
             let password = master_password(cli)?;
             commands::service_account::revoke(&paths, &password, token, *end_other_grants, || {
-                prompt::secret("Recovery Key: ", cli.password_stdin)
+                prompt::secret(
+                    "Replacing the keys also ends emergency access you gave; leave this empty to stop here.\nRecovery Key: ",
+                    cli.password_stdin,
+                )
             })
         }
         Command::Account(command) => {

@@ -921,7 +921,7 @@ pub enum ServiceAccountCommand {
         reveal: bool,
     },
     #[command(
-        about = "Revoke a service-account grant, remove the service account from its vaults and replace the account keys"
+        about = "Revoke a service-account grant, remove the service account from its vaults and replace the account keys, which also ends emergency access you gave"
     )]
     Revoke {
         #[arg(help = "Service-account grant token ID in lowercase hex")]
