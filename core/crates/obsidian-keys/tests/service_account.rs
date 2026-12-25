@@ -9,7 +9,7 @@ use obsidian_keys::{
     ServiceScope, ServiceTokenId, ShareGrant, VaultKey, VaultScope,
 };
 use obsidian_model::{ID_LEN, VaultId};
-use support::{Person, VAULT, item_id, login, same};
+use support::{HEAD, Person, VAULT, item_id, login, same};
 
 const UNSEALED_VAULT: VaultId = VaultId([0x52; ID_LEN]);
 const EDIT_VAULT: VaultId = VaultId([0x53; ID_LEN]);
@@ -601,6 +601,7 @@ fn expiry_and_clock_or_epoch_rollbacks_are_refused() {
         &[bob.account],
         std::slice::from_ref(&verified),
         (&alice.keys, &alice.verified()),
+        HEAD,
         [],
     )
     .unwrap();
@@ -765,6 +766,7 @@ fn revocation_via_membership_log_and_epoch_rotation_refuses_access_on_a_fresh_cl
         &[SERVICE_ID],
         &[bob.verified()],
         (&alice.keys, &alice.verified()),
+        HEAD,
         [item_id(1)],
     )
     .unwrap();
