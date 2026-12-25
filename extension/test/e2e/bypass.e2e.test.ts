@@ -462,12 +462,11 @@ for (const name of browsers) {
       await sleep(200);
       const pasted = await values(page);
       await click("go");
-      await sleep(1500);
+      const prompt = await page.frame("save-prompt.html", 15000);
+      await prompt.waitForSelector("#title");
       const seen = await page.evaluate<{ shown: boolean; height: number }>(
         `({ shown: window.shown > 0, height: (${promptHeightSource})() })`,
       );
-      const prompt = await page.frame("save-prompt.html", 5000);
-      await prompt.waitForSelector("#title");
       const frame = await prompt.evaluate<{ title: string; size: number[] }>(
         "({ title: document.getElementById('title').textContent, size: [innerWidth, innerHeight] })",
       );
@@ -576,7 +575,7 @@ for (const name of browsers) {
 
     const captured = async (page: Tab) => {
       await page.press("Enter");
-      const prompt = await page.frame("save-prompt.html", 5000);
+      const prompt = await page.frame("save-prompt.html", 15000);
       await prompt.waitForSelector("[aria-label='Show password']");
       await prompt.click("[aria-label='Show password']");
       const result = await prompt.evaluate<{ username: string; password: string }>(

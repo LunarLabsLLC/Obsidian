@@ -102,6 +102,8 @@ obsidian://<vault>/<item>/<field>
 | `obsidian service-account revoke <TOKEN>` | Stop later server reads with this grant. It does not erase values or vault keys the service account already has |
 | `obsidian emergency copy <GRANT> <VAULT> --into <V> [--again]` | Copy the items of a released emergency vault into one of your own vaults (refuses a release this device already copied unless `--again` is given) |
 
+In GitHub Actions, use the [service-account action](../.github/actions/service-account/README.md) to read granted values.
+
 ### SSH keys and local agent
 
 | Command | Purpose |
