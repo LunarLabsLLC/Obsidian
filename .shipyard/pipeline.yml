@@ -76,6 +76,9 @@ jobs:
         run: *trusted-ci
 
   rust-lint:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 35
     runner:
       os: linux
@@ -98,6 +101,9 @@ jobs:
         run: *trusted-ci
 
   rust:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 65
     runner:
       os: linux
@@ -123,6 +129,9 @@ jobs:
         run: *trusted-ci
 
   rust-2:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 65
     runner:
       os: linux
@@ -148,6 +157,9 @@ jobs:
         run: *trusted-ci
 
   rust-3:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 65
     runner:
       os: linux
@@ -173,6 +185,9 @@ jobs:
         run: *trusted-ci
 
   rust-release:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 45
     runner:
       os: linux
@@ -195,6 +210,9 @@ jobs:
         run: *trusted-ci
 
   wasm:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 35
     runner:
       os: linux
@@ -215,6 +233,9 @@ jobs:
         run: *trusted-ci
 
   extension:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 90
     runner:
       os: linux
@@ -235,6 +256,9 @@ jobs:
         run: *trusted-ci
 
   image:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 35
     runner:
       os: linux
@@ -265,6 +289,9 @@ jobs:
           path: image-sbom.spdx.json
 
   desktop:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 50
     runner:
       os: linux
@@ -284,6 +311,9 @@ jobs:
         run: *trusted-ci
 
   android:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 60
     runner:
       os: linux
@@ -304,6 +334,9 @@ jobs:
         run: *trusted-ci
 
   apple:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 90
     runner:
       os: darwin
@@ -317,6 +350,9 @@ jobs:
         run: .shipyard/jobs/apple.sh
 
   scan:
+    needs:
+      - conventional-commits
+      - secrets
     timeout_minutes: 20
     runner:
       os: linux
