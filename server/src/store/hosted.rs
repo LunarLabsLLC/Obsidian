@@ -234,6 +234,8 @@ pub async fn set_up<'e>(
          OR EXISTS (SELECT 1 FROM emergency_grants WHERE owner_account = $1 OR contact_account = $1) \
          OR EXISTS (SELECT 1 FROM service_account_grants WHERE issuer_account = $1 OR service_account = $1) \
          OR EXISTS (SELECT 1 FROM instance_admins WHERE account_id = $1) \
+         OR EXISTS (SELECT 1 FROM plan_grants WHERE account_id = $1) \
+         OR EXISTS (SELECT 1 FROM email_aliases WHERE account_id = $1) \
          OR EXISTS (SELECT 1 FROM account_deletions WHERE account_id = $1) \
          OR EXISTS (SELECT 1 FROM account_blocks WHERE account_id = $1))",
     )
