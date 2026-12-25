@@ -1,0 +1,40 @@
+name: Read Obsidian secrets
+description: Read named values as an Obsidian service account and pass them, masked, to later steps
+inputs:
+  credential:
+    description: Base64 gzip tar of the service account's obsidian/vault.sqlite and obsidian/secret-key
+    required: true
+  password:
+    description: Password of the service account
+    required: true
+  grant:
+    description: Service-account grant token ID
+    required: true
+  issuer-identity:
+    description: Path to the signed public identity file of the grant issuer
+    required: true
+  issuer-fingerprint:
+    description: Fingerprint of the grant issuer, 64 lowercase hex characters
+    required: true
+  secrets:
+    description: One NAME=obsidian://<vault>/<item>/<field> per line
+    required: true
+  version:
+    description: Obsidian release to install
+    default: 1.1.0
+runs:
+  using: composite
+  steps:
+    - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      with:
+        cosign-release: v3.1.6
+    - shell: bash
+      run: '"$GITHUB_ACTION_PATH/read.sh"'
+      env:
+        OBSIDIAN_CREDENTIAL: ${{ inputs.credential }}
+        OBSIDIAN_PASSWORD: ${{ inputs.password }}
+        OBSIDIAN_GRANT: ${{ inputs.grant }}
+        OBSIDIAN_ISSUER_IDENTITY: ${{ inputs.issuer-identity }}
+        OBSIDIAN_ISSUER_FINGERPRINT: ${{ inputs.issuer-fingerprint }}
+        OBSIDIAN_SECRETS: ${{ inputs.secrets }}
+        OBSIDIAN_VERSION: ${{ inputs.version }}

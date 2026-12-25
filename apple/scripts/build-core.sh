@@ -16,7 +16,7 @@ done
 rm -rf "$generated"
 mkdir -p "$generated/bindings" "$generated/headers"
 (cd "$root" && cargo run -p obsidian-ffi --release --locked -q --jobs "$jobs" \
-  --features bindgen --bin uniffi-bindgen -- generate \
+  --target aarch64-apple-darwin --features bindgen --bin uniffi-bindgen -- generate \
   --library "$root/target/aarch64-apple-ios-sim/release/libobsidian_ffi.a" \
   --language swift --no-format --out-dir "$generated/bindings")
 
