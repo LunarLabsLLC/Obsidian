@@ -24,13 +24,13 @@ concurrency:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_TERM_COLOR: always
-  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   XCODEGEN_VERSION: 2.49.1
   XCODEGEN_SHA256: 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b
 
 jobs:
   apple:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: read
