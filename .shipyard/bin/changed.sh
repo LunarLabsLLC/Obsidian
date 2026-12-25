@@ -13,6 +13,25 @@ case "$1" in
   *) echo "unknown area: $1" >&2; exit 2 ;;
 esac
 
+refreshes_caches='^\.shipyard/|(^|/)(Cargo\.(toml|lock)|rust-toolchain\.toml|bun\.lock|libs\.versions\.toml|Dockerfile)$'
+fetch() {
+  if command -v curl >/dev/null; then
+    curl "$@"
+  else
+    docker run --rm --entrypoint curl "$(sed -n 's/^RUST_IMAGE=//p' "$(dirname "$0")/../versions")" "$@"
+  fi
+}
+already_passed() {
+  local number tip state
+  number=$(git log -1 --format=%s | sed -nE 's/.*\(#([0-9]+)\)$/\1/p')
+  [ -n "$number" ] || return 1
+  git fetch -q origin "refs/pull/$number/head" 2>/dev/null || return 1
+  tip=$(git rev-parse FETCH_HEAD)
+  [ "$(git rev-parse "$tip^{tree}")" = "$(git rev-parse "HEAD^{tree}")" ] || return 1
+  state=$(fetch -fsS --max-time 20 "https://api.github.com/repos/LunarLabsLLC/Obsidian/commits/$tip/status" 2>/dev/null | grep -m1 '"state"') || return 1
+  [[ "$state" == *'"success"'* ]]
+}
+
 case "${SHIPYARD_EVENT:?}" in
   pull_request) base=$(git merge-base "${SHIPYARD_PR_BASE_SHA:?}" HEAD) ;;
   push) base=$(git rev-parse HEAD^1) ;;
@@ -22,8 +41,11 @@ case "${SHIPYARD_EVENT:?}" in
     ;;
 esac
 
-if git diff --no-renames --name-only "$base" HEAD | grep -E "$pattern|^\.shipyard/" >/dev/null; then
-  echo run
-else
+files=$(git diff --no-renames --name-only "$base" HEAD)
+if ! grep -E "$pattern|^\.shipyard/" >/dev/null <<<"$files"; then
   echo skip
+elif [ "$SHIPYARD_EVENT" = push ] && ! grep -E "$refreshes_caches" >/dev/null <<<"$files" && already_passed; then
+  echo skip
+else
+  echo run
 fi
