@@ -12,7 +12,9 @@ if [ "${1:-}" != clean ]; then
     echo "no apple changes, skipped"
     exit 0
   fi
-  exec env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" LANG=en_US.UTF-8 CI=true \
+  seed=use
+  [ "$SHIPYARD_EVENT ${SHIPYARD_GIT_REF:-}" != "push refs/heads/main" ] || seed=save
+  exec env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" LANG=en_US.UTF-8 CI=true CORE_SEED="$seed" \
     PATH="/opt/homebrew/opt/rustup/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin" bash "$0" clean
 fi
 
@@ -23,5 +25,16 @@ rustup target add --toolchain "$channel" aarch64-apple-ios aarch64-apple-ios-sim
 rustc --version
 xcodebuild -version
 
+cores="$HOME/Library/Caches/obsidian-core"
+if [ "$CORE_SEED" = use ] && [ -d "$cores" ]; then
+  cp -cpR "$cores" target
+fi
 sh apple/scripts/build-core.sh
+if [ "$CORE_SEED" = save ]; then
+  rm -rf "$cores.next"
+  mkdir -p "${cores%/*}"
+  cp -cpR target "$cores.next"
+  rm -rf "$cores"
+  mv "$cores.next" "$cores"
+fi
 sh apple/scripts/test.sh --ci
