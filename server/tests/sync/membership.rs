@@ -413,6 +413,52 @@ fn an_anchored_append_names_the_current_registry_head() {
 }
 
 #[test]
+fn an_anchored_log_refuses_an_entry_without_a_registry_head_and_stays_readable() {
+    both(|h| {
+        let mut session = h.session();
+        let alice = Member::new(h, &mut session);
+        let bob = Member::new(h, &mut session);
+        let carol = Member::new(h, &mut session);
+        let vault = VaultId([0x68; 16]);
+        let head_of = |member: &Member| {
+            let (seq, hash) = member.dev.store.sync_state().unwrap().registry_head();
+            IssuerHead { seq, hash }
+        };
+        let head = head_of(&alice);
+        let (mut log, genesis) = MembershipLog::genesis_at(vault, 1, alice.signer(), head).unwrap();
+        let add_bob = log
+            .issue_at(add(&bob, Role::Manage), alice.signer(), head)
+            .unwrap();
+        assert_eq!(
+            append(&mut session, &alice, vault, &[&genesis, &add_bob]).status,
+            201
+        );
+        let next = (log.head().seq + 1, log.head().hash);
+        for by in [&alice, &bob] {
+            let bare =
+                MembershipEntry::forge(vault, next, add(&carol, Role::View), by.signer()).unwrap();
+            assert_eq!(
+                refusal(&append(&mut session, by, vault, &[&bare])),
+                (409, "conflict".to_owned())
+            );
+        }
+        let anchored = log
+            .issue_at(add(&carol, Role::View), bob.signer(), head_of(&bob))
+            .unwrap();
+        assert_eq!(append(&mut session, &bob, vault, &[&anchored]).status, 201);
+        let all = entries(&read(&mut session, &carol, vault, None));
+        let verified = MembershipLog::verify_with_heads(&all, None, |account, head| {
+            [&alice, &bob]
+                .into_iter()
+                .find(|member| member.account == account && head_of(member) == head)
+                .map(|member| member.id.clone())
+        })
+        .unwrap();
+        assert_eq!(verified, log);
+    });
+}
+
+#[test]
 fn an_anchored_append_rejects_a_real_earlier_head() {
     both(|h| {
         let mut session = h.session();
