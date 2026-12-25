@@ -15,6 +15,7 @@ mod reseal;
 mod rotation;
 mod security;
 mod service_account;
+mod service_pin;
 mod sign_in;
 mod sync;
 
@@ -28,6 +29,7 @@ pub use linked::{PendingIdentity, PreparedVault};
 use platform::SystemClock;
 pub use platform::{ByteStore, Clock, Monotonic};
 pub use service_account::ServiceReader;
+pub use service_pin::{MAX_SERVICE_PIN_LEN, ServicePin};
 pub use sign_in::{SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 

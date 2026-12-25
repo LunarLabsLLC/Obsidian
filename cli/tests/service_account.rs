@@ -1656,7 +1656,11 @@ impl Pipeline {
     }
 
     fn read(&self, token: &str, reference: &str, fingerprint: &str) -> Output {
-        self.runner.run_with_password(&[
+        self.read_with(token, reference, fingerprint, &[])
+    }
+
+    fn read_with(&self, token: &str, reference: &str, fingerprint: &str, flags: &[&str]) -> Output {
+        let mut args = vec![
             "service-account",
             "read",
             token,
@@ -1665,7 +1669,9 @@ impl Pipeline {
             self.issuer_file.to_str().unwrap(),
             "--issuer-fingerprint",
             fingerprint,
-        ])
+        ];
+        args.extend_from_slice(flags);
+        self.runner.run_with_password(&args)
     }
 
     fn reads(&self, token: &str, reference: &str, fingerprint: &str) {
@@ -1804,6 +1810,89 @@ fn service_account_read_prints_only_an_in_scope_value_until_the_grant_is_revoked
 
     let log = std::fs::read_to_string(server.dir.with_extension("log")).unwrap();
     pipeline.assert_quiet(&log);
+}
+
+#[test]
+fn service_account_read_moves_a_saved_pin_only_after_a_successful_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let server = Server::start();
+    let mut pipeline = Pipeline::new(&server.url);
+    let fingerprint = pipeline.issuer_fingerprint();
+    let token = pipeline.grant("Work:view", "1h");
+    let path = pipeline.runner.root.join("runner.pin");
+    let file = path.to_str().unwrap().to_owned();
+    let read = |pipeline: &Pipeline, token: &str, reference: &str, flag: &str| {
+        let output = pipeline.read_with(token, reference, &fingerprint, &[flag, &file]);
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        pipeline.assert_quiet(&stderr);
+        assert_eq!(output.status.success(), !output.stdout.is_empty());
+        output.status.success().then_some(()).ok_or(stderr)
+    };
+    let refused = |result: Result<(), String>, why: &str| {
+        let stderr = result.unwrap_err();
+        assert!(stderr.contains(why), "{stderr}");
+    };
+    let missing = "obsidian://Work/Missing/password";
+
+    refused(
+        read(&pipeline, &token, Pipeline::REFERENCE, "--pin"),
+        "there is no pin",
+    );
+    refused(read(&pipeline, &token, missing, "--new-pin"), "not found");
+    assert!(!path.exists());
+    read(&pipeline, &token, Pipeline::REFERENCE, "--new-pin").unwrap();
+    let first = std::fs::read(&path).unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    refused(
+        read(&pipeline, &token, Pipeline::REFERENCE, "--new-pin"),
+        "already exists",
+    );
+
+    pipeline.issuer.ok(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--vault",
+            "Work",
+            "--title",
+            "Later",
+            "--password",
+        ],
+        &format!("{PASSWORD}\nlater\n"),
+    );
+    pipeline.issuer.with_password(&["sync"]);
+    refused(read(&pipeline, &token, missing, "--pin"), "not found");
+    assert_eq!(std::fs::read(&path).unwrap(), first);
+    read(&pipeline, &token, Pipeline::REFERENCE, "--pin").unwrap();
+    let second = std::fs::read(&path).unwrap();
+    assert_ne!(second, first);
+
+    std::fs::write(&path, &second[..second.len() - 1]).unwrap();
+    refused(
+        read(&pipeline, &token, Pipeline::REFERENCE, "--pin"),
+        "is damaged",
+    );
+    std::fs::write(&path, &second).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    refused(
+        read(&pipeline, &token, Pipeline::REFERENCE, "--pin"),
+        "chmod 600",
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut other = Home::new();
+    other.init_and_signup(&server.url);
+    std::mem::swap(&mut pipeline.runner, &mut other);
+    let foreign = pipeline.grant("Work:view", "1h");
+    refused(
+        read(&pipeline, &foreign, Pipeline::REFERENCE, "--pin"),
+        "belongs to another",
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), second);
 }
 
 #[test]

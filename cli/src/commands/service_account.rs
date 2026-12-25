@@ -1,5 +1,7 @@
+use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
-use std::path::Path;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use obsidian_account::AccountId;
@@ -19,7 +21,9 @@ use obsidian_sync::service_account::{
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody};
-use obsidian_vault::{AccountCredential, VaultError, VaultId, VaultStore};
+use obsidian_vault::{
+    AccountCredential, MAX_SERVICE_PIN_LEN, ServicePin, VaultError, VaultId, VaultStore,
+};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
@@ -31,7 +35,7 @@ use super::{Reply, date_time, hex, same_name, unix_now, vault};
 use crate::args::ServiceAccountCommand;
 use crate::error::CliError;
 use crate::net::http::{Http, refusal};
-use crate::paths::{Paths, create_private};
+use crate::paths::{Paths, create_private, write_private};
 
 const MAX_IDENTITY_FILE_LEN: usize = 4096;
 const MAX_MEMBERSHIP_ENTRIES: usize = 4096;
@@ -72,8 +76,21 @@ pub fn execute(command: &ServiceAccountCommand, store: &VaultStore) -> Result<Re
             reference,
             issuer_identity,
             issuer_fingerprint,
+            pin,
+            new_pin,
             ..
-        } => read(store, token, reference, issuer_identity, issuer_fingerprint),
+        } => read(
+            store,
+            token,
+            reference,
+            issuer_identity,
+            issuer_fingerprint,
+            match (pin, new_pin) {
+                (Some(path), _) => Some(PinFile::open(path)?),
+                (None, Some(path)) => Some(PinFile::create(path)?),
+                (None, None) => None,
+            },
+        ),
         ServiceAccountCommand::Revoke { .. } => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
         )),
@@ -351,6 +368,7 @@ fn read(
     reference: &str,
     issuer_identity: &Path,
     issuer_fingerprint: &str,
+    pin_file: Option<PinFile>,
 ) -> Result<Reply, CliError> {
     let reference = Reference::parse(reference)?;
     let token_id = parse_token_id(token)?;
@@ -363,6 +381,12 @@ fn read(
     let (_, own) = own_directory(store, AccountId(client.state().account().0))?;
     let grant = fetch_grant(store, &client, &http, token_id)?;
     verify_grant(&grant, &own, &issuer)?;
+    let pin = pin_file.as_ref().and_then(|file| file.pin.clone());
+    if pin.as_ref().is_some_and(|pin| !pin.belongs_to(&grant)) {
+        return Err(CliError::Invalid(
+            "this pin belongs to another service account or issuer; nothing is shown".to_owned(),
+        ));
+    }
     let mut candidates: Vec<_> = grant.scope().vaults().map(VaultScope::vault).collect();
     if let Some(id) = candidates
         .iter()
@@ -376,8 +400,8 @@ fn read(
     };
     let registry =
         granted_registry(|after| send(&read_registry(&client, store, token_id, after, stamp()?)?))?;
-    let reader = store
-        .service_reader(grant, issuer, &registry, unix_now())
+    let mut reader = store
+        .service_reader(grant, issuer, &registry, unix_now(), pin)
         .map_err(unverified)?;
     let mut opened = Vec::new();
     for vault in candidates {
@@ -416,13 +440,115 @@ fn read(
         _ => return Err(CliError::Ambiguous(format!("vault {}", reference.vault()))),
     };
     let (_, record) = released_item(items, reference.item())?;
-    Ok(reference::reply(&reference::value(&reference, record)?))
+    let value = reference::value(&reference, record)?;
+    if let Some(file) = pin_file {
+        file.save(reader.pin())?;
+    }
+    Ok(reference::reply(&value))
+}
+
+struct PinFile {
+    path: PathBuf,
+    pin: Option<ServicePin>,
+    _lock: File,
+}
+
+impl PinFile {
+    fn open(path: &Path) -> Result<Self, CliError> {
+        if !path.exists() {
+            return Err(CliError::Invalid(format!(
+                "there is no pin at {}; make one from a read you trust with --new-pin",
+                path.display()
+            )));
+        }
+        let lock = Self::lock(path)?;
+        let file = File::open(path)?;
+        let metadata = file.metadata()?;
+        if metadata.uid() != rustix::process::getuid().as_raw()
+            || metadata.permissions().mode() & 0o077 != 0
+        {
+            return Err(CliError::Invalid(format!(
+                "{} must belong to you and be closed to other users (chmod 600)",
+                path.display()
+            )));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_SERVICE_PIN_LEN as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        let pin = ServicePin::from_cbor(&bytes).map_err(|error| {
+            CliError::Damaged(format!(
+                "the pin at {} is damaged: {error}; nothing is shown",
+                path.display()
+            ))
+        })?;
+        Ok(Self {
+            path: path.to_owned(),
+            pin: Some(pin),
+            _lock: lock,
+        })
+    }
+
+    fn create(path: &Path) -> Result<Self, CliError> {
+        let lock = Self::lock(path)?;
+        if path.symlink_metadata().is_ok() {
+            return Err(CliError::Invalid(format!(
+                "{} already exists; use it with --pin",
+                path.display()
+            )));
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            pin: None,
+            _lock: lock,
+        })
+    }
+
+    fn lock(path: &Path) -> Result<File, CliError> {
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(beside(path, "lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
+    fn save(self, pin: &ServicePin) -> Result<(), CliError> {
+        let staged = beside(&self.path, "new");
+        match std::fs::remove_file(&staged) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        write_private(&staged, &pin.to_cbor())?;
+        std::fs::rename(&staged, &self.path)?;
+        let folder = self
+            .path
+            .parent()
+            .filter(|folder| !folder.as_os_str().is_empty());
+        Ok(File::open(folder.unwrap_or(Path::new(".")))?.sync_all()?)
+    }
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".");
+    name.push(suffix);
+    name.into()
 }
 
 fn unverified(error: VaultError) -> CliError {
     match error {
         VaultError::StaleGrant => CliError::Invalid(
             "the vault key is not sealed to this service account, or was rotated since; ask the issuer to create a new grant"
+                .to_owned(),
+        ),
+        VaultError::Rollback => CliError::Damaged(
+            "the server sent older data than the pin has seen, or this computer's clock went back; nothing is shown"
+                .to_owned(),
+        ),
+        VaultError::Fork => CliError::Damaged(
+            "the server sent a vault history that does not match the pin; nothing is shown"
                 .to_owned(),
         ),
         other => CliError::Damaged(format!(
