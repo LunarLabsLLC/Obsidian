@@ -50,6 +50,9 @@ private extension ItemSummary {
 final class AppModel: ObservableObject {
     enum Phase: Equatable {
         case welcome
+        case browser
+        case signIn
+        case instance
         case creating
         case recoveryKey(String)
         case locked
@@ -80,10 +83,7 @@ final class AppModel: ObservableObject {
             self.server = server
         }
 
-        var host: String {
-            guard let url = URL(string: server), let name = url.host() else { return server }
-            return url.port.map { "\(name):\($0)" } ?? name
-        }
+        var host: String { ServerName.host(of: server) }
 
         var groupedAccount: String {
             stride(from: 0, to: account.count, by: 4)
@@ -161,12 +161,28 @@ final class AppModel: ObservableObject {
     @Published private(set) var savingLogin = false
     private var savedDraft: LoginDraft?
 
+    @Published var instance: CheckedServer?
+    @Published var candidate: CheckedServer?
+    @Published var address = ""
+    @Published var typed = SignInDraft()
+    @Published var signInFault: SignInFault?
+    @Published var browserFailed = false
+    var createsAccount = false
+    var signUpPending = false
+    var signUpPassword: SymmetricKey?
+    var errand = BrowserErrand.enter
+    var browserAttempt = 0
+    var browserWork: Task<URL, Error>?
+    let browser: @MainActor (URL) async throws -> URL
+
     init(
         session: any Vault,
         watchDeviceLock: Bool = true,
+        browser: @escaping @MainActor (URL) async throws -> URL = AppModel.systemBrowser,
         biometry: @autoclosure @escaping () -> Biometry? = Biometry.available()
     ) {
         self.session = session
+        self.browser = browser
         currentBiometry = biometry
         phase = session.exists ? .locked : .welcome
         guard watchDeviceLock else { return }
@@ -178,7 +194,7 @@ final class AppModel: ObservableObject {
     }
 
     var biometricUnlockReady: Bool {
-        biometry != nil && biometricUnlockConfigured
+        biometry != nil && biometricUnlockConfigured && !signUpPending
     }
 
     var biometricUnlockConfigured: Bool { session.biometricUnlockReady }
@@ -190,11 +206,19 @@ final class AppModel: ObservableObject {
     func createVault(password: String, withBiometrics: Bool) async {
         failure = nil
         let era = generation
-        await work(era, opensVault: true) { [session] in
-            try session.create(password: password)
+        let createsAccount = createsAccount
+        signUpPending = createsAccount
+        await work(era, opensVault: true) { [session] () throws -> String in
+            guard createsAccount else { return try session.create(password: password) }
+            _ = try session.createAccount(password: password)
+            guard let recoveryKey = try session.pendingRecoveryKey() else { throw VaultSessionError.noRecoveryKey }
+            return recoveryKey
         } then: { [weak self] recoveryKey in
             guard let self else { return }
             claim(era)
+            if createsAccount {
+                signUpPassword = SymmetricKey(data: Data(password.utf8))
+            }
             if withBiometrics {
                 await enrolBiometrics(password: password)
             }
@@ -205,11 +229,14 @@ final class AppModel: ObservableObject {
 
     func finishRecoveryKey() async {
         let era = generation
-        await work(era) { [session] in
+        let signsUp = signUpPassword != nil
+        failure = nil
+        await work(era) { [session] () throws -> Void in
+            if signsUp, try session.pendingRecoveryKey() == nil { return }
             try session.confirmRecoveryKey()
         } then: { [weak self] _ in
             guard let self, era == generation else { return }
-            await enterVault(era)
+            await signsUp ? finishSignUp() : enterVault(era)
         }
     }
 
@@ -222,6 +249,7 @@ final class AppModel: ObservableObject {
         } then: { [weak self] _ in
             guard let self else { return }
             claim(era)
+            if signUpPending { signUpPassword = SymmetricKey(data: Data(password.utf8)) }
             await opened(era)
         } failed: { [weak self] error in
             guard let self else { return }
@@ -334,9 +362,10 @@ final class AppModel: ObservableObject {
         await enterVault(generation)
     }
 
-    private func clearFailures() {
+    func clearFailures() {
         failure = nil
         fieldFailure = nil
+        signInFault = nil
     }
 
     func offerBiometrics() async {
@@ -384,10 +413,11 @@ final class AppModel: ObservableObject {
             phase = .recoveryKey(pending)
             return
         }
-        await enterVault(era)
+        await signUpPassword == nil ? enterVault(era) : finishSignUp()
     }
 
-    private func enterVault(_ era: Int) async {
+    func enterVault(_ era: Int) async {
+        signUpPassword = nil
         phase = .open
         if let notice = restoreNotice() { show(notice, stays: true) }
         await refresh()
@@ -525,6 +555,9 @@ final class AppModel: ObservableObject {
     func lock() {
         session.lock()
         generation += 1
+        signUpPassword = nil
+        typed.secretKey = ""
+        typed.password = ""
         setSyncLink(nil)
         syncing = false
         if restoring {
@@ -550,7 +583,7 @@ final class AppModel: ObservableObject {
         clearFailures()
         toast = nil
         busy = false
-        phase = session.exists ? .locked : .welcome
+        phase = session.exists ? .locked : signingIn ? phase : .welcome
     }
 
     func sceneLeftForeground() {
@@ -967,7 +1000,7 @@ final class AppModel: ObservableObject {
         toast = ToastMessage(text: text, copied: true)
     }
 
-    private func claim(_ era: Int) {
+    func claim(_ era: Int) {
         guard era == generation else { return }
         holder = era
     }
@@ -977,12 +1010,21 @@ final class AppModel: ObservableObject {
         session.lock()
     }
 
+    private func settle() {
+        release()
+        if session.exists {
+            if signingIn || phase == .welcome || phase == .creating { phase = .locked }
+        } else if phase == .locked {
+            phase = .welcome
+        }
+    }
+
     private func waitForSyncToDrain(_ era: Int) async -> Bool {
         if let syncWork { _ = await syncWork.value }
         return era == generation && !Task.isCancelled
     }
 
-    private func work<Value: Sendable>(
+    func work<Value: Sendable>(
         _ era: Int,
         tracksBusy: Bool = true,
         opensVault: Bool = false,
@@ -1013,7 +1055,7 @@ final class AppModel: ObservableObject {
             let active = syncWork
             result = await Task.detached { Result { try run() } }.value
             guard era == generation else {
-                if opensVault { release() }
+                if opensVault { settle() }
                 return
             }
             guard case .failure(let error) = result, case ObsidianError.Busy = error,

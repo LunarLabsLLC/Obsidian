@@ -6,6 +6,8 @@ public enum VaultSessionError: Error, Equatable {
     case noPersonalVault
     case noValue
     case biometricKeyCleanupFailed
+    case secretKeyNotSaved
+    case noSecretKey
 }
 
 extension ItemSummary: Identifiable {
@@ -19,6 +21,10 @@ public final class VaultSession: Vault, @unchecked Sendable {
     public let service: String
     private let store: ObsidianStore
     private let keys: UnlockKeyStore
+    private let secretKeys: SecretKeyStore
+    private let accountGate = NSLock()
+    private let signInGate = NSLock()
+    private var signIn: HostedSignIn?
     private let transport: any SyncTransport
 
     public init(
@@ -32,10 +38,12 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try VaultSession.prepare(directory)
         store = ObsidianStore(path: directory.appendingPathComponent("vault.sqlite").path)
         keys = UnlockKeyStore(service: service)
+        secretKeys = SecretKeyStore(service: service)
     }
 
     public static func reset(directory: URL, service: String) {
         UnlockKeyStore(service: service).remove()
+        SecretKeyStore(service: service).remove()
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -83,7 +91,22 @@ public final class VaultSession: Vault, @unchecked Sendable {
     }
 
     public func createAccount(password: String) throws -> AccountCreated {
-        try store.createAccount(password: Data(password.utf8), profile: .standard)
+        try accountGate.withLock {
+            let created = try store.createAccount(password: Data(password.utf8), profile: .standard)
+            do {
+                try secretKeys.save(created.secretKey)
+            } catch {
+                store.lock()
+                try? FileManager.default.removeItem(at: directory)
+                try VaultSession.prepare(directory)
+                throw error
+            }
+            return created
+        }
+    }
+
+    public func secretKey() throws -> Data {
+        try secretKeys.load()
     }
 
     public func pendingRecoveryKey() throws -> String? {
@@ -95,7 +118,13 @@ public final class VaultSession: Vault, @unchecked Sendable {
     }
 
     public func unlock(password: String) throws {
-        try store.unlock(credential: .password(password: Data(password.utf8)))
+        try store.unlock(credential: credential(password))
+    }
+
+    private func credential(_ password: String) throws -> Credential {
+        let password = Data(password.utf8)
+        guard let methods = try? store.unlockMethods(), !methods.password else { return .password(password: password) }
+        return .account(secretKey: try secretKeys.load(), password: password)
     }
 
     public func unlock(secretKey: Data, password: String) throws {
@@ -118,7 +147,7 @@ public final class VaultSession: Vault, @unchecked Sendable {
     }
 
     public func removeBiometrics(password: String) throws {
-        try store.removeDevice(credential: .password(password: Data(password.utf8)), transport: nil)
+        try store.removeDevice(credential: credential(password), transport: transport)
         let status = keys.remove()
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw VaultSessionError.biometricKeyCleanupFailed
@@ -148,8 +177,8 @@ public final class VaultSession: Vault, @unchecked Sendable {
         do {
             try store.enrolDevice(
                 key: key,
-                credential: .password(password: Data(password.utf8)),
-                transport: nil
+                credential: credential(password),
+                transport: transport
             )
         } catch {
             keys.remove()
@@ -225,7 +254,30 @@ public final class VaultSession: Vault, @unchecked Sendable {
     }
 
     public func syncStatus() throws -> SyncStatus {
-        try store.syncStatus()
+        let status = try store.syncStatus()
+        remember(status)
+        return status
+    }
+
+    public var linkedServer: String? {
+        guard store.exists() else { return nil }
+        return try? String(contentsOf: serverFile, encoding: .utf8)
+    }
+
+    private var serverFile: URL {
+        directory.appendingPathComponent("server")
+    }
+
+    private func remember(_ status: SyncStatus) {
+        let pinned = status.registered ? status.serverUrl : nil
+        guard pinned != linkedServer else { return }
+        guard let server = pinned else {
+            try? FileManager.default.removeItem(at: serverFile)
+            return
+        }
+        try? Data(server.utf8).write(to: serverFile, options: [
+            .atomic, .completeFileProtectionUntilFirstUserAuthentication,
+        ])
     }
 
     public func syncNow() throws -> SyncNowOutcome {
@@ -240,19 +292,96 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try syncServerInfo(serverUrl: serverUrl, transport: transport)
     }
 
+    public func check(server: String) throws -> CheckedServer {
+        try checkServer(serverUrl: server, transport: transport)
+    }
+
+    public func startSignIn() throws -> URL {
+        let started = try HostedSignIn()
+        guard let url = URL(string: try started.browserUrl()) else { throw ObsidianError.Internal }
+        replaceSignIn(with: started)
+        return url
+    }
+
+    public func finishSignIn(returnUrl: Data) throws -> HostedAccount {
+        try currentSignIn().finish(returnUrl: returnUrl, transport: transport)
+    }
+
+    public func cancelSignIn() {
+        replaceSignIn(with: nil)
+    }
+
+    public func readKit(_ payload: Data) throws -> RecoveryKitView {
+        guard let signIn = signInGate.withLock({ self.signIn }) else { return try parseRecoveryKitQr(payload: payload) }
+        return try signIn.readKit(payload: payload)
+    }
+
+    public func signUpHosted(secretKey: Data, password: String) throws {
+        _ = try store.signUpHosted(
+            signIn: currentSignIn(),
+            secretKey: secretKey,
+            password: Data(password.utf8),
+            transport: transport
+        )
+        _ = try? syncStatus()
+    }
+
+    public func signInHosted(secretKey: Data, password: String) throws {
+        let signIn = try currentSignIn()
+        try addingDevice(secretKey) {
+            _ = try store.signInHosted(
+                signIn: signIn,
+                secretKey: secretKey,
+                password: Data(password.utf8),
+                profile: .standard,
+                transport: transport
+            )
+        }
+    }
+
+    private func currentSignIn() throws -> HostedSignIn {
+        guard let signIn = signInGate.withLock({ self.signIn }) else { throw ObsidianError.SignInOver }
+        return signIn
+    }
+
+    private func replaceSignIn(with next: HostedSignIn?) {
+        let previous = signInGate.withLock { () -> HostedSignIn? in
+            defer { self.signIn = next }
+            return self.signIn
+        }
+        previous?.cancel()
+    }
+
+    private func addingDevice<Value>(_ secretKey: Data, _ signIn: () throws -> Value) throws -> Value {
+        try accountGate.withLock {
+            guard !store.exists() else { throw ObsidianError.AlreadyExists }
+            try secretKeys.save(secretKey)
+            do {
+                let value = try signIn()
+                _ = try? syncStatus()
+                return value
+            } catch {
+                secretKeys.remove()
+                throw error
+            }
+        }
+    }
+
     public func signUpServer(
         serverUrl: String,
         email: String? = nil,
         secretKey: Data,
         password: String
     ) throws -> AccountSignUpResult {
-        try store.signUpServer(
+        let result = try store.signUpServer(
             serverUrl: serverUrl,
             email: email,
             secretKey: secretKey,
             password: Data(password.utf8),
             transport: transport
         )
+        _ = try? syncStatus()
+        return result
     }
 
     public func signInServer(
@@ -261,14 +390,16 @@ public final class VaultSession: Vault, @unchecked Sendable {
         secretKey: Data,
         password: String
     ) throws -> String {
-        try store.signInServer(
-            serverUrl: serverUrl,
-            accountId: accountId,
-            secretKey: secretKey,
-            password: Data(password.utf8),
-            profile: .standard,
-            transport: transport
-        )
+        try addingDevice(secretKey) {
+            try store.signInServer(
+                serverUrl: serverUrl,
+                accountId: accountId,
+                secretKey: secretKey,
+                password: Data(password.utf8),
+                profile: .standard,
+                transport: transport
+            )
+        }
     }
 
     public func accountDeletionStatus() throws -> AccountDeletionStatusView {

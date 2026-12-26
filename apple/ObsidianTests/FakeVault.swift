@@ -367,12 +367,98 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     func createAccount(password: String) throws -> AccountCreated {
+        interrupted()
+        if let failure { throw failure }
         created = true
         locked = false
-        return AccountCreated(
-            accountId: "00000000000000000000000000000000",
-            secretKey: Data("S1-00000-00000-00000-00000-00000-00000".utf8)
-        )
+        pending = FakeVault.recoveryKey
+        heldSecretKey = FakeVault.secretKey
+        return AccountCreated(accountId: "00000000000000000000000000000000", secretKey: FakeVault.secretKey)
+    }
+
+    static let secretKey = Data("S1-00000-00000-00000-00000-00000-00000".utf8)
+    static let signInPage = URL(string: "https://portal.lunarlabs.dev/connect/obsidian?state=fake")!
+
+    var linkedServer: String?
+    var heldSecretKey: Data?
+    var entersAs: Result<HostedAccount, ObsidianError> = .success(.new)
+    var signInAnswers: [ObsidianError?] = []
+    var signUpAnswers: [ObsidianError?] = []
+    var checked: Result<CheckedServer, ObsidianError> = .failure(.SyncTransport)
+    var kit: Result<RecoveryKitView, ObsidianError> = .failure(.InvalidInput)
+    private(set) var returned: [String] = []
+    private(set) var signIns: [SignInCall] = []
+    private(set) var signUps: [SignInCall] = []
+    private(set) var signInsStarted = 0
+    private(set) var signInsCancelled = 0
+
+    struct SignInCall: Equatable {
+        let server: String
+        var account: String?
+        let secretKey: String
+        let password: String
+    }
+
+    func secretKey() throws -> Data {
+        guard let heldSecretKey else { throw VaultSessionError.noSecretKey }
+        return heldSecretKey
+    }
+
+    func check(server: String) throws -> CheckedServer {
+        try checked.get()
+    }
+
+    func startSignIn() throws -> URL {
+        signInsStarted += 1
+        return FakeVault.signInPage
+    }
+
+    func finishSignIn(returnUrl: Data) throws -> HostedAccount {
+        returned.append(String(decoding: returnUrl, as: UTF8.self))
+        return try entersAs.get()
+    }
+
+    func cancelSignIn() {
+        signInsCancelled += 1
+    }
+
+    func readKit(_ payload: Data) throws -> RecoveryKitView {
+        try kit.get()
+    }
+
+    func signUpHosted(secretKey: Data, password: String) throws {
+        try signUp(SignInCall(server: builtInServerUrl(), secretKey: text(secretKey), password: password))
+    }
+
+    func signInHosted(secretKey: Data, password: String) throws {
+        try signIn(SignInCall(server: builtInServerUrl(), secretKey: text(secretKey), password: password))
+    }
+
+    private func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self)
+    }
+
+    private func signUp(_ call: SignInCall) throws {
+        signUps.append(call)
+        interrupted()
+        if !signUpAnswers.isEmpty, let refusal = signUpAnswers.removeFirst() { throw refusal }
+        link(call.server)
+    }
+
+    private func signIn(_ call: SignInCall) throws {
+        signIns.append(call)
+        interrupted()
+        if !signInAnswers.isEmpty, let refusal = signInAnswers.removeFirst() { throw refusal }
+        created = true
+        locked = false
+        heldSecretKey = Data(call.secretKey.utf8)
+        link(call.server)
+    }
+
+    private func link(_ server: String) {
+        syncServerUrl = server
+        syncRegistered = true
+        linkedServer = server
     }
 
     func unlock(secretKey: Data, password: String) throws {
@@ -387,8 +473,7 @@ final class FakeVault: Vault, @unchecked Sendable {
         secretKey: Data,
         password: String
     ) throws -> AccountSignUpResult {
-        syncServerUrl = serverUrl
-        syncRegistered = true
+        try signUp(SignInCall(server: serverUrl, secretKey: text(secretKey), password: password))
         return AccountSignUpResult(
             serverUrl: serverUrl,
             accountId: "00000000000000000000000000000000",
@@ -402,10 +487,9 @@ final class FakeVault: Vault, @unchecked Sendable {
         secretKey: Data,
         password: String
     ) throws -> String {
-        created = true
-        locked = false
-        syncServerUrl = serverUrl
-        syncRegistered = true
+        try signIn(
+            SignInCall(server: serverUrl, account: accountId, secretKey: text(secretKey), password: password)
+        )
         return serverUrl
     }
 

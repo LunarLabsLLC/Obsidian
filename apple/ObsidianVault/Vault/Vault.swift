@@ -6,10 +6,12 @@ public protocol Vault: Sendable {
     var biometricUnlockReady: Bool { get }
     var biometricsEnrolled: Bool { get }
     var recoveryUnlockReady: Bool { get }
+    var linkedServer: String? { get }
 
     func create(password: String) throws -> String
     func accountId() throws -> String?
     func createAccount(password: String) throws -> AccountCreated
+    func secretKey() throws -> Data
     func pendingRecoveryKey() throws -> String?
     func confirmRecoveryKey() throws
     func unlock(password: String) throws
@@ -40,6 +42,13 @@ public protocol Vault: Sendable {
     func syncNow() throws -> SyncNowOutcome
     func turnOnSync(serverUrl: String, invite: Data?) throws -> SyncNowOutcome
     func serverInfo(serverUrl: String) throws -> SyncServerInfo
+    func check(server: String) throws -> CheckedServer
+    func startSignIn() throws -> URL
+    func finishSignIn(returnUrl: Data) throws -> HostedAccount
+    func cancelSignIn()
+    func readKit(_ payload: Data) throws -> RecoveryKitView
+    func signUpHosted(secretKey: Data, password: String) throws
+    func signInHosted(secretKey: Data, password: String) throws
     func signUpServer(
         serverUrl: String,
         email: String?,

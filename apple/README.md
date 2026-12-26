@@ -46,6 +46,31 @@ Every build here is a local, unsigned development build: `CODE_SIGN_IDENTITY` is
 `CODE_SIGNING_ALLOWED` is `NO` for the macOS SDK. Nothing in this directory produces a release
 build, and no identity, profile or upload step is involved.
 
+## Sign-in on iPhone and iPad
+
+First run offers one key on the built-in server, Continue with Moonstead, and two on a self-hosted one,
+Create an account and Log in. macOS still creates a local vault.
+
+`ASWebAuthenticationSession` opens the browser with an https callback on
+`portal.lunarlabs.dev/connect/obsidian/done`. The return address goes to the core and nowhere else, and a
+return that belongs to no running sign-in is dropped. There is no custom URL scheme. The callback needs the
+`com.apple.developer.associated-domains` entitlement with `webcredentials:portal.lunarlabs.dev`, a
+provisioning profile that carries it, and the app listed under `webcredentials` in the portal's
+`apple-app-site-association`. None of these exist yet, so the browser step ends in "Moonstead did not answer".
+
+A chosen instance is only held in memory until a sign-in succeeds, so a fresh start shows the built-in server.
+Vaults made here are account vaults. They open with the Secret Key and the master password, so the app keeps the
+Secret Key in the Keychain under `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, without a biometric gate, and
+never in iCloud Keychain. A vault made by an earlier version keeps opening with its master password alone.
+
+An unfinished sign-up continues after the next master password unlock while the app keeps running. After a
+relaunch the vault stays on this device only.
+
+The recovery kit scanner uses VisionKit on the device and hands the text straight to the core. No simulator can
+run it.
+
+Debug builds take `-obsidian-stage <name>` to open one first-run screen for the UI tests and the tour.
+
 ## Keys
 
 A master password unlock goes straight to the core. Biometric unlock stores a 256-bit wrapping
@@ -125,7 +150,7 @@ derivation; there is no capture of the app-switcher snapshot yet (#449).
   shared Mac runner would run them under the same account as every other job.
 - macOS builds here are unsigned, so Touch ID unlock on the Mac and the macOS UI tests cannot
   run yet (#436); macOS unit tests and the macOS build do run.
-- `ObsidianVault` wires `HttpSyncTransport` (ephemeral `URLSession`, platform TLS trust store, no redirects, bounded response size) and `VaultSession` sync calls (`syncStatus`, `syncNow`, `turnOnSync`, `serverInfo`), and `obsidian-ffi` exposes recovery kit QR and Secret Key helpers; Native sessions expose account signup and sign-in. The sign-in and maintenance screens remain open under `#696` and `#73`.
+- `ObsidianVault` wires `HttpSyncTransport` (ephemeral `URLSession`, platform TLS trust store, no redirects, bounded response size) and `VaultSession` sync calls (`syncStatus`, `syncNow`, `turnOnSync`, `serverInfo`), and `obsidian-ffi` exposes recovery kit QR and Secret Key helpers; Native sessions expose account signup and sign-in.
 - No AutoFill credential provider, no passkeys, no TOTP, no trash, and no favourites yet. Those are later PRs.
 - A single local vault only; the iPad and Mac layout is a two-column split view (#439).
 - UI tests launch with `-obsidian-ui-test`. The app then turns view animations off and writes

@@ -100,6 +100,15 @@ final class ObsidianUITests: XCTestCase {
         app.launch()
     }
 
+    private func launchCreating() {
+        #if os(iOS)
+        launch(["-obsidian-reset", "-obsidian-stage", "create"])
+        #else
+        launch(["-obsidian-reset"])
+        tap("create-vault")
+        #endif
+    }
+
     private var searchField: XCUIElement {
         app.descendants(matching: .any)["vault-search"].firstMatch
     }
@@ -159,8 +168,7 @@ final class ObsidianUITests: XCTestCase {
 
     @discardableResult
     private func createVault(biometrics: Bool) -> String {
-        launch(["-obsidian-reset"])
-        tap("create-vault")
+        launchCreating()
         type(password, intoSecure: "Master password")
         type(password, intoSecure: "Repeat master password")
         let toggle = app.switches["use-biometry"].firstMatch
@@ -559,8 +567,7 @@ final class ObsidianUITests: XCTestCase {
     }
 
     func testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch() {
-        launch(["-obsidian-reset"])
-        tap("create-vault")
+        launchCreating()
         type(password, intoSecure: "Master password")
         type(password, intoSecure: "Repeat master password")
         tap("create")
@@ -970,6 +977,33 @@ final class ObsidianUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 60), "the vault did not open again")
             }
         }
+        tourSignIn(tour)
+    }
+
+    private func tourSignIn(_ tour: Tour) {
+        let stages = [
+            ("40-unlock-moonstead", "unlock-moonstead", "unlock"),
+            ("41-unlock-self-hosted", "unlock-self-hosted", "unlock"),
+            ("42-welcome-moonstead", "none", "continue-with-moonstead"),
+            ("43-welcome-self-hosted", "welcome", "create-account"),
+            ("44-waiting-for-the-browser", "browser", "ask-moonstead"),
+            ("45-moonstead-did-not-answer", "browser-failed", "ask-moonstead"),
+            ("46-open-your-vault", "open-vault", "open-vault"),
+            ("47-log-in", "log-in", "open-vault"),
+            ("48-server-did-not-answer", "log-in-failed", "open-vault"),
+            ("49-change-instance-url", "instance", "check-address"),
+            ("50-address-without-https", "insecure", "check-address"),
+            ("51-warning-before-switching", "warning", "use-instance"),
+        ]
+        for (name, stage, button) in stages {
+            for scheme in ["light", "dark"] {
+                app.terminate()
+                let reset = button == "unlock" ? [] : ["-obsidian-reset"]
+                launch(reset + ["-obsidian-stage", stage, "-appearance", scheme])
+                XCTAssertTrue(app.buttons[button].firstMatch.waitForExistence(timeout: 20), "\(name) did not open")
+                tour.shot("\(name)-\(scheme)")
+            }
+        }
     }
 
     private func menuShot(_ tour: Tour, _ name: String, opening identifier: String) {
@@ -984,7 +1018,7 @@ final class ObsidianUITests: XCTestCase {
     private func tourToMistypedKey(_ tour: Tour) -> String {
         launch(["-obsidian-reset"])
         tour.shot("01-welcome")
-        tap("create-vault")
+        launchCreating()
         type("short", intoSecure: "Master password")
         tour.shot("02-create-weak")
         assertCreateAboveKeyboard(enabled: false)

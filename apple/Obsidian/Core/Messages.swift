@@ -69,7 +69,7 @@ enum Messages {
             return "Your master password was not changed. Confirm with \(name) to save it."
         case DeviceKeyError.Unavailable:
             return "Your master password was not changed. Saving it needs \(name), which is unavailable right now."
-        case ObsidianError.NoMasterPassword, ObsidianError.NotEnrolled:
+        case ObsidianError.NoMasterPassword, ObsidianError.NotEnrolled, ObsidianError.CredentialTooWeak:
             return """
             Your master password was not changed, because this vault does not allow it after a Recovery Key unlock. \
             Your Recovery Key still opens it.
@@ -249,6 +249,10 @@ enum Messages {
             case .noPersonalVault: return "This vault has no personal vault to save into."
             case .biometricKeyCleanupFailed:
                 return "Biometric unlock is off. Obsidian could not remove the unused key from Keychain."
+            case .secretKeyNotSaved:
+                return "Obsidian could not keep your Secret Key on this device. Try again."
+            case .noSecretKey:
+                return "Your Secret Key is no longer on this device. Use your Recovery Key to unlock this vault."
             case .noValue: return "That field holds no text to copy."
             }
         }

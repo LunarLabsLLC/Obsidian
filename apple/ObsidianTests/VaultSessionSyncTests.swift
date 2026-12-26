@@ -52,6 +52,11 @@ private final class StubSessionURLProtocol: URLProtocol {
 final class VaultSessionSyncTests: XCTestCase {
     private var directory: URL!
     private var session: VaultSession!
+    private let password = "correct horse battery staple 42"
+
+    private func answer(_ answer: ((URLRequest) -> (Int, [String: String], Data))?) {
+        StubSessionURLProtocol.lock.withLock { StubSessionURLProtocol.handler = answer }
+    }
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -69,11 +74,11 @@ final class VaultSessionSyncTests: XCTestCase {
         StubSessionURLProtocol.lock.lock()
         StubSessionURLProtocol.handler = nil
         StubSessionURLProtocol.lock.unlock()
-        session?.lock()
-        session = nil
-        if let directory {
-            try? FileManager.default.removeItem(at: directory)
+        if let session {
+            session.lock()
+            VaultSession.reset(directory: session.directory, service: session.service)
         }
+        session = nil
         super.tearDown()
     }
 
@@ -85,6 +90,78 @@ final class VaultSessionSyncTests: XCTestCase {
         XCTAssertNil(status.serverUrl)
         XCTAssertFalse(status.registered)
         XCTAssertEqual(status.vaults.count, 1)
+    }
+
+    func testAnAccountVaultOpensAgainWithOnlyItsMasterPassword() throws {
+        let created = try session.createAccount(password: password)
+        XCTAssertNotNil(try session.pendingRecoveryKey())
+        XCTAssertEqual(try session.secretKey(), created.secretKey)
+        try session.confirmRecoveryKey()
+        session.lock()
+
+        XCTAssertThrowsError(try session.unlock(password: "not the password")) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.WrongCredential)
+        }
+        try session.unlock(password: password)
+        XCTAssertFalse(session.isLocked)
+        XCTAssertFalse(try session.syncStatus().registered)
+        XCTAssertNil(session.linkedServer)
+    }
+
+    func testARefusedSignInLeavesNoVaultAndNoSecretKey() throws {
+        let created = try session.createAccount(password: password)
+        let other = try VaultSession(
+            directory: directory.appendingPathComponent("other", isDirectory: true),
+            service: "gg.scala.obsidian.test.\(UUID().uuidString)",
+            transport: HttpSyncTransport(protocolClasses: [StubSessionURLProtocol.self])
+        )
+        answer { _ in (503, [:], Data()) }
+
+        XCTAssertThrowsError(
+            try other.signInServer(
+                serverUrl: "https://vault.example.com",
+                accountId: created.accountId,
+                secretKey: created.secretKey,
+                password: password
+            )
+        )
+        XCTAssertFalse(other.exists)
+        XCTAssertThrowsError(try other.secretKey())
+
+        XCTAssertThrowsError(
+            try session.signInServer(
+                serverUrl: "https://vault.example.com",
+                accountId: created.accountId,
+                secretKey: Data("S1-OTHER".utf8),
+                password: password
+            )
+        ) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.AlreadyExists)
+        }
+        XCTAssertEqual(try session.secretKey(), created.secretKey, "a second sign-in replaced the Secret Key")
+    }
+
+    func testAReturnIsCheckedByTheRunningSignInOnly() throws {
+        let returned = Data("https://portal.lunarlabs.dev/connect/obsidian/done?code=fake".utf8)
+        answer { request in
+            XCTFail("a wrong return reached \(request.url?.host() ?? "the network")")
+            return (500, [:], Data())
+        }
+        XCTAssertThrowsError(try session.finishSignIn(returnUrl: returned)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.SignInOver)
+        }
+
+        let page = try session.startSignIn()
+        XCTAssertEqual(page.scheme, "https")
+        XCTAssertThrowsError(
+            try session.finishSignIn(returnUrl: Data("https://example.com/?code=fake".utf8))
+        ) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.SignInReturnInvalid)
+        }
+        session.cancelSignIn()
+        XCTAssertThrowsError(try session.finishSignIn(returnUrl: returned)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.SignInOver)
+        }
     }
 
     func testServerInfoRejectsInsecureUrlAndSurfacesHttpAndRedirectErrors() {

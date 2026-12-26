@@ -2,6 +2,7 @@ import SwiftUI
 
 struct EditorPage<Back: View, Content: View, Action: View>: View {
     let pushed: Bool
+    var narrow = false
     var typing = false
     @ViewBuilder var back: Back
     @ViewBuilder var content: Content
@@ -42,7 +43,7 @@ struct EditorPage<Back: View, Content: View, Action: View>: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var pinned: Bool {
-        !typeSize.isAccessibilitySize && verticalSizeClass != .compact
+        !narrow && !typeSize.isAccessibilitySize && verticalSizeClass != .compact
     }
 
     var body: some View {
@@ -53,10 +54,10 @@ struct EditorPage<Back: View, Content: View, Action: View>: View {
                 Padlock(size: Size.barPadlock)
             }
             .frame(minHeight: Size.touch)
-            .padding(.leading, pushed ? Space.x20 : Space.x32 + Space.x2)
+            .padding(.leading, pushed || narrow ? Space.x20 : Space.x32 + Space.x2)
             .padding(.trailing, pushed ? Space.x20 : Space.x24 + Space.x4)
             .padding(.top, Space.x4)
-            .padding(.bottom, pushed ? Space.x24 : Space.x48)
+            .padding(.bottom, pushed || narrow ? Space.x24 : Space.x48)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     content
@@ -65,7 +66,7 @@ struct EditorPage<Back: View, Content: View, Action: View>: View {
                             .padding(.top, Space.x24)
                     }
                 }
-                .frame(maxWidth: Size.detailColumn, alignment: .leading)
+                .frame(maxWidth: narrow ? Size.flowColumn : Size.detailColumn, alignment: .leading)
                 .padding(.horizontal, Space.x24)
                 .padding(.bottom, Space.x24)
                 .frame(maxWidth: .infinity)
