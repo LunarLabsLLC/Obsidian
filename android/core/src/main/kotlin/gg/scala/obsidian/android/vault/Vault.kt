@@ -6,6 +6,7 @@ import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.EmergencyRequestView
+import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
@@ -83,6 +84,8 @@ interface Vault {
     fun canEditItem(vaultId: String, itemId: String): Boolean
 
     fun securityReportWithBreachCoverage(): SecurityReportWithBreachView
+
+    fun flaggedItems(): List<FlaggedItemView>
 
     fun breachPlan(): BreachPlanView
 

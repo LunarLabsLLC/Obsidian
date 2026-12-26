@@ -1,6 +1,8 @@
 package gg.scala.obsidian.android.ui.screen
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -12,11 +14,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -42,10 +48,12 @@ import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
+import kotlinx.coroutines.launch
 
 private val PINNED_FROM = 320.dp
 private val BAR_PADLOCK = 36.4.dp
 private val BAR_PADLOCK_EDGE = 3.2.dp
+private val CURSOR_CLEARANCE = 28.dp
 
 internal fun loginTitle(isNew: Boolean): String = if (isNew) "New login" else "Edit login"
 
@@ -67,6 +75,16 @@ internal fun EditorPage(
 ) = BoxWithConstraints(
     Modifier.fillMaxSize().background(colors.bgSurface).semantics { paneTitle = title },
 ) {
+    val clearance = with(LocalDensity.current) { CURSOR_CLEARANCE.toPx() }
+    val spec = remember(clearance) {
+        object : BringIntoViewSpec {
+            override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+                if (size > containerSize && size < containerSize + clearance) return offset + size - containerSize
+                val space = clearance.coerceAtMost((containerSize - size) / 2).coerceAtLeast(0f)
+                return super.calculateScrollDistance(offset - space, size + 2 * space, containerSize)
+            }
+        }
+    }
     val pinned = maxHeight >= PINNED_FROM * LocalDensity.current.fontScale
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         TopBar(
@@ -80,20 +98,22 @@ internal fun EditorPage(
                 deep = true,
             )
         }
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = Space.large)
-                .padding(top = if (wide) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Column(Modifier.widthIn(max = Sizes.detailPane)) {
-                content()
-                if (!pinned) {
-                    Spacer(Modifier.height(Space.large))
-                    action()
+        CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = Space.large)
+                    .padding(top = if (wide) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Column(Modifier.widthIn(max = Sizes.detailPane)) {
+                    content()
+                    if (!pinned) {
+                        Spacer(Modifier.height(Space.large))
+                        action()
+                    }
                 }
             }
         }
@@ -116,7 +136,16 @@ fun EditLoginScreen(
 ) {
     val passwordFocus = remember { FocusRequester() }
     val titleFocus = remember { FocusRequester() }
+    val titleRow = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     val inputMode = LocalInputModeManager.current
+    val save = {
+        onSave()
+        if (draft.title.isBlank()) {
+            titleFocus.requestFocus()
+            scope.launch { titleRow.bringIntoView() }
+        }
+    }
     LaunchedEffect(restorePasswordFocus) {
         if (restorePasswordFocus) {
             passwordFocus.requestFocus()
@@ -141,7 +170,7 @@ fun EditLoginScreen(
                     draft.isNew -> "Save login"
                     else -> "Save changes"
                 },
-                onClick = onSave,
+                onClick = save,
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !busy,
                 busy = busy,
@@ -150,7 +179,7 @@ fun EditLoginScreen(
         },
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().bringIntoViewRequester(titleRow),
             horizontalArrangement = Arrangement.spacedBy(Space.medium),
             verticalAlignment = Alignment.CenterVertically,
         ) {

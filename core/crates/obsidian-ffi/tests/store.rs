@@ -4728,6 +4728,20 @@ fn mobile_breach_report_tracks_the_current_password_and_source_consent() {
             })
             .map(|finding| finding.dismissed)
     };
+    let flagged = || {
+        vault
+            .store
+            .flagged_items()
+            .unwrap()
+            .into_iter()
+            .map(|flagged| (flagged.vault_id, flagged.item_id, flagged.check))
+            .collect::<Vec<_>>()
+    };
+    let breached = [(
+        vault_id.clone(),
+        vault.breached.clone(),
+        SecurityCheck::Breached,
+    )];
     let (source, seen) = range_endpoint(|prefix| {
         if prefix == "5BAA6" {
             (200, BREACHED_RANGE)
@@ -4748,6 +4762,7 @@ fn mobile_breach_report_tracks_the_current_password_and_source_consent() {
     assert_eq!(finding(&vault.store.security_report().unwrap()), None);
     let view = vault.store.security_report_with_breach_coverage().unwrap();
     assert_eq!(finding(&view.report), Some(false));
+    assert_eq!(flagged(), breached);
     let breach = view.breach.unwrap();
     assert_eq!(breach.source, source);
     assert_eq!(breach.unchecked, 0);
@@ -4764,6 +4779,7 @@ fn mobile_breach_report_tracks_the_current_password_and_source_consent() {
         .unwrap();
     let view = vault.store.security_report_with_breach_coverage().unwrap();
     assert_eq!(finding(&view.report), Some(true));
+    assert!(flagged().is_empty());
     vault
         .store
         .show_finding(
@@ -4782,7 +4798,9 @@ fn mobile_breach_report_tracks_the_current_password_and_source_consent() {
         "different-password",
     );
     updated.item_id = Some(vault.breached.clone());
+    assert_eq!(flagged(), breached);
     vault.store.save_login(updated).unwrap();
+    assert!(flagged().is_empty());
     let view = vault.store.security_report_with_breach_coverage().unwrap();
     assert_eq!(finding(&view.report), None);
     assert_eq!(view.breach.unwrap().unchecked, 1);

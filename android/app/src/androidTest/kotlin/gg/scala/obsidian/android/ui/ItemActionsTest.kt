@@ -1,15 +1,21 @@
 package gg.scala.obsidian.android.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -68,6 +74,23 @@ class ItemActionsTest {
             assertFalse(copyPassword.action())
             assertEquals(listOf(copy, copy), copies)
         }
+    }
+
+    @Test
+    fun theCodeTimerGrowsWithLargeText() {
+        val fontScale = mutableStateOf(1f)
+        val code = detail.copy(fields = listOf(ItemFieldView("totp", "totp", true, null, 30u)))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale.value)) {
+                ObsidianTheme {
+                    ObsidianApp(VaultUiState(route = Route.LIST, detail = code), inertActions(), ZoneOffset.UTC)
+                }
+            }
+        }
+        val timer = compose.onNodeWithContentDescription("New code in", substring = true, useUnmergedTree = true)
+        timer.assertWidthIsEqualTo(32.dp)
+        compose.runOnIdle { fontScale.value = 2f }
+        timer.assertWidthIsAtLeast(40.dp).assertHeightIsAtLeast(40.dp)
     }
 
     private companion object {

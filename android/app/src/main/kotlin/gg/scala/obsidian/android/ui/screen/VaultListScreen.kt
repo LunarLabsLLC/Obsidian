@@ -34,6 +34,7 @@ import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.ItemRow
 import gg.scala.obsidian.android.ui.component.PrimaryButton
+import gg.scala.obsidian.android.ui.component.RowStatus
 import gg.scala.obsidian.android.ui.component.SecondaryButton
 import gg.scala.obsidian.android.ui.component.SearchAdd
 import gg.scala.obsidian.android.ui.component.TopBar
@@ -44,6 +45,7 @@ import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 import gg.scala.obsidian.ffi.ItemSummary
+import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -186,6 +188,15 @@ fun VaultListScreen(
                         } else null,
                         copied = state.copiedRow == summary,
                         divided = index > 0,
+                        status = state.findings[summary.vaultId to summary.itemId]?.let {
+                            {
+                                if (it == SecurityCheck.BREACHED) {
+                                    RowStatus("Breached", R.drawable.ic_status_danger, colors.statusDangerFg)
+                                } else {
+                                    RowStatus("Reused", R.drawable.ic_status_warning, colors.statusWarningFg)
+                                }
+                            }
+                        },
                     )
                 }
                 item(key = "end") { Spacer(Modifier.height(Space.large)) }

@@ -1,13 +1,13 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_model::FieldKind;
 use obsidian_security::dismiss::{dismiss, dismissed, show};
 use obsidian_security::{
-    BreachCheck, Breached, Check, PADDING_HEADER, SecurityError, audit, password, range_url,
+    BreachCheck, Breached, Check, PADDING_HEADER, SecurityError, audit, password, range_url, reused,
 };
 
 use crate::store::VaultStore;
-use crate::{BreachConsent, ItemId, VaultError, VaultId};
+use crate::{BreachConsent, ItemId, Record, VaultError, VaultId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecurityFinding {
@@ -68,7 +68,18 @@ pub struct BreachFinding {
     pub dismissed: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlaggedItem {
+    pub vault: VaultId,
+    pub item: ItemId,
+    pub check: Check,
+}
+
 type Key = (VaultId, ItemId);
+
+fn hidden(record: &Record, check: Check) -> bool {
+    password(record.item()).is_some_and(|password| dismissed(record.dismissed(), check, password))
+}
 
 fn security_error(error: SecurityError) -> VaultError {
     match error {
@@ -94,8 +105,21 @@ impl VaultStore {
     pub fn security_report_with_breach_coverage(
         &self,
     ) -> Result<(SecurityReport, Option<BreachCoverage>), VaultError> {
+        self.with_breach_coverage(|breached, include| self.security_report_for(breached, include))
+    }
+
+    pub fn flagged_items(&self) -> Result<Vec<FlaggedItem>, VaultError> {
+        Ok(self
+            .with_breach_coverage(|breached, include| self.flagged_items_for(breached, include))?
+            .0)
+    }
+
+    fn with_breach_coverage<T>(
+        &self,
+        read: impl FnOnce(&BTreeSet<Key>, bool) -> Result<T, VaultError>,
+    ) -> Result<(T, Option<BreachCoverage>), VaultError> {
         let BreachConsent::On(source) = self.breach_consent()? else {
-            return Ok((self.security_report_for(&BTreeSet::new(), false)?, None));
+            return Ok((read(&BTreeSet::new(), false)?, None));
         };
         let approval = self.breach_approval(&source)?.ok_or(VaultError::Stale)?;
         let schedule = self.breach_schedule()?;
@@ -106,12 +130,12 @@ impl VaultStore {
             (None, false)
         };
         let show_breaches = !hits.is_empty() || last_finished.is_some() || incomplete;
-        let report = self.security_report_for(&hits.into_iter().collect(), show_breaches)?;
+        let result = read(&hits.into_iter().collect(), show_breaches)?;
         if self.breach_approval(&source)? != Some(approval) {
             return Err(VaultError::Stale);
         }
         Ok((
-            report,
+            result,
             Some(BreachCoverage {
                 source,
                 unchecked,
@@ -119,6 +143,37 @@ impl VaultStore {
                 incomplete,
             }),
         ))
+    }
+
+    fn flagged_items_for(
+        &self,
+        breached: &BTreeSet<Key>,
+        include_breaches: bool,
+    ) -> Result<Vec<FlaggedItem>, VaultError> {
+        let checked = self.checked_items()?;
+        let mut flagged = BTreeMap::new();
+        let shared = reused(
+            checked
+                .iter()
+                .filter_map(|entry| Some((entry, password(entry.1.item())?))),
+        )
+        .map_err(security_error)?;
+        for (key, record) in shared.into_iter().flatten() {
+            if !hidden(record, Check::Reused) {
+                flagged.insert(*key, Check::Reused);
+            }
+        }
+        if include_breaches {
+            for (key, record) in &checked {
+                if breached.contains(key) && !hidden(record, Check::Breached) {
+                    flagged.insert(*key, Check::Breached);
+                }
+            }
+        }
+        Ok(flagged
+            .into_iter()
+            .map(|((vault, item), check)| FlaggedItem { vault, item, check })
+            .collect())
     }
 
     fn security_report_for(
@@ -198,10 +253,7 @@ impl VaultStore {
         }
         if include_breaches {
             for (key, record) in &checked {
-                let Some(password) = password(record.item()) else {
-                    continue;
-                };
-                let hidden = dismissed(record.dismissed(), Check::Breached, password);
+                let hidden = hidden(record, Check::Breached);
                 if hidden || breached.contains(key) {
                     add(
                         *key,
@@ -253,14 +305,11 @@ impl VaultStore {
             .into_iter()
             .map(|Breached { key, count }| {
                 let record = self.item(key.0, key.1)?;
-                let hidden = password(record.item()).is_some_and(|password| {
-                    dismissed(record.dismissed(), Check::Breached, password)
-                });
                 Ok(BreachFinding {
                     vault: key.0,
                     item: key.1,
                     count,
-                    dismissed: hidden,
+                    dismissed: hidden(record, Check::Breached),
                 })
             })
             .collect()
@@ -298,9 +347,7 @@ impl VaultStore {
         item: ItemId,
         check: Check,
     ) -> Result<bool, VaultError> {
-        let record = self.item(vault, item)?;
-        Ok(password(record.item())
-            .is_some_and(|password| dismissed(record.dismissed(), check, password)))
+        Ok(hidden(self.item(vault, item)?, check))
     }
 
     fn breach_check(&self) -> Result<BreachCheck<Key>, VaultError> {
@@ -312,7 +359,7 @@ impl VaultStore {
         ))
     }
 
-    pub(crate) fn checked_items(&self) -> Result<Vec<(Key, &crate::Record)>, VaultError> {
+    pub(crate) fn checked_items(&self) -> Result<Vec<(Key, &Record)>, VaultError> {
         let mut items = Vec::new();
         for (vault, _) in self.vaults() {
             for (item, record) in self.items(vault)? {
@@ -326,7 +373,7 @@ impl VaultStore {
 
     fn finding(
         &self,
-        checked: &[(Key, &crate::Record)],
+        checked: &[(Key, &Record)],
         key: Key,
         check: Check,
         score: Option<u8>,
@@ -339,8 +386,7 @@ impl VaultStore {
         Ok(SecurityFinding {
             check,
             score,
-            dismissed: password(record.item())
-                .is_some_and(|password| dismissed(record.dismissed(), check, password)),
+            dismissed: hidden(record, check),
         })
     }
 }

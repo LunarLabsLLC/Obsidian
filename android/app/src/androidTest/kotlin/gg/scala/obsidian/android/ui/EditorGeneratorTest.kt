@@ -1,9 +1,10 @@
 package gg.scala.obsidian.android.ui
 
-import android.content.pm.ActivityInfo
+import android.app.UiAutomation
 import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Parcel
+import android.view.Surface
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -42,6 +43,7 @@ class EditorGeneratorTest {
     @get:Rule
     val compose = obsidianComposeRule()
 
+    private val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
     private val generated = SemanticsMatcher("shows a generated password") { node ->
         node.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text.orEmpty().matches(Regex("\\S{20}"))
     }
@@ -63,6 +65,7 @@ class EditorGeneratorTest {
     @After
     fun followTheSystemAgain() {
         context().appearance = Appearance.SYSTEM
+        automation.setRotation(UiAutomation.ROTATION_UNFREEZE)
     }
 
     @Test
@@ -78,9 +81,9 @@ class EditorGeneratorTest {
 
         openGenerator()
         val password = revealGenerated()
-        rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
+        turnTheDevice()
         compose.onNodeWithText(password).assertExists()
-        rotate(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
+        turnTheDevice()
 
         compose.press("Use password")
         compose.waitForIdle()
@@ -141,9 +144,13 @@ class EditorGeneratorTest {
         return value
     }
 
-    private fun rotate(requested: Int, expected: Int) {
-        compose.activityRule.scenario.onActivity { it.requestedOrientation = requested }
-        compose.waitUntil(WAIT) { configuration().orientation == expected }
+    private fun turnTheDevice() {
+        val before = configuration().orientation
+        compose.activityRule.scenario.onActivity {
+            val upright = it.display.rotation == Surface.ROTATION_0
+            automation.setRotation(if (upright) UiAutomation.ROTATION_FREEZE_90 else UiAutomation.ROTATION_FREEZE_0)
+        }
+        compose.waitUntil(WAIT) { configuration().orientation != before }
         compose.waitForIdle()
     }
 

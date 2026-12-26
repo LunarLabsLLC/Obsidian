@@ -1,5 +1,6 @@
 package gg.scala.obsidian.android.ui.screen
 
+import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -9,6 +10,7 @@ import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.SwitchRow
+import gg.scala.obsidian.android.ui.theme.text
 import gg.scala.obsidian.ffi.ProtectionLevel
 
 internal const val DEVICE_UNLOCK_NOTE =
@@ -23,8 +25,10 @@ fun DeviceUnlockSwitch(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
     enabled: Boolean = true,
+    label: String = deviceUnlockLabel(state.biometricStrong),
+    @DrawableRes icon: Int? = null,
 ) = SwitchRow(
-    label = deviceUnlockLabel(state.biometricStrong),
+    label = label,
     helper = if (state.screenLockReady) {
         DEVICE_UNLOCK_NOTE
     } else {
@@ -33,6 +37,8 @@ fun DeviceUnlockSwitch(
     checked = checked,
     onChange = onChange,
     enabled = enabled,
+    style = if (icon == null) text.bodyLarge else text.navRow,
+    icon = icon,
     note = when (state.protection) {
         null -> null
         ProtectionLevel.STRONG_BOX -> "The key for this is kept in this device's StrongBox."
