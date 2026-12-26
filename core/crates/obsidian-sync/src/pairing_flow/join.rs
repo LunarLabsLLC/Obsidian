@@ -1,25 +1,16 @@
 use obsidian_account::{AccountId, LoginClient, SecretKey};
-use obsidian_crypto::Argon2Profile;
-use serde::Serialize;
-use serde::de::DeserializeOwned;
-use serde_bytes::{ByteArray, ByteBuf};
+use obsidian_vault::AccountCredential;
+use serde_bytes::ByteBuf;
 use zeroize::Zeroizing;
 
-use crate::auth::{
-    ErrorBody, LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-    PasswordCheckRequest, PasswordCheckResponse,
-};
-use crate::cbor::decode_canonical;
+use crate::account_keys::finish_login;
+use crate::auth::{PasswordCheckRequest, PasswordCheckResponse};
 use crate::pairing_session::check_expiry;
-use crate::session::{
-    HttpRequest, HttpResponse, PROOF_HEADER, Session, SessionError, Transport, refused, stamp,
-};
+use crate::session::{HttpRequest, PROOF_HEADER, Session, SessionError, Transport, refused, stamp};
 use crate::{
     AccountIdentity, HttpMethod, PairingOffer, PendingPairing, ServerInfo, SyncError,
-    SyncErrorCode, VerificationCode, VerifiedPairing,
+    VerificationCode, VerifiedPairing,
 };
-
-const MAX_AUTH_RESPONSE_LEN: usize = 64 * 1024;
 
 pub struct PairingJoin {
     request: Zeroizing<String>,
@@ -197,68 +188,28 @@ impl<T: Transport> Session<T> {
     ) -> Result<(), SessionError> {
         check_expiry(pending.offer.qr(), clock())?;
         let account = AccountId(pending.account().0);
+        if !hosted {
+            let credential = AccountCredential {
+                secret_key,
+                password,
+            };
+            return self
+                .login(pending.offer.qr().server(), account, credential, None)
+                .map(drop);
+        }
         let (client, request) =
             LoginClient::start(secret_key, password).map_err(|_| SyncError::WrongCredential)?;
-        let request = ByteBuf::from(request);
-        if hosted {
-            let path = "/auth/opaque/check";
-            let mut http = HttpRequest::cbor(pending.url(path), &PasswordCheckRequest { request });
-            let proof = pending.proof(HttpMethod::Post, path, &http.body, clock(), stamp()?)?;
-            http.headers.push((PROOF_HEADER, proof.to_header()));
-            let answer: PasswordCheckResponse = self.auth_reply(http)?;
-            finish_login(client, account, &answer.profile, &answer.response)?;
-            return Ok(());
-        }
-        let started: LoginStartResponse = self.auth_reply(HttpRequest::cbor(
-            pending.url("/auth/opaque/login/start"),
-            &LoginStartRequest {
-                account: ByteArray::new(account.0),
-                request,
+        let path = "/auth/opaque/check";
+        let mut http = HttpRequest::cbor(
+            pending.url(path),
+            &PasswordCheckRequest {
+                request: ByteBuf::from(request),
             },
-        ))?;
-        let finalization = finish_login(client, account, &started.profile, &started.response)?;
-        let _: LoginFinishResponse = self.auth_reply(HttpRequest::cbor(
-            pending.url("/auth/opaque/login/finish"),
-            &LoginFinishRequest {
-                login: started.login,
-                finalization: ByteBuf::from(finalization),
-            },
-        ))?;
+        );
+        let proof = pending.proof(HttpMethod::Post, path, &http.body, clock(), stamp()?)?;
+        http.headers.push((PROOF_HEADER, proof.to_header()));
+        let answer: PasswordCheckResponse = self.auth_reply(http)?;
+        finish_login(client, account, &answer.profile, &answer.response)?;
         Ok(())
-    }
-
-    fn auth_reply<R: Serialize + DeserializeOwned>(
-        &mut self,
-        request: HttpRequest,
-    ) -> Result<R, SessionError> {
-        let response = self.send(request)?;
-        if response.status != 200 {
-            return Err(auth_refused(&response));
-        }
-        Ok(decode_canonical(&response.body, MAX_AUTH_RESPONSE_LEN)?)
-    }
-}
-
-fn finish_login(
-    client: LoginClient,
-    account: AccountId,
-    profile: &str,
-    response: &[u8],
-) -> Result<Vec<u8>, SyncError> {
-    let profile = Argon2Profile::from_name(profile).ok_or(SyncError::UnsupportedSuite)?;
-    client
-        .finish(account, profile, response)
-        .map(|outcome| outcome.finalization)
-        .map_err(|_| SyncError::WrongCredential)
-}
-
-fn auth_refused(response: &HttpResponse) -> SessionError {
-    match decode_canonical::<ErrorBody>(&response.body, MAX_AUTH_RESPONSE_LEN) {
-        Ok(body) if body.error == "unauthorized" => SyncError::WrongCredential.into(),
-        Ok(body) => SessionError::Refused {
-            status: response.status,
-            code: SyncErrorCode::parse(&body.error).ok(),
-        },
-        Err(_) => refused(response),
     }
 }

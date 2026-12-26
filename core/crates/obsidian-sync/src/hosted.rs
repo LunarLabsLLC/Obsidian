@@ -30,20 +30,31 @@ pub enum HandoffError {
 }
 
 pub struct Handoff {
+    act: &'static str,
     verifier: Zeroizing<String>,
 }
 
 impl Handoff {
     pub fn start() -> Result<Self, CryptoError> {
+        Self::acting("enter")
+    }
+
+    pub fn confirm() -> Result<Self, CryptoError> {
+        Self::acting("confirm")
+    }
+
+    fn acting(act: &'static str) -> Result<Self, CryptoError> {
         let secret = Zeroizing::new(random_bytes::<32>()?);
         Ok(Self {
+            act,
             verifier: Zeroizing::new(BASE64URL_NOPAD.encode(&*secret)),
         })
     }
 
     pub fn browser_url(&self) -> String {
         format!(
-            "{HOSTED_BROWSER_URL}?act=enter&challenge={}&return={}",
+            "{HOSTED_BROWSER_URL}?act={}&challenge={}&return={}",
+            self.act,
             BASE64URL_NOPAD.encode(&sha256(self.verifier.as_bytes())),
             utf8_percent_encode(HOSTED_RETURN_URL, QUERY_VALUE)
         )
@@ -141,6 +152,11 @@ mod tests {
             format!(
                 "https://portal.lunarlabs.dev/connect/obsidian?act=enter&challenge={challenge}\
                  &return=https%3A%2F%2Fportal.lunarlabs.dev%2Fconnect%2Fobsidian%2Fdone"
+            )
+        );
+        assert!(
+            Handoff::confirm().unwrap().browser_url().starts_with(
+                "https://portal.lunarlabs.dev/connect/obsidian?act=confirm&challenge="
             )
         );
         assert_eq!(handoff.verifier.len(), 43);

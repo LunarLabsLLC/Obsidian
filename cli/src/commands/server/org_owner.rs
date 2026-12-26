@@ -56,13 +56,16 @@ impl Report {
     }
 
     pub fn with_failure(&self, why: CliError) -> CliError {
-        match self.unfinished {
-            true => CliError::Undelivered(
-                format!("{why}\n{}", self.text.trim_end()),
-                json!({"organizations": self.json()}),
-            ),
-            false => why,
+        if !self.unfinished {
+            return why;
         }
+        let text = format!("{why}\n{}", self.text.trim_end());
+        let mut details = match why {
+            CliError::Undelivered(_, details) => details,
+            _ => json!({}),
+        };
+        details["organizations"] = self.json();
+        CliError::Undelivered(text, details)
     }
 }
 

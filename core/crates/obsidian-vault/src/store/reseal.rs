@@ -14,9 +14,9 @@ const MAX_RESEAL_LEN: usize = 1024 * 1024;
 pub const MAX_RESEAL_ATTEMPTS: u64 = 3;
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct ResealIntent {
-    devices: BTreeSet<DeviceId>,
-    attachments: BTreeSet<AttachmentId>,
+pub(super) struct ResealIntent {
+    pub(super) devices: BTreeSet<DeviceId>,
+    pub(super) attachments: BTreeSet<AttachmentId>,
     swaps: BTreeMap<AttachmentId, AttachmentId>,
     failures: BTreeMap<AttachmentId, u64>,
 }
@@ -108,7 +108,42 @@ impl VaultStore {
             .transpose()
     }
 
-    fn listed_intent(&self) -> Result<ResealIntent, VaultError> {
+    pub fn unfinished_revocation(&self) -> Result<Option<DeviceId>, VaultError> {
+        Ok(self.reseal_intent()?.and_then(|intent| {
+            intent
+                .devices
+                .into_iter()
+                .find_map(|device| self.registry.current(device))
+        }))
+    }
+
+    pub fn pending_revocation(&self) -> Result<Option<DeviceId>, VaultError> {
+        let (Some(pending), Some(intent)) = (self.pending_linked_epoch()?, self.reseal_intent()?)
+        else {
+            return Ok(None);
+        };
+        let next = self.received_registry(&self.connection, pending.entries())?;
+        Ok(intent.devices.into_iter().find(|device| {
+            self.registry.active(*device).is_some() && next.active(*device).is_none()
+        }))
+    }
+
+    pub fn dismiss_unfinished_revocation(&mut self) -> Result<(), VaultError> {
+        if self.rotation_waits()? {
+            return Err(VaultError::RevocationUnfinished);
+        }
+        match self.abandoned_reseal_change()? {
+            Some(change) => self.apply(vec![change]),
+            None => Ok(()),
+        }
+    }
+
+    fn rotation_waits(&self) -> Result<bool, VaultError> {
+        Ok(db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_some()
+            || db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some())
+    }
+
+    pub(super) fn listed_intent(&self) -> Result<ResealIntent, VaultError> {
         self.reseal_intent()?.ok_or(VaultError::NotFound)
     }
 
@@ -137,7 +172,7 @@ impl VaultStore {
             .devices
             .iter()
             .copied()
-            .filter(|device| self.registry.active(*device).is_none())
+            .filter(|device| self.registry.current(*device).is_none())
             .collect();
         if kept.len() == intent.devices.len() {
             return Ok(None);
@@ -153,14 +188,12 @@ impl VaultStore {
         let Some(intent) = self.reseal_intent()? else {
             return Ok(None);
         };
-        if db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_some()
-            || db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some()
-            || intent
-                .devices
-                .iter()
-                .any(|device| self.registry.active(*device).is_some())
-        {
+        if self.rotation_waits()? {
             return Err(VaultError::RevocationUnfinished);
+        }
+        let active = |device: &DeviceId| self.registry.current(*device).is_some();
+        if !intent.devices.is_empty() && intent.devices.iter().all(active) {
+            return Ok(None);
         }
         let mut plan = ResealPlan {
             due: Vec::new(),
@@ -300,7 +333,15 @@ impl VaultStore {
                     && plan.stale.is_empty()
                     && plan.failed == 0 =>
             {
-                self.apply(vec![Change::DeleteSlot(RESEAL_SLOT)])
+                let mut left = self.listed_intent()?;
+                left.devices
+                    .retain(|device| self.registry.current(*device).is_some());
+                if left.devices.is_empty() {
+                    return self.apply(vec![Change::DeleteSlot(RESEAL_SLOT)]);
+                }
+                left.attachments = self.attachments_in_use();
+                left.failures.clear();
+                self.apply(vec![Change::Slot(RESEAL_SLOT, left.to_cbor())])
             }
             Some(_) => Err(VaultError::Stale),
             None => Ok(()),

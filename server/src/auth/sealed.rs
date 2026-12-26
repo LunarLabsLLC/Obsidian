@@ -3,6 +3,7 @@ use obsidian_account::{
 };
 use obsidian_crypto::{
     CryptoError, NONCE_LEN, Nonce, Plaintext, Purpose, SubKey, SymmetricKey, decrypt, encrypt,
+    sha256,
 };
 use sqlx::{Any, AnyConnection, Executor};
 use zeroize::Zeroizing;
@@ -10,14 +11,19 @@ use zeroize::Zeroizing;
 use crate::AppState;
 use crate::api::error::ApiError;
 use crate::state::{
-    ENROLMENT_TTL_SECS, LOGIN_TTL_SECS, PendingEnrolment, REGISTRATION_TTL_SECS, SessionGrant,
-    SessionUse, now_secs,
+    CredentialHash, ENROLMENT_TTL_SECS, LOGIN_TTL_SECS, PendingEnrolment, REGISTRATION_TTL_SECS,
+    SessionGrant, SessionUse, now_secs,
 };
 use crate::store::hosted::{self, TicketHash, TicketKind};
-use crate::store::{pending, recovery};
+use crate::store::{accounts, pending, recovery};
 
 const SEALING_PURPOSE: &str = "pending-auth";
 const TICKETED: u8 = 2;
+const CREDENTIAL_HASH_LABEL: &str = "obsidian/v1/opaque-record";
+
+pub fn credential_hash(record: &[u8]) -> CredentialHash {
+    sha256(&[CREDENTIAL_HASH_LABEL.as_bytes(), record].concat())
+}
 
 pub struct Sealer(SubKey);
 
@@ -120,6 +126,7 @@ pub async fn store_login(
     state: &AppState,
     login: [u8; LOGIN_ID_LEN],
     account: AccountId,
+    credential: &CredentialHash,
     known: bool,
     ticket: Option<&TicketHash>,
     server: &LoginServer,
@@ -127,6 +134,7 @@ pub async fn store_login(
     let payload = [
         &[u8::from(known) | if ticket.is_some() { TICKETED } else { 0 }][..],
         &account.0,
+        credential,
         ticket.map_or(&[][..], |ticket| &ticket[..]),
         server.to_bytes().as_slice(),
     ]
@@ -136,7 +144,7 @@ pub async fn store_login(
         pending::LOGIN,
         &login,
         &payload,
-        ticket.map(|_| account),
+        Some(account),
         LOGIN_TTL_SECS,
     )
     .await
@@ -144,6 +152,7 @@ pub async fn store_login(
 
 pub struct StartedLogin {
     pub account: AccountId,
+    pub credential: CredentialHash,
     pub known: bool,
     pub ticket: Option<TicketHash>,
     pub server: LoginServer,
@@ -158,13 +167,14 @@ pub async fn take_login(
     };
     login_state(payload.as_bytes())
         .map(Some)
-        .ok_or(ApiError::Malformed)
+        .ok_or(ApiError::Unauthorized)
 }
 
 fn login_state(payload: &[u8]) -> Option<StartedLogin> {
     let (flags, rest) = payload.split_first()?;
     let (account, rest) = rest.split_at_checked(ACCOUNT_ID_LEN)?;
     let account = AccountId(<[u8; ACCOUNT_ID_LEN]>::try_from(account).ok()?);
+    let (credential, rest) = rest.split_first_chunk()?;
     let (ticket, server) = if flags & TICKETED == 0 {
         (None, rest)
     } else {
@@ -173,6 +183,7 @@ fn login_state(payload: &[u8]) -> Option<StartedLogin> {
     };
     Some(StartedLogin {
         account,
+        credential: *credential,
         known: flags & 1 == 1,
         ticket,
         server: LoginServer::from_bytes(account, server).ok()?,
@@ -197,15 +208,17 @@ pub async fn store_enrolment_in<'e>(
     enrolment: &PendingEnrolment,
 ) -> Result<(), ApiError> {
     let (grant, linked) = match enrolment.grant {
-        SessionGrant::Password => (Vec::new(), None),
+        SessionGrant::Password { credential } => (credential.to_vec(), Some(enrolment.account)),
         SessionGrant::Recovery(claim) => (claim.to_vec(), None),
         SessionGrant::Hosted {
             ticket,
             registration,
+            credential,
         } => (
             [
                 &[u8::from(ticket == TicketKind::Confirm)][..],
                 &registration,
+                &credential,
             ]
             .concat(),
             Some(enrolment.account),
@@ -240,7 +253,7 @@ pub async fn take_enrolment(
     let Some(payload) = take(state, kind, &login).await? else {
         return Ok(None);
     };
-    let enrolment = enrolment_state(payload.as_bytes()).ok_or(ApiError::Malformed)?;
+    let enrolment = enrolment_state(payload.as_bytes()).ok_or(ApiError::Unauthorized)?;
     if !enrolment.grant.allows(action, state.hosted.is_some()) {
         state.enrolments.take(&login);
         return Ok(None);
@@ -255,18 +268,22 @@ fn enrolment_state(payload: &[u8]) -> Option<PendingEnrolment> {
         account: AccountId(<[u8; ACCOUNT_ID_LEN]>::try_from(account).ok()?),
         session: SessionKey::from_bytes(<[u8; SESSION_KEY_LEN]>::try_from(session).ok()?),
         grant: match grant {
-            [] => SessionGrant::Password,
-            [confirm @ (0 | 1), registration @ ..] if registration.len() == 16 => {
+            claim if claim.len() == 16 => SessionGrant::Recovery(claim.try_into().ok()?),
+            [confirm @ (0 | 1), rest @ ..] if rest.len() == 48 => {
+                let (registration, credential) = rest.split_first_chunk()?;
                 SessionGrant::Hosted {
                     ticket: if *confirm == 1 {
                         TicketKind::Confirm
                     } else {
                         TicketKind::SignIn
                     },
-                    registration: registration.try_into().ok()?,
+                    registration: *registration,
+                    credential: credential.try_into().ok()?,
                 }
             }
-            claim => SessionGrant::Recovery(claim.try_into().ok()?),
+            credential => SessionGrant::Password {
+                credential: credential.try_into().ok()?,
+            },
         },
     })
 }
@@ -275,13 +292,23 @@ pub async fn require_current(
     tx: &mut AnyConnection,
     enrolment: &PendingEnrolment,
 ) -> Result<(), ApiError> {
-    let current = match enrolment.grant {
-        SessionGrant::Password => true,
-        SessionGrant::Recovery(claim) => recovery::claim_open(tx, claim).await?,
-        SessionGrant::Hosted { registration, .. } => {
-            hosted::registration(tx, enrolment.account).await? == Some(registration)
-        }
+    let (credential, registered) = match enrolment.grant {
+        SessionGrant::Password { credential } => (Some(credential), true),
+        SessionGrant::Recovery(claim) => (None, recovery::claim_open(&mut *tx, claim).await?),
+        SessionGrant::Hosted {
+            registration,
+            credential,
+            ..
+        } => (
+            Some(credential),
+            hosted::registration(&mut *tx, enrolment.account).await? == Some(registration),
+        ),
     };
+    let stored = accounts::login_record(&mut *tx, enrolment.account).await?;
+    let current = registered
+        && credential.is_none_or(|credential| {
+            stored.is_some_and(|(record, _)| credential_hash(&record) == credential)
+        });
     if current {
         Ok(())
     } else {
@@ -356,21 +383,32 @@ mod tests {
     fn a_pending_enrolment_keeps_its_grant() {
         let plain = [[1u8; ACCOUNT_ID_LEN].as_slice(), &[2u8; SESSION_KEY_LEN]].concat();
         let grant = |payload: &[u8]| enrolment_state(payload).map(|state| state.grant);
-        assert_eq!(grant(&plain), Some(SessionGrant::Password));
+        let credential = [4u8; 32];
+        let password = [plain.as_slice(), &credential].concat();
+        assert_eq!(
+            grant(&password),
+            Some(SessionGrant::Password { credential })
+        );
+        assert!(enrolment_state(&password[..password.len() - 1]).is_none());
         let claimed = [plain.as_slice(), &[3u8; 16]].concat();
         assert_eq!(grant(&claimed), Some(SessionGrant::Recovery([3u8; 16])));
         for (flag, ticket) in [(0, TicketKind::SignIn), (1, TicketKind::Confirm)] {
-            let hosted = [plain.as_slice(), &[flag], &[3u8; 16]].concat();
+            let before_the_update = [plain.as_slice(), &[flag], &[3u8; 16]].concat();
+            assert!(enrolment_state(&before_the_update).is_none());
+            let hosted = [before_the_update.as_slice(), &credential].concat();
             assert_eq!(
                 grant(&hosted),
                 Some(SessionGrant::Hosted {
                     ticket,
-                    registration: [3u8; 16]
+                    registration: [3u8; 16],
+                    credential,
                 })
             );
             assert!(enrolment_state(&hosted[..hosted.len() - 2]).is_none());
         }
-        assert!(enrolment_state(&[plain.as_slice(), &[2], &[3u8; 16]].concat()).is_none());
+        let unknown = [plain.as_slice(), &[2], &[3u8; 16], &credential].concat();
+        assert!(enrolment_state(&unknown).is_none());
+        assert!(enrolment_state(&plain).is_none());
         assert!(enrolment_state(&claimed[..claimed.len() - 1]).is_none());
         assert!(enrolment_state(&plain[..plain.len() - 1]).is_none());
     }
@@ -381,11 +419,15 @@ mod tests {
         let hosted = |ticket| SessionGrant::Hosted {
             ticket,
             registration: [3; 16],
+            credential: [4; 32],
+        };
+        let password = SessionGrant::Password {
+            credential: [4; 32],
         };
         let recovery = SessionGrant::Recovery([3; 16]);
         for action in [EnrolDevice, OpenConsole, ChangeCredential, DeleteAccount] {
-            assert!(SessionGrant::Password.allows(action, false));
-            assert!(!SessionGrant::Password.allows(action, true));
+            assert!(password.allows(action, false));
+            assert!(!password.allows(action, true));
             assert!(recovery.allows(action, false));
             assert_eq!(recovery.allows(action, true), action == ChangeCredential);
             let signs_in = matches!(action, EnrolDevice | OpenConsole);

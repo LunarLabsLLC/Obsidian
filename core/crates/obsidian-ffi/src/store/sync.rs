@@ -1,5 +1,6 @@
 use super::*;
 use data_encoding::BASE64URL_NOPAD;
+use obsidian_sync::auth::HOSTED_TICKET_HEADER;
 use obsidian_sync::hosted::{HOSTED_SERVER, is_foreign_hosted};
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, MAILBOX_HEADER, PROOF_HEADER, Session as SyncSession, SessionError,
@@ -73,6 +74,12 @@ impl From<HttpRequest> for SyncRequest {
                     converted.mailbox_read_secret = Zeroizing::new(value)
                         .strip_prefix("Bearer ")
                         .and_then(|token| BASE64URL_NOPAD.decode(token.as_bytes()).ok())
+                        .map(SecretBytes::from);
+                }
+                HOSTED_TICKET_HEADER => {
+                    converted.ticket = BASE64URL_NOPAD
+                        .decode(Zeroizing::new(value).as_bytes())
+                        .ok()
                         .map(SecretBytes::from);
                 }
                 _ => {}

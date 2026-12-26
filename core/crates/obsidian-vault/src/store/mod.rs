@@ -35,7 +35,7 @@ use platform::SystemClock;
 pub use platform::{ByteStore, Clock, Monotonic};
 pub use service_account::ServiceReader;
 pub use service_pin::{MAX_SERVICE_PIN_LEN, ServicePin};
-pub use sign_in::{SignInIdentity, sign_in_identity_device};
+pub use sign_in::{SignInBehind, SignInIdentity, sign_in_identity_device};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
 use anchor::AnchorHandle;
@@ -111,7 +111,8 @@ const RESEAL_SLOT: &str = "attachment-reseal";
 const EMERGENCY_PINS_SLOT: &str = "emergency-pins";
 const EMERGENCY_KEYS_SLOT: &str = "emergency-keys";
 const ORG_PINS_SLOT: &str = "org-pins";
-const BOUND_SLOTS: [&str; 23] = [
+const SIGN_IN_BEHIND_SLOT: &str = "sign-in-behind";
+const BOUND_SLOTS: [&str; 24] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -135,6 +136,7 @@ const BOUND_SLOTS: [&str; 23] = [
     EMERGENCY_PINS_SLOT,
     EMERGENCY_KEYS_SLOT,
     ORG_PINS_SLOT,
+    SIGN_IN_BEHIND_SLOT,
 ];
 const OUTBOX_DIGEST: &str = "outbox";
 const PERSONAL_NAME: &str = "Personal";
@@ -1257,6 +1259,10 @@ impl VaultStore {
 
     pub fn active_devices(&self) -> Vec<DeviceId> {
         self.registry.active_devices().collect()
+    }
+
+    pub fn current_device(&self, device: DeviceId) -> Option<DeviceId> {
+        self.registry.current(device)
     }
 
     pub fn devices(&self) -> Vec<crate::ListedDevice> {

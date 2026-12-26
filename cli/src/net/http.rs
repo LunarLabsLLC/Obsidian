@@ -1,8 +1,8 @@
 use obsidian_http::{HttpClient, HttpError, ProxyMode};
-use obsidian_sync::HttpMethod;
 use obsidian_sync::auth::ErrorBody;
 use obsidian_sync::cbor::{decode_canonical, encode};
-use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, Transport};
+use obsidian_sync::{HttpMethod, SyncErrorCode};
 use obsidian_vault::VaultStore;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -130,6 +130,57 @@ fn checked_server(server: &str) -> Result<String, CliError> {
         )
     })?;
     Ok(server)
+}
+
+pub struct Wire<'a> {
+    http: &'a Http,
+    live: &'a dyn Fn() -> bool,
+    failure: Option<CliError>,
+}
+
+impl Transport for Wire<'_> {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        let sent = if (self.live)() {
+            self.http.exchange(request)
+        } else {
+            Err(CliError::Invalid("the vault is locked".to_owned()))
+        };
+        sent.map_err(|error| {
+            self.failure = Some(error);
+            SessionError::Unreachable
+        })
+    }
+}
+
+pub fn over(http: &Http) -> Session<Wire<'_>> {
+    over_while(http, &|| true)
+}
+
+pub fn over_while<'a>(http: &'a Http, live: &'a dyn Fn() -> bool) -> Session<Wire<'a>> {
+    Session::new(Wire {
+        http,
+        live,
+        failure: None,
+    })
+}
+
+pub fn failed(session: &mut Session<Wire<'_>>, error: SessionError) -> CliError {
+    match error {
+        SessionError::Unreachable => session
+            .transport
+            .failure
+            .take()
+            .unwrap_or_else(|| error.into()),
+        SessionError::Refused { status: 401, .. }
+        | SessionError::Refused {
+            code: Some(SyncErrorCode::AccountGone),
+            ..
+        } => error.into(),
+        SessionError::Refused { status, code } => {
+            refused(status, code.as_ref().map_or("", SyncErrorCode::as_str))
+        }
+        error => error.into(),
+    }
 }
 
 impl Transport for &Http {

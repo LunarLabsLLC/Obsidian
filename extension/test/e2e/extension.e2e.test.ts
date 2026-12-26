@@ -1749,9 +1749,13 @@ for (const name of browsers) {
           (text) => text === "Obsidian (no vault)",
         ),
       ).toBe("Obsidian (no vault)");
-      expect(await settings.evaluate<string>("document.querySelector('.banner').textContent")).toBe(
-        "No vault in this browser. Add a vault file and unlock it to change these settings.",
-      );
+      const noVault = "No vault in this browser. Add a vault file and unlock it to change these settings.";
+      expect(
+        await until(
+          () => settings.evaluate<string>("document.querySelector('.banner')?.textContent ?? ''"),
+          (text) => text === noVault,
+        ),
+      ).toBe(noVault);
       expect(await settings.evaluate<string>("document.querySelector('.ext-sites__note').textContent")).toBe("No sites.");
       await settings.close();
       const popup = await driver.extension("popup.html");

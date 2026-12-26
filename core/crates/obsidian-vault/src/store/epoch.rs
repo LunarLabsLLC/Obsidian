@@ -432,9 +432,11 @@ impl VaultStore {
         let seals = self.rotation_seals(&rotation)?;
         let account = self.registry.account();
         let epoch = next_position(self.registry.epoch())?;
-        let sign_in = sign_in
-            .filter(|device| *device != self.device && self.registry.active(*device).is_some());
-        let revoked: BTreeSet<DeviceId> = sign_in.into_iter().chain(revoke).collect();
+        let revoked: BTreeSet<DeviceId> = sign_in
+            .filter(|device| *device != self.device && self.registry.active(*device).is_some())
+            .into_iter()
+            .chain(revoke)
+            .collect();
         self.connection.execute_batch("BEGIN IMMEDIATE")?;
         let staged = self.stage_epoch(&seals, epoch, &revoked, replacement);
         let _ = self.connection.execute_batch("ROLLBACK");
@@ -729,13 +731,21 @@ impl VaultStore {
         Ok(self.open_linked_epoch()?.map(|opened| opened.pending))
     }
 
+    pub fn next_account_root_key(
+        &self,
+        credential: AccountCredential<'_>,
+    ) -> Result<(SymmetricKey, u64), VaultError> {
+        let current = self.account_root_key(credential)?;
+        Ok(self
+            .open_linked_epoch()?
+            .map_or(current, |next| (next.user_key, next.pending.epoch)))
+    }
+
     pub fn discard_linked_epoch(&mut self) -> Result<(), VaultError> {
         if db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_none() {
             return Ok(());
         }
-        let mut changes = vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)];
-        changes.extend(self.abandoned_reseal_change()?);
-        self.apply(changes)
+        self.apply(vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)])
     }
 
     pub fn complete_linked_epoch(&mut self, rotation: Rotation<'_>) -> Result<(), VaultError> {

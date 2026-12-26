@@ -1616,7 +1616,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
         let weak = TestKey::new(Ok(level));
         assert_eq!(
             store
-                .revoke_device(unknown.clone(), device(&weak), None, None, None, None)
+                .revoke_device(unknown.clone(), device(&weak), None, None, None, None, None)
                 .err(),
             Some(ObsidianError::CredentialTooWeak)
         );
@@ -1645,6 +1645,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                     None,
                     None,
                     None,
+                    None
                 )
                 .err(),
             Some(ObsidianError::CredentialTooWeak)
@@ -1661,6 +1662,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                 Some(b"correct horse battery".to_vec().into()),
                 None,
                 None,
+                None
             )
             .err(),
         Some(ObsidianError::NotFound)
@@ -1675,6 +1677,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                 unknown.clone(),
                 device(&key),
                 Some(wrapping(&key)),
+                None,
                 None,
                 None,
                 None
@@ -1693,6 +1696,7 @@ fn revoking_a_device_refuses_a_weak_or_unreported_credential() {
                 None,
                 Some(recovery_key.grouped().into_bytes().into()),
                 None,
+                None
             )
             .err(),
         Some(ObsidianError::NotFound)
@@ -2935,6 +2939,7 @@ fn revoke_over(
         Some(master_password()),
         None,
         transport,
+        None,
     )
 }
 
@@ -3747,6 +3752,7 @@ fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
                 Some(master_password()),
                 None,
                 Some(relay.transport()),
+                None
             )
             .err(),
         Some(ObsidianError::SyncTransport)
@@ -3789,6 +3795,7 @@ fn a_device_key_store_cannot_confirm_a_revocation_key_without_a_master_password(
             None,
             None,
             Some(relay.transport()),
+            None,
         )
         .unwrap();
     assert!(!relay.registry().is_active(revoked_device));
