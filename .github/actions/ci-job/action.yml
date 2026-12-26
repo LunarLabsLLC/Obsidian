@@ -61,7 +61,15 @@ runs:
         for output in ${CONTAINER_OUTPUTS:-}; do
           mkdir -p "$(dirname "$output")"
         done
-        .shipyard/bin/container.sh "$AREA" "$IMAGE" "$SCRIPT"
+        nproc; free -m; df -h / /mnt
+        low="$RUNNER_TEMP/low"
+        while sleep 5; do
+          echo "$(df --output=avail -BM / | tail -n 1 | tr -dc 0-9) $(free -m | awk '/^Mem/ {print $7}')"
+        done > "$low" &
+        status=0
+        .shipyard/bin/container.sh "$AREA" "$IMAGE" "$SCRIPT" || status=$?
+        awk 'NR == 1 {d = $1; m = $2} $1 < d {d = $1} $2 < m {m = $2} END {print "lowest free disk MB", d, "lowest free memory MB", m}' "$low"
+        [ "$status" = 0 ] || exit "$status"
         for output in ${CONTAINER_OUTPUTS:-}; do
           if [ -d "$output" ] || [ -s "$output" ]; then
             echo "built=true" >> "$GITHUB_OUTPUT"
@@ -69,7 +77,7 @@ runs:
         done
     - id: pack
       name: Pack the cache volumes
-      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      if: github.run_attempt == 2 && inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
       shell: bash
       env:
         SHIPYARD_JOB_NAME: ${{ inputs.cache }}
