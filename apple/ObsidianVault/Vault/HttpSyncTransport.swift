@@ -60,7 +60,9 @@ private final class BoundedSyncResponseDelegate: RedirectRefusingDelegate, URLSe
 
 public final class HttpSyncTransport: SyncTransport, @unchecked Sendable {
     public static let proofHeader = "obsidian-proof"
+    public static let ticketHeader = "obsidian-ticket"
     public static let cborMediaType = "application/cbor"
+    public static let jsonMediaType = "application/json"
     public static let defaultTimeoutSeconds: TimeInterval = 30
     public static let defaultMaxResponseBytes = 16 * 1024 * 1024
 
@@ -103,13 +105,17 @@ public final class HttpSyncTransport: SyncTransport, @unchecked Sendable {
             cachePolicy: .reloadIgnoringLocalCacheData,
             timeoutInterval: timeoutSeconds
         )
-        urlRequest.setValue(Self.cborMediaType, forHTTPHeaderField: "Accept")
+        let mediaType = request.json ? Self.jsonMediaType : Self.cborMediaType
+        urlRequest.setValue(mediaType, forHTTPHeaderField: "Accept")
         if let proof = request.proof {
             urlRequest.setValue(proof, forHTTPHeaderField: Self.proofHeader)
         }
         if let secret = request.mailboxReadSecret {
             let token = Self.base64UrlNoPad(secret)
             urlRequest.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let ticket = request.ticket {
+            urlRequest.setValue(Self.base64UrlNoPad(ticket), forHTTPHeaderField: Self.ticketHeader)
         }
         switch request.method {
         case .get:
@@ -118,7 +124,7 @@ public final class HttpSyncTransport: SyncTransport, @unchecked Sendable {
             urlRequest.httpMethod = "DELETE"
         case .post:
             urlRequest.httpMethod = "POST"
-            urlRequest.setValue(Self.cborMediaType, forHTTPHeaderField: "Content-Type")
+            urlRequest.setValue(mediaType, forHTTPHeaderField: "Content-Type")
             urlRequest.httpBody = request.body
         }
 

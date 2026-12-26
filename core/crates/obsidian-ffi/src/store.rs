@@ -1,9 +1,11 @@
 mod auth;
+mod hosted;
 mod items;
 mod releases;
 mod security;
 mod sync;
 
+pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
 pub use security::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
@@ -11,9 +13,10 @@ pub use security::{
     SecurityReportWithBreachView,
 };
 pub use sync::{
-    PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncNowOutcome, SyncRequest,
-    SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError,
-    VaultSyncStatus, pairing_accept, pairing_offer, sync_server_info,
+    CheckedServer, PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncNowOutcome,
+    SyncRequest, SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport,
+    SyncTransportError, VaultSyncStatus, check_server, pairing_accept, pairing_offer,
+    sync_server_info,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -183,7 +186,9 @@ impl ObsidianStore {
         password: SecretBytes,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<AccountSignUpResult, ObsidianError> {
-        auth::sign_up_server(self, server_url, email, secret_key, password, transport)
+        auth::sign_up(
+            self, server_url, email, secret_key, password, transport, None,
+        )
     }
 
     pub fn sign_in_server(

@@ -1,3 +1,4 @@
+mod client;
 mod deletion;
 mod plans;
 mod recovery;
