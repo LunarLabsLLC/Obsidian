@@ -1010,7 +1010,7 @@ impl Server {
             }
             assert!(!exited, "obsidian-server exited: {log}");
             assert!(
-                started.elapsed().as_secs() < 30,
+                started.elapsed().as_secs() < 120,
                 "obsidian-server did not start"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));

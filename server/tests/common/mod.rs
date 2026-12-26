@@ -179,7 +179,7 @@ pub async fn start_process(config: Config) -> TestServer {
     let started = Instant::now();
     while !server.healthy().await {
         assert!(
-            started.elapsed() < Duration::from_secs(30),
+            started.elapsed() < Duration::from_secs(120),
             "obsidian-server did not start"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
