@@ -1,8 +1,10 @@
 package gg.scala.obsidian.android.ui.component
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +42,7 @@ fun SwitchRow(
     enabled: Boolean = true,
     note: String? = null,
     style: TextStyle = text.bodyLarge,
+    @DrawableRes icon: Int? = null,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
@@ -50,10 +53,18 @@ fun SwitchRow(
             role = Role.Switch,
             onValueChange = onChange,
         )
-        .padding(vertical = Space.small),
-    horizontalArrangement = Arrangement.spacedBy(Space.medium),
-    verticalAlignment = if (helper == null && note == null) Alignment.CenterVertically else Alignment.Top,
+        .padding(vertical = if (icon == null) Space.small else Space.snug),
+    horizontalArrangement = Arrangement.spacedBy(if (icon == null) Space.medium else Space.snug),
+    verticalAlignment = if (icon != null || (helper == null && note == null)) {
+        Alignment.CenterVertically
+    } else {
+        Alignment.Top
+    },
 ) {
+    val detail = if (icon == null) text.bodySmall else text.support
+    if (icon != null) {
+        Glyph(icon, null, Modifier.padding(start = Space.tiny), Sizes.iconNav, colors.textSecondary)
+    }
     Column(
         modifier = Modifier.weight(1f),
         verticalArrangement = Arrangement.spacedBy(Space.tiny),
@@ -61,10 +72,9 @@ fun SwitchRow(
         Label(
             value = label,
             style = style,
-            color = if (enabled || checked) colors.textPrimary else colors.textDisabled,
         )
-        if (helper != null) Label(helper, style = text.bodySmall, color = colors.textSecondary)
-        if (note != null) Label(note, style = text.bodySmall, color = colors.textSecondary)
+        if (helper != null) Label(helper, style = detail, color = colors.textSecondary)
+        if (note != null) Label(note, style = detail, color = colors.textSecondary)
     }
     Track(checked = checked, enabled = enabled)
 }
@@ -82,12 +92,9 @@ private fun Track(checked: Boolean, enabled: Boolean) {
             .size(width = Sizes.switchWidth, height = Sizes.switchHeight)
             .clip(CircleShape)
             .background(
-                when {
-                    !enabled -> colors.borderDefault
-                    checked -> colors.accentDefault
-                    else -> colors.borderStrong
-                },
-            ),
+                if (enabled && checked) colors.accentDefault else colors.borderDefault,
+            )
+            .border(1.dp, if (checked) Color.Transparent else colors.borderStrong, CircleShape),
         contentAlignment = Alignment.CenterStart,
     ) {
         Box(
@@ -95,7 +102,7 @@ private fun Track(checked: Boolean, enabled: Boolean) {
                 .offset(x = knob + inset)
                 .size(Sizes.switchKnob)
                 .clip(CircleShape)
-                .background(Color.White),
+                .background(if (checked) Color.White else colors.textSecondary),
         )
     }
 }

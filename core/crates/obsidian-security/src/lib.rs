@@ -2,7 +2,9 @@ mod audit;
 mod breach;
 pub mod dismiss;
 
-pub use audit::{Audit, SCORED_FIELDS, WEAK_BELOW_SCORE, Weak, audit, password, user_inputs};
+pub use audit::{
+    Audit, SCORED_FIELDS, WEAK_BELOW_SCORE, Weak, audit, password, reused, user_inputs,
+};
 pub use breach::{
     BreachCheck, Breached, HIBP_RANGE_SOURCE, MAX_RANGE_RESPONSE_LEN, PADDING_HEADER, PREFIX_LEN,
     range_url, validate_range,

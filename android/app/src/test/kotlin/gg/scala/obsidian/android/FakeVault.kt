@@ -9,6 +9,7 @@ import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.EmergencyRequestView
+import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
@@ -215,6 +216,8 @@ class FakeVault(
             stored[itemId]?.first?.vaultId == vaultId
 
     var report = SecurityReportView(0u, emptyList())
+    var flagged = emptyList<FlaggedItemView>()
+    var flaggedReads = 0
     val findingChanges = mutableListOf<Pair<SecurityCheck, Boolean>>()
 
     var plan = BreachPlanView("https://api.pwnedpasswords.com", null, false, false, BreachConsentState.PENDING, 2u, 2u, 1uL)
@@ -226,6 +229,12 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         interrupted()
         return SecurityReportWithBreachView(report, coverage)
+    }
+
+    override fun flaggedItems(): List<FlaggedItemView> {
+        flaggedReads++
+        if (syncing) throw ObsidianException.Busy()
+        return flagged
     }
 
     override fun breachPlan(): BreachPlanView {

@@ -10,6 +10,7 @@ import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
+import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.SyncNowOutcome
@@ -93,6 +94,7 @@ data class VaultUiState(
     val query: String = "",
     val items: List<ItemSummary> = emptyList(),
     val itemsLoading: Boolean = false,
+    val findings: Map<Pair<String, String>, SecurityCheck> = emptyMap(),
     val vaults: List<VaultView> = emptyList(),
     val selectedVaultId: String? = null,
     val securityOpen: Boolean = false,

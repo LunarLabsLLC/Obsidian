@@ -9,6 +9,7 @@ import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.Credential
 import gg.scala.obsidian.ffi.DeviceKey
 import gg.scala.obsidian.ffi.EmergencyRequestView
+import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
@@ -147,6 +148,8 @@ class VaultSession(
 
     override fun securityReportWithBreachCoverage(): SecurityReportWithBreachView =
         store.securityReportWithBreachCoverage()
+
+    override fun flaggedItems(): List<FlaggedItemView> = store.flaggedItems()
 
     override fun breachPlan(): BreachPlanView = store.breachPlan(null, transport)
 

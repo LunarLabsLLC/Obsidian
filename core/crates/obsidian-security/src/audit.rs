@@ -32,11 +32,8 @@ pub fn password(item: &Item) -> Option<&str> {
 pub fn audit<'a, K: Clone>(
     items: impl IntoIterator<Item = (K, &'a Item)>,
 ) -> Result<Audit<K>, SecurityError> {
-    let reuse_key =
-        Zeroizing::new(obsidian_crypto::random_bytes::<32>().map_err(|_| SecurityError::Random)?);
     let mut checked = Vec::new();
     let mut weak = Vec::new();
-    let mut groups: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
     for (key, item) in items {
         let Some(password) = password(item) else {
             continue;
@@ -48,30 +45,38 @@ pub fn audit<'a, K: Clone>(
                 score,
             });
         }
+        checked.push((key, password));
+    }
+    Ok(Audit {
+        checked: checked.len(),
+        weak,
+        reused: reused(checked)?,
+    })
+}
+
+pub fn reused<'a, K: Clone>(
+    passwords: impl IntoIterator<Item = (K, &'a str)>,
+) -> Result<Vec<Vec<K>>, SecurityError> {
+    let reuse_key =
+        Zeroizing::new(obsidian_crypto::random_bytes::<32>().map_err(|_| SecurityError::Random)?);
+    let mut keys = Vec::new();
+    let mut groups: HashMap<[u8; 32], Vec<usize>> = HashMap::new();
+    for (key, password) in passwords {
         groups
             .entry(keyed_hash(&reuse_key, password))
             .or_default()
-            .push(checked.len());
-        checked.push(key);
+            .push(keys.len());
+        keys.push(key);
     }
     let mut reused: Vec<Vec<usize>> = groups
         .into_values()
         .filter(|group| group.len() > 1)
         .collect();
     reused.sort_unstable();
-    Ok(Audit {
-        reused: reused
-            .into_iter()
-            .map(|group| {
-                group
-                    .into_iter()
-                    .map(|index| checked[index].clone())
-                    .collect()
-            })
-            .collect(),
-        checked: checked.len(),
-        weak,
-    })
+    Ok(reused
+        .into_iter()
+        .map(|group| group.into_iter().map(|index| keys[index].clone()).collect())
+        .collect())
 }
 
 pub fn user_inputs(item: &Item) -> Vec<&str> {

@@ -59,6 +59,13 @@ pub struct SecurityReportWithBreachView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FlaggedItemView {
+    pub vault_id: String,
+    pub item_id: String,
+    pub check: SecurityCheck,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BreachFindingView {
     pub vault_id: String,
     pub item_id: String,
@@ -303,6 +310,21 @@ impl ObsidianStore {
                     incomplete: coverage.incomplete,
                 }),
             })
+        })
+    }
+
+    pub fn flagged_items(&self) -> Result<Vec<FlaggedItemView>, ObsidianError> {
+        self.with(|session| {
+            Ok(session
+                .store
+                .flagged_items()?
+                .into_iter()
+                .map(|flagged| FlaggedItemView {
+                    vault_id: hex(&flagged.vault.0),
+                    item_id: hex(&flagged.item.0),
+                    check: SecurityCheck::of(flagged.check),
+                })
+                .collect())
         })
     }
 

@@ -85,6 +85,8 @@ class VaultSmokeTest {
         fun findings() = session.securityReportWithBreachCoverage().report.entries.single { it.itemId == id }.findings
         assertEquals(2u, session.securityReportWithBreachCoverage().report.checked)
         assertEquals(setOf(SecurityCheck.WEAK, SecurityCheck.REUSED), findings().map { it.check }.toSet())
+        assertEquals(setOf(SecurityCheck.REUSED), session.flaggedItems().map { it.check }.toSet())
+        assertEquals(2, session.flaggedItems().size)
         session.dismissFinding(vault, id, SecurityCheck.WEAK)
         session.lock()
         try {

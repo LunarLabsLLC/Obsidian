@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +57,7 @@ private const val TOP_SHARE = 0.28f
 private val TOP_MAX = 240.dp
 private val BOTTOM = 40.dp
 private val KEYBOARD_PADLOCK = 64.dp
+private val SHORT = 480.dp
 
 private fun Modifier.collapse(share: Float): Modifier = layout { measurable, constraints ->
     val content = measurable.measure(constraints)
@@ -79,27 +83,27 @@ fun UnlockScreen(
     }
     val viewport = maxHeight
     val keyboard = keyboardShare()()
+    val form = remember { BringIntoViewRequester() }
+    val scroll = rememberScrollState()
+    LaunchedEffect(keyboard == 1f, scroll.maxValue, state.error) { if (keyboard == 1f) form.bringIntoView() }
     val statusBar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val system = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val height = LocalConfiguration.current.screenHeightDp.dp
+    val short = height < SHORT
+    val compact = if (short) 1f else keyboard
     val top = ((height * TOP_SHARE).coerceAtMost(TOP_MAX) - statusBar).coerceAtLeast(Space.none)
     val bottom = (BOTTOM - system).coerceAtLeast(Space.none)
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scroll)
             .heightIn(min = viewport)
-            .padding(
-                start = Space.large,
-                end = Space.large,
-                top = lerp(top, Space.large, keyboard),
-                bottom = lerp(bottom, Space.medium, keyboard),
-            ),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(start = Space.large, end = Space.large, top = lerp(top, Space.large, compact)),
+        verticalArrangement = if (short) Arrangement.Bottom else Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Padlock(lerp(Sizes.unlockPadlock, KEYBOARD_PADLOCK, keyboard))
+            Padlock(lerp(Sizes.unlockPadlock, KEYBOARD_PADLOCK, compact))
             Spacer(Modifier.height(Space.roomy))
             Wordmark(Sizes.unlockWordmark)
             if (keyboard < 1f) {
@@ -117,7 +121,10 @@ fun UnlockScreen(
             }
         }
         Column(
-            modifier = Modifier.padding(top = Space.medium).widthIn(max = Sizes.formPane),
+            modifier = Modifier
+                .bringIntoViewRequester(form)
+                .padding(top = Space.medium, bottom = lerp(bottom, Space.medium, compact))
+                .widthIn(max = Sizes.formPane),
             verticalArrangement = Arrangement.spacedBy(Space.small),
         ) {
             state.deviceUnlockOff?.let { DeviceUnlockOff(it, onDismissDeviceUnlockOff) }

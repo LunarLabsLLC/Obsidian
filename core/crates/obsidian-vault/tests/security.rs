@@ -1,11 +1,13 @@
 mod support;
 
+use std::collections::BTreeMap;
+
 use obsidian_account::SecretKey;
 use obsidian_crypto::Argon2Profile;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_vault::{
-    AccountCredential, Check, ItemId, Protection, RecordEdit, Unlock, VaultError, VaultId,
-    VaultStore,
+    AccountCredential, BreachConsent, Check, ItemId, Protection, RecordEdit, Unlock, VaultError,
+    VaultId, VaultStore,
 };
 use support::TempDir;
 
@@ -382,4 +384,129 @@ fn the_breach_lookups_carry_only_hash_prefixes_and_the_padding_header() {
         .security_breach_answer("7110E", b"DA4D09E062AA5E4A390B0A572AC0D2C0220:5\r\n")
         .unwrap();
     assert!(dismissed[0].dismissed);
+}
+
+const BREACH_SOURCE: &str = "https://breaches.example.net";
+
+fn check_breaches(store: &mut VaultStore) {
+    let (requests, scan) = store.security_breach_scan(BREACH_SOURCE).unwrap();
+    let answers: Vec<_> = requests
+        .into_iter()
+        .map(|request| {
+            let body = match request.prefix.as_str() {
+                "5BAA6" => "1E4C9B93F3F0682250B6CF8331B7EE68FD8:3\r\n",
+                "7110E" => "DA4D09E062AA5E4A390B0A572AC0D2C0220:2\r\n",
+                _ => "00000000000000000000000000000000000:0\r\n",
+            };
+            (request.prefix, body.as_bytes().to_vec())
+        })
+        .collect();
+    store
+        .cache_breach_answers(scan, &answers, None, || true)
+        .unwrap();
+}
+
+fn flagged(store: &VaultStore) -> BTreeMap<(VaultId, ItemId), Check> {
+    let flagged = store
+        .flagged_items()
+        .unwrap()
+        .into_iter()
+        .map(|flagged| ((flagged.vault, flagged.item), flagged.check))
+        .collect();
+    let (report, coverage) = store.security_report_with_breach_coverage().unwrap();
+    let reported: BTreeMap<_, _> = report
+        .entries
+        .into_iter()
+        .filter_map(|entry| {
+            let shown = entry
+                .findings
+                .iter()
+                .filter(|finding| !finding.dismissed)
+                .map(|finding| finding.check)
+                .find(|check| {
+                    *check == Check::Reused || (*check == Check::Breached && coverage.is_some())
+                })?;
+            Some(((entry.vault, entry.item), shown))
+        })
+        .collect();
+    assert_eq!(flagged, reported);
+    flagged
+}
+
+#[test]
+fn the_flagged_items_are_the_reused_and_breached_part_of_the_full_report() {
+    let directory = TempDir::new();
+    let key = secret_key();
+    let mut store = create(&directory.path("vault.sqlite"), &key);
+    let personal = store.personal_vault();
+    let work = store.create_vault("Work").unwrap();
+    let forum = add(&mut store, personal, "Forum", "password");
+    let ignored = add(&mut store, personal, "Ignored", WEAK);
+    let router = add(&mut store, personal, "Router", SHARED);
+    let quiet = add(&mut store, personal, "Quiet", SHARED);
+    let trashed = add(&mut store, personal, "Trashed", STRONG);
+    add(&mut store, personal, "Weak", "abc");
+    let shop = add(&mut store, work, "Shop", "password");
+    let camera = add(&mut store, work, "Camera", SHARED);
+    add(&mut store, work, "Strong", STRONG);
+    store
+        .dismiss_finding(personal, ignored, Check::Breached)
+        .unwrap();
+    store
+        .dismiss_finding(personal, quiet, Check::Reused)
+        .unwrap();
+    store.dismiss_finding(work, shop, Check::Breached).unwrap();
+    store.trash_item(personal, trashed).unwrap();
+    let reused = BTreeMap::from([
+        ((personal, forum), Check::Reused),
+        ((personal, router), Check::Reused),
+        ((work, shop), Check::Reused),
+        ((work, camera), Check::Reused),
+    ]);
+    assert_eq!(flagged(&store), reused);
+
+    store
+        .set_breach_consent(&BreachConsent::On(BREACH_SOURCE.to_owned()))
+        .unwrap();
+    assert_eq!(flagged(&store), reused);
+
+    check_breaches(&mut store);
+    let mut breached = reused.clone();
+    breached.insert((personal, forum), Check::Breached);
+    assert_eq!(flagged(&store), breached);
+
+    store
+        .edit_item(
+            personal,
+            forum,
+            RecordEdit::Item(login("Forum", "another unique passphrase")),
+        )
+        .unwrap();
+    let changed = BTreeMap::from([
+        ((personal, router), Check::Reused),
+        ((work, camera), Check::Reused),
+    ]);
+    assert_eq!(flagged(&store), changed);
+    store
+        .edit_item(personal, router, RecordEdit::Item(login("Router", WEAK)))
+        .unwrap();
+    let unchecked = BTreeMap::from([
+        ((personal, ignored), Check::Reused),
+        ((personal, router), Check::Reused),
+        ((work, camera), Check::Reused),
+    ]);
+    assert_eq!(flagged(&store), unchecked);
+    check_breaches(&mut store);
+    let mut checked = unchecked.clone();
+    checked.insert((personal, router), Check::Breached);
+    assert_eq!(flagged(&store), checked);
+
+    store
+        .set_breach_consent(&BreachConsent::On("https://other.example.net".to_owned()))
+        .unwrap();
+    assert_eq!(flagged(&store), unchecked);
+    for consent in [BreachConsent::Paused, BreachConsent::Off] {
+        store.set_breach_consent(&consent).unwrap();
+        assert_eq!(flagged(&store), unchecked);
+    }
 }
