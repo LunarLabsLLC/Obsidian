@@ -3219,7 +3219,7 @@ fn revoked_during_a_password_change(database_url: Option<String>, repaired_here:
         let wrong = shown(&a.run(&revoke, &format!("{NEW_PASSWORD}\n")));
         assert!(!wrong.contains("on another device"), "{wrong}");
         put_credential(server, &id, &good);
-        overwrite(server, "DELETE FROM rate_windows", &[]);
+        execute(server, "DELETE FROM rate_windows", &[]);
     }
     let home = if repaired_here { &a } else { &b };
     let repaired = home.run(&revoke, &format!("{NEW_PASSWORD}\n"));
@@ -3300,7 +3300,7 @@ fn removal_dropped_by_a_password_change(database_url: Option<String>, changed_he
     assert_eq!(again["password_outdated"], true, "{again}");
     assert_eq!(again["not_revoked"], stolen.as_str());
     assert!(again["error"].as_str().unwrap().contains(&told), "{again}");
-    overwrite(server, "DELETE FROM rate_windows", &[]);
+    execute(server, "DELETE FROM rate_windows", &[]);
     let file = a.root.join("dropped-kit.json");
     let replace = [
         "--json",
@@ -3324,7 +3324,7 @@ fn removal_dropped_by_a_password_change(database_url: Option<String>, changed_he
     let done = shown(&b.run(&revoke, &new));
     assert!(done.contains(&format!("revoked device {stolen}")), "{done}");
     run_with(&a, &["sync"], &old);
-    overwrite(server, "DELETE FROM rate_windows", &[]);
+    execute(server, "DELETE FROM rate_windows", &[]);
     let gone = shown(&a.run(&revoke, &old));
     assert!(gone.contains("already removed"), "{gone}");
 }
