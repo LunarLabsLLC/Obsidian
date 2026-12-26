@@ -55,6 +55,11 @@ pub struct AccountCreated {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignInBehind {
+    pub removed_device: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccountSignUpResult {
     pub server_url: String,
     pub account_id: String,

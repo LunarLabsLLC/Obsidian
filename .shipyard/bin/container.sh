@@ -64,7 +64,7 @@ if [ "${CONTAINER_POSTGRES:-}" = 1 ]; then
   docker run -d --name "$id-postgres" "${labels[@]}" --network "$id" --network-alias postgres \
     -e POSTGRES_DB=obsidian_test -e POSTGRES_HOST_AUTH_METHOD=trust \
     --health-cmd "pg_isready -U postgres -d obsidian_test" --health-interval 2s --health-timeout 5s --health-retries 30 \
-    "$POSTGRES_IMAGE" >/dev/null
+    "$POSTGRES_IMAGE" -c max_connections=400 >/dev/null
   for _ in $(seq 60); do
     [ "$(docker inspect -f '{{.State.Health.Status}}' "$id-postgres")" = healthy ] && break
     sleep 2

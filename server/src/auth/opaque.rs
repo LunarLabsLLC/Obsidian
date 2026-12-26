@@ -28,8 +28,8 @@ use crate::audit::Event;
 use crate::auth::hosted;
 use crate::auth::pending::{Quota, Rejected, account_quota};
 use crate::auth::sealed::{
-    StartedLogin, registration_key, require_current, store_enrolment, store_enrolment_in,
-    store_hosted_registration, store_login, store_registration, take_enrolment,
+    StartedLogin, credential_hash, registration_key, require_current, store_enrolment,
+    store_enrolment_in, store_hosted_registration, store_login, store_registration, take_enrolment,
     take_hosted_registration, take_login, take_registration,
 };
 use crate::config::SignupMode;
@@ -319,6 +319,7 @@ pub async fn login_start(
         &state,
         login,
         account,
+        &credential_hash(record.unwrap_or_default()),
         stored.is_some(),
         ticket.as_ref(),
         &server,
@@ -339,6 +340,7 @@ pub async fn login_finish(
     let login = body.login.into_array();
     let StartedLogin {
         account,
+        credential,
         known,
         ticket,
         server,
@@ -368,24 +370,33 @@ pub async fn login_finish(
         .map_err(pending_rejection)?;
     let mut ledger = state.ledger().await?;
     let grant = match (&ticket, state.hosted.is_some()) {
-        (None, false) => SessionGrant::Password,
-        (Some(ticket), true) => hosted::spend_login_ticket(&mut ledger.tx, ticket, account)
-            .await
-            .inspect_err(|_| {
-                state.enrolments.take(&login);
-            })?,
+        (None, false) => SessionGrant::Password { credential },
+        (Some(ticket), true) => {
+            hosted::spend_login_ticket(&mut ledger.tx, ticket, account, credential)
+                .await
+                .inspect_err(|_| {
+                    state.enrolments.take(&login);
+                })?
+        }
         _ => return Err(ApiError::Unauthorized),
     };
+    let enrolment = PendingEnrolment {
+        session,
+        account,
+        grant,
+    };
+    require_current(&mut ledger.tx, &enrolment)
+        .await
+        .inspect_err(|_| {
+            state.enrolments.take(&login);
+            record_login_event(state.clone(), vec![account], Event::LoginFailed);
+        })?;
     store_enrolment_in(
         &mut *ledger.tx,
         &state,
         pending::ENROLMENT,
         login,
-        &PendingEnrolment {
-            session,
-            account,
-            grant,
-        },
+        &enrolment,
     )
     .await?;
     ledger
@@ -484,6 +495,11 @@ pub async fn credential_change_finish(
     {
         return Err(ApiError::Unauthorized);
     }
+    for _ in 0..pending::end_sessions(&mut *ledger.tx, change.account).await? {
+        ledger
+            .append(Event::LoginAbandoned, Some(change.account), None)
+            .await?;
+    }
     ledger
         .append(Event::CredentialChanged, Some(change.account), None)
         .await?;
@@ -521,6 +537,12 @@ pub async fn store_sign_in_identity(
         return Err(SyncFailure::invalid());
     }
     let mut ledger = state.writable_ledger().await?;
+    let stored = accounts::sign_in_material(&mut *ledger.tx, principal.owner)
+        .await?
+        .and_then(|material| material.identity);
+    if stored.is_some_and(|stored| stored[..] != request.identity[..]) {
+        return Err(SyncFailure::conflict());
+    }
     accounts::set_sign_in(
         &mut *ledger.tx,
         principal.owner,

@@ -38,6 +38,10 @@ pub async fn heads(
         return Err(SyncFailure::invalid());
     }
     require_empty(&body)?;
+    if db::first_sync_due(&state.db, principal.account, principal.device).await? {
+        let _writing = state.writing().await;
+        db::record_first_sync(&state.db, principal.account, principal.device, timestamp()).await?;
+    }
     let mut tx = begin_read(&state.db).await?;
     let registry = db::registry_head(&mut *tx, principal.account).await?;
     let stored = db::vault_heads(&mut tx, principal.account).await?;

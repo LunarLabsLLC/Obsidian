@@ -1,6 +1,5 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
-use obsidian_sync::Client;
 use obsidian_sync::auth::{
     AccountDeletionAction, AccountDeletionOperation, AccountDeletionState, DELETION_BLOCKED,
     DELETION_EXPIRED, DELETION_SUPERSEDED, account_deletion_request,
@@ -9,10 +8,11 @@ use obsidian_sync::auth::{
     execute_schedule_account_deletion_operation_request, issue_account_deletion_operation_request,
     lookup_account_deletion_operation_request, schedule_account_deletion_request,
 };
-use obsidian_sync::session::{HttpRequest, Session, stamp};
+use obsidian_sync::session::{HttpRequest, Session, SessionError, stamp};
+use obsidian_sync::{Client, KeyChange, SyncError};
 use obsidian_vault::{
     AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
-    VaultStore, sign_in_identity_device,
+    VaultStore,
 };
 use serde_json::json;
 
@@ -26,7 +26,7 @@ use crate::net::deletion::{
     PendingOperation, PendingStore, action_name, classify_execute, classify_issue,
     classify_legacy_cancel, classify_legacy_schedule, classify_lookup, is_account_gone,
 };
-use crate::net::http::{Http, outdated};
+use crate::net::http::{Http, failed, outdated, over};
 use crate::paths::{Paths, create_private, private_dir};
 use crate::secret::prompt;
 
@@ -45,23 +45,25 @@ fn change_on_server(
 ) -> Result<(), CliError> {
     let (mut client, http) = super::server::linked(store)?;
     Session::new(&http).rotate_identity(&mut client, store, current, None)?;
-    match auth::login(&http, account, current.secret_key, current.password) {
-        Ok(login) => {
-            let (root_key, epoch) = store.account_root_key(current)?;
-            auth::change_credential(
-                &http,
-                &login,
-                epoch,
-                &root_key,
-                new.secret_key,
-                new.password,
-            )
-        }
+    let (root_key, epoch) = store.account_root_key(current)?;
+    let (login, outdated) = match auth::login(&http, account, current.secret_key, current.password)
+    {
         Err(CliError::WrongCredentials) => {
-            auth::login(&http, account, new.secret_key, new.password).map(drop)
+            let login = auth::login(&http, account, new.secret_key, new.password)?;
+            let outdated = login.root_epoch()? < epoch;
+            (login, outdated)
         }
-        Err(error) => Err(error),
+        login => (login?, true),
+    };
+    if outdated {
+        auth::change_credential(
+            &http,
+            (account, login.login, &login.session_key),
+            (&root_key, epoch),
+            new,
+        )?;
     }
+    Ok(store.set_sign_in_behind(None)?)
 }
 
 enum Synced {
@@ -245,7 +247,7 @@ pub fn replace_keys(
     revoke: Option<&str>,
 ) -> Result<Replaced, CliError> {
     let secret_key = read_secret_key(paths)?;
-    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let entered = recovery
         .map(|typed| {
             RecoveryKey::parse(typed.trim())
@@ -275,7 +277,7 @@ pub fn replace_keys(
         ));
     }
     let orgs = if linked {
-        rotate_on_server(&mut store, account, credential, rotation, revoke)?
+        rotate_on_server(&mut store, credential, rotation.recovery, revoke)?
     } else if revoke.is_some() {
         return Err(CliError::NotLinked);
     } else {
@@ -347,43 +349,113 @@ pub fn rotate_keys(
 
 fn rotate_on_server(
     store: &mut VaultStore,
-    account: AccountId,
     credential: AccountCredential<'_>,
-    rotation: Rotation<'_>,
+    recovery: RotationRecovery<'_>,
     revoke: Option<DeviceId>,
 ) -> Result<Report, CliError> {
     let (mut client, http) = super::server::linked(store)?;
-    let login = auth::login(&http, account, credential.secret_key, credential.password)?;
-    let on_server = login.root_key()?.user_key_id();
-    let sign_in = login
-        .finished
-        .identity
-        .as_ref()
-        .map(|identity| sign_in_identity_device(identity))
-        .transpose()?
-        .map(|(_, device)| device);
-    if revoke.is_some() && revoke == sign_in {
-        return Err(CliError::Invalid(
-            "that is the server sign-in identity; it is replaced at every key rotation".to_owned(),
-        ));
+    let mut session = over(&http);
+    let change = KeyChange {
+        credential,
+        recovery,
+        device_key: None,
+        revoke,
+        ticket: None,
+    };
+    match session.change_account_keys(&mut client, store, &change) {
+        Ok(()) => Ok(after_rotation(store)),
+        Err(SessionError::Sync(SyncError::AlreadyRemoved)) => Err(CliError::Invalid(
+            "that device was already removed from this account".to_owned(),
+        )),
+        Err(SessionError::Sync(SyncError::PasswordChangedElsewhere)) => {
+            let why = password_changed_elsewhere(store, recovery)?;
+            Err(after_rotation(store).with_failure(why))
+        }
+        Err(SessionError::Sync(SyncError::PasswordOutdated)) => {
+            Err(password_outdated(store, recovery, revoke)?)
+        }
+        Err(error) => Err(failed(&mut session, error)),
     }
-    if store.pending_linked_epoch()?.is_some()
-        || store.account_root_key(credential)?.0.user_key_id() == on_server
-    {
-        Session::new(&http).rotate_keys(&mut client, store, rotation, sign_in, revoke)?;
+}
+
+fn password_outdated(
+    store: &VaultStore,
+    recovery: RotationRecovery<'_>,
+    revoke: Option<DeviceId>,
+) -> Result<CliError, CliError> {
+    let revoke = revoke.map(|device| hex(device.0));
+    let (undone, repeat) = match &revoke {
+        Some(device) => (
+            format!("device {device} was not revoked"),
+            format!("obsidian device revoke {device}"),
+        ),
+        None => (
+            "nothing was replaced".to_owned(),
+            replacement(store, recovery),
+        ),
+    };
+    let recovery_key = match store.sign_in_behind()? {
+        Some(_) => replaced_recovery_key(store)?,
+        None => "",
+    };
+    Ok(CliError::Undelivered(
+        format!(
+            "the password of this account was changed on another device, so {undone}; run `{repeat}` on the device with the new password.{recovery_key}"
+        ),
+        json!({"password_outdated": true, "not_revoked": revoke}),
+    ))
+}
+
+fn replaced_recovery_key(store: &VaultStore) -> Result<&'static str, CliError> {
+    Ok(match store.pending_recovery_key()? {
+        Some(_) => {
+            " The Recovery Key was replaced too, and the old one no longer opens this account; run `obsidian account recovery-kit` here to see the new one."
+        }
+        None => "",
+    })
+}
+
+fn replacement(store: &VaultStore, recovery: RotationRecovery<'_>) -> String {
+    match recovery {
+        RotationRecovery::Replace(key) if !shows_active_key(store, key) => {
+            "obsidian account replace-recovery-key"
+        }
+        _ => "obsidian account rotate-keys",
     }
-    let (root_key, epoch) = store.account_root_key(credential)?;
-    if root_key.user_key_id() != on_server {
-        auth::change_credential(
-            &http,
-            &login,
-            epoch,
-            &root_key,
-            credential.secret_key,
-            credential.password,
-        )?;
-    }
-    Ok(after_rotation(store))
+    .to_owned()
+}
+
+fn shows_active_key(store: &VaultStore, key: &RecoveryKey) -> bool {
+    store
+        .recovery_target()
+        .is_some_and(|(_, active)| active == key.recovery_id())
+}
+
+fn password_changed_elsewhere(
+    store: &VaultStore,
+    recovery: RotationRecovery<'_>,
+) -> Result<CliError, CliError> {
+    let removed = store
+        .sign_in_behind()?
+        .and_then(|behind| behind.removed)
+        .map(|device| hex(device.0));
+    let (done, repeat) = match &removed {
+        Some(device) => (
+            format!("revoked device {device} and replaced the account keys"),
+            format!("obsidian device revoke {device}"),
+        ),
+        None => (
+            "replaced the account keys".to_owned(),
+            replacement(store, recovery),
+        ),
+    };
+    let recovery_key = replaced_recovery_key(store)?;
+    Ok(CliError::Undelivered(
+        format!(
+            "{done}, but the password of this account was changed on another device; run `{repeat}` on the device with the new password, or new devices may be unable to sign in.{recovery_key}"
+        ),
+        json!({"password_changed_elsewhere": true, "revoked": removed, "epoch": store.epoch()}),
+    ))
 }
 
 pub fn recovery_kit(
@@ -468,13 +540,20 @@ pub fn replace_recovery_key(
         device_key: None,
         password: Some(RotationPassword::Account(credential)),
     };
+    let mut unfinished = None;
     let orgs = if store.linked_server().is_some() {
-        rotate_on_server(&mut store, account, credential, rotation, None)?
+        match rotate_on_server(&mut store, credential, rotation.recovery, None) {
+            Err(CliError::Undelivered(why, details)) if shows_active_key(&store, &recovery_key) => {
+                unfinished = Some((why, details));
+                Report::default()
+            }
+            orgs => orgs?,
+        }
     } else {
         store.rotate_keys(rotation)?;
         Report::default()
     };
-    kit(
+    let reply = kit(
         "Replaced the Recovery Key on every device; the old one no longer opens this account",
         account,
         &secret_key.encode(account),
@@ -482,8 +561,17 @@ pub fn replace_recovery_key(
         kit_file,
         Some("obsidian account replace-recovery-key"),
     )
-    .map(|reply| reply.with_orgs(&orgs))
-    .map_err(|why| orgs.with_failure(why))
+    .map_err(|why| orgs.with_failure(why))?;
+    let Some((why, mut details)) = unfinished else {
+        return Ok(reply.with_orgs(&orgs));
+    };
+    if !json {
+        println!("{}", reply.text.as_str());
+    }
+    if let (Some(details), Some(kit)) = (details.as_object_mut(), reply.json.0.as_object()) {
+        details.extend(kit.clone());
+    }
+    Err(CliError::Undelivered(why, details))
 }
 
 const CONFIRM_DELETION: &str = "delete my account";

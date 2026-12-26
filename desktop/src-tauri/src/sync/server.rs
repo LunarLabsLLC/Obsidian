@@ -1,4 +1,5 @@
 use obsidian_account::SecretKey;
+use obsidian_cli::error::CliError;
 use obsidian_cli::net::auth::{self, PROFILE, Registration};
 use obsidian_cli::net::http::{Http, refusal};
 use obsidian_sync::auth::normalize_email;
@@ -141,7 +142,7 @@ pub fn signup(
             .as_ref()
             .is_none_or(|client| client.state().registry_receipt().is_none())
     {
-        store.require_matching_signup_key(&login.root_key()?)?;
+        store.require_matching_signup_key(&login.root_key().map_err(CliError::from)?)?;
         live.check()?;
     }
     let mut session = SyncSession::new(LiveTransport::new(&http, live));
@@ -330,7 +331,7 @@ impl Session {
         let login = auth::login_while(&http, account, &secret_key, password, || opening.holds());
         opening.check()?;
         let login = login?;
-        let root_key = login.root_key()?;
+        let root_key = login.root_key().map_err(CliError::from)?;
         let identity = login.finished.identity.as_deref().ok_or_else(|| {
             AppError::Invalid(
                 "this account has not finished setting up on its first device".to_owned(),

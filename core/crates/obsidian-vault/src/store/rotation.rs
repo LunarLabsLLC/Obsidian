@@ -2795,6 +2795,53 @@ mod tests {
     }
 
     #[test]
+    fn a_reminder_outlives_the_reseal_of_another_device_until_it_is_dismissed() {
+        use crate::{Attachment, AttachmentId};
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Device, &key);
+        let personal = store.personal_vault();
+        let github = store.items(personal).unwrap()[0].0;
+        let attach = |store: &mut VaultStore, byte| {
+            let id = AttachmentId([byte; ID_LEN]);
+            let attachment = Attachment::new(id, "scan.pdf", 4, [byte; 32], 9).unwrap();
+            store
+                .edit_item(personal, github, RecordEdit::Attach(attachment))
+                .unwrap();
+            id
+        };
+        let devices = add_devices(&mut store, 2);
+        let (gone, left) = (devices[0], devices[1]);
+        let listed = store.reseal_change(left).unwrap();
+        store.apply(vec![listed]).unwrap();
+        let first = attach(&mut store, 7);
+        store
+            .revoke_device(
+                gone,
+                Unlock::Device(&key),
+                rotation(Kind::Device, &key, &recovery_key),
+            )
+            .unwrap();
+        let second = attach(&mut store, 8);
+        assert_eq!(store.reseal_plan().unwrap().unwrap().due[0].2.id(), first);
+        assert_eq!(store.finish_reseal().err(), Some(VaultError::Stale));
+        store
+            .edit_item(personal, github, RecordEdit::Detach(first))
+            .unwrap();
+        store.finish_reseal().unwrap();
+        assert!(store.reseal_plan().unwrap().is_none());
+        assert_eq!(store.unfinished_revocation(), Ok(Some(left)));
+        let intent = store.listed_intent().unwrap();
+        assert_eq!(intent.devices, [left].into());
+        assert_eq!(intent.attachments, [second].into());
+
+        store.dismiss_unfinished_revocation().unwrap();
+        assert_eq!(store.unfinished_revocation(), Ok(None));
+        store.dismiss_unfinished_revocation().unwrap();
+        assert!(store.active_devices().contains(&left));
+    }
+
+    #[test]
     fn deleting_the_reseal_list_on_disk_is_detected() {
         let key = FixedKey::fixed();
         let fixture = fixture();
@@ -2832,14 +2879,9 @@ mod tests {
         let paired = add_devices(&mut store, 1)[0];
         let listed = store.reseal_change(paired).unwrap();
         store.apply(vec![listed]).unwrap();
-        assert_eq!(
-            store.reseal_plan().err(),
-            Some(VaultError::RevocationUnfinished)
-        );
-        assert_eq!(
-            store.finish_reseal().err(),
-            Some(VaultError::RevocationUnfinished)
-        );
+        assert!(store.reseal_plan().unwrap().is_none());
+        store.finish_reseal().unwrap();
+        assert_eq!(store.unfinished_revocation(), Ok(Some(paired)));
         store
             .revoke_device(
                 paired,
@@ -2852,10 +2894,12 @@ mod tests {
             .apply(vec![Change::Slot(PENDING_ROTATION_SLOT, vec![0])])
             .unwrap();
         assert!(!store.can_edit_item(personal, github));
-        assert_eq!(
+        for waiting in [
             store.reseal_plan().err(),
-            Some(VaultError::RevocationUnfinished)
-        );
+            store.dismiss_unfinished_revocation().err(),
+        ] {
+            assert_eq!(waiting, Some(VaultError::RevocationUnfinished));
+        }
         store
             .apply(vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)])
             .unwrap();

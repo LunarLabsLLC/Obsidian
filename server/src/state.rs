@@ -70,13 +70,18 @@ pub struct PendingLogin {
     pub known: bool,
 }
 
+pub type CredentialHash = [u8; 32];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionGrant {
-    Password,
+    Password {
+        credential: CredentialHash,
+    },
     Recovery([u8; 16]),
     Hosted {
         ticket: TicketKind,
         registration: Registration,
+        credential: CredentialHash,
     },
 }
 
@@ -91,7 +96,7 @@ pub enum SessionUse {
 impl SessionGrant {
     pub const fn allows(self, action: SessionUse, hosted: bool) -> bool {
         match (self, hosted) {
-            (Self::Password | Self::Recovery(_), false) => true,
+            (Self::Password { .. } | Self::Recovery(_), false) => true,
             (Self::Recovery(_), true) => matches!(action, SessionUse::ChangeCredential),
             (Self::Hosted { ticket, .. }, true) => matches!(
                 (ticket, action),

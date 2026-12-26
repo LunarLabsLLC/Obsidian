@@ -43,6 +43,18 @@ pub enum SyncError {
     OtherServer,
     #[error("the approving device sent no Secret Key; update it")]
     NoSecretKey,
+    #[error("the device in use cannot be removed")]
+    NotRemovable,
+    #[error("the device was already removed from the account")]
+    AlreadyRemoved,
+    #[error(
+        "the account has new keys, but its password was changed on another device; repeat this on the device with the new password"
+    )]
+    PasswordChangedElsewhere,
+    #[error(
+        "the password of this account was changed on another device, so this was not done; repeat it on the device with the new password"
+    )]
+    PasswordOutdated,
     #[error(transparent)]
     Vault(#[from] VaultError),
     #[error(transparent)]

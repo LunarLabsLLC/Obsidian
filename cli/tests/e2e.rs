@@ -3104,6 +3104,311 @@ fn linked_secret_key_rotation(server: &Server) {
     }
 }
 
+fn device_id(home: &Home) -> String {
+    home.json(
+        &["--password-stdin", "server", "status"],
+        &format!("{PASSWORD}\n"),
+    )["device"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn change_password(home: &Home) {
+    home.json(
+        &["--password-stdin", "account", "change-password"],
+        &format!("{PASSWORD}\n{NEW_PASSWORD}\n"),
+    );
+}
+
+type ServerCredential = (Vec<u8>, Vec<u8>);
+
+fn credential_of(server: &Server, account: &[u8]) -> ServerCredential {
+    let url = server
+        .database_url
+        .clone()
+        .unwrap_or_else(|| format!("sqlite://{}", server.dir.join("obsidian.db").display()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    runtime.unwrap().block_on(async {
+        sqlx::any::install_default_drivers();
+        let pool = sqlx::AnyPool::connect(&url).await.unwrap();
+        let credential =
+            sqlx::query_as("SELECT opaque_record, server_slot FROM accounts WHERE id = $1")
+                .bind(account.to_vec())
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        pool.close().await;
+        credential
+    })
+}
+
+fn put_credential(server: &Server, account: &[u8], (record, slot): &ServerCredential) {
+    overwrite(
+        server,
+        "UPDATE accounts SET opaque_record = $1, server_slot = $2 WHERE id = $3",
+        &[record, slot, account],
+    );
+}
+
+fn revoked_during_a_password_change(database_url: Option<String>, repaired_here: bool) {
+    let proxy = CommitDrop::start("/v1/epochs");
+    let server = &Server::behind(&proxy.url, database_url);
+    proxy.front(server);
+    let (a, b, secret_key, account) = linked_pair(server);
+    let id = data_encoding::HEXLOWER.decode(account.as_bytes()).unwrap();
+    let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
+    let before = credential_of(server, &id);
+    change_password(&b);
+    let changed = credential_of(server, &id);
+    put_credential(server, &id, &before);
+    a.with_password(&["sync"], "");
+    let revoke = ["--password-stdin", "device", "revoke", &stolen];
+    let input = format!("{PASSWORD}\n");
+    let release = proxy.hold_first_commit();
+    let refused = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while proxy.seen.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            put_credential(server, &id, &changed);
+            overwrite(
+                server,
+                "DELETE FROM pending_auth WHERE account_id = $1",
+                &[&id],
+            );
+            release.send(()).unwrap();
+        });
+        a.run(&revoke, &input)
+    });
+
+    let told = format!("run `obsidian device revoke {stolen}` on the device with the new password");
+    assert!(!refused.status.success());
+    let text = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(text.contains(&format!("revoked device {stolen}")), "{text}");
+    assert!(text.contains(&told), "{text}");
+    assert!(
+        text.contains("run `obsidian account recovery-kit`"),
+        "{text}"
+    );
+    let again = a.run(
+        &["--json", "--password-stdin", "device", "revoke", &stolen],
+        &input,
+    );
+    assert!(!again.status.success());
+    let again: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(again["password_changed_elsewhere"], true, "{again}");
+    assert_eq!(again["revoked"], stolen.as_str());
+    assert!(again["error"].as_str().unwrap().contains(&told), "{again}");
+    let recovery_key = a.shown_kit()["recovery_key"].as_str().unwrap().to_owned();
+    assert!(!text.contains(&recovery_key) && !again.to_string().contains(&recovery_key));
+    assert_eq!(credential_of(server, &id), changed);
+
+    if repaired_here {
+        change_password(&a);
+        let good = credential_of(server, &id);
+        put_credential(server, &id, &before);
+        let wrong = shown(&a.run(&revoke, &format!("{NEW_PASSWORD}\n")));
+        assert!(!wrong.contains("on another device"), "{wrong}");
+        put_credential(server, &id, &good);
+        overwrite(server, "DELETE FROM rate_windows", &[]);
+    }
+    let home = if repaired_here { &a } else { &b };
+    let repaired = home.run(&revoke, &format!("{NEW_PASSWORD}\n"));
+    assert!(!repaired.status.success());
+    let repaired = shown(&repaired);
+    assert!(repaired.contains("already removed"), "{repaired}");
+    let repaired = credential_of(server, &id);
+    assert!(repaired != changed && repaired != before);
+    run_with(home, &["sync"], &format!("{NEW_PASSWORD}\n"));
+}
+
+#[test]
+fn a_device_revoked_during_a_password_change_is_reported_until_repaired_on_sqlite() {
+    for repaired_here in [false, true] {
+        revoked_during_a_password_change(None, repaired_here);
+    }
+}
+
+#[test]
+fn a_device_revoked_during_a_password_change_is_reported_until_repaired_on_postgres() {
+    for repaired_here in [false, true] {
+        if let Some(url) = postgres_url() {
+            revoked_during_a_password_change(Some(url), repaired_here);
+        }
+    }
+}
+
+fn removal_dropped_by_a_password_change(database_url: Option<String>, changed_here: bool) {
+    let proxy = CommitDrop::start("/v1/epochs");
+    let server = &Server::behind(&proxy.url, database_url);
+    proxy.front(server);
+    let (a, b, secret_key, account) = linked_pair(server);
+    let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
+    a.with_password(&["sync"], "");
+    let revoke = ["--password-stdin", "device", "revoke", &stolen];
+    let old = format!("{PASSWORD}\n");
+    let new = format!("{NEW_PASSWORD}\n");
+    proxy.lose_first_commit();
+    let lost = a.run(&revoke, &old);
+    assert!(!lost.status.success(), "{}", shown(&lost));
+    proxy.pass();
+    if changed_here {
+        let change = ["--password-stdin", "account", "change-password"];
+        let refused = a.run(&change, &format!("{PASSWORD}\n{NEW_PASSWORD}\n"));
+        assert!(!refused.status.success());
+        assert!(
+            shown(&refused).contains("has to rotate keys"),
+            "{}",
+            shown(&refused)
+        );
+        let repeated = shown(&a.run(&revoke, &old));
+        assert!(
+            repeated.contains(&format!("revoked device {stolen}")),
+            "{repeated}"
+        );
+        change_password(&a);
+        return;
+    }
+    change_password(&b);
+    let told = format!("run `obsidian device revoke {stolen}` on the device with the new password");
+    let refused = a.run(&revoke, &old);
+    assert!(!refused.status.success());
+    let text = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(
+        text.contains(&format!("device {stolen} was not revoked")),
+        "{text}"
+    );
+    assert!(
+        text.contains(&told) && !text.contains("Recovery Key"),
+        "{text}"
+    );
+    let again = a.run(
+        &["--json", "--password-stdin", "device", "revoke", &stolen],
+        &old,
+    );
+    assert!(!again.status.success());
+    let again: serde_json::Value = serde_json::from_slice(&again.stdout).unwrap();
+    assert_eq!(again["password_outdated"], true, "{again}");
+    assert_eq!(again["not_revoked"], stolen.as_str());
+    assert!(again["error"].as_str().unwrap().contains(&told), "{again}");
+    overwrite(server, "DELETE FROM rate_windows", &[]);
+    let file = a.root.join("dropped-kit.json");
+    let replace = [
+        "--json",
+        "--password-stdin",
+        "account",
+        "replace-recovery-key",
+        "--kit-file",
+        file.to_str().unwrap(),
+    ];
+    let kept = a.run(&replace, &old);
+    let kept: serde_json::Value = serde_json::from_slice(&kept.stdout).unwrap();
+    assert_eq!(kept["password_outdated"], true, "{kept}");
+    assert_eq!(kept["not_revoked"], serde_json::Value::Null);
+    let why = kept["error"].as_str().unwrap();
+    assert!(why.contains("nothing was replaced"), "{why}");
+    assert!(
+        why.contains("run `obsidian account replace-recovery-key`"),
+        "{why}"
+    );
+    assert!(!file.exists());
+    let done = shown(&b.run(&revoke, &new));
+    assert!(done.contains(&format!("revoked device {stolen}")), "{done}");
+    run_with(&a, &["sync"], &old);
+    overwrite(server, "DELETE FROM rate_windows", &[]);
+    let gone = shown(&a.run(&revoke, &old));
+    assert!(gone.contains("already removed"), "{gone}");
+}
+
+#[test]
+fn a_removal_dropped_by_a_password_change_is_reported_on_sqlite() {
+    for changed_here in [false, true] {
+        removal_dropped_by_a_password_change(None, changed_here);
+    }
+}
+
+#[test]
+fn a_removal_dropped_by_a_password_change_is_reported_on_postgres() {
+    for changed_here in [false, true] {
+        if let Some(url) = postgres_url() {
+            removal_dropped_by_a_password_change(Some(url), changed_here);
+        }
+    }
+}
+
+fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) {
+    let proxy = CommitDrop::start("/v1/epochs");
+    let server = Server::behind(&proxy.url, database_url);
+    proxy.front(&server);
+    let (a, b, secret_key, account) = linked_pair(&server);
+    let file = a.root.join("replaced-kit.txt");
+    let replace = [
+        "--json",
+        "--password-stdin",
+        "account",
+        "replace-recovery-key",
+        "--kit-file",
+        file.to_str().unwrap(),
+    ];
+    let input = format!("{PASSWORD}\n");
+    let release = proxy.hold_first_commit();
+    let seen = Arc::clone(&proxy.seen);
+    let changing = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while seen.load(Ordering::SeqCst) == 0 && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        change_password(&b);
+        release.send(()).unwrap();
+        b
+    });
+    let replaced = a.run(&replace, &input);
+    let b = changing.join().unwrap();
+    assert!(!replaced.status.success());
+    let replaced: serde_json::Value = serde_json::from_slice(&replaced.stdout).unwrap();
+    assert_eq!(replaced["password_changed_elsewhere"], true, "{replaced}");
+    assert!(replaced["revoked"].is_null(), "{replaced}");
+    assert_eq!(replaced["kit_file"], file.to_str().unwrap());
+    let error = replaced["error"].as_str().unwrap();
+    assert!(
+        error.contains("run `obsidian account rotate-keys` on the device with the new password"),
+        "{error}"
+    );
+    let recovery_key = read_kit(&file)["recovery_key"].as_str().unwrap().to_owned();
+    assert!(!replaced.to_string().contains(&recovery_key));
+
+    let unseen = a.run(&replace, &input);
+    assert!(!unseen.status.success() && !file.exists());
+    let unseen = shown(&unseen);
+    assert!(
+        unseen.contains("run `obsidian account replace-recovery-key` on the device"),
+        "{unseen}"
+    );
+
+    let rotated = b.json(
+        &["--password-stdin", "account", "rotate-keys"],
+        &format!("{NEW_PASSWORD}\n{recovery_key}\n"),
+    );
+    assert_eq!(rotated["rotated"], true, "{rotated}");
+    signed_in(&server, &account, NEW_PASSWORD, &secret_key);
+}
+
+#[test]
+fn a_recovery_key_replaced_during_a_password_change_is_shown_on_sqlite() {
+    recovery_key_replaced_during_a_password_change(None);
+}
+
+#[test]
+fn a_recovery_key_replaced_during_a_password_change_is_shown_on_postgres() {
+    if let Some(url) = postgres_url() {
+        recovery_key_replaced_during_a_password_change(Some(url));
+    }
+}
+
 #[test]
 fn a_linked_password_change_and_vault_reach_every_device_on_sqlite() {
     linked_password_change(&Server::start(None));
@@ -4611,9 +4916,13 @@ struct CommitDrop {
     backend: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>,
     drop_at: Arc<AtomicUsize>,
     seen: Arc<AtomicUsize>,
+    lost: Arc<AtomicBool>,
+    held: Held,
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
+
+type Held = Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>>;
 
 impl CommitDrop {
     fn start(path_suffix: &'static str) -> Self {
@@ -4623,7 +4932,11 @@ impl CommitDrop {
         let backend = Arc::new(std::sync::Mutex::new(None));
         let drop_at = Arc::new(AtomicUsize::new(0));
         let seen = Arc::new(AtomicUsize::new(0));
+        let lost = Arc::new(AtomicBool::new(false));
+        let held = Held::default();
         let stop = Arc::new(AtomicBool::new(false));
+        let shared_lost = Arc::clone(&lost);
+        let shared_held = Arc::clone(&held);
         let shared_backend = Arc::clone(&backend);
         let shared_drop = Arc::clone(&drop_at);
         let shared_seen = Arc::clone(&seen);
@@ -4636,13 +4949,23 @@ impl CommitDrop {
                         let Some(backend) = backend else {
                             continue;
                         };
-                        forward_proxy_request(
-                            stream,
-                            backend,
-                            path_suffix,
-                            &shared_drop,
-                            &shared_seen,
+                        let (drop_at, seen, lost, held) = (
+                            Arc::clone(&shared_drop),
+                            Arc::clone(&shared_seen),
+                            Arc::clone(&shared_lost),
+                            Arc::clone(&shared_held),
                         );
+                        std::thread::spawn(move || {
+                            forward_proxy_request(
+                                stream,
+                                backend,
+                                path_suffix,
+                                &drop_at,
+                                &seen,
+                                &lost,
+                                &held,
+                            );
+                        });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                         std::thread::sleep(std::time::Duration::from_millis(10));
@@ -4656,6 +4979,8 @@ impl CommitDrop {
             backend,
             drop_at,
             seen,
+            lost,
+            held,
             stop,
             handle: Some(handle),
         }
@@ -4668,6 +4993,18 @@ impl CommitDrop {
     fn drop_nth_commit(&self, n: usize) {
         self.seen.store(0, Ordering::SeqCst);
         self.drop_at.store(n, Ordering::SeqCst);
+    }
+
+    fn lose_first_commit(&self) {
+        self.lost.store(true, Ordering::SeqCst);
+        self.drop_nth_commit(1);
+    }
+
+    fn hold_first_commit(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, held) = std::sync::mpsc::channel();
+        *self.held.lock().unwrap() = Some(held);
+        self.drop_nth_commit(1);
+        release
     }
 
     fn hide_route(&self) {
@@ -4694,6 +5031,8 @@ fn forward_proxy_request(
     path_suffix: &str,
     drop_at: &AtomicUsize,
     seen: &AtomicUsize,
+    lost: &AtomicBool,
+    held: &Held,
 ) {
     let _ = client.set_nonblocking(false);
     let _ = client.set_read_timeout(Some(std::time::Duration::from_secs(10)));
@@ -4708,6 +5047,9 @@ fn forward_proxy_request(
         let nth = drop_at.load(Ordering::SeqCst);
         nth != 0 && seen.fetch_add(1, Ordering::SeqCst) + 1 == nth
     };
+    if swallow && lost.swap(false, Ordering::SeqCst) {
+        return;
+    }
     let hidden =
         method == "GET" && path.ends_with(path_suffix) && drop_at.load(Ordering::SeqCst) != 0;
     let request_line = if hidden {
@@ -4737,7 +5079,10 @@ fn forward_proxy_request(
     let mut raw_response = Vec::new();
     upstream.read_to_end(&mut raw_response).unwrap();
     if swallow {
-        return;
+        let Some(held) = held.lock().unwrap().take() else {
+            return;
+        };
+        let _ = held.recv();
     }
     let _ = client.write_all(&raw_response);
 }
