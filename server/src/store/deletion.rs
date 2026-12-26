@@ -7,7 +7,7 @@ use sqlx::{Any, AnyConnection, AnyPool, Executor, Row};
 
 use super::aliases;
 use super::blobs::BlobId;
-use super::hosted;
+use super::hosted::{self, NoticeKind};
 use super::sync::{SyncAccountId, array, int, uint};
 use super::{Dialect, begin_write};
 
@@ -68,6 +68,9 @@ pub async fn schedule(
     .await?
     .rows_affected()
         == 1;
+    if inserted {
+        hosted::record_notice(&mut *db, account, NoticeKind::DeletionScheduled, now).await?;
+    }
     let due = due_at(&mut *db, account)
         .await?
         .ok_or(sqlx::Error::RowNotFound)?;
@@ -283,6 +286,8 @@ async fn erase_account_rows(
     if let Some(owner_ref) = hosted_owner {
         hosted::delete_tickets_for_owner(&mut *db, owner_ref).await?;
         hosted::record_deletion(&mut *db, owner_ref, now).await?;
+        hosted::delete_notices_for_owner(&mut *db, owner_ref).await?;
+        hosted::record_notice(&mut *db, owner, NoticeKind::AccountDeleted, now).await?;
     }
     for statement in ACCOUNT_ROWS {
         sqlx::query(*statement)

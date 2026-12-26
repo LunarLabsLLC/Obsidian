@@ -4,6 +4,8 @@ use sqlx::{Any, AnyConnection, AnyPool, Executor};
 use super::devices::DeviceId;
 use super::sync::{array, int, uint};
 
+pub const NOTICE_KEPT_SECS: u64 = 30 * 24 * 3600;
+
 pub type OwnerRef = [u8; 16];
 pub type TicketHash = [u8; 32];
 pub type Registration = [u8; 16];
@@ -38,6 +40,39 @@ pub struct Ticket {
     pub owner_ref: OwnerRef,
     pub account: Option<AccountId>,
     pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    RecoveryStarted,
+    RecoveryCancelled,
+    RecoveryReleased,
+    EmergencyRequested,
+    EmergencyReleased,
+    DeletionScheduled,
+    AccountDeleted,
+}
+
+impl NoticeKind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RecoveryStarted => "recovery-started",
+            Self::RecoveryCancelled => "recovery-cancelled",
+            Self::RecoveryReleased => "recovery-released",
+            Self::EmergencyRequested => "emergency-requested",
+            Self::EmergencyReleased => "emergency-released",
+            Self::DeletionScheduled => "deletion-scheduled",
+            Self::AccountDeleted => "account-deleted",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub seq: u64,
+    pub owner_ref: OwnerRef,
+    pub kind: String,
+    pub at: u64,
 }
 
 type TicketRow = (String, Vec<u8>, Option<Vec<u8>>, i64);
@@ -185,6 +220,68 @@ pub async fn record_deletion<'e>(
     .execute(db)
     .await
     .map(drop)
+}
+
+pub async fn record_notice<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: AccountId,
+    kind: NoticeKind,
+    at: u64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO hosted_notices (owner_ref, kind, at) \
+         SELECT owner_ref, $1, $2 FROM hosted_links WHERE account_id = $3",
+    )
+    .bind(kind.name().to_owned())
+    .bind(int(at))
+    .bind(account.0.to_vec())
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub async fn notices<'e>(
+    db: impl Executor<'e, Database = Any>,
+    after: u64,
+    limit: usize,
+) -> Result<Vec<Notice>, sqlx::Error> {
+    let rows: Vec<(i64, Vec<u8>, String, i64)> = sqlx::query_as(
+        "SELECT seq, owner_ref, kind, at FROM hosted_notices \
+         WHERE seq > $1 ORDER BY seq LIMIT $2",
+    )
+    .bind(int(after))
+    .bind(int(limit as u64))
+    .fetch_all(db)
+    .await?;
+    rows.into_iter()
+        .map(|(seq, owner_ref, kind, at)| {
+            Ok(Notice {
+                seq: uint(seq),
+                owner_ref: array(&owner_ref)?,
+                kind,
+                at: uint(at),
+            })
+        })
+        .collect()
+}
+
+pub async fn delete_notices_for_owner<'e>(
+    db: impl Executor<'e, Database = Any>,
+    owner_ref: OwnerRef,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM hosted_notices WHERE owner_ref = $1")
+        .bind(owner_ref.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
+}
+
+pub async fn delete_old_notices(db: &AnyPool, now: u64) -> Result<u64, sqlx::Error> {
+    let removed = sqlx::query("DELETE FROM hosted_notices WHERE at <= $1")
+        .bind(int(now.saturating_sub(NOTICE_KEPT_SECS)))
+        .execute(db)
+        .await?;
+    Ok(removed.rows_affected())
 }
 
 pub async fn registration<'e>(

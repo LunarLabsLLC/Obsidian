@@ -560,6 +560,33 @@ program's Ed25519 public key with
 - If a key leaks, `obsidian-server operator-key revoke <credential id>
   --revoke-grants` refuses the key and ends every grant it made.
 
+### Read owner notices from another program
+
+A server with `OBSIDIAN_IDENTITY=hosted` stores no email address, so it cannot
+mail an owner. The program that knows the address reads a feed on the same
+private listener and sends the mail. A `notices:read` key reads this feed and
+nothing else, and no other scope can read it.
+
+`GET /operator/v1/identity/notices?after=<seq>&limit=<1 to 100>` returns
+`{entries: [{at, seq, kind, owner_ref}], next_after?}`, oldest first. `at` is in
+Unix seconds.
+
+| `kind` | Stored when |
+| --- | --- |
+| `recovery-started`, `recovery-cancelled` | A recovery starts or is cancelled |
+| `recovery-released` | A recovery is released for the first time |
+| `emergency-requested`, `emergency-released` | A contact asks for emergency access, or opens it for the first time |
+| `deletion-scheduled`, `account-deleted` | A deletion is scheduled, or the account is gone |
+
+- Keep `next_after` and send it as `after` next time. Without it there is nothing
+  new.
+- A notice is kept for 30 days. Deleting an account removes its earlier notices
+  and leaves `account-deleted`.
+- After restoring a database backup, read again from the start. Numbers given out
+  after the backup was made are used again.
+- `recovery-cancelled` can follow `recovery-released`. It does not say whether
+  the recovery had already changed the account.
+
 ## Email aliases
 
 Set `OBSIDIAN_ALIAS_DOMAIN` to a domain you control before accounts can create

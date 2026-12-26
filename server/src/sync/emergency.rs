@@ -22,6 +22,7 @@ use crate::mail::EmergencyNotice;
 use crate::state::now_secs;
 use crate::store::accounts;
 use crate::store::emergency as db;
+use crate::store::hosted::{NoticeKind, record_notice};
 use crate::store::sync::{account_of_owner, registry_entries, vault_ids};
 
 pub const MAX_ACTIVE_EMERGENCY_GRANTS: u64 = MAX_EMERGENCY_REQUESTS as u64;
@@ -167,6 +168,13 @@ pub async fn request(
     if !db::mark_requested(&mut *ledger.tx, grant_id, principal.owner, requested_at).await? {
         return Err(SyncFailure::conflict());
     }
+    record_notice(
+        &mut *ledger.tx,
+        grant.owner_account,
+        NoticeKind::EmergencyRequested,
+        now_secs(),
+    )
+    .await?;
     ledger
         .append(
             Event::EmergencyAccessRequested,
@@ -313,6 +321,13 @@ async fn record_release(
     let first = grant.released_at.is_none()
         && db::mark_released(&mut *ledger.tx, grant_id, now_secs()).await?;
     if first {
+        record_notice(
+            &mut *ledger.tx,
+            grant.owner_account,
+            NoticeKind::EmergencyReleased,
+            now_secs(),
+        )
+        .await?;
         ledger
             .append(
                 Event::EmergencyAccessReleased,

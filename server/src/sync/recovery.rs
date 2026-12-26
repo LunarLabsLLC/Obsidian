@@ -25,11 +25,12 @@ use crate::auth::pending::Rejected;
 use crate::auth::proof::{PROOF_HEADER, accept_once};
 use crate::auth::sealed::store_enrolment;
 use crate::state::{
-    PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, SessionGrant, now_ms, now_secs,
+    ENROLMENT_TTL_SECS, PENDING_ENROLMENTS_PER_ACCOUNT, PendingEnrolment, SessionGrant, now_ms,
+    now_secs,
 };
 use crate::store::accounts;
 use crate::store::begin_read;
-use crate::store::hosted::{TicketHash, TicketKind};
+use crate::store::hosted::{NoticeKind, TicketHash, TicketKind, record_notice};
 use crate::store::pending;
 use crate::store::recovery::{self as db, StoredClaim};
 use crate::store::sync::{self as sync_db, SyncAccountId};
@@ -174,6 +175,13 @@ pub async fn start(
                 state: "held".to_owned(),
             };
             db::insert_claim(&mut *ledger.tx, account, &claim).await?;
+            record_notice(
+                &mut *ledger.tx,
+                AccountId(owner),
+                NoticeKind::RecoveryStarted,
+                now_secs(),
+            )
+            .await?;
             ledger
                 .append(Event::RecoveryStarted, Some(AccountId(owner)), None)
                 .await?;
@@ -241,6 +249,26 @@ pub async fn list(
     Ok(cbor(StatusCode::OK, body))
 }
 
+pub async fn released(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let since = hold_clock_ms().saturating_sub(RESUME_WINDOW_MS + ENROLMENT_TTL_SECS * 1000);
+    let claims = db::released_since(&state.db, principal.account, since)
+        .await?
+        .iter()
+        .map(view)
+        .collect();
+    let body = RecoveryClaims { claims }.to_cbor()?;
+    Ok(cbor(StatusCode::OK, body))
+}
+
 pub async fn cancel(
     State(state): State<AppState>,
     Extension(principal): Extension<SyncPrincipal>,
@@ -257,6 +285,13 @@ pub async fn cancel(
     if !db::set_state(&mut *ledger.tx, principal.account, id, "cancelled").await? {
         return Err(SyncFailure::not_found());
     }
+    record_notice(
+        &mut *ledger.tx,
+        principal.owner,
+        NoticeKind::RecoveryCancelled,
+        now_secs(),
+    )
+    .await?;
     ledger
         .append(
             Event::RecoveryCancelled,
@@ -325,6 +360,15 @@ pub async fn release(
     let login: [u8; 16] = random_bytes()?;
     let session = Zeroizing::new(random_bytes()?);
     db::release(&mut *ledger.tx, account, id, now).await?;
+    if claim.released_at.is_none() {
+        record_notice(
+            &mut *ledger.tx,
+            owner,
+            NoticeKind::RecoveryReleased,
+            now_secs(),
+        )
+        .await?;
+    }
     ledger
         .append(Event::RecoveryReleased, Some(owner), None)
         .await?;

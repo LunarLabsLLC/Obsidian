@@ -1,4 +1,5 @@
 mod deletion;
+mod notices;
 mod plans;
 mod recovery;
 mod registration;
