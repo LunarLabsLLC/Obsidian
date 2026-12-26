@@ -1,6 +1,7 @@
 mod auth;
 mod hosted;
 mod items;
+mod organizations;
 mod pairing;
 mod releases;
 mod removal;
@@ -9,6 +10,7 @@ mod sync;
 
 pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
+pub use organizations::{HandoverState, OrganizationHandover};
 pub use pairing::{PairedAccount, PairingOffer, PairingScan, pairing_accept, pairing_offer};
 pub use security::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
