@@ -104,6 +104,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/epochs/{epoch}", get(epoch::read))
         .route("/v1/pairing/reveals/{id}", get(mailbox::read_reveal))
         .route(
+            "/v1/auth/opaque/check",
+            post(crate::auth::opaque::check_password),
+        )
+        .route(
             "/v1/aliases",
             get(crate::alias::list).post(crate::alias::create),
         )

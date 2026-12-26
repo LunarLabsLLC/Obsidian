@@ -97,6 +97,19 @@ pub struct LoginStartResponse {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PasswordCheckRequest {
+    pub request: ByteBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordCheckResponse {
+    pub profile: String,
+    pub response: ByteBuf,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoginFinishRequest {
     pub login: ByteArray<LOGIN_ID_LEN>,
     pub finalization: ByteBuf,
