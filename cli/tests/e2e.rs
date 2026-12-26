@@ -1385,7 +1385,7 @@ fn org_recovery(server: &Server) {
     use obsidian_keys::{
         DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRecoveryEnrolment,
         OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryKeyStatement, OrgRoster, Pin,
-        PolicyRules, org_policy_digest,
+        PolicyRules, VerifiedIdentity, org_policy_digest,
     };
     use obsidian_sync::org;
     use obsidian_sync::session::stamp;
@@ -1400,6 +1400,13 @@ fn org_recovery(server: &Server) {
     const ENROL: &str = "INSERT INTO org_recovery_enrolments (enrolment_id, org_id, \
                          member_account, enrolment_cbor, request_hash, created_at) \
                          VALUES ($1, $2, $3, $4, $5, 1)";
+    const SET_ENROLMENT: &str =
+        "UPDATE org_recovery_enrolments SET enrolment_cbor = $1 WHERE enrolment_id = $2";
+    const REVOKE: &str = "UPDATE org_recovery_enrolments SET revocation_cbor = $1, \
+                          revocation_hash = $2, revoked_at = 1 WHERE enrolment_id = $3";
+    const UNREVOKE: &str = "UPDATE org_recovery_enrolments SET revocation_cbor = NULL, \
+                            revocation_hash = NULL, revoked_at = NULL WHERE enrolment_id = $1";
+    const DROP_ENROLMENT: &str = "DELETE FROM org_recovery_enrolments WHERE enrolment_id = $1";
 
     let [owner, member, outsider] = std::array::from_fn(|_| {
         let home = Home::new();
@@ -1479,6 +1486,7 @@ fn org_recovery(server: &Server) {
     let shown = member.json(&with_fingerprint, &input);
     assert_eq!(shown["owner_fingerprint"], owner_fp.as_str());
     assert_eq!(shown["policy_version"], 1);
+    assert_eq!(shown["first_check"], true);
     assert_eq!(shown["recovery_key"]["state"], "none");
     assert_eq!(shown["enrolments"], serde_json::json!([]));
 
@@ -1488,9 +1496,60 @@ fn org_recovery(server: &Server) {
     assert_eq!(shown["recovery_key"]["state"], "not-verified");
     assert!(member.ok(&status, &input).contains("NOT VERIFIED"));
 
+    let member_entry = DirectoryEntry::first(member_account, &member_keys);
+    let (_, member_id, _) = Pin::trust_on_first_use(&member_entry).unwrap();
+    let enrol = |keys: &IdentityKeys, identity: &VerifiedIdentity| {
+        let enrolment = OrgRecoveryEnrolment::enrol(
+            OrgRecoveryEnrolmentId::generate().unwrap(),
+            ork.public(),
+            org_policy_digest(&policy),
+            1,
+            &obsidian_crypto::SymmetricKey::generate().unwrap(),
+            (keys, identity),
+        )
+        .unwrap();
+        let sealed = enrolment.to_cbor();
+        overwrite(
+            server,
+            ENROL,
+            &[
+                &enrolment.id().0,
+                &id.0,
+                &member_account.0,
+                &sealed,
+                &[7; 32],
+            ],
+        );
+        enrolment
+    };
+    let enrolment = enrol(&member_keys, &member_id);
+    let listed = |state: &str| {
+        serde_json::json!([{
+            "id": hex(&enrolment.id().0),
+            "state": state,
+            "covers": "whole-account",
+        }])
+    };
+    assert_eq!(
+        member.json(&status, &input)["enrolments"],
+        listed("unverified-key")
+    );
+    let shown = member.ok(&status, &input);
+    assert!(
+        shown.contains("made for the unverified key above"),
+        "{shown}"
+    );
+    assert!(!shown.contains("First check"), "{shown}");
+
     let first = OrgRecoveryKeyStatement::sign(ork.public(), 1, signer).unwrap();
     set_key(&first.to_cbor());
+    let shown = member.ok(&status, &input);
+    assert!(
+        shown.contains("compare these versions with the owner"),
+        "{shown}"
+    );
     let shown = member.json(&status, &input);
+    assert_eq!(shown["first_check"], false);
     assert_eq!(shown["recovery_key"]["state"], "verified");
     assert_eq!(shown["recovery_key"]["version"], 1);
     assert_eq!(
@@ -1513,36 +1572,37 @@ fn org_recovery(server: &Server) {
     overwrite(server, SET_ROSTER, &[&roster.to_cbor(), &id.0]);
     set_key(&first.to_cbor());
 
-    let member_entry = DirectoryEntry::first(member_account, &member_keys);
-    let (_, member_id, _) = Pin::trust_on_first_use(&member_entry).unwrap();
-    let enrolment = OrgRecoveryEnrolment::enrol(
-        OrgRecoveryEnrolmentId::generate().unwrap(),
-        ork.public(),
-        org_policy_digest(&policy),
-        1,
-        &obsidian_crypto::SymmetricKey::generate().unwrap(),
-        (&member_keys, &member_id),
-    )
-    .unwrap();
+    assert_eq!(member.json(&status, &input)["enrolments"], listed("active"));
+    let set_revocation = |enrolment: &OrgRecoveryEnrolment, bytes: &[u8]| {
+        overwrite(server, REVOKE, &[bytes, &[8; 32], &enrolment.id().0]);
+    };
+    let broken_signature = |mut signed: Vec<u8>| {
+        let marker = b"\x63sig\x58\x40";
+        let at = signed
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .unwrap();
+        signed[at + marker.len()] ^= 1;
+        signed
+    };
+    let unsigned = "does not match what your account signed";
     overwrite(
         server,
-        ENROL,
-        &[
-            &enrolment.id().0,
-            &id.0,
-            &member_account.0,
-            &enrolment.to_cbor(),
-            &[7; 32],
-        ],
+        SET_ENROLMENT,
+        &[&broken_signature(enrolment.to_cbor()), &enrolment.id().0],
     );
-    let listed = |state: &str| {
-        serde_json::json!([{
-            "id": hex(&enrolment.id().0),
-            "state": state,
-            "covers": "whole-account",
-        }])
-    };
-    assert_eq!(member.json(&status, &input)["enrolments"], listed("active"));
+    refused(&member, &status, unsigned);
+    refused(&member, &revoke, unsigned);
+    overwrite(
+        server,
+        SET_ENROLMENT,
+        &[&enrolment.to_cbor(), &enrolment.id().0],
+    );
+    let revocation = enrolment.revoke((&member_keys, &member_id)).unwrap();
+    set_revocation(&enrolment, &broken_signature(revocation.to_cbor()));
+    refused(&member, &status, unsigned);
+    refused(&member, &revoke, unsigned);
+    overwrite(server, UNREVOKE, &[&enrolment.id().0]);
     let shown = member.ok(&status, &input);
     assert!(shown.contains("covers your whole account"), "{shown}");
     assert!(shown.contains("your personal vaults included"), "{shown}");
@@ -1576,12 +1636,41 @@ fn org_recovery(server: &Server) {
     );
     assert_eq!(send(&http, left.unwrap()), 204);
     refused(&member, &status, "still withdraws an enrolment you made");
-    let withdrawn = member.json(&revoke, &input);
-    assert_eq!(
-        withdrawn["revoked"],
-        serde_json::json!([hex(&enrolment.id().0)])
+    let old_keys = IdentityKeys::generate().unwrap();
+    let old_entry = DirectoryEntry::first(member_account, &old_keys);
+    let (_, old_id, _) = Pin::trust_on_first_use(&old_entry).unwrap();
+    let earlier = enrol(&old_keys, &old_id);
+    let mut revoke_json = vec!["--json"];
+    revoke_json.extend(revoke);
+    let withdrawn = member.run(&revoke_json, &input);
+    assert!(!withdrawn.status.success());
+    let withdrawn: serde_json::Value = serde_json::from_slice(&withdrawn.stdout).unwrap();
+    let ids = |enrolment: &OrgRecoveryEnrolment| serde_json::json!([hex(&enrolment.id().0)]);
+    assert_eq!(withdrawn["revoked"], ids(&enrolment));
+    assert_eq!(withdrawn["remaining"], ids(&earlier));
+    refused(&member, &revoke, "NOT REVOKED");
+    refused(&member, &revoke, &hex(&earlier.id().0));
+    set_revocation(
+        &earlier,
+        &earlier.revoke((&old_keys, &old_id)).unwrap().to_cbor(),
     );
+    refused(
+        &member,
+        &revoke,
+        "lists these as revoked, which cannot be checked",
+    );
+    overwrite(server, DROP_ENROLMENT, &[&earlier.id().0]);
     refused(&member, &revoke, "no recovery enrolment to revoke");
+    overwrite(server, UNREVOKE, &[&enrolment.id().0]);
+    let withdrawn = member.ok(&revoke, &input);
+    assert!(
+        withdrawn.contains("Revoked 1 recovery enrolment"),
+        "{withdrawn}"
+    );
+    assert!(
+        withdrawn.contains("The server keeps its sealed copy"),
+        "{withdrawn}"
+    );
     let joined = org::add_group_member_request(
         &owner_client,
         &owner_store,
@@ -1595,6 +1684,19 @@ fn org_recovery(server: &Server) {
         member.json(&status, &input)["enrolments"],
         listed("revoked")
     );
+    let earlier = enrol(&old_keys, &old_id);
+    let earlier_state = || {
+        let shown = member.json(&status, &input);
+        let rows = shown["enrolments"].as_array().unwrap().clone();
+        let id = hex(&earlier.id().0);
+        rows.into_iter().find(|row| row["id"] == id).unwrap()["state"].clone()
+    };
+    assert_eq!(earlier_state(), "other-keys");
+    set_revocation(
+        &earlier,
+        &earlier.revoke((&old_keys, &old_id)).unwrap().to_cbor(),
+    );
+    assert_eq!(earlier_state(), "other-keys-listed-revoked");
 
     let audit = owner.with_password(&["server", "org", "audit-export", &org], "");
     let revocations: Vec<serde_json::Value> = audit
@@ -1602,8 +1704,10 @@ fn org_recovery(server: &Server) {
         .map(|line| serde_json::from_str(line).unwrap())
         .filter(|entry: &serde_json::Value| entry["event"] == "org.recovery.revoked")
         .collect();
-    assert_eq!(revocations.len(), 1, "{audit}");
-    assert_eq!(revocations[0]["account"], hex(&member_account.0));
+    assert_eq!(revocations.len(), 2, "{audit}");
+    for entry in revocations {
+        assert_eq!(entry["account"], hex(&member_account.0));
+    }
 }
 
 #[test]

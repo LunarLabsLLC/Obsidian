@@ -1,12 +1,13 @@
 use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryRevocation, OrgRoster, PublishedOrgRecoveryKey,
-    VerifiedIdentity, org_policy_digest,
+    OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryPublic, OrgRecoveryRevocation, OrgRoster,
+    PublishedOrgRecoveryKey, VerifiedIdentity, org_policy_digest,
 };
 use obsidian_sync::org::{OrgId, policy_request, roster_request};
 use obsidian_sync::org_recovery::{
-    OrgRecoveryEnrolmentList, key_request, list_enrolments_request, revoke_request,
+    OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord, key_request, list_enrolments_request,
+    revoke_request,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
 use obsidian_sync::{Client, ClientRequest};
@@ -37,30 +38,38 @@ pub fn execute(command: &OrgRecoveryCommand, store: &mut VaultStore) -> Result<R
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
     Active,
+    UnverifiedKey,
     Outdated,
     Revoked,
     OtherKeys,
+    OtherKeysListedRevoked,
 }
 
 impl State {
     fn name(self) -> &'static str {
         match self {
             Self::Active => "active",
+            Self::UnverifiedKey => "unverified-key",
             Self::Outdated => "outdated",
             Self::Revoked => "revoked",
             Self::OtherKeys => "other-keys",
+            Self::OtherKeysListedRevoked => "other-keys-listed-revoked",
         }
     }
 
     fn explain(self) -> &'static str {
         match self {
             Self::Active => "active",
+            Self::UnverifiedKey => "made for the unverified key above, and not revoked",
             Self::Outdated => {
                 "outdated: made for an earlier recovery key or policy, but not revoked"
             }
             Self::Revoked => "revoked",
             Self::OtherKeys => {
                 "cannot be checked: signed with account keys this device does not have"
+            }
+            Self::OtherKeysListedRevoked => {
+                "the server lists it as revoked, which cannot be checked: signed with account keys this device does not have"
             }
         }
     }
@@ -74,13 +83,16 @@ struct Own {
 
 impl Own {
     fn state(&self, view: &OrgView) -> State {
-        let current = matches!(&view.recovery_key, OrgRecoveryKeyTrust::Verified { key, .. }
-            if key.fingerprint() == self.enrolment.ork_fingerprint())
-            && *self.enrolment.policy_digest() == org_policy_digest(&view.policy);
-        match (self.other_keys, self.revoked, current) {
-            (true, ..) => State::OtherKeys,
-            (_, true, _) => State::Revoked,
-            (.., true) => State::Active,
+        let sealed_to = |key: &OrgRecoveryPublic| {
+            key.fingerprint() == self.enrolment.ork_fingerprint()
+                && *self.enrolment.policy_digest() == org_policy_digest(&view.policy)
+        };
+        match (self.other_keys, self.revoked, &view.recovery_key) {
+            (true, true, _) => State::OtherKeysListedRevoked,
+            (true, false, _) => State::OtherKeys,
+            (false, true, _) => State::Revoked,
+            (_, _, OrgRecoveryKeyTrust::Verified { key, .. }) if sealed_to(key) => State::Active,
+            (_, _, OrgRecoveryKeyTrust::NotVerified(key)) if sealed_to(key) => State::UnverifiedKey,
             _ => State::Outdated,
         }
     }
@@ -98,7 +110,7 @@ fn status(
     let roster = send(&http, roster_request(&client, store, org, stamp()?)?)?;
     if roster.status == 404 {
         return Err(CliError::Invalid(format!(
-            "organization {raw} does not exist or you are not a member of it; if you left it, `obsidian server org recovery revoke {raw}` still withdraws an enrolment you made"
+            "organization {raw} does not exist, you are not a member of it, or the server runs an older version of Obsidian that shows this only to the owner; if you left it, `obsidian server org recovery revoke {raw}` still withdraws an enrolment you made"
         )));
     }
     let roster = OrgRoster::from_cbor(&expect_ok(roster)?).map_err(unreadable)?;
@@ -146,6 +158,9 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
             json!({"state": "verified", "fingerprint": fingerprint, "version": seq})
         }
     };
+    if view.first_seen {
+        text.push_str("First check   compare these versions with the owner: this device cannot tell whether the server left out a newer one\n");
+    }
     let mut listed = Vec::with_capacity(enrolments.len());
     if enrolments.is_empty() {
         text.push_str("Enrolments    the server lists none for your account\n");
@@ -175,6 +190,7 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
             "owner": hex(owner.account().0),
             "owner_fingerprint": owner_fp,
             "policy_version": view.policy.seq(),
+            "first_check": view.first_seen,
             "recovery_key": key,
             "enrolments": listed,
         }),
@@ -197,23 +213,55 @@ fn revoke(store: &VaultStore, raw: &str) -> Result<Reply, CliError> {
         expect_ok(send(&http, request)?)?;
         revoked.push(hex(own.enrolment.id().0));
     }
-    let unmatched = enrolments.iter().any(|own| own.other_keys);
-    if revoked.is_empty() {
-        return Err(CliError::Invalid(if unmatched {
-            "the only enrolments left here were signed with account keys this device does not have, such as keys you have since replaced; they cannot be checked or revoked with your current keys".to_owned()
-        } else {
-            format!("you have no recovery enrolment to revoke in organization {raw}")
-        }));
+    let unmatched = |listed_revoked: bool| -> Vec<String> {
+        enrolments
+            .iter()
+            .filter(|own| own.other_keys && own.revoked == listed_revoked)
+            .map(|own| hex(own.enrolment.id().0))
+            .collect()
+    };
+    let (remaining, unchecked) = (unmatched(false), unmatched(true));
+    let mut text = match revoked.len() {
+        0 => format!("nothing was revoked in organization {raw}\n"),
+        revoked => format!(
+            "Revoked {} in organization {raw}\n",
+            count(revoked, "recovery enrolment")
+        ),
+    };
+    push_ids(&mut text, &revoked);
+    if !unchecked.is_empty() {
+        text.push_str("The server lists these as revoked, which cannot be checked: they were signed with account keys this device does not have\n");
+        push_ids(&mut text, &unchecked);
     }
-    let mut text = format!(
-        "Revoked {} in organization {raw}\n",
-        count(revoked.len(), "recovery enrolment")
-    );
-    for id in &revoked {
+    if !revoked.is_empty() {
+        text.push_str("The server keeps its sealed copy of the account key, and this does not take back a copy that somebody else already has. `obsidian account rotate-keys` replaces the account keys.\n");
+    }
+    let details = json!({
+        "org": raw,
+        "revoked": revoked,
+        "remaining": remaining,
+        "listed_revoked_unchecked": unchecked,
+    });
+    if !remaining.is_empty() {
+        text.push_str("NOT REVOKED: signed with account keys this device does not have, such as keys you have since replaced, so your current keys cannot revoke them\n");
+        push_ids(&mut text, &remaining);
+        return Err(CliError::Undelivered(text.trim_end().to_owned(), details));
+    }
+    if revoked.is_empty() && unchecked.is_empty() {
+        return Err(CliError::Invalid(format!(
+            "you have no recovery enrolment to revoke in organization {raw}"
+        )));
+    }
+    if revoked.is_empty() {
+        return Err(CliError::Undelivered(text.trim_end().to_owned(), details));
+    }
+    Ok(Reply::new(text, details))
+}
+
+fn push_ids(text: &mut String, ids: &[String]) {
+    for id in ids {
         text.push_str(&format!("  {id}\n"));
     }
-    text.push_str("This does not take back a copy of the sealed account key that somebody already has. `obsidian account rotate-keys` replaces the account keys.\n");
-    Ok(Reply::new(text, json!({"org": raw, "revoked": revoked})))
 }
 
 fn own_identity(store: &VaultStore, client: &Client) -> Result<VerifiedIdentity, CliError> {
@@ -231,36 +279,53 @@ fn own_enrolments(
     if response.status == 404 {
         return Ok(Vec::new());
     }
-    OrgRecoveryEnrolmentList::from_cbor(&expect_ok(response)?)?
+    read_list(&expect_ok(response)?, org, me)
+}
+
+fn read_list(bytes: &[u8], org: OrgId, me: &VerifiedIdentity) -> Result<Vec<Own>, CliError> {
+    OrgRecoveryEnrolmentList::from_cbor(bytes)
+        .map_err(|_| CliError::ServerOutdated)?
         .enrolments
         .into_iter()
         .filter(|record| record.member.into_array() == me.account().0)
-        .map(|record| {
-            let raw = record.enrolment.ok_or_else(forged)?;
-            let enrolment = OrgRecoveryEnrolment::from_cbor(&raw).map_err(unreadable)?;
-            if enrolment.id().0 != record.id.into_array()
-                || enrolment.org() != org
-                || enrolment.member() != me.account()
-            {
+        .map(|record| read_own(record, org, me))
+        .collect()
+}
+
+fn read_own(
+    record: OrgRecoveryEnrolmentRecord,
+    org: OrgId,
+    me: &VerifiedIdentity,
+) -> Result<Own, CliError> {
+    let raw = record.enrolment.ok_or_else(forged)?;
+    let enrolment = OrgRecoveryEnrolment::from_cbor(&raw).map_err(unreadable)?;
+    if enrolment.id().0 != record.id.into_array()
+        || enrolment.org() != org
+        || enrolment.member() != me.account()
+    {
+        return Err(forged());
+    }
+    let other_keys = enrolment.member_fingerprint() != me.fingerprint();
+    if !other_keys {
+        enrolment.verify_signature(me).map_err(|_| forged())?;
+    }
+    let revoked = match record.revocation {
+        None => false,
+        Some(_) if other_keys => true,
+        Some(raw) => {
+            let revocation = OrgRecoveryRevocation::from_cbor(&raw).map_err(unreadable)?;
+            revocation.verify(org, me).map_err(|_| forged())?;
+            if !revocation.revokes(&enrolment) {
                 return Err(forged());
             }
-            let other_keys = enrolment.member_fingerprint() != me.fingerprint();
-            let mut revoked = false;
-            if !other_keys {
-                enrolment.verify_signature(me).map_err(|_| forged())?;
-                if let Some(raw) = record.revocation {
-                    let revocation = OrgRecoveryRevocation::from_cbor(&raw).map_err(unreadable)?;
-                    revocation.verify(org, me).map_err(|_| forged())?;
-                    revoked = revocation.revokes(&enrolment);
-                }
-            }
-            Ok(Own {
-                enrolment,
-                other_keys,
-                revoked,
-            })
-        })
-        .collect()
+            true
+        }
+    };
+    Ok(Own {
+        enrolment,
+        other_keys,
+        revoked,
+    })
 }
 
 fn send(http: &Http, request: ClientRequest) -> Result<HttpResponse, CliError> {
@@ -275,7 +340,7 @@ fn unreadable(error: obsidian_keys::KeyError) -> CliError {
 
 fn forged() -> CliError {
     CliError::Damaged(
-        "the server lists a recovery enrolment or revocation that your account did not sign"
+        "the server lists a recovery enrolment or revocation that does not match what your account signed"
             .to_owned(),
     )
 }
@@ -293,5 +358,108 @@ fn untrusted(error: OrgTrustError, org: &str) -> CliError {
             "{error}; the server may have replaced it, and nothing was accepted"
         )),
         OrgTrustError::Store(error) => error.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use obsidian_crypto::SymmetricKey;
+    use obsidian_keys::{
+        DirectoryEntry, IdentityKeys, OrgRecoveryEnrolmentId, OrgRecoveryKey, Pin,
+    };
+    use serde_bytes::{ByteArray, ByteBuf};
+
+    use super::*;
+
+    const ORG: OrgId = OrgId([1; 16]);
+    const ME: AccountId = AccountId([2; 16]);
+
+    fn person(account: AccountId) -> (IdentityKeys, VerifiedIdentity) {
+        let keys = IdentityKeys::generate().unwrap();
+        let entry = DirectoryEntry::first(account, &keys);
+        let identity = Pin::trust_on_first_use(&entry).unwrap().1;
+        (keys, identity)
+    }
+
+    fn enrolment(org: OrgId, member: &(IdentityKeys, VerifiedIdentity)) -> OrgRecoveryEnrolment {
+        OrgRecoveryEnrolment::enrol(
+            OrgRecoveryEnrolmentId::generate().unwrap(),
+            OrgRecoveryKey::generate(org).unwrap().public(),
+            [3; 32],
+            1,
+            &SymmetricKey::generate().unwrap(),
+            (&member.0, &member.1),
+        )
+        .unwrap()
+    }
+
+    fn record(
+        enrolment: &OrgRecoveryEnrolment,
+        revocation: Option<&OrgRecoveryRevocation>,
+    ) -> OrgRecoveryEnrolmentRecord {
+        OrgRecoveryEnrolmentRecord {
+            id: ByteArray::new(enrolment.id().0),
+            member: ByteArray::new(ME.0),
+            enrolment: Some(ByteBuf::from(enrolment.to_cbor())),
+            revocation: revocation.map(|revocation| ByteBuf::from(revocation.to_cbor())),
+            superseded: false,
+        }
+    }
+
+    fn refused(record: OrgRecoveryEnrolmentRecord, me: &VerifiedIdentity) -> bool {
+        matches!(read_own(record, ORG, me), Err(CliError::Damaged(why))
+            if why.contains("does not match what your account signed"))
+    }
+
+    #[test]
+    fn a_listed_enrolment_must_be_the_one_this_account_signed_for_this_org() {
+        let me = person(ME);
+        let stranger = person(AccountId([4; 16]));
+        let mine = enrolment(ORG, &me);
+        let other = enrolment(ORG, &me);
+        assert!(!read_own(record(&mine, None), ORG, &me.1).unwrap().revoked);
+
+        let mut renamed = record(&mine, None);
+        renamed.id = ByteArray::new(other.id().0);
+        assert!(refused(renamed, &me.1));
+        assert!(refused(
+            record(&enrolment(OrgId([5; 16]), &me), None),
+            &me.1
+        ));
+        assert!(refused(record(&enrolment(ORG, &stranger), None), &me.1));
+        let mut withheld = record(&mine, None);
+        withheld.enrolment = None;
+        assert!(refused(withheld, &me.1));
+
+        let revocation = mine.revoke((&me.0, &me.1)).unwrap();
+        assert!(
+            read_own(record(&mine, Some(&revocation)), ORG, &me.1)
+                .unwrap()
+                .revoked
+        );
+        assert!(refused(record(&other, Some(&revocation)), &me.1));
+    }
+
+    #[test]
+    fn a_list_from_a_server_before_the_new_record_shape_names_the_old_server() {
+        #[derive(serde::Serialize)]
+        struct OldList {
+            enrolments: Vec<OldRecord>,
+        }
+        #[derive(serde::Serialize)]
+        struct OldRecord {
+            enrolment: ByteBuf,
+        }
+        let me = person(ME);
+        let old = OldList {
+            enrolments: vec![OldRecord {
+                enrolment: ByteBuf::from(enrolment(ORG, &me).to_cbor()),
+            }],
+        };
+        let bytes = obsidian_sync::cbor::encode(&old);
+        assert!(matches!(
+            read_list(&bytes, ORG, &me.1),
+            Err(CliError::ServerOutdated)
+        ));
     }
 }

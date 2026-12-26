@@ -42,6 +42,7 @@ pub struct OrgView {
     pub roster: VerifiedRoster,
     pub policy: OrgPolicy,
     pub recovery_key: OrgRecoveryKeyTrust,
+    pub first_seen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,6 +107,9 @@ impl VaultStore {
             key_head,
             "organization recovery key",
         )?;
+        let first_seen = pinned
+            .as_ref()
+            .is_none_or(|pin| pin.recovery_key.is_none() && key_head.is_some());
         let next = OrgPin {
             org,
             owner_fp: expected,
@@ -125,6 +129,7 @@ impl VaultStore {
             roster,
             policy,
             recovery_key: trust,
+            first_seen,
         })
     }
 }
@@ -341,9 +346,13 @@ mod tests {
                 seq: 1
             }
         );
+        assert!(view.first_seen);
         assert_eq!(
             org.receive(&mut member, None, Some(org.signed(1))),
-            Ok(view)
+            Ok(OrgView {
+                first_seen: false,
+                ..view
+            })
         );
         let before = pins(&member);
         for given in [None, Some(impostor.fingerprint())] {
@@ -395,7 +404,12 @@ mod tests {
             org.receive(&mut member, None, None).unwrap().recovery_key,
             OrgRecoveryKeyTrust::Missing
         );
-        org.receive(&mut member, None, Some(org.signed(1))).unwrap();
+        assert!(!org.receive(&mut member, None, None).unwrap().first_seen);
+        assert!(
+            org.receive(&mut member, None, Some(org.signed(1)))
+                .unwrap()
+                .first_seen
+        );
         for published in [None, Some(org.unsigned()), Some(attacker.unsigned())] {
             assert_eq!(org.receive(&mut member, None, published), Err(KEY_ROLLBACK));
         }

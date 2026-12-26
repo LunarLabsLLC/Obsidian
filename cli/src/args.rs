@@ -547,7 +547,7 @@ pub enum OrgCommand {
 pub enum OrgRecoveryCommand {
     #[command(
         about = "Check the organization's recovery key and policy and list your own enrolments",
-        long_about = "Check the organization's recovery key and policy against the owner's signature and list your own recovery enrolments. The first check on a device needs the owner's fingerprint; later checks reuse it and refuse a policy or recovery key older than the last one seen."
+        long_about = "Check the organization's recovery key and policy against the owner's signature and list your own recovery enrolments. The first check on a device needs the owner's fingerprint; later checks reuse it and refuse a policy or recovery key older than the last one seen. The first check is saved in the vault file, and version 1.1.0 or older can no longer open that file afterwards."
     )]
     Status {
         #[arg(help = "Organization ID in lowercase hex")]
@@ -561,7 +561,7 @@ pub enum OrgRecoveryCommand {
     },
     #[command(
         about = "Revoke every recovery enrolment you made in the organization",
-        long_about = "Revoke every recovery enrolment you made in the organization. This also works after you left it. It cannot take back a copy of the sealed account key that somebody already has; `obsidian account rotate-keys` replaces the account keys."
+        long_about = "Revoke every recovery enrolment you made in the organization. This also works after you left it. It fails and names what is left when an enrolment was signed with account keys you have since replaced. The server keeps its sealed copy of the account key, and copies somebody already has stay too; `obsidian account rotate-keys` replaces the account keys."
     )]
     Revoke {
         #[arg(help = "Organization ID in lowercase hex")]
