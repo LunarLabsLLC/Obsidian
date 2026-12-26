@@ -7,6 +7,8 @@ use zeroize::Zeroizing;
 
 use super::*;
 
+const HEADS: &str = "/v1/heads";
+
 struct Paired<'a> {
     place: &'a Place,
     key: SigningKey,
@@ -99,18 +101,26 @@ impl<'a> Paired<'a> {
         let body = encode(&PasswordCheckRequest {
             request: ByteBuf::from(first),
         });
+        self.signed(SyncMethod::Post, CHECK, body)
+    }
+
+    fn signed(&self, method: SyncMethod, path: &str, body: Vec<u8>) -> u16 {
+        let account = HEXLOWER.decode(self.place.created.account_id.as_bytes());
         let proof = RequestProof::sign(
             &self.key,
-            HttpMethod::Post,
-            &format!("{}{CHECK}", self.place.wire.server),
+            match method {
+                SyncMethod::Get => HttpMethod::Get,
+                _ => HttpMethod::Post,
+            },
+            &format!("{}{path}", self.place.wire.server),
             now_secs(),
             random_bytes().unwrap(),
             &body,
-            obsidian_vault::AccountId(account),
+            obsidian_vault::AccountId(account.unwrap().try_into().unwrap()),
             obsidian_vault::DeviceId(*self.qr.pairing_id()),
         )
         .unwrap();
-        self.send(SyncMethod::Post, CHECK, body, Some(proof.to_header()), None)
+        self.send(method, path, body, Some(proof.to_header()), None)
             .status
     }
 
@@ -168,5 +178,25 @@ fn only_a_device_that_is_being_paired_can_check_a_password() {
 
         let hosted = i64::from(place.hosted);
         assert_eq!(audited(), [2 * hosted, 4 * hosted]);
+    });
+}
+
+#[test]
+fn the_password_check_ends_at_the_first_sync_of_the_new_device() {
+    everywhere(|place| {
+        let answered = if place.hosted { 200 } else { 404 };
+        let new = Paired::new(place);
+        let other = Paired::new(place);
+        for device in [&new, &other] {
+            device.read_mailbox();
+            assert_eq!(device.guess(), answered);
+            assert_eq!(device.signed(SyncMethod::Get, REGISTRY, Vec::new()), 200);
+            assert_eq!(device.guess(), answered);
+        }
+        for _ in 0..2 {
+            assert_eq!(new.signed(SyncMethod::Get, HEADS, Vec::new()), 200);
+            assert_eq!(new.guess(), 404);
+        }
+        assert_eq!(other.guess(), answered);
     });
 }
