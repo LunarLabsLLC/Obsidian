@@ -1,13 +1,15 @@
 use obsidian_crypto::SymmetricKey;
 use obsidian_vault::{
     AccountId, SignInIdentity, SyncScope, SyncState, Unlock, VaultError, VaultStore,
+    sign_in_identity_epoch,
 };
 use serde_bytes::ByteBuf;
 
+use crate::account_keys::AccountLogin;
 use crate::auth::SignInIdentityRequest;
 use crate::cbor::encode;
 use crate::client::{Operation, exact_head};
-use crate::session::{HttpRequest, PROOF_HEADER};
+use crate::session::{HttpRequest, PROOF_HEADER, Session, SessionError, Transport};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, PairingOffer, PairingPayload, PendingPairing,
     RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp, SyncError, VaultPin,
@@ -95,6 +97,31 @@ impl SignInSetup {
     }
 }
 
+impl<T: Transport> Session<T> {
+    pub(crate) fn check_sign_in_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        login: &AccountLogin,
+    ) -> Result<(), SessionError> {
+        let Some(stored) = login.finished.identity.as_deref() else {
+            return Ok(());
+        };
+        if store.pending_linked_epoch()?.is_some() || store.holds_sign_in_identity(stored)? {
+            return Ok(());
+        }
+        let known = store.epoch();
+        self.pull(client, store)?;
+        if store.holds_sign_in_identity(stored)? {
+            return Ok(());
+        }
+        if store.epoch() != known {
+            return Err(SessionError::Contended);
+        }
+        Ok(store.raise_sign_in_replaced(stored)?)
+    }
+}
+
 pub struct SignIn {
     offer: PairingOffer,
     account: AccountId,
@@ -115,15 +142,18 @@ impl SignIn {
     pub fn new(
         server: String,
         account: AccountId,
-        user_key: SymmetricKey,
-        identity: &[u8],
+        (user_key, root_epoch): (SymmetricKey, u64),
+        stored: &[u8],
         recovery: Option<Vec<u8>>,
         now_ms: u64,
     ) -> Result<Self, SyncError> {
         let (identity, epoch) =
-            SignInIdentity::open(&user_key, account, identity).map_err(|error| match error {
-                VaultError::Crypto(_) | VaultError::Tampered => SyncError::Tampered,
-                error => error.into(),
+            SignInIdentity::open(&user_key, account, stored).map_err(|error| match error {
+                VaultError::UnsupportedVersion | VaultError::UnsupportedSuite => error.into(),
+                _ if sign_in_identity_epoch(stored).is_ok_and(|epoch| epoch > root_epoch) => {
+                    SyncError::Tampered
+                }
+                _ => SyncError::SignInReplaced,
             })?;
         Ok(Self {
             offer: PairingOffer::for_sign_in(server, now_ms)?,

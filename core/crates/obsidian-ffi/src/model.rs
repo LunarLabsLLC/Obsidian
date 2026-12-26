@@ -60,6 +60,11 @@ pub struct SignInBehind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignInReplaced {
+    pub devices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AccountSignUpResult {
     pub server_url: String,
     pub account_id: String,

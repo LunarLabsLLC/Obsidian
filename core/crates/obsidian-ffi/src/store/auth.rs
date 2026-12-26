@@ -517,7 +517,7 @@ pub(super) fn sign_in(
         let sign_in = SignIn::new(
             server.clone(),
             obsidian_vault::AccountId(account.0),
-            root_key,
+            (root_key, login.root_epoch()?),
             identity,
             login.finished.recovery.clone().map(ByteBuf::into_vec),
             now_ms()?,

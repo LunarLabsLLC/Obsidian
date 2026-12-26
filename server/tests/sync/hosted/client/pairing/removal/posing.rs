@@ -50,7 +50,8 @@ fn sealed_for(
 }
 
 impl Place {
-    fn rotates_and_names(&self, stolen: &Phone, named: Option<DeviceId>) -> DeviceId {
+    pub(super) fn rotates_and_names(&self, stolen: &Phone, named: Option<DeviceId>) -> DeviceId {
+        self.posed.store(true, Ordering::SeqCst);
         stolen.store.lock();
         let mut store = self.opened(stolen);
         let mut client = Client::open(&store).unwrap();
@@ -117,7 +118,7 @@ impl Place {
     }
 }
 
-fn naming(identity: &[u8], device: [u8; 16]) -> Vec<u8> {
+pub(super) fn naming(identity: &[u8], device: [u8; 16]) -> Vec<u8> {
     let (_, listed) = obsidian_vault::sign_in_identity_device(identity).unwrap();
     let at = identity
         .windows(16)
@@ -163,14 +164,7 @@ fn a_device_already_posing_as_the_sign_in_identity_is_removed() {
         let own = *stolen.qr.pairing_id();
         let old = std::str::from_utf8(MASTER_PASSWORD).unwrap();
         let genuine = place.log_in(old).unwrap().finished.identity.unwrap();
-        place.h.rt.block_on(async {
-            sqlx::query("UPDATE accounts SET sign_in_identity = $1 WHERE sign_in_identity = $2")
-                .bind(naming(&genuine, own))
-                .bind(genuine.to_vec())
-                .execute(&place.h.server.state.db)
-                .await
-                .unwrap()
-        });
+        place.store_identity(naming(&genuine, own));
         let device = HEXLOWER.encode(&own);
         place.remove(&place.phone, &device).unwrap();
         assert!(!place.is_active(&device));

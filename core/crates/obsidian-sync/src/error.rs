@@ -55,6 +55,10 @@ pub enum SyncError {
         "the password of this account was changed on another device, so this was not done; repeat it on the device with the new password"
     )]
     PasswordOutdated,
+    #[error(
+        "the sign-in data the server keeps for this account does not fit its keys, so someone may have replaced it; on a device you already use, replace the account keys and remove every device you do not know"
+    )]
+    SignInReplaced,
     #[error(transparent)]
     Vault(#[from] VaultError),
     #[error(transparent)]

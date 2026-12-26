@@ -57,6 +57,7 @@ impl Reply {
         self.text.push_str(&report.text);
         if let Value::Object(fields) = &mut self.json.0 {
             fields.insert("organizations".to_owned(), report.json());
+            fields.insert("sign_in_replaced".to_owned(), report.sign_in_json());
         }
         self
     }
@@ -183,6 +184,7 @@ pub fn execute(
         }
         Command::Server(ServerCommand::Recovery { cancel }) => recovery::claims(store, *cancel),
         Command::Device(DeviceCommand::List) => device::list(store),
+        Command::Device(DeviceCommand::DismissWarning) => device::dismiss_warning(store),
         Command::Security(SecurityCommand::Report) => security::report(store),
         Command::Security(SecurityCommand::Breaches { check, source }) => {
             security::breaches(store, *check, source.as_deref())

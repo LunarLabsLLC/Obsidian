@@ -35,7 +35,9 @@ use platform::SystemClock;
 pub use platform::{ByteStore, Clock, Monotonic};
 pub use service_account::ServiceReader;
 pub use service_pin::{MAX_SERVICE_PIN_LEN, ServicePin};
-pub use sign_in::{SignInBehind, SignInIdentity, sign_in_identity_device};
+pub use sign_in::{
+    SignInBehind, SignInIdentity, SignInReplaced, sign_in_identity_device, sign_in_identity_epoch,
+};
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
 use anchor::AnchorHandle;

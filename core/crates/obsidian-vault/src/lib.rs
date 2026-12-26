@@ -62,8 +62,9 @@ pub use store::{
     OrgView, OwnerHandover, OwnerRestart, PendingEpoch, PendingIdentity, PreparedVault, Protection,
     RecoverySetter, ReleasedVault, ResealPlan, ResealSwap, RestartedOwner, Rotation,
     RotationPassword, RotationRecovery, SavedOrg, ServicePin, ServiceReader, SignInBehind,
-    SignInIdentity, StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState,
-    Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
+    SignInIdentity, SignInReplaced, StagedVault, SyncRecord, SyncRecordState, SyncScope,
+    SyncSigner, SyncState, Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
+    sign_in_identity_epoch,
 };
 pub use store::{BreachConsent, BreachScan, BreachSchedule};
 

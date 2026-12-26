@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use obsidian_account::SecretKey;
@@ -32,6 +33,7 @@ struct Place {
     hosted: bool,
     person: [u8; 16],
     before: i64,
+    posed: AtomicBool,
     _second: Option<TestServer>,
 }
 
@@ -125,6 +127,7 @@ impl Place {
             hosted: second.is_some(),
             person: person(),
             before: 0,
+            posed: AtomicBool::new(false),
             _second: second,
         };
         place.sign_up(&place.phone, &place.created, place.person);

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use obsidian_sync::session::{Session, SessionError};
 use obsidian_sync::{PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError};
-use obsidian_vault::{AccountCredential, DeviceId, Unlock, VaultStore};
-use serde_json::json;
+use obsidian_vault::{AccountCredential, DeviceId, SignInReplaced, Unlock, VaultStore};
+use serde_json::{Value, json};
 
 use super::init::read_secret_key;
 use super::server::{expect_ok, install, linked, now_ms};
@@ -15,8 +15,45 @@ use crate::secret::prompt;
 
 const POLL: Duration = Duration::from_secs(2);
 
+pub fn sign_in_warning(replaced: Option<&SignInReplaced>) -> String {
+    let Some(replaced) = replaced else {
+        return String::new();
+    };
+    let named: Vec<String> = replaced.devices.iter().map(|id| hex(id.0)).collect();
+    let named = match named.is_empty() {
+        true => String::new(),
+        false => format!(
+            " Look first at {}: joined the way the sign-in data does, but not in use.",
+            named.join(", ")
+        ),
+    };
+    format!(
+        "warning: the sign-in data the server kept for this account did not fit its keys, so someone may have replaced it. Check `obsidian device list` and run `obsidian device revoke <DEVICE>` for every device you do not know.{named} `obsidian device dismiss-warning` ends this warning.\n"
+    )
+}
+
+pub fn sign_in_json(replaced: Option<&SignInReplaced>) -> Value {
+    json!(replaced.map(|replaced| json!({
+        "devices": replaced.devices.iter().map(|id| hex(id.0)).collect::<Vec<_>>()
+    })))
+}
+
+pub fn dismiss_warning(store: &mut VaultStore) -> Result<Reply, CliError> {
+    let replaced = store.sign_in_replaced()?;
+    store.dismiss_sign_in_replaced()?;
+    Ok(Reply::new(
+        match replaced {
+            Some(_) => "Dismissed the warning about replaced sign-in data.\n",
+            None => "There is no warning to dismiss.\n",
+        }
+        .to_owned(),
+        json!({"dismissed": replaced.is_some()}),
+    ))
+}
+
 pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
     let this = store.device_id();
+    let replaced = store.sign_in_replaced()?;
     let devices = store.devices();
     let mut text = String::new();
     for listed in &devices {
@@ -36,6 +73,12 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
             listed.added
         ));
     }
+    text.push_str(&sign_in_warning(replaced.as_ref()));
+    let suspicious = |device| {
+        replaced
+            .as_ref()
+            .is_some_and(|replaced| replaced.devices.contains(&device))
+    };
     Ok(Reply::new(
         text,
         json!(
@@ -48,6 +91,7 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
                     "via": listed.via.map(|via| via.name()),
                     "added": listed.added,
                     "revoked": listed.revoked,
+                    "suspicious": suspicious(listed.device),
                 }))
                 .collect::<Vec<_>>()
         ),

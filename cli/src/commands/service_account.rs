@@ -676,7 +676,7 @@ pub fn revoke(
             format!(
                 "revoked service account grant {token_hex}, so the server refuses it from now on, but this is not finished yet{named}: {why}. Run `obsidian service-account revoke {token_hex}` again with the same options to finish. Values it already read are not erased{notice}"
             ),
-            json!({"token_id": token_hex, "revoked": true, "finished": false, "unfinished_vaults": vaults, "organizations": orgs.json()}),
+            json!({"token_id": token_hex, "revoked": true, "finished": false, "unfinished_vaults": vaults, "organizations": orgs.json(), "sign_in_replaced": orgs.sign_in_json()}),
         )
     };
     if body.is_empty() {

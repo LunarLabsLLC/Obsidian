@@ -9,6 +9,7 @@ use super::*;
 mod elsewhere;
 mod organization;
 mod posing;
+mod replaced;
 
 const EPOCHS: &str = "/v1/epochs";
 const CHANGE_START: &str = "/v1/auth/opaque/change/start";
@@ -82,7 +83,7 @@ impl Place {
         wire: Arc<dyn SyncTransport>,
     ) -> Removed {
         self.rest();
-        phone.store.revoke_device(
+        let removed = phone.store.revoke_device(
             device.to_owned(),
             self.credential(password),
             None,
@@ -90,7 +91,11 @@ impl Place {
             None,
             Some(wire),
             self.confirmation(),
-        )
+        );
+        if !self.posed.load(Ordering::SeqCst) {
+            assert_eq!(phone.store.sign_in_replaced(), Ok(None));
+        }
+        removed
     }
 
     fn fresh_sign_in(&self) -> Result<Phone, ObsidianError> {

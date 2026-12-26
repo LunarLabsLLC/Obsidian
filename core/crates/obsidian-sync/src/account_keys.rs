@@ -259,6 +259,10 @@ impl<T: Transport> Session<T> {
                 login => login?,
             };
             let server_epoch = login.root_epoch()?;
+            match self.check_sign_in_identity(client, store, &login) {
+                Err(SessionError::Contended) => continue,
+                checked => checked?,
+            }
             let sign_in = login.sign_in_device()?;
             let removing = change.removes(store);
             let landed = if pending || change.wanted(store, server_epoch) {

@@ -309,7 +309,7 @@ pub fn rotate_keys(
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
         let note = format!("{}{}", resealed.note(false), orgs.text);
-        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.json()});
+        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.json(), "sign_in_replaced": orgs.sign_in_json()});
         if !super::init::on_terminal(json) {
             return Err(CliError::Undelivered(
                 format!(
@@ -363,13 +363,13 @@ fn rotate_on_server(
         ticket: None,
     };
     match session.change_account_keys(&mut client, store, &change) {
-        Ok(()) => Ok(after_rotation(store)),
+        Ok(()) => after_rotation(store),
         Err(SessionError::Sync(SyncError::AlreadyRemoved)) => Err(CliError::Invalid(
             "that device was already removed from this account".to_owned(),
         )),
         Err(SessionError::Sync(SyncError::PasswordChangedElsewhere)) => {
             let why = password_changed_elsewhere(store, recovery)?;
-            Err(after_rotation(store).with_failure(why))
+            Err(after_rotation(store)?.with_failure(why))
         }
         Err(SessionError::Sync(SyncError::PasswordOutdated)) => {
             Err(password_outdated(store, recovery, revoke)?)

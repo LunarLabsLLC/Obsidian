@@ -45,8 +45,8 @@ use crate::{
     AccountCreated, AccountDeletionStatusView, AccountSignUpResult, BackupInfo, Credential,
     DeviceKey, EmergencyRequestView, FolderView, NewProtection, ObsidianError, PasswordProfile,
     PasswordStrength, ProtectionLevel, RecoveryClaimView, RecoveryKeyDisplay, RestoreItemView,
-    RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, SignInBehind, UnlockMethods,
-    VaultView,
+    RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, SignInBehind, SignInReplaced,
+    UnlockMethods, VaultView,
 };
 
 struct Session {
@@ -511,6 +511,19 @@ impl ObsidianStore {
 
     pub fn dismiss_sign_in_behind(&self) -> Result<(), ObsidianError> {
         self.with(|session| Ok(session.store.set_sign_in_behind(None)?))
+    }
+
+    pub fn sign_in_replaced(&self) -> Result<Option<SignInReplaced>, ObsidianError> {
+        self.with(|session| {
+            let replaced = session.store.sign_in_replaced()?;
+            Ok(replaced.map(|replaced| SignInReplaced {
+                devices: replaced.devices.iter().map(|id| hex(&id.0)).collect(),
+            }))
+        })
+    }
+
+    pub fn dismiss_sign_in_replaced(&self) -> Result<(), ObsidianError> {
+        self.with(|session| Ok(session.store.dismiss_sign_in_replaced()?))
     }
 
     pub fn master_password_needs_reentry(&self) -> Result<bool, ObsidianError> {

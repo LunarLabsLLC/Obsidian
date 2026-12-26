@@ -475,6 +475,7 @@ struct DeviceRecord {
     key: VerifyingKey,
     encryption: Option<SealingPublicKey>,
     via: Option<Via>,
+    adder: Option<DeviceId>,
     browser: bool,
     added: u64,
     removed: Option<u64>,
@@ -593,6 +594,7 @@ impl Registry {
                     key: *key,
                     encryption: encryption.clone(),
                     via: None,
+                    adder: None,
                     browser: false,
                     added: 0,
                     removed: None,
@@ -840,6 +842,10 @@ impl Registry {
                         key: *key,
                         encryption: encryption.clone(),
                         via: Some(*via),
+                        adder: match entry.signer {
+                            Signer::Device(adder) => Some(adder),
+                            Signer::Recovery(_) => None,
+                        },
                         browser: *browser,
                         added: entry.seq,
                         removed: None,
@@ -1112,6 +1118,23 @@ impl Registry {
             device = next;
         }
         self.active(device).map(|_| device)
+    }
+
+    pub(crate) fn sign_in_identities(&self) -> Vec<DeviceId> {
+        let joined_with_password = |device: DeviceId| {
+            self.devices
+                .get(&device)
+                .is_some_and(|record| record.via == Some(Via::PasswordCredential))
+                && self.predecessors(device).is_empty()
+        };
+        self.active_devices()
+            .filter(|device| joined_with_password(*device))
+            .filter(|device| {
+                self.devices[device]
+                    .adder
+                    .is_some_and(|adder| !joined_with_password(adder))
+            })
+            .collect()
     }
 
     pub(crate) fn listed_devices(&self) -> Vec<ListedDevice> {
@@ -4159,6 +4182,63 @@ mod tests {
             listed,
             vec![(FIRST, None, None), (SECOND, Some(Via::Recovery), None)]
         );
+    }
+
+    #[test]
+    fn only_unused_password_joins_of_a_real_device_are_sign_in_identities() {
+        let keys = keys();
+        let id = |byte| DeviceId([byte; ID_LEN]);
+        let key = |byte| SigningKey::from_seed(SymmetricKey::from_bytes([byte; KEY_LEN]));
+        let (mut registry, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut registry, &keys);
+        let join = |registry: &mut Registry, device: u8, adder: DeviceId, signer: &SigningKey| {
+            registry
+                .append(
+                    EntryKind::AddDevice {
+                        device: id(device),
+                        key: key(device).verifying_key(),
+                        encryption: Some(dek(device)),
+                        via: Via::PasswordCredential,
+                        browser: false,
+                    },
+                    Signer::Device(adder),
+                    &[signer],
+                )
+                .unwrap();
+        };
+        assert_eq!(registry.sign_in_identities(), []);
+        join(&mut registry, 0x51, FIRST, &keys.first);
+        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        join(&mut registry, 0x52, id(0x51), &key(0x51));
+        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        join(&mut registry, 0x53, id(0x52), &key(0x52));
+        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        join(&mut registry, 0x54, id(0x52), &key(0x52));
+        registry
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: id(0x52),
+                    new: id(0x54),
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(id(0x54)),
+                &[&key(0x54), &key(0x52)],
+            )
+            .unwrap();
+        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        join(&mut registry, 0x55, id(0x54), &key(0x54));
+        assert_eq!(registry.sign_in_identities(), [id(0x51), id(0x55)]);
+        registry
+            .append(
+                EntryKind::RevokeDevice {
+                    device: id(0x51),
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(SECOND),
+                &[&keys.second],
+            )
+            .unwrap();
+        assert_eq!(registry.sign_in_identities(), [id(0x55)]);
     }
 
     #[test]
