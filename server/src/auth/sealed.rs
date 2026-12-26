@@ -136,7 +136,7 @@ pub async fn store_login(
         pending::LOGIN,
         &login,
         &payload,
-        ticket.map(|_| account),
+        Some(account),
         LOGIN_TTL_SECS,
     )
     .await

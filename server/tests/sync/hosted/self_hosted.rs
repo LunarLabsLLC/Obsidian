@@ -54,7 +54,6 @@ fn a_self_hosted_server_ignores_tickets_and_has_no_hosted_sign_in() {
         for table in [
             "SELECT COUNT(*) FROM hosted_links",
             "SELECT COUNT(*) FROM hosted_tickets",
-            "SELECT COUNT(*) FROM pending_auth WHERE kind = 'login' AND account_id IS NOT NULL",
         ] {
             let count: i64 =
                 h.rt.block_on(sqlx::query_scalar(table).fetch_one(&h.server.state.db))
