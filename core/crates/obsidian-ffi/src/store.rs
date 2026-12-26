@@ -627,6 +627,9 @@ impl ObsidianStore {
                 });
             let store = &mut session.store;
             let resumed = match (store.pending_linked_epoch()?, transport.as_deref()) {
+                (Some(_), _) if VaultStore::account_id(&self.path)?.is_some() => {
+                    Err(ObsidianError::MasterPasswordRequired)
+                }
                 (Some(_), Some(transport)) => self
                     .over_sync(store, transport, |sync, client, store| {
                         sync.resume_key_rotation(

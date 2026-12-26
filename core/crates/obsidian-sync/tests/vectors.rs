@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -5,6 +6,9 @@ use data_encoding::BASE64URL_NOPAD;
 use obsidian_crypto::{
     ENCAPPED_KEY_LEN, RecoveryId, RecoveryKey, SEALING_PUBLIC_KEY_LEN, SealingKey, Signature,
     SignatureAlgorithm, SigningKey, SymmetricKey, VerifyingKey, sha256,
+};
+use obsidian_sync::auth::{
+    CredentialChangeFinishRequest, KeyChangeRequest, MAX_KEY_CHANGE_REQUEST_LEN,
 };
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, BreachSource, CommitWriteRequest,
@@ -1622,6 +1626,16 @@ fn render_api() -> Value {
             records: sample_wire_records(),
         }],
     };
+    let key_change = KeyChangeRequest {
+        epoch: ByteBuf::from(epoch_write.to_cbor().unwrap()),
+        credential: CredentialChangeFinishRequest {
+            mac: ByteArray::new([0xc1; 32]),
+            login: ByteArray::new([0xc2; 16]),
+            upload: ByteBuf::from(vec![0xc3; 24]),
+            profile: "standard".to_owned(),
+            server_slot: ByteBuf::from(vec![0xc4; 24]),
+        },
+    };
     let epoch_blob_resp = EpochBlobResponse {
         epoch: 5,
         blob: vec![0xb1; 24],
@@ -1852,6 +1866,21 @@ fn render_api() -> Value {
                 }],
             },
             "cbor_hex": hex::encode(epoch_write.to_cbor().unwrap()),
+        }),
+        json!({
+            "name": "key change request",
+            "type": "key_change_request",
+            "fields": {
+                "epoch_hex": hex::encode(&key_change.epoch),
+                "credential": {
+                    "mac_hex": hex::encode([0xc1u8; 32]),
+                    "login_hex": hex::encode([0xc2u8; 16]),
+                    "upload_hex": hex::encode([0xc3u8; 24]),
+                    "profile": "standard",
+                    "server_slot_hex": hex::encode([0xc4u8; 24]),
+                },
+            },
+            "cbor_hex": hex::encode(cbor::encode(&key_change)),
         }),
         json!({
             "name": "epoch blob response",
@@ -2453,6 +2482,12 @@ fn render_api() -> Value {
             "non_canonical",
         ),
         fail(
+            "key_change_request: keys without a credential",
+            "key_change_request",
+            cbor::encode(&BTreeMap::from([("epoch", ByteBuf::from(vec![0xb1; 24]))])),
+            "malformed",
+        ),
+        fail(
             "snapshot_page_response: whitespace in next_page",
             "snapshot_page_response",
             cbor::encode(&RawSnapshotPage {
@@ -2585,6 +2620,10 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         "commit_write_request" => CommitWriteRequest::from_cbor(bytes)?.to_cbor(),
         "commit_write_response" => CommitWriteResponse::from_cbor(bytes)?.to_cbor(),
         "epoch_write_request" => EpochWriteRequest::from_cbor(bytes)?.to_cbor(),
+        "key_change_request" => Ok(cbor::encode(&cbor::decode_canonical::<KeyChangeRequest>(
+            bytes,
+            MAX_KEY_CHANGE_REQUEST_LEN,
+        )?)),
         "epoch_blob_response" => EpochBlobResponse::from_cbor(bytes)?.to_cbor(),
         "recovery_start_request" => {
             Ok(obsidian_sync::recovery::RecoveryStartRequest::from_cbor(bytes)?.to_cbor())

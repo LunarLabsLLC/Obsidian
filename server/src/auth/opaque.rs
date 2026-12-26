@@ -24,13 +24,13 @@ use crate::api::wire::{
     PasswordCheckRequest, PasswordCheckResponse, RegisterFinishRequest, RegisterFinishResponse,
     RegisterStartRequest, RegisterStartResponse, SignInIdentityRequest,
 };
-use crate::audit::Event;
+use crate::audit::{Event, Ledger};
 use crate::auth::hosted;
 use crate::auth::pending::{Quota, Rejected, account_quota};
 use crate::auth::sealed::{
     StartedLogin, credential_hash, registration_key, require_current, store_enrolment,
     store_enrolment_in, store_hosted_registration, store_login, store_registration, take_enrolment,
-    take_hosted_registration, take_login, take_registration,
+    take_enrolment_in, take_hosted_registration, take_login, take_registration,
 };
 use crate::config::SignupMode;
 use crate::state::{
@@ -456,20 +456,65 @@ pub async fn credential_change_finish(
     State(state): State<AppState>,
     Cbor(body): Cbor<CredentialChangeFinishRequest>,
 ) -> Result<StatusCode, ApiError> {
+    let change = spend_credential_change(&state, &body)
+        .await?
+        .ok_or(ApiError::Unauthorized)?;
+    let checked = check_credential_change(&change, &body)?;
+    let mut ledger = state.writable_ledger().await?;
+    store_credential_change(&mut ledger, &change, &body, checked).await?;
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn spend_credential_change(
+    state: &AppState,
+    body: &CredentialChangeFinishRequest,
+) -> Result<Option<PendingEnrolment>, ApiError> {
     let login = body.login.into_array();
     let change = take_enrolment(
-        &state,
+        state,
         pending::CREDENTIAL_CHANGE,
         login,
         SessionUse::ChangeCredential,
     )
+    .await?;
+    if change.is_some() {
+        state.credential_changes.take(&login);
+    }
+    Ok(change)
+}
+
+pub async fn change_credential_with_keys(
+    state: &AppState,
+    ledger: &mut Ledger<'_>,
+    (owner, epoch): (AccountId, u64),
+    body: &CredentialChangeFinishRequest,
+) -> Result<(), ApiError> {
+    let change = take_enrolment_in(
+        &mut *ledger.tx,
+        state,
+        pending::CREDENTIAL_CHANGE,
+        body.login.into_array(),
+        SessionUse::ChangeCredential,
+    )
     .await?
+    .filter(|change| change.account == owner)
     .ok_or(ApiError::Unauthorized)?;
-    state.credential_changes.take(&login);
+    let checked = check_credential_change(&change, body)?;
+    if check_slot(&body.server_slot, SlotKind::ServerPassword, owner)?.epoch() != epoch {
+        return Err(ApiError::InvalidRequest);
+    }
+    store_credential_change(ledger, &change, body, checked).await
+}
+
+fn check_credential_change(
+    change: &PendingEnrolment,
+    body: &CredentialChangeFinishRequest,
+) -> Result<(Argon2Profile, Vec<u8>), ApiError> {
     let profile = Argon2Profile::from_name(&body.profile).ok_or(ApiError::InvalidRequest)?;
     CredentialChange {
         account: change.account,
-        login,
+        login: body.login.into_array(),
         profile,
         upload: &body.upload,
         server_slot: &body.server_slot,
@@ -479,8 +524,16 @@ pub async fn credential_change_finish(
     let record =
         OpaqueServer::registration_record(&body.upload).map_err(|_| ApiError::Malformed)?;
     check_slot(&body.server_slot, SlotKind::ServerPassword, change.account)?;
-    let mut ledger = state.writable_ledger().await?;
-    require_current(&mut ledger.tx, &change).await?;
+    Ok((profile, record))
+}
+
+async fn store_credential_change(
+    ledger: &mut Ledger<'_>,
+    change: &PendingEnrolment,
+    body: &CredentialChangeFinishRequest,
+    (profile, record): (Argon2Profile, Vec<u8>),
+) -> Result<(), ApiError> {
+    require_current(&mut ledger.tx, change).await?;
     if crate::store::blocks::is_blocked(&mut *ledger.tx, change.account).await? {
         return Err(ApiError::AccountBlocked);
     }
@@ -503,8 +556,7 @@ pub async fn credential_change_finish(
     ledger
         .append(Event::CredentialChanged, Some(change.account), None)
         .await?;
-    ledger.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(())
 }
 
 pub async fn store_sign_in_identity(
@@ -620,12 +672,12 @@ fn record_login_event(state: AppState, accounts: Vec<AccountId>, event: Event) {
     });
 }
 
-fn check_slot(bytes: &[u8], kind: SlotKind, account: AccountId) -> Result<(), ApiError> {
+fn check_slot(bytes: &[u8], kind: SlotKind, account: AccountId) -> Result<RootKeySlot, ApiError> {
     let slot = RootKeySlot::from_cbor(bytes).map_err(|_| ApiError::Malformed)?;
     if slot.kind() != kind || slot.account() != account {
         return Err(ApiError::InvalidRequest);
     }
-    Ok(())
+    Ok(slot)
 }
 
 fn limiter_key(scope: &[u8], subject: &[u8], ip: IpAddr) -> Vec<u8> {
