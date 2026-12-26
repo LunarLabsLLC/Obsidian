@@ -3,7 +3,8 @@ mod breach;
 pub mod dismiss;
 
 pub use audit::{
-    Audit, SCORED_FIELDS, WEAK_BELOW_SCORE, Weak, audit, password, reused, user_inputs,
+    Audit, SCORED_FIELDS, Scores, WEAK_BELOW_SCORE, Weak, audit, audit_with, password, reused,
+    user_inputs,
 };
 pub use breach::{
     BreachCheck, Breached, HIBP_RANGE_SOURCE, MAX_RANGE_RESPONSE_LEN, PADDING_HEADER, PREFIX_LEN,

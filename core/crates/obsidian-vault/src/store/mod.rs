@@ -38,7 +38,7 @@ pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 use anchor::AnchorHandle;
 pub use anchor::{AnchorStamp, AnchorWarning, FreshnessAnchor};
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
@@ -81,6 +81,7 @@ use crate::{
 };
 use obsidian_keys::{IdentityKeys, ItemKey, VaultKey, WrappedVaultKey};
 use obsidian_model::Item;
+use obsidian_security::Scores;
 
 const DEVICE_SLOT: &str = "device";
 const RECOVERY_SLOT: &str = "recovery";
@@ -301,6 +302,7 @@ pub struct VaultStore {
     anchor: Option<AnchorHandle>,
     anchor_warning: Option<AnchorWarning>,
     clock: Cell<Option<Hlc>>,
+    pub(crate) scores: RefCell<Scores>,
     outbox: BTreeMap<VaultId, VaultOutbox>,
     authenticated_ms: Option<u64>,
     identity_rotated: bool,
@@ -471,6 +473,7 @@ impl VaultStore {
             anchor,
             anchor_warning: None,
             clock: Cell::new(None),
+            scores: RefCell::default(),
             outbox: BTreeMap::new(),
             authenticated_ms: None,
             identity_rotated: false,
@@ -974,6 +977,7 @@ impl VaultStore {
             anchor: None,
             anchor_warning: None,
             clock: Cell::new(None),
+            scores: RefCell::default(),
             outbox: BTreeMap::new(),
             authenticated_ms: None,
             identity_rotated: false,

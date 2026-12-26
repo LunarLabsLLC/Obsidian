@@ -3,7 +3,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use obsidian_model::FieldKind;
 use obsidian_security::dismiss::{dismiss, dismissed, show};
 use obsidian_security::{
-    BreachCheck, Breached, Check, PADDING_HEADER, SecurityError, audit, password, range_url, reused,
+    BreachCheck, Breached, Check, PADDING_HEADER, SecurityError, audit_with, password, range_url,
+    reused,
 };
 
 use crate::store::VaultStore;
@@ -182,8 +183,11 @@ impl VaultStore {
         include_breaches: bool,
     ) -> Result<SecurityReport, VaultError> {
         let checked = self.checked_items()?;
-        let audit = audit(checked.iter().map(|(key, record)| (*key, record.item())))
-            .map_err(security_error)?;
+        let audit = audit_with(
+            checked.iter().map(|(key, record)| (*key, record.item())),
+            &mut self.scores.borrow_mut(),
+        )
+        .map_err(security_error)?;
         let mut entries: Vec<SecurityEntry> = Vec::new();
         let mut add = |key: Key, finding: SecurityFinding, peers: &[ItemId]| {
             let Some((_, record)) = checked.iter().find(|(kept, _)| *kept == key) else {
