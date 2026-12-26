@@ -166,6 +166,9 @@ pub fn execute(
             owner_fingerprint.as_deref(),
             policy.as_deref(),
         ),
+        Command::Server(ServerCommand::Org(OrgCommand::Forget { org, state })) => {
+            server::org_forget::forget(store, org, state.as_deref())
+        }
         Command::Server(ServerCommand::Org(OrgCommand::Recovery(command))) => {
             server::org_recovery::execute(command, store)
         }

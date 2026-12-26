@@ -1,7 +1,7 @@
-use obsidian_crypto::KEY_LEN;
+use obsidian_crypto::{KEY_LEN, sha256};
 use obsidian_keys::{
-    FINGERPRINT_LEN, Fingerprint, IdentityKeys, OrgId, OrgOwnerHandover, OrgOwnerRestart,
-    OrgPolicy, OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRoster, PolicyRules,
+    DirectoryEntry, FINGERPRINT_LEN, Fingerprint, IdentityKeys, OrgId, OrgOwnerHandover,
+    OrgOwnerRestart, OrgPolicy, OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRoster, PolicyRules,
     PublishedOrgRecoveryKey, VerifiedRoster,
 };
 use rusqlite::Connection;
@@ -26,6 +26,28 @@ pub struct RestartedOwner {
     pub rules: PolicyRules,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ForgottenOwner {
+    pub own_key: Option<Fingerprint>,
+    pub known_policy: u64,
+    pub known_recovery_key: Option<u64>,
+    pub policy: (u64, Hash),
+    pub rules: PolicyRules,
+    pub recovery_key: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SavedOrg {
+    pub owner: Fingerprint,
+    pub owner_compared: bool,
+    pub policy: u64,
+    pub recovery_key: Option<u64>,
+    pub signed_handover: Option<Fingerprint>,
+    pub signed_restart: Option<Fingerprint>,
+    pub forgotten: bool,
+    pub state: Hash,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum OrgTrustError {
     #[error("the organization owner's fingerprint is not known on this device")]
@@ -38,6 +60,8 @@ pub enum OrgTrustError {
     OwnerKeyMissing,
     #[error("the organization owner started again with new keys that nobody confirmed here")]
     OwnerRestarted(RestartedOwner),
+    #[error("this device forgot the organization and nobody confirmed its owner here since")]
+    OwnerForgotten(ForgottenOwner),
     #[error("the organization policy is not the one that was confirmed")]
     PolicyNotConfirmed {
         policy: (u64, Hash),
@@ -94,6 +118,7 @@ struct OrgPin {
     owner_fp: Fingerprint,
     followed: bool,
     policy: (u64, Hash),
+    forgotten: bool,
     unconfirmed: bool,
     recovery_key: Option<(u64, Hash)>,
     handover: Option<OrgOwnerHandover>,
@@ -105,6 +130,21 @@ impl OrgPin {
         let handover = self.handover.as_ref().map(OrgOwnerHandover::policy);
         let restart = self.restart.as_ref().map(OrgOwnerRestart::policy);
         handover.or(restart).map(OrgPolicy::hash)
+    }
+
+    fn saved(&self) -> SavedOrg {
+        let handover = self.handover.as_ref().map(OrgOwnerHandover::entry);
+        let restart = self.restart.as_ref().map(OrgOwnerRestart::entry);
+        SavedOrg {
+            owner: self.owner_fp,
+            owner_compared: !self.followed,
+            policy: self.policy.0,
+            recovery_key: self.recovery_key.map(|(seq, _)| seq),
+            signed_handover: handover.map(DirectoryEntry::fingerprint),
+            signed_restart: restart.map(DirectoryEntry::fingerprint),
+            forgotten: self.forgotten,
+            state: sha256(&encode(&WirePin::of(self))),
+        }
     }
 }
 
@@ -146,6 +186,25 @@ impl OrgPins {
 }
 
 impl VaultStore {
+    pub fn saved_org(&self, org: OrgId) -> Result<Option<SavedOrg>, VaultError> {
+        Ok(read_pins(&self.connection)?.of(org).map(OrgPin::saved))
+    }
+
+    pub fn forget_org(&mut self, org: OrgId, state: Hash) -> Result<(), VaultError> {
+        let mut saved = read_pins(&self.connection)?;
+        let pin = saved
+            .pins
+            .iter_mut()
+            .find(|pin| pin.org == org)
+            .ok_or(VaultError::NotFound)?;
+        if pin.saved().state != state {
+            return Err(VaultError::Stale);
+        }
+        pin.forgotten = true;
+        saved.unlisted = true;
+        self.write_org_pins(&saved)
+    }
+
     pub fn receive_org(
         &mut self,
         org: OrgId,
@@ -181,20 +240,24 @@ impl VaultStore {
         recovery_key: Option<PublishedOrgRecoveryKey>,
     ) -> Result<OrgView, OrgTrustError> {
         let mut saved = read_pins(&self.connection)?;
-        let pinned = saved.of(org).cloned();
+        let known = saved.of(org).cloned();
+        let forgotten = known.as_ref().filter(|pin| pin.forgotten);
+        let pinned = known.as_ref().filter(|pin| !pin.forgotten);
         let newest = roster.owner_key().fingerprint();
         let own = roster.owner() == self.own_account();
         if own && self.held_identity(newest)?.is_none() {
             return Err(OrgTrustError::OwnerKeyMissing);
         }
-        if owner_fp.is_some_and(|given| !roster.names_owner_key(given)) {
+        if owner_fp.is_some_and(|given| match forgotten {
+            Some(_) => given != newest,
+            None => !roster.names_owner_key(given),
+        }) {
             return Err(OrgTrustError::OwnerMismatch);
         }
         let trusted = pinned
-            .as_ref()
             .map(|pin| pin.owner_fp)
             .or(owner_fp)
-            .or(own.then_some(newest))
+            .or((own || forgotten.is_some()).then_some(newest))
             .ok_or(OrgTrustError::OwnerUnknown)?;
         let published = roster;
         let restarted = roster.restarted_since(trusted);
@@ -207,13 +270,13 @@ impl VaultStore {
         let replaced_owner = (trusted != newest).then_some(trusted);
         let owner_compared = own
             || owner_fp == Some(newest)
-            || (replaced_owner.is_none() && pinned.as_ref().is_some_and(|pin| !pin.followed));
+            || (replaced_owner.is_none() && pinned.is_some_and(|pin| !pin.followed));
         policy
             .verify(&roster)
             .map_err(|_| OrgTrustError::Unverified("organization policy"))?;
         let policy_head = (policy.seq(), policy.hash());
         advance(
-            pinned.as_ref().map(|pin| pin.policy),
+            pinned.map(|pin| pin.policy),
             Some(policy_head),
             "organization policy",
         )?;
@@ -238,13 +301,26 @@ impl VaultStore {
                 )
             }
         };
-        let same_owner = pinned.as_ref().filter(|pin| pin.owner_fp == newest);
         advance(
-            same_owner.and_then(|pin| pin.recovery_key),
+            pinned
+                .filter(|pin| pin.owner_fp == newest)
+                .and_then(|pin| pin.recovery_key),
             key_head,
             "organization recovery key",
         )?;
         let rules = policy.rules();
+        if let Some(pin) = forgotten
+            && confirmed_policy != Some(policy_head.1)
+        {
+            return Err(OrgTrustError::OwnerForgotten(ForgottenOwner {
+                own_key: own.then_some(newest),
+                known_policy: pin.policy.0,
+                known_recovery_key: pin.recovery_key.map(|(seq, _)| seq),
+                policy: policy_head,
+                rules,
+                recovery_key: key_head.map(|(seq, _)| seq),
+            }));
+        }
         let must_confirm = restarted && !own;
         if confirmed_policy.map_or(must_confirm, |hash| hash != policy_head.1) {
             return Err(match must_confirm {
@@ -260,10 +336,11 @@ impl VaultStore {
                 },
             });
         }
-        let first_seen = pinned
+        let first_seen = pinned.is_none_or(|pin| pin.recovery_key.is_none() && key_head.is_some());
+        let signed = known
             .as_ref()
-            .is_none_or(|pin| pin.recovery_key.is_none() && key_head.is_some());
-        let signed = same_owner.and_then(|pin| pin.handover.clone());
+            .filter(|pin| pin.owner_fp == newest)
+            .and_then(|pin| pin.handover.clone());
         let current = fingerprint(&self.identity_keys()?);
         let handover = match &signed {
             _ if !own || current == newest => OwnerHandover::Current,
@@ -283,19 +360,18 @@ impl VaultStore {
             owner_fp: newest,
             followed: !owner_compared,
             policy: policy_head,
+            forgotten: false,
             unconfirmed: own
-                && pinned
-                    .as_ref()
-                    .is_none_or(|pin| match pin.policy == policy_head {
-                        true => pin.unconfirmed,
-                        false => pin.signed_policy() != Some(policy_head.1),
-                    }),
+                && pinned.is_none_or(|pin| match pin.policy == policy_head {
+                    true => pin.unconfirmed,
+                    false => pin.signed_policy() != Some(policy_head.1),
+                }),
             recovery_key: key_head,
             handover: signed,
             restart: None,
         };
         let policy_confirmed = !next.unconfirmed;
-        if pinned.as_ref() != Some(&next) {
+        if known.as_ref() != Some(&next) {
             saved.put(next)?;
             self.write_org_pins(&saved)?;
         }
@@ -330,7 +406,7 @@ impl VaultStore {
         let pin = saved
             .pins
             .iter_mut()
-            .find(|pin| pin.org == roster.org() && pin.owner_fp == newest)
+            .find(|pin| pin.org == roster.org() && pin.owner_fp == newest && !pin.forgotten)
             .ok_or(OrgTrustError::OwnerUnknown)?;
         let (next, carried) = match &pin.handover {
             Some(signed) if signed.admitted_by(roster, policy, held) => {
@@ -370,7 +446,8 @@ impl VaultStore {
             return Ok(OwnerRestart::KeyHeld);
         }
         let mut saved = read_pins(&self.connection)?;
-        let pinned = saved.of(org);
+        let known = saved.of(org);
+        let pinned = known.filter(|pin| !pin.forgotten);
         if pinned.is_some_and(|pin| !roster.names_owner_key(pin.owner_fp)) {
             return Err(OrgTrustError::OwnerMismatch);
         }
@@ -383,8 +460,9 @@ impl VaultStore {
             Some(policy_head),
             "organization policy",
         )?;
-        let signed = pinned.and_then(|pin| pin.restart.clone());
+        let signed = known.and_then(|pin| pin.restart.clone());
         if let Some(signed) = &signed
+            && pinned.is_some()
             && signed.admitted_by(roster, policy, recovery_key)
         {
             return Ok(OwnerRestart::Signed(Box::new(signed.clone())));
@@ -405,6 +483,7 @@ impl VaultStore {
             owner_fp: replaced,
             followed: false,
             policy: policy_head,
+            forgotten: false,
             unconfirmed: false,
             recovery_key: None,
             handover: None,
@@ -476,26 +555,7 @@ fn encode_pins(saved: &OrgPins) -> Vec<u8> {
     encode(&WirePins {
         v: PINS_VERSION,
         unlisted: saved.unlisted,
-        pins: saved
-            .pins
-            .iter()
-            .map(|pin| WirePin {
-                org: ByteArray::new(pin.org.0),
-                policy: WireHead::of(pin.policy),
-                restart: pin
-                    .restart
-                    .as_ref()
-                    .map(|restart| ByteBuf::from(restart.to_cbor())),
-                followed: pin.followed,
-                handover: pin
-                    .handover
-                    .as_ref()
-                    .map(|handover| ByteBuf::from(handover.to_cbor())),
-                owner_fp: ByteArray::new(pin.owner_fp.0),
-                unconfirmed: pin.unconfirmed,
-                recovery_key: pin.recovery_key.map(WireHead::of),
-            })
-            .collect(),
+        pins: saved.pins.iter().map(WirePin::of).collect(),
     })
 }
 
@@ -520,6 +580,7 @@ fn decode_pins(bytes: &[u8]) -> Result<OrgPins, VaultError> {
                 owner_fp: Fingerprint(pin.owner_fp.into_array()),
                 followed: pin.followed,
                 policy: pin.policy.head(),
+                forgotten: pin.forgotten,
                 unconfirmed: pin.unconfirmed,
                 recovery_key: pin.recovery_key.map(WireHead::head),
                 handover: pin
@@ -561,9 +622,29 @@ struct WirePin {
     handover: Option<ByteBuf>,
     owner_fp: ByteArray<FINGERPRINT_LEN>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    forgotten: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_key: Option<WireHead>,
+}
+
+impl WirePin {
+    fn of(pin: &OrgPin) -> Self {
+        let restart = pin.restart.as_ref().map(OrgOwnerRestart::to_cbor);
+        let handover = pin.handover.as_ref().map(OrgOwnerHandover::to_cbor);
+        Self {
+            org: ByteArray::new(pin.org.0),
+            policy: WireHead::of(pin.policy),
+            restart: restart.map(ByteBuf::from),
+            followed: pin.followed,
+            handover: handover.map(ByteBuf::from),
+            owner_fp: ByteArray::new(pin.owner_fp.0),
+            forgotten: pin.forgotten,
+            unconfirmed: pin.unconfirmed,
+            recovery_key: pin.recovery_key.map(WireHead::of),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -588,9 +669,7 @@ impl WireHead {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use obsidian_account::AccountId;
-    use obsidian_keys::{
-        DirectoryEntry, IdentityKeys, OrgRecoveryKey, OrgRecoveryKeyStatement, PolicyRules,
-    };
+    use obsidian_keys::{IdentityKeys, OrgRecoveryKey, OrgRecoveryKeyStatement, PolicyRules};
 
     use super::*;
     use crate::store::emergency::{MAX_RETAINED_KEYS, MAX_RETAINED_LEN};
@@ -598,6 +677,8 @@ mod tests {
     use crate::store::{
         Change, EMERGENCY_KEYS_SLOT, Protection, RecoveryKey, Rotation, RotationRecovery, Unlock,
     };
+
+    mod forget;
 
     const ORG: OrgId = OrgId([0x31; ID_LEN]);
     const RULES: PolicyRules = PolicyRules {
@@ -1302,6 +1383,7 @@ mod tests {
             owner_fp: Fingerprint([org; FINGERPRINT_LEN]),
             followed: org.is_multiple_of(3),
             policy: (1, [org; KEY_LEN]),
+            forgotten: org.is_multiple_of(7),
             unconfirmed: org.is_multiple_of(5),
             recovery_key: org.is_multiple_of(2).then_some((2, [org; KEY_LEN])),
             handover: Some(handover.clone()),
