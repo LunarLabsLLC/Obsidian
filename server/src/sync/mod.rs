@@ -35,6 +35,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/orgs", post(org::create))
         .route("/v1/orgs/{id}/policy/server", put(org::update_policy))
         .route("/v1/orgs/{id}/owner-key", put(org_owner::hand_over))
+        .route("/v1/orgs/{id}/owner-restart", put(org_owner::restart))
         .route(
             "/v1/orgs/{id}/admins/{account}",
             put(org::put_admin).delete(org::remove_admin),

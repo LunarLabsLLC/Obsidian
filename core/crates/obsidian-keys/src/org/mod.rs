@@ -9,8 +9,14 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 mod handover;
+mod restart;
 
 pub use handover::OrgOwnerHandover;
+pub use restart::{
+    MAX_ORG_OWNER_RESTARTS, ORG_OWNER_RESTART_KIND, ORG_OWNER_RESTART_LABEL, OrgOwnerRestart,
+};
+
+use restart::{RestartedOwner, WireRestarted};
 
 use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{
@@ -89,6 +95,7 @@ pub struct OrgRoster {
     genesis: OrgGenesis,
     owner: DirectoryEntry,
     handovers: Vec<DirectoryEntry>,
+    restarts: Vec<RestartedOwner>,
 }
 
 impl OrgRoster {
@@ -114,6 +121,7 @@ impl OrgRoster {
             genesis,
             owner: entry.clone(),
             handovers: Vec::new(),
+            restarts: Vec::new(),
         })
     }
 
@@ -121,44 +129,74 @@ impl OrgRoster {
         genesis: OrgGenesis,
         owner: DirectoryEntry,
         handovers: Vec<DirectoryEntry>,
+        restarts: Vec<RestartedOwner>,
     ) -> Result<Self, KeyError> {
-        if handovers.len() > MAX_ORG_OWNER_HANDOVERS {
+        let later_keys = restarts.iter().fold(handovers.len(), |keys, restarted| {
+            keys + 1 + restarted.handovers.len()
+        });
+        if later_keys > MAX_ORG_OWNER_HANDOVERS || restarts.len() > MAX_ORG_OWNER_RESTARTS {
             return Err(KeyError::TooLarge);
         }
         genesis.check(owner.account(), owner.keys())?;
-        let roster = Self {
+        let mut seen = HashSet::new();
+        let mut roster = Self {
             genesis,
             owner,
             handovers,
+            restarts: Vec::new(),
         };
-        let chain = roster.owner_keys();
-        Pin::trust_on_first_use(&roster.owner)?.0.check(&chain)?;
-        let mut seen = HashSet::new();
-        let mut expected = Some(roster.owner.seq());
-        for entry in &chain {
-            if Some(entry.seq()) != expected || !seen.insert(entry.fingerprint()) {
-                return Err(KeyError::Malformed);
-            }
-            expected = entry.seq().checked_add(1);
+        check_chain(&roster.owner_keys(), &mut seen)?;
+        for restarted in restarts {
+            restarted.check(&roster)?;
+            roster.restarts.push(restarted);
+            check_chain(&roster.owner_keys(), &mut seen)?;
         }
         Ok(roster)
     }
 
     fn owner_keys(&self) -> Vec<DirectoryEntry> {
-        std::iter::once(&self.owner)
-            .chain(&self.handovers)
-            .cloned()
-            .collect()
+        let (owner, handovers) = match self.restarts.last() {
+            Some(restarted) => (&restarted.owner, &restarted.handovers),
+            None => (&self.owner, &self.handovers),
+        };
+        std::iter::once(owner).chain(handovers).cloned().collect()
     }
 
     pub fn owner_key(&self) -> &DirectoryEntry {
-        self.handovers.last().unwrap_or(&self.owner)
+        match self.restarts.last() {
+            Some(restarted) => restarted.handovers.last().unwrap_or(&restarted.owner),
+            None => self.handovers.last().unwrap_or(&self.owner),
+        }
     }
 
     pub fn names_owner_key(&self, fingerprint: Fingerprint) -> bool {
+        let restarted = self
+            .restarts
+            .iter()
+            .flat_map(|restarted| std::iter::once(&restarted.owner).chain(&restarted.handovers));
         std::iter::once(&self.owner)
             .chain(&self.handovers)
+            .chain(restarted)
             .any(|entry| entry.fingerprint() == fingerprint)
+    }
+
+    pub fn was_restarted(&self) -> bool {
+        !self.restarts.is_empty()
+    }
+
+    pub fn restarted_since(&self, fingerprint: Fingerprint) -> bool {
+        self.names_owner_key(fingerprint)
+            && !self
+                .owner_keys()
+                .iter()
+                .any(|entry| entry.fingerprint() == fingerprint)
+    }
+
+    fn ended_recovery_keys(&self) -> Vec<Fingerprint> {
+        self.restarts
+            .iter()
+            .filter_map(RestartedOwner::ended_recovery_key)
+            .collect()
     }
 
     pub fn org(&self) -> OrgId {
@@ -180,6 +218,7 @@ impl OrgRoster {
             owner: identity,
             pin,
             trust,
+            ended_recovery_keys: self.ended_recovery_keys(),
         })
     }
 
@@ -198,7 +237,8 @@ impl OrgRoster {
 
     pub fn admits_recovery_key(&self, statement: &OrgRecoveryKeyStatement) -> Result<(), KeyError> {
         let owner = self.owner_key();
-        statement.check(self.genesis.org, owner.account(), owner.keys())
+        statement.check(self.genesis.org, owner.account(), owner.keys())?;
+        statement.check_not_ended(&self.ended_recovery_keys())
     }
 
     pub fn admits_policy(&self, policy: &OrgPolicy) -> Result<(), KeyError> {
@@ -225,6 +265,7 @@ impl OrgRoster {
             v: FORMAT_VERSION,
             owner: ByteBuf::from(self.owner.to_cbor()),
             genesis: ByteBuf::from(encode(&self.genesis.wire(true))),
+            restarts: self.restarts.iter().map(RestartedOwner::wire).collect(),
             handovers: self
                 .handovers
                 .iter()
@@ -243,12 +284,12 @@ impl OrgRoster {
         }
         let owner = DirectoryEntry::from_cbor(&wire.owner)?;
         let genesis = OrgGenesis::from_wire(decode_canonical(&wire.genesis, MAX_ORG_GENESIS_LEN)?)?;
-        let handovers = wire
-            .handovers
+        let restarts = wire
+            .restarts
             .iter()
-            .map(|entry| DirectoryEntry::from_cbor(entry))
+            .map(RestartedOwner::from_wire)
             .collect::<Result<_, _>>()?;
-        Self::chained(genesis, owner, handovers)
+        Self::chained(genesis, owner, read_entries(&wire.handovers)?, restarts)
     }
 }
 
@@ -259,6 +300,7 @@ pub struct VerifiedRoster {
     owner: VerifiedIdentity,
     pin: Pin,
     trust: Trust,
+    ended_recovery_keys: Vec<Fingerprint>,
 }
 
 impl VerifiedRoster {
@@ -280,6 +322,10 @@ impl VerifiedRoster {
 
     pub fn trust(&self) -> Trust {
         self.trust
+    }
+
+    pub(crate) fn ended_recovery_keys(&self) -> &[Fingerprint] {
+        &self.ended_recovery_keys
     }
 }
 
@@ -478,7 +524,11 @@ pub struct OrgCreation {
 
 impl OrgCreation {
     pub fn new(roster: OrgRoster, policy: OrgPolicy) -> Result<Self, KeyError> {
-        if policy.seq != 1 || policy.prev_hash.is_some() || !roster.handovers.is_empty() {
+        if policy.seq != 1
+            || policy.prev_hash.is_some()
+            || !roster.handovers.is_empty()
+            || !roster.restarts.is_empty()
+        {
             return Err(KeyError::Malformed);
         }
         roster.admits_policy(&policy)?;
@@ -520,6 +570,26 @@ fn check_owner_keys(keys: &IdentityKeys, entry: &DirectoryEntry) -> Result<(), K
     Ok(())
 }
 
+fn check_chain(chain: &[DirectoryEntry], seen: &mut HashSet<Fingerprint>) -> Result<(), KeyError> {
+    let first = chain.first().ok_or(KeyError::Malformed)?;
+    Pin::trust_on_first_use(first)?.0.check(chain)?;
+    let mut expected = Some(first.seq());
+    for entry in chain {
+        if Some(entry.seq()) != expected || !seen.insert(entry.fingerprint()) {
+            return Err(KeyError::Malformed);
+        }
+        expected = entry.seq().checked_add(1);
+    }
+    Ok(())
+}
+
+fn read_entries(entries: &[ByteBuf]) -> Result<Vec<DirectoryEntry>, KeyError> {
+    entries
+        .iter()
+        .map(|entry| DirectoryEntry::from_cbor(entry))
+        .collect()
+}
+
 fn check_name(name: &str) -> Result<(), KeyError> {
     if name.trim().is_empty() || name.len() > MAX_ORG_NAME_LEN || name.chars().any(char::is_control)
     {
@@ -546,6 +616,8 @@ struct WireRoster {
     v: u64,
     owner: ByteBuf,
     genesis: ByteBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    restarts: Vec<WireRestarted>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     handovers: Vec<ByteBuf>,
 }

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 pub use obsidian_keys::{
-    DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgOwnerHandover, OrgPolicy, OrgRoster,
-    PolicyRules,
+    DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgOwnerHandover, OrgOwnerRestart, OrgPolicy,
+    OrgRoster, PolicyRules,
 };
 use obsidian_vault::{ID_LEN, VaultId, VaultStore};
 
@@ -138,6 +138,22 @@ pub fn hand_over_request(
         &format!("/orgs/{}/owner-key", HEXLOWER.encode(&org.0)),
         stamp,
         handover.to_cbor(),
+    )
+}
+
+pub fn restart_owner_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    restart: &OrgOwnerRestart,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::RestartOrgOwner,
+        &format!("/orgs/{}/owner-restart", HEXLOWER.encode(&org.0)),
+        stamp,
+        restart.to_cbor(),
     )
 }
 

@@ -574,6 +574,41 @@ pub enum OrgCommand {
         policy: Option<String>,
     },
     #[command(
+        about = "Restart an organization you own when its old keys are lost for good",
+        long_about = "Restart an organization you own when its old keys are lost for good. It is refused while this device still has those keys; run `obsidian server org hand-over` then, also on another device that has them. The first run changes nothing and shows the owner's keys, the policy rules and the recovery key; a second run with the policy's hash restarts the organization with your current keys. The organization keeps its name, groups, vaults and rules. Its recovery key and every recovery enrolment end. Until a member has compared your new fingerprint with you in person or by call and confirmed it, their device accepts neither the organization's policy nor a recovery key. Vaults you share are not held back. A restart cannot be undone. A restart this device already signed is sent again unchanged. It is saved in the vault file, and version 1.1.0 or older can no longer open that file afterwards."
+    )]
+    RestartOwner {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "Hash of the organization's policy, to confirm the restart shown with it"
+        )]
+        policy: Option<String>,
+    },
+    #[command(
+        about = "Confirm an organization owner who started again with new keys",
+        long_about = "Confirm an organization owner who started again with new keys because the old ones were lost. Without options it confirms no restart and shows the keys this device trusted, the keys the server shows now and the policy rules. Ask the owner for their fingerprint in person or by call, then pass it with the policy's hash. A wrong or older fingerprint and the hash of another policy are refused, and so is a policy older than the last one this device saw. Afterwards this device never accepts the earlier keys again, and your recovery enrolments in the organization have ended."
+    )]
+    ConfirmOwner {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "64-character lowercase hex fingerprint the owner told you in person or by call"
+        )]
+        owner_fingerprint: Option<String>,
+        #[arg(
+            long,
+            value_name = "HEX",
+            requires = "owner_fingerprint",
+            help = "Hash of the organization's policy, to confirm the rules shown with it"
+        )]
+        policy: Option<String>,
+    },
+    #[command(
         subcommand,
         about = "See or withdraw an organization's recovery access to your account"
     )]

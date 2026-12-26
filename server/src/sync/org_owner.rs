@@ -4,7 +4,8 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_keys::{
-    KeyError, OrgId, OrgOwnerHandover, OrgPolicy, OrgRecoveryKeyStatement, OrgRoster,
+    KeyError, OrgId, OrgOwnerHandover, OrgOwnerRestart, OrgPolicy, OrgRecoveryKeyStatement,
+    OrgRoster, PublishedOrgRecoveryKey,
 };
 use obsidian_sync::org::OrgList;
 
@@ -98,6 +99,69 @@ pub async fn hand_over(
             .await?;
     }
     supersede_stale_policy(&mut ledger, &principal, handover.policy()).await?;
+    ledger.commit().await?;
+    Ok(cbor(StatusCode::OK, next.to_cbor()))
+}
+
+pub async fn restart(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let org = OrgId(route_id(&id)?);
+    let restart = OrgOwnerRestart::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    let mut ledger = state.writable_ledger().await?;
+    let stored = owned_by(&mut *ledger.tx, &principal, org).await?;
+    let roster = OrgRoster::from_cbor(&stored.roster).map_err(|_| SyncFailure::internal())?;
+    let policy = OrgPolicy::from_cbor(&stored.policy).map_err(|_| SyncFailure::internal())?;
+    let published = published_key(&stored.recovery_key)?;
+    if restart.is_newest_in(&roster) && policy == *restart.policy() {
+        return Ok(cbor(StatusCode::OK, stored.roster));
+    }
+    if roster.names_owner_key(restart.entry().fingerprint()) {
+        return Err(SyncFailure::conflict());
+    }
+    let registry = state
+        .registry_cache
+        .current(&mut ledger.tx, principal.account)
+        .await?;
+    if !registry.succeeds_identity(
+        roster.owner_key().fingerprint(),
+        restart.entry().fingerprint(),
+    ) {
+        return Err(SyncFailure::forbidden());
+    }
+    let recovery_key = published.as_ref().map(PublishedOrgRecoveryKey::key);
+    let next = roster
+        .restart(&policy, recovery_key, &restart)
+        .map_err(refusal)?;
+    if !db::hand_over(&mut *ledger.tx, policy.seq(), &next, restart.policy()).await? {
+        return Err(SyncFailure::conflict());
+    }
+    let mut events = vec![Event::OrgOwnerKeyRestarted];
+    if published.is_some() {
+        db::set_recovery_key(&mut *ledger.tx, org, None).await?;
+        events.push(Event::OrgRecoveryKeyRemoved);
+    }
+    for event in events {
+        ledger
+            .append_for_org(
+                event,
+                org,
+                Some(principal.owner),
+                Some(principal.device),
+                None,
+            )
+            .await?;
+    }
+    supersede_stale_policy(&mut ledger, &principal, restart.policy()).await?;
     ledger.commit().await?;
     Ok(cbor(StatusCode::OK, next.to_cbor()))
 }

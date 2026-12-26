@@ -1,6 +1,7 @@
 pub mod org;
 pub mod org_owner;
 pub mod org_recovery;
+pub mod org_restart;
 
 use obsidian_account::SecretKey;
 use obsidian_sync::auth::{account_email_request, normalize_email};
