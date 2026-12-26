@@ -79,7 +79,7 @@ const SORTS: [Sort, string][] = [
   ['title', 'Title'],
   ['created', 'Date created']
 ];
-const WIDTHS = { sidebar: [200, 320, 248], list: [320, 480, 417] };
+const WIDTHS = { sidebar: [200, 320, 248], list: [320, 480, 416] };
 const SYNC_LABEL: Record<Sync, string> = {
   local: 'This device only',
   syncing: 'Syncing',
