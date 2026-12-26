@@ -1,11 +1,12 @@
 use obsidian_keys::{EmergencyGrantId, MIN_WAITING_PERIOD_SECS, VaultKey};
 use obsidian_server::account::deletion::erase_account;
-use obsidian_server::account::operator::schedule_deletion;
+use obsidian_server::account::operator::{OperatorError, schedule_deletion};
 use obsidian_server::audit::Ledger;
 use obsidian_server::operator::identity::{
     OperatorIdentityDeleteRequest, OperatorIdentityNotice, OperatorIdentityNoticesResponse,
 };
 use obsidian_server::operator::keys;
+use obsidian_server::store::busy;
 use obsidian_server::store::deletion::Erased;
 use obsidian_server::store::hosted::{
     NOTICE_KEPT_SECS, NoticeKind, delete_old_notices, notices, record_notice,
@@ -249,7 +250,14 @@ fn a_reader_paging_during_writes_sees_every_notice_once() {
             .enumerate()
             .map(|(index, (_, id))| {
                 let (db, id) = (pools[index % 2].clone(), *id);
-                rt.spawn(async move { schedule_deletion(&db, id).await.unwrap() })
+                rt.spawn(async move {
+                    loop {
+                        match schedule_deletion(&db, id).await {
+                            Err(OperatorError::Database(error)) if busy(&error) => {}
+                            done => break done.unwrap(),
+                        }
+                    }
+                })
             })
             .collect();
         rt.block_on(async { tokio::time::sleep(std::time::Duration::from_millis(300)).await });
