@@ -7,7 +7,7 @@ import android.view.SurfaceView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -17,11 +17,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import gg.scala.obsidian.android.BuildConfig
 import gg.scala.obsidian.android.scan.KitCamera
 import gg.scala.obsidian.android.ui.theme.Space
+
+private const val VIEWFINDER_SHARE = 0.55f
 
 @Composable
 fun ScanKitScreen(onBack: () -> Unit, onScanned: (ByteArray) -> Unit) {
@@ -77,7 +81,7 @@ private fun Viewfinder(onScanned: (ByteArray) -> Unit, onFailure: () -> Unit) {
         },
         modifier = Modifier
             .padding(top = Space.medium)
-            .fillMaxWidth()
+            .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * VIEWFINDER_SHARE)
             .aspectRatio(if (camera.turned) 1 / across else across),
     )
 }
