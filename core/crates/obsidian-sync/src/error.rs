@@ -47,6 +47,10 @@ pub enum SyncError {
     NotRemovable,
     #[error("the device was already removed from the account")]
     AlreadyRemoved,
+    #[error(
+        "the account has new keys, but its password was changed on another device; repeat this on the device with the new password"
+    )]
+    PasswordChangedElsewhere,
     #[error(transparent)]
     Vault(#[from] VaultError),
     #[error(transparent)]

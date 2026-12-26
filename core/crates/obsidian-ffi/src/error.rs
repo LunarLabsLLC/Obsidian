@@ -164,6 +164,10 @@ pub enum ObsidianError {
     MasterPasswordRequired,
     #[error("the device was already removed from the account")]
     DeviceAlreadyRemoved,
+    #[error(
+        "the device was removed, but the password of this account was changed on another device; repeat the removal on the device with the new password"
+    )]
+    PasswordChangedElsewhere,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -383,6 +387,7 @@ impl From<SyncError> for ObsidianError {
             SyncError::NoSecretKey => Self::InvalidData,
             SyncError::NotRemovable => Self::NotAllowed,
             SyncError::AlreadyRemoved => Self::DeviceAlreadyRemoved,
+            SyncError::PasswordChangedElsewhere => Self::PasswordChangedElsewhere,
             SyncError::Tampered
             | SyncError::MissingVault
             | SyncError::Vault(

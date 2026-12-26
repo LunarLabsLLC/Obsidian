@@ -6,6 +6,10 @@ use obsidian_vault::{AccountCredential, DeviceId, RotationRecovery, Unlock, Vaul
 
 use super::*;
 
+mod elsewhere;
+mod organization;
+mod posing;
+
 const EPOCHS: &str = "/v1/epochs";
 const CHANGE_START: &str = "/v1/auth/opaque/change/start";
 const CHANGE_FINISH: &str = "/v1/auth/opaque/change/finish";
@@ -35,7 +39,7 @@ impl Place {
         let phone = self.accept(&offer).unwrap();
         phone.store.sync_now(self.wire.clone()).unwrap();
         self.phone.store.sync_now(self.wire.clone()).unwrap();
-        self.forget_logins();
+        self.rest();
         (phone, scan.device_id())
     }
 
@@ -46,6 +50,7 @@ impl Place {
                 .await
                 .unwrap();
         });
+        self.forget_logins();
     }
 
     fn forget_logins(&self) {
@@ -66,10 +71,20 @@ impl Place {
     }
 
     fn remove_over(&self, phone: &Phone, device: &str, wire: Arc<dyn SyncTransport>) -> Removed {
+        self.remove_as(phone, device, MASTER_PASSWORD, wire)
+    }
+
+    fn remove_as(
+        &self,
+        phone: &Phone,
+        device: &str,
+        password: &[u8],
+        wire: Arc<dyn SyncTransport>,
+    ) -> Removed {
         self.rest();
         phone.store.revoke_device(
             device.to_owned(),
-            self.credential(MASTER_PASSWORD),
+            self.credential(password),
             None,
             None,
             None,
@@ -79,7 +94,12 @@ impl Place {
     }
 
     fn fresh_sign_in(&self) -> Result<Phone, ObsidianError> {
+        self.fresh_sign_in_with(MASTER_PASSWORD)
+    }
+
+    fn fresh_sign_in_with(&self, password: &[u8]) -> Result<Phone, ObsidianError> {
         self.rest();
+        let password = || password.to_vec().into();
         let phone = Phone::new();
         if self.hosted {
             let (sign_in, account) = entered(&self.wire, self.person);
@@ -112,6 +132,20 @@ impl Place {
             Unlock::Account(credential),
         )
         .unwrap()
+    }
+
+    fn restarted(&self) -> Phone {
+        self.phone.store.lock();
+        let path = self.phone._dir.0.join("vault.sqlite");
+        let phone = Phone {
+            store: ObsidianStore::new(path.to_str().unwrap().to_owned()),
+            _dir: Dir(temp_dir()),
+        };
+        phone
+            .store
+            .unlock(self.credential(MASTER_PASSWORD))
+            .unwrap();
+        phone
     }
 
     fn log_in(&self, password: &str) -> Result<AccountLogin, SessionError> {
@@ -478,24 +512,28 @@ fn interrupted_at(step: &'static str) {
                 step.starts_with("/v1/auth/opaque/change") || (step == EPOCHS && reached)
             );
             let password = std::str::from_utf8(MASTER_PASSWORD).unwrap();
-            assert!(place.log_in(password).unwrap().root_key().is_ok());
+            let login = place.log_in(password).unwrap();
+            assert!(login.root_key().is_ok());
 
-            place.phone.store.lock();
-            let path = place.phone._dir.0.join("vault.sqlite");
-            let again = Phone {
-                store: ObsidianStore::new(path.to_str().unwrap().to_owned()),
-                _dir: Dir(temp_dir()),
-            };
-            again
-                .store
-                .unlock(place.credential(MASTER_PASSWORD))
-                .unwrap();
+            let again = place.restarted();
             let staged = landed || step == EPOCHS;
             assert_eq!(again.store.revocation_unfinished(), Ok(staged));
             assert_eq!(
                 again.store.unfinished_device_removal(),
                 Ok(staged.then(|| device.clone()))
             );
+            if step == EPOCHS {
+                let identity = login.finished.identity.unwrap();
+                let (_, sign_in) = obsidian_vault::sign_in_identity_device(&identity).unwrap();
+                assert_eq!(
+                    place.remove(&again, &HEXLOWER.encode(&sign_in.0)).err(),
+                    Some(ObsidianError::NotAllowed)
+                );
+                assert_eq!(
+                    again.store.unfinished_device_removal(),
+                    Ok(Some(device.clone()))
+                );
+            }
             let shown = place.remove(&again, &device).unwrap();
             assert!(!place.is_active(&device));
             assert_eq!(again.store.unfinished_device_removal(), Ok(None));
@@ -533,6 +571,36 @@ fn a_removal_interrupted_before_the_new_credential_can_be_finished_after_a_resta
 #[test]
 fn a_removal_interrupted_at_the_new_credential_can_be_finished_after_a_restart() {
     interrupted_at(CHANGE_FINISH);
+}
+
+#[test]
+fn a_removal_that_only_loses_the_last_read_is_done() {
+    for refused in [false, true] {
+        everywhere(|place| {
+            let (_, device) = place.paired();
+            let mut changed = false;
+            let failing = place.between(move |wire, request| {
+                if changed {
+                    return match refused {
+                        true => Ok(SyncResponse {
+                            status: 503,
+                            body: Vec::new(),
+                        }),
+                        false => Err(SyncTransportError::Failed),
+                    };
+                }
+                changed = path(wire, &request) == CHANGE_FINISH;
+                wire.send(request)
+            });
+            let shown = place.remove_over(&place.phone, &device, failing).unwrap();
+            assert!(!place.is_active(&device));
+            assert_eq!(place.phone.store.unfinished_device_removal(), Ok(None));
+            let pending = place.phone.store.pending_new_recovery_key();
+            assert_eq!(pending.unwrap().unwrap().grouped(), shown.grouped());
+            place.item(&place.phone, "after");
+            place.fresh_sign_in().unwrap();
+        });
+    }
 }
 
 #[test]
@@ -635,54 +703,6 @@ fn two_removals_that_meet_before_the_new_credential_both_finish() {
 #[test]
 fn two_removals_that_meet_at_the_new_credential_both_finish() {
     both_removals_finish(CHANGE_FINISH);
-}
-
-fn the_other_password_is_kept(when: &'static str) {
-    everywhere(|place| {
-        let (_, device) = place.paired();
-        let helper = Arc::clone(place);
-        let racing = place.at_once(when, move || helper.change_password());
-        let refused = place.remove_over(&place.phone, &device, racing).err();
-        let expected = if place.hosted {
-            ObsidianError::SignInExpired
-        } else {
-            ObsidianError::WrongCredential
-        };
-        assert_eq!(refused, Some(expected), "{when}");
-        assert!(!place.is_active(&device));
-        assert!(place.log_in(NEW_PASSWORD).unwrap().root_key().is_ok());
-        if place.hosted {
-            assert_eq!(
-                place.remove(&place.phone, &device).err(),
-                Some(ObsidianError::WrongCredential)
-            );
-        }
-        assert!(!place.phone.store.revocation_unfinished().unwrap());
-        assert!(
-            place
-                .phone
-                .store
-                .pending_new_recovery_key()
-                .unwrap()
-                .is_some()
-        );
-        place.phone.store.sync_now(place.wire.clone()).unwrap();
-        let old = std::str::from_utf8(MASTER_PASSWORD).unwrap();
-        assert_eq!(
-            place.log_in(old).err(),
-            Some(SessionError::Sync(SyncError::WrongCredential))
-        );
-    });
-}
-
-#[test]
-fn a_password_changed_before_the_new_credential_is_kept() {
-    the_other_password_is_kept(CHANGE_START);
-}
-
-#[test]
-fn a_password_changed_during_the_new_credential_is_kept() {
-    the_other_password_is_kept(CHANGE_FINISH);
 }
 
 #[test]

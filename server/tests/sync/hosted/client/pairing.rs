@@ -500,7 +500,7 @@ fn an_expired_request_stops_every_step() {
         let old = PairingJoin::new(server.to_owned(), &info, begun - TTL_MS).unwrap();
         assert_eq!(scan(text(&old)).err(), Some(ObsidianError::PairingExpired));
 
-        let short = begun - TTL_MS + 4_000;
+        let short = begun - TTL_MS + 15_000;
         let mut ending = PairingJoin::new(server.to_owned(), &info, short).unwrap();
         let known = scan(text(&ending)).unwrap();
         let code = ending.code(&mut session, now_ms).unwrap().unwrap();

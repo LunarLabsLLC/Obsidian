@@ -815,7 +815,7 @@ impl<T: Transport> Session<T> {
         Ok(landed)
     }
 
-    fn resume_landing(
+    pub(crate) fn resume_landing(
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
@@ -896,7 +896,12 @@ impl<T: Transport> Session<T> {
     ) -> Result<(), SessionError> {
         store.complete_linked_epoch(rotation)?;
         *client = Client::open(store)?;
-        self.pull(client, store)
+        match self.pull(client, store) {
+            Err(
+                SessionError::Unreachable | SessionError::Contended | SessionError::Refused { .. },
+            ) => Ok(()),
+            read => read,
+        }
     }
 }
 

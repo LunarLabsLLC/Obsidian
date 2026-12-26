@@ -56,18 +56,25 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
 
 pub fn resolve(store: &VaultStore, wanted: &str) -> Result<DeviceId, CliError> {
     let wanted = wanted.trim().to_ascii_lowercase();
-    let mut matches = store
-        .devices()
-        .into_iter()
-        .filter(|listed| listed.revoked.is_none())
-        .map(|listed| listed.device)
-        .filter(|device| wanted.len() >= 4 && hex(device.0).starts_with(&wanted));
-    match (matches.next(), matches.next()) {
-        (Some(device), None) => Ok(device),
-        (Some(_), Some(_)) => Err(CliError::Invalid(format!(
+    let matching = |revoked: bool| {
+        store
+            .devices()
+            .into_iter()
+            .filter(|listed| listed.revoked.is_some() == revoked)
+            .map(|listed| listed.device)
+            .filter(|device| wanted.len() >= 4 && hex(device.0).starts_with(&wanted))
+            .collect::<Vec<_>>()
+    };
+    let mut matches = matching(false);
+    if matches.is_empty() {
+        matches = matching(true);
+    }
+    match matches.as_slice() {
+        [device] => Ok(*device),
+        [_, _, ..] => Err(CliError::Invalid(format!(
             "{wanted} matches more than one device"
         ))),
-        (None, _) => Err(CliError::Invalid(format!("no active device {wanted}"))),
+        [] => Err(CliError::Invalid(format!("no active device {wanted}"))),
     }
 }
 

@@ -45,7 +45,8 @@ use crate::{
     AccountCreated, AccountDeletionStatusView, AccountSignUpResult, BackupInfo, Credential,
     DeviceKey, EmergencyRequestView, FolderView, NewProtection, ObsidianError, PasswordProfile,
     PasswordStrength, ProtectionLevel, RecoveryClaimView, RecoveryKeyDisplay, RestoreItemView,
-    RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, UnlockMethods, VaultView,
+    RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, SignInBehind, UnlockMethods,
+    VaultView,
 };
 
 struct Session {
@@ -496,6 +497,18 @@ impl ObsidianStore {
         })
     }
 
+    pub fn sign_in_behind(&self) -> Result<Option<SignInBehind>, ObsidianError> {
+        self.with(|session| {
+            Ok(session.store.sign_in_behind()?.map(|behind| SignInBehind {
+                removed_device: behind.removed.map(|device| hex(&device.0)),
+            }))
+        })
+    }
+
+    pub fn dismiss_sign_in_behind(&self) -> Result<(), ObsidianError> {
+        self.with(|session| Ok(session.store.set_sign_in_behind(None)?))
+    }
+
     pub fn master_password_needs_reentry(&self) -> Result<bool, ObsidianError> {
         self.with(|session| Ok(session.store.master_password_needs_reentry()))
     }
@@ -577,7 +590,10 @@ impl ObsidianStore {
                     None => error,
                 },
             );
-            if revoked.is_ok() {
+            if matches!(
+                revoked,
+                Ok(_) | Err(ObsidianError::PasswordChangedElsewhere)
+            ) {
                 session.pending_recovery_key = None;
                 session.new_recovery_key = None;
             }

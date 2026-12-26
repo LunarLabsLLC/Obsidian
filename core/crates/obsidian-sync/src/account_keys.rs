@@ -4,8 +4,8 @@ use obsidian_account::{
 };
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, SymmetricKey};
 use obsidian_vault::{
-    AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
-    VaultStore, sign_in_identity_device,
+    AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, SignInBehind,
+    SignInIdentity, Unlock, VaultError, VaultStore, sign_in_identity_device,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -46,7 +46,7 @@ impl AccountLogin {
             .map_err(|_| SyncError::WrongCredential)
     }
 
-    fn root_epoch(&self) -> Result<u64, SyncError> {
+    pub fn root_epoch(&self) -> Result<u64, SyncError> {
         self.root_key()?;
         Ok(self.slot()?.epoch())
     }
@@ -59,6 +59,13 @@ impl AccountLogin {
             .map(|identity| sign_in_identity_device(identity))
             .transpose()?
             .map(|(_, device)| device))
+    }
+
+    fn identity_opens(&self, root_key: &SymmetricKey) -> bool {
+        self.finished.identity.as_ref().is_some_and(|identity| {
+            let account = obsidian_vault::AccountId(self.account.0);
+            SignInIdentity::open(root_key, account, identity).is_ok()
+        })
     }
 }
 
@@ -103,6 +110,17 @@ impl<T: Transport> Session<T> {
         credential: AccountCredential<'_>,
         ticket: Option<&HostedTicket>,
     ) -> Result<AccountLogin, SessionError> {
+        self.login_again(server, account, credential, ticket, true)
+    }
+
+    fn login_again(
+        &mut self,
+        server: &str,
+        account: AccountId,
+        credential: AccountCredential<'_>,
+        ticket: Option<&HostedTicket>,
+        again: bool,
+    ) -> Result<AccountLogin, SessionError> {
         let server = server.trim_end_matches('/');
         let (client, request) = LoginClient::start(credential.secret_key, credential.password)
             .map_err(|_| SyncError::WrongCredential)?;
@@ -121,13 +139,18 @@ impl<T: Transport> Session<T> {
         }
         let started: LoginStartResponse = self.auth_reply(start)?;
         let outcome = finish_login(client, account, &started.profile, &started.response)?;
-        let finished = self.auth_reply(HttpRequest::cbor(
+        let finished = match self.auth_reply(HttpRequest::cbor(
             format!("{server}/v1/auth/opaque/login/finish"),
             &LoginFinishRequest {
                 login: started.login,
                 finalization: ByteBuf::from(outcome.finalization),
             },
-        ))?;
+        )) {
+            Err(SessionError::Sync(SyncError::WrongCredential)) if again => {
+                return self.login_again(server, account, credential, ticket, false);
+            }
+            finished => finished?,
+        };
         Ok(AccountLogin {
             account,
             login: started.login.into_array(),
@@ -220,15 +243,28 @@ impl<T: Transport> Session<T> {
                 }
             }
             let login = match self.login(&server, account, change.credential, ticket.take()) {
-                Err(SessionError::Sync(SyncError::WrongCredential)) if pending => {
-                    self.resume_key_rotation(client, store, rotation)?;
-                    return Err(SyncError::WrongCredential.into());
+                Err(SessionError::Sync(SyncError::WrongCredential)) => {
+                    if self.resume_landing(client, store)? {
+                        let removed = store.unfinished_revocation()?;
+                        store.set_sign_in_behind(Some(SignInBehind { removed }))?;
+                        self.complete_key_rotation(client, store, rotation)?;
+                    }
+                    let finished = store.sign_in_behind()?.is_some() && !change.removes(store);
+                    return Err(match finished {
+                        true => SyncError::PasswordChangedElsewhere,
+                        false => SyncError::WrongCredential,
+                    }
+                    .into());
                 }
                 login => login?,
             };
             let server_epoch = login.root_epoch()?;
             let sign_in = login.sign_in_device()?;
-            if change.revoke.is_some() && change.revoke == sign_in {
+            if change.revoke.is_some()
+                && change.revoke == sign_in
+                && (login.identity_opens(&login.root_key()?)
+                    || login.identity_opens(&store.next_account_root_key(change.credential)?.0))
+            {
                 return Err(SyncError::NotRemovable.into());
             }
             let removing = change.removes(store);
@@ -263,6 +299,7 @@ impl<T: Transport> Session<T> {
                     changed => changed?,
                 }
             }
+            store.set_sign_in_behind(None)?;
             if landed {
                 self.complete_key_rotation(client, store, rotation)?;
             }

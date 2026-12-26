@@ -164,9 +164,12 @@ class EndToEndTest {
 
         assertFailsWith<ObsidianException.NotFound> { remove() }
         assertEquals(null, store.unfinishedDeviceRemoval())
+        assertEquals(null, store.signInBehind())
+        store.dismissSignInBehind()
         store.lock()
         assertFailsWith<ObsidianException.Locked> { remove() }
         assertFailsWith<ObsidianException.Locked> { store.unfinishedDeviceRemoval() }
+        assertFailsWith<ObsidianException.Locked> { store.signInBehind() }
     }
 
     @Test

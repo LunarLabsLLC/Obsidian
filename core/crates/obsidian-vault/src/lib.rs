@@ -61,9 +61,9 @@ pub use store::{
     MAX_RESEAL_ATTEMPTS, MAX_SERVICE_PIN_LEN, Monotonic, OrgRecoveryKeyTrust, OrgTrustError,
     OrgView, OwnerHandover, PendingEpoch, PendingIdentity, PreparedVault, Protection,
     RecoverySetter, ReleasedVault, ResealPlan, ResealSwap, Rotation, RotationPassword,
-    RotationRecovery, ServicePin, ServiceReader, SignInIdentity, StagedVault, SyncRecord,
-    SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock, UnlockMethods, VaultStore,
-    sign_in_identity_device,
+    RotationRecovery, ServicePin, ServiceReader, SignInBehind, SignInIdentity, StagedVault,
+    SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState, Unlock, UnlockMethods,
+    VaultStore, sign_in_identity_device,
 };
 pub use store::{BreachConsent, BreachScan, BreachSchedule};
 

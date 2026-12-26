@@ -7,16 +7,16 @@ use zeroize::Zeroizing;
 
 use super::*;
 
-const HEADS: &str = "/v1/heads";
+pub(super) const HEADS: &str = "/v1/heads";
 
-struct Paired<'a> {
+pub(super) struct Paired<'a> {
     place: &'a Place,
     key: SigningKey,
-    qr: PairingQr,
+    pub(super) qr: PairingQr,
 }
 
 impl<'a> Paired<'a> {
-    fn new(place: &'a Place) -> Self {
+    pub(super) fn new(place: &'a Place) -> Self {
         let key = SigningKey::generate().unwrap();
         let nonce = [9; 32];
         let qr = PairingQr::new(
@@ -104,7 +104,7 @@ impl<'a> Paired<'a> {
         self.signed(SyncMethod::Post, CHECK, body)
     }
 
-    fn signed(&self, method: SyncMethod, path: &str, body: Vec<u8>) -> u16 {
+    pub(super) fn signed(&self, method: SyncMethod, path: &str, body: Vec<u8>) -> u16 {
         let account = HEXLOWER.decode(self.place.created.account_id.as_bytes());
         let proof = RequestProof::sign(
             &self.key,
