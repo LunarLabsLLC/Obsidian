@@ -175,7 +175,7 @@ fun ObsidianApp(
     val onFolds = state.route == Route.WELCOME || state.route == Route.UNLOCK
     val wide = wideWindow()
     val keyboard = keyboardShare()
-    val folds = { if (!onFolds) 0f else if (wide) 1f - keyboard() else 1f }
+    val folds = { if (onFolds) 1f - keyboard() else 0f }
     LightSystemBars(status = folds() < 0.5f && !LocalDarkTheme.current, navigation = !LocalDarkTheme.current)
     Box(modifier.fillMaxSize().background(colors.bgSurface)) {
         if (onFolds) {
