@@ -526,6 +526,12 @@ pub async fn store_sign_in_identity(
         return Err(SyncFailure::invalid());
     }
     let mut ledger = state.writable_ledger().await?;
+    let stored = accounts::sign_in_material(&mut *ledger.tx, principal.owner)
+        .await?
+        .and_then(|material| material.identity);
+    if stored.is_some_and(|stored| stored[..] != request.identity[..]) {
+        return Err(SyncFailure::conflict());
+    }
     accounts::set_sign_in(
         &mut *ledger.tx,
         principal.owner,
