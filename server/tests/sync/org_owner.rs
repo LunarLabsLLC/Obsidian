@@ -10,7 +10,7 @@ use obsidian_keys::{
     DirectoryEntry, IdentityKeys, OrgId, OrgOwnerHandover, OrgPolicy, OrgRecoveryKey,
     OrgRecoveryKeyStatement, OrgRoster, PolicyRules, PublishedOrgRecoveryKey,
 };
-use obsidian_sync::org::{OrgGroupCreateRequest, OrgGroupId};
+use obsidian_sync::org::{OrgGroupCreateRequest, OrgGroupId, OrgList};
 use obsidian_sync::org_owner::{Confirmed, HandOver, OrgError, RecoveryKeyChoice, Unconfirmed};
 use obsidian_sync::session::SessionError;
 use obsidian_vault::{DeviceId, OrgRecoveryKeyTrust, OrgTrustError, OrgView};
@@ -995,6 +995,33 @@ fn a_connection_lost_while_checking_organizations_costs_neither_the_revocation_n
         let handed = org.hand_over(&mut session);
         assert!(matches!(handed, Ok(HandOver::Done(_))), "{route}");
     }
+}
+
+#[test]
+fn an_organization_whose_key_is_lost_does_not_make_the_device_keep_every_replaced_key() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let mut org = Org::new(&h, &mut session);
+    let mut second = pair(&mut session, &mut org.owner);
+    rotate_keys(&mut session, &mut org.owner);
+    sync(&mut session, &mut second).unwrap();
+    let left_out = Org::create(&mut session, &second);
+    let owned = vec![org.id];
+    session.transport.intercept = Some(Box::new(move |request| {
+        let owned = owned.clone();
+        request.url.ends_with("/v1/orgs").then(|| HttpResponse {
+            status: 200,
+            body: OrgList { owned }.to_cbor(),
+        })
+    }));
+    rotate_keys(&mut session, &mut second);
+    let handed = session.hand_over_org(
+        &second.client,
+        &mut second.store,
+        left_out,
+        &Confirmed::default(),
+    );
+    assert_eq!(handed, Err(OrgError::Trust(OrgTrustError::OwnerKeyMissing)));
 }
 
 #[test]

@@ -976,6 +976,31 @@ mod tests {
     }
 
     #[test]
+    fn a_signed_handover_without_the_recovery_key_never_gets_it_back() {
+        let key = FixedKey::fixed();
+        let (_fixture, mut owner, recovery_key, org) = owner(&key);
+        let held = org.signed(1);
+        org.receive(&mut owner, None, Some(held.clone())).unwrap();
+        rotate(&mut owner, &key, &recovery_key);
+        let PublishedOrgRecoveryKey::Signed(statement) = &held else {
+            unreachable!()
+        };
+        let removed = owner
+            .sign_org_handover(&org.roster, &org.policy, Some(statement), None)
+            .unwrap();
+        assert_eq!(removed.as_ref().unwrap().recovery_key(), None);
+        let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
+        assert_eq!(
+            view.handover,
+            OwnerHandover::Signed {
+                recovery_key: None,
+                last: true,
+            }
+        );
+        assert_eq!(sign(&mut owner, &org, Some(&held)), Ok(removed));
+    }
+
+    #[test]
     fn a_policy_this_device_did_not_confirm_stays_unconfirmed_until_it_is_signed() {
         let key = FixedKey::fixed();
         let (_fixture, mut owner, recovery_key, mut org) = owner(&key);
