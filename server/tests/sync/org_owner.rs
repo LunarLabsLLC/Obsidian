@@ -1,3 +1,5 @@
+mod restart;
+
 use super::epochs::{reopen, rotate_keys};
 use super::held_requests::signed;
 use super::org_recovery::{Member, enrol, get_key, list as enrolments, put_key, superseded};

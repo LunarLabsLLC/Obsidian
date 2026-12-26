@@ -55,7 +55,15 @@ impl OrgRecoveryKeyStatement {
     pub fn verify(&self, roster: &VerifiedRoster) -> Result<&OrgRecoveryPublic, KeyError> {
         let owner = roster.owner();
         self.check(roster.org(), owner.account(), owner.keys())?;
+        self.check_not_ended(roster.ended_recovery_keys())?;
         Ok(&self.key)
+    }
+
+    pub(crate) fn check_not_ended(&self, ended: &[Fingerprint]) -> Result<(), KeyError> {
+        if ended.contains(&self.key.fingerprint()) {
+            return Err(KeyError::WrongKey);
+        }
+        Ok(())
     }
 
     pub(crate) fn check(

@@ -153,6 +153,19 @@ pub fn execute(
             };
             server::org_owner::hand_over(store, org.as_deref(), recovery_key, policy.as_deref())
         }
+        Command::Server(ServerCommand::Org(OrgCommand::RestartOwner { org, policy })) => {
+            server::org_restart::restart_owner(store, org, policy.as_deref())
+        }
+        Command::Server(ServerCommand::Org(OrgCommand::ConfirmOwner {
+            org,
+            owner_fingerprint,
+            policy,
+        })) => server::org_restart::confirm_owner(
+            store,
+            org,
+            owner_fingerprint.as_deref(),
+            policy.as_deref(),
+        ),
         Command::Server(ServerCommand::Org(OrgCommand::Recovery(command))) => {
             server::org_recovery::execute(command, store)
         }

@@ -15,6 +15,7 @@ use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView, VaultStore};
 use serde_json::json;
 
 use super::org::parse_org;
+use super::org_restart::unconfirmed_owner;
 use super::{expect_ok, linked};
 use crate::args::OrgRecoveryCommand;
 use crate::commands::service_account::{own_directory, parse_fingerprint};
@@ -110,13 +111,15 @@ fn status(
     let (_, view) = Session::new(&http)
         .check_org(&client, store, org, owner)
         .map_err(|error| org_error(error, raw))?
-        .ok_or_else(|| {
-            CliError::Invalid(format!(
-                "organization {raw} does not exist, you are not a member of it, or the server runs an older version of Obsidian that shows this only to the owner; if you left it, `obsidian server org recovery revoke {raw}` still withdraws an enrolment you made"
-            ))
-        })?;
+        .ok_or_else(|| unknown_org(raw))?;
     let enrolments = own_enrolments(store, &client, &http, org, &me)?;
     Ok(report(org, &view, &enrolments))
+}
+
+pub(super) fn unknown_org(raw: &str) -> CliError {
+    CliError::Invalid(format!(
+        "organization {raw} does not exist, you are not a member of it, or the server runs an older version of Obsidian that shows this only to the owner; if you left it, `obsidian server org recovery revoke {raw}` still withdraws an enrolment you made"
+    ))
 }
 
 fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
@@ -277,7 +280,10 @@ fn push_ids(text: &mut String, ids: &[String]) {
     }
 }
 
-fn own_identity(store: &VaultStore, client: &Client) -> Result<VerifiedIdentity, CliError> {
+pub(super) fn own_identity(
+    store: &VaultStore,
+    client: &Client,
+) -> Result<VerifiedIdentity, CliError> {
     Ok(own_directory(store, AccountId(client.state().account().0))?.1)
 }
 
@@ -363,6 +369,14 @@ pub(super) fn org_error(error: OrgError, org: &str) -> CliError {
         OrgError::Session(error) => return error.into(),
         OrgError::Unreadable(error) => return unreadable(error),
         OrgError::Trust(error) => error,
+        OrgError::RestartUnsupported => {
+            return CliError::Undelivered(
+                format!(
+                    "this server is too old to restart the owner of an organization, so nothing changed there. Run `obsidian server org restart-owner {org}` again after it is updated"
+                ),
+                json!({"org": org, "state": "server-outdated"}),
+            );
+        }
         OrgError::AlreadySigned(key) => {
             let signed = key.map_or_else(
                 || "without a recovery key".to_owned(),
@@ -382,8 +396,9 @@ pub(super) fn org_error(error: OrgError, org: &str) -> CliError {
                 .to_owned(),
         ),
         OrgTrustError::OwnerKeyMissing => CliError::Damaged(format!(
-            "organization {org} belongs to your account, but this device does not have the keys that own it. Run `obsidian sync` and try again. If you replaced your account keys on another device, run `obsidian server org hand-over {org}` there. If you did neither, somebody else may have taken the organization over"
+            "organization {org} belongs to your account, but this device does not have the keys that own it. Run `obsidian sync` and try again. If you replaced your account keys on another device, run `obsidian server org hand-over {org}` there. If none of your devices has the old keys any more, `obsidian server org restart-owner {org}` shows how to go on. If you never replaced your keys, somebody else may have taken the organization over"
         )),
+        OrgTrustError::OwnerRestarted(restarted) => unconfirmed_owner(org, &restarted),
         OrgTrustError::Unverified(_) | OrgTrustError::Rollback(_) => CliError::Damaged(format!(
             "{error}; the server may have replaced it, and nothing was accepted"
         )),

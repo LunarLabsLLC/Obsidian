@@ -1,11 +1,14 @@
 use obsidian_crypto::KEY_LEN;
 use obsidian_keys::{
     Fingerprint, KeyError, OrgId, OrgPolicy, OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRoster,
-    PolicyRules, PublishedOrgRecoveryKey,
+    PolicyRules, PublishedOrgRecoveryKey, VerifiedRoster,
 };
-use obsidian_vault::{OrgTrustError, OrgView, OwnerHandover, VaultError, VaultStore};
+use obsidian_vault::{OrgTrustError, OrgView, OwnerHandover, OwnerRestart, VaultError, VaultStore};
 
-use crate::org::{OrgList, hand_over_request, list_owned_request, policy_request, roster_request};
+use crate::org::{
+    OrgList, hand_over_request, list_owned_request, policy_request, restart_owner_request,
+    roster_request,
+};
 use crate::org_recovery::key_request;
 use crate::session::{HttpRequest, Session, SessionError, Transport, refused, stamp};
 use crate::{Client, ClientRequest};
@@ -22,6 +25,8 @@ pub enum OrgError {
     Trust(#[from] OrgTrustError),
     #[error("this device already signed the handover with another choice of recovery key")]
     AlreadySigned(Option<Fingerprint>),
+    #[error("the server cannot restart the owner of an organization")]
+    RestartUnsupported,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +120,32 @@ pub enum HandOver {
     Confirm(Unconfirmed),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartPreview {
+    pub roster: VerifiedRoster,
+    pub known_key: bool,
+    pub policy: OrgPolicy,
+    pub recovery_key: Option<Fingerprint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestartOwner {
+    Current,
+    HandOver,
+    Confirm(Box<RestartPreview>),
+    Done {
+        view: Box<OrgView>,
+        ended_key: Option<Fingerprint>,
+    },
+}
+
+fn gone() -> SessionError {
+    SessionError::Refused {
+        status: 404,
+        code: None,
+    }
+}
+
 impl<T: Transport> Session<T> {
     pub fn owned_orgs(
         &mut self,
@@ -137,19 +168,51 @@ impl<T: Transport> Session<T> {
         org: OrgId,
         owner_fp: Option<Fingerprint>,
     ) -> Result<Option<(PublishedOrg, OrgView)>, OrgError> {
-        let mut reads = 1;
-        loop {
-            let Some(published) = self.read_org(client, store, org)? else {
-                return Ok(None);
-            };
-            match store.receive_org(
+        self.read_checked(client, store, org, |store, published| {
+            store.receive_org(
                 org,
                 owner_fp,
                 &published.roster,
                 published.policy.clone(),
                 published.recovery_key.clone(),
-            ) {
-                Ok(view) => return Ok(Some((published, view))),
+            )
+        })
+    }
+
+    pub fn confirm_org_owner(
+        &mut self,
+        client: &Client,
+        store: &mut VaultStore,
+        org: OrgId,
+        owner_fp: Fingerprint,
+        policy: [u8; KEY_LEN],
+    ) -> Result<Option<OrgView>, OrgError> {
+        let checked = self.read_checked(client, store, org, |store, published| {
+            store.confirm_org_owner(
+                org,
+                (owner_fp, policy),
+                &published.roster,
+                published.policy.clone(),
+                published.recovery_key.clone(),
+            )
+        })?;
+        Ok(checked.map(|(_, view)| view))
+    }
+
+    fn read_checked<R>(
+        &mut self,
+        client: &Client,
+        store: &mut VaultStore,
+        org: OrgId,
+        check: impl Fn(&mut VaultStore, &PublishedOrg) -> Result<R, OrgTrustError>,
+    ) -> Result<Option<(PublishedOrg, R)>, OrgError> {
+        let mut reads = 1;
+        loop {
+            let Some(published) = self.read_org(client, store, org)? else {
+                return Ok(None);
+            };
+            match check(store, &published) {
+                Ok(checked) => return Ok(Some((published, checked))),
                 Err(OrgTrustError::Unverified(_)) if reads < MAX_ORG_READS => reads += 1,
                 Err(error) => return Err(error.into()),
             }
@@ -212,10 +275,6 @@ impl<T: Transport> Session<T> {
         org: OrgId,
         confirmed: &Confirmed,
     ) -> Result<HandOver, OrgError> {
-        let gone = || SessionError::Refused {
-            status: 404,
-            code: None,
-        };
         let mut sent = None;
         let mut dropped_keys = Vec::new();
         loop {
@@ -260,5 +319,68 @@ impl<T: Transport> Session<T> {
                 dropped_keys.push(key.fingerprint());
             }
         }
+    }
+
+    pub fn restart_org_owner(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        org: OrgId,
+        policy: Option<[u8; KEY_LEN]>,
+    ) -> Result<RestartOwner, OrgError> {
+        self.pull(client, store)?;
+        let (published, step) = self
+            .read_checked(client, store, org, |store, published| {
+                store.sign_org_restart(
+                    org,
+                    &published.roster,
+                    &published.policy,
+                    published.key(),
+                    policy,
+                )
+            })?
+            .ok_or_else(gone)?;
+        let recovery_key = published.key().map(OrgRecoveryPublic::fingerprint);
+        let restart = match step {
+            OwnerRestart::Signed(restart) => restart,
+            OwnerRestart::KeyHeld => {
+                let (_, view) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
+                return Ok(match view.handover {
+                    OwnerHandover::Current => RestartOwner::Current,
+                    OwnerHandover::Due | OwnerHandover::Signed { .. } => RestartOwner::HandOver,
+                });
+            }
+            OwnerRestart::Unconfirmed { known_key } => {
+                let newest = published.roster.owner_key().fingerprint();
+                return Ok(RestartOwner::Confirm(Box::new(RestartPreview {
+                    roster: published.roster.verify_out_of_band(org, &newest)?,
+                    known_key,
+                    policy: published.policy,
+                    recovery_key,
+                })));
+            }
+        };
+        let request = restart_owner_request(client, store, org, &restart, stamp()?)
+            .map_err(SessionError::from)?;
+        let response = self.send(HttpRequest::from_client(&request))?;
+        match response.status {
+            200 => {}
+            404 | 405 => return Err(OrgError::RestartUnsupported),
+            _ => return Err(refused(&response).into()),
+        }
+        let (_, view) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
+        let view = match view.handover {
+            OwnerHandover::Current => view,
+            OwnerHandover::Due | OwnerHandover::Signed { .. } => {
+                match self.hand_over_org(client, store, org, &Confirmed::default())? {
+                    HandOver::Done(done) => done.view,
+                    HandOver::Current | HandOver::Confirm(_) => view,
+                }
+            }
+        };
+        Ok(RestartOwner::Done {
+            view: Box::new(view),
+            ended_key: recovery_key,
+        })
     }
 }

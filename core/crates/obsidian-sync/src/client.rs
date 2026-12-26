@@ -75,6 +75,7 @@ pub(crate) enum Operation {
     CreateOrg,
     ListOwnedOrgs,
     HandOverOrg,
+    RestartOrgOwner,
     ReadOrgRoster,
     ReadOrgPolicy,
     ReadOrgAudit,
@@ -672,6 +673,7 @@ impl Client {
             | Operation::ConfirmRecovery
             | Operation::WriteOrgPolicy
             | Operation::HandOverOrg
+            | Operation::RestartOrgOwner
             | Operation::AddOrgGroupMember
             | Operation::BindOrgGroupVault => HttpMethod::Put,
             Operation::CancelRecovery

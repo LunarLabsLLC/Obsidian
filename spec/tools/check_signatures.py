@@ -911,6 +911,37 @@ def check_keys_org_owner():
                signed(bytes.fromhex(case["raw_hex"]), label, publics["first"]))
 
 
+def check_keys_org_owner_restart():
+    vectors = load_keys("org-owner-restart.json")
+    label = vectors["label"].encode()
+    publics = {name: raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"])).public_key())
+               for name, keys in vectors["identities"].items()}
+    prefix = "keys org owner restart"
+
+    def signed(statement, public, with_label=label):
+        fields = decode(statement)
+        body = check_vectors.encode({key: value for key, value in fields.items() if key != "sig"})
+        return verifies(public, fields["sig"], with_label + body)
+
+    genuine = decode(bytes.fromhex(vectors["restart"]["raw_hex"]))["restart"]
+    for name, public in publics.items():
+        expect(f"{prefix}: signed by the new key only ({name})", signed(genuine, public) == (name == "second"))
+    expect(f"{prefix}: bound to its label", not signed(genuine, publics["second"], b""))
+    others = {"signed by another key": "other", "signed by the replaced key": "first",
+              "restart signed by the replaced key": "first"}
+    for case in vectors["refused_restarts"]:
+        statement = decode(bytes.fromhex(case["raw_hex"]))["restart"]
+        expect(f"{prefix} refused: {case['name']}: signature",
+               signed(statement, publics["second"]) == (case["error"] != "signature"))
+        if case["name"] in others:
+            expect(f"{prefix} refused: {case['name']}: really by that key",
+                   signed(statement, publics[others[case["name"]]]))
+    for case in vectors["refused_rosters"]:
+        for section in decode(bytes.fromhex(case["raw_hex"]))["restarts"]:
+            expect(f"{prefix} refused: {case['name']}: statement signature",
+                   signed(section["restart"], publics[others.get(case["name"], "second")]))
+
+
 def xchacha_seal(key, nonce, plaintext, aad):
     return ChaCha20Poly1305(hchacha20(key, nonce[:16])).encrypt(bytes(4) + nonce[16:], plaintext, aad)
 
@@ -1155,6 +1186,8 @@ check_ed25519_edge_cases()
 check_keys()
 check_keys_org_recovery()
 check_keys_org_recovery_key()
+check_keys_org_owner()
+check_keys_org_owner_restart()
 check_import_export()
 check_attachment_stream()
 check_backup_chunked()
