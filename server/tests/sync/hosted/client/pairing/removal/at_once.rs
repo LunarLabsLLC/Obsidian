@@ -4,7 +4,7 @@ use obsidian_sync::auth::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
 };
 use obsidian_sync::cbor::decode_canonical;
-use obsidian_sync::{EpochRotation, SyncErrorBody};
+use obsidian_sync::{EpochRotation, SyncErrorBody, SyncErrorCode};
 use obsidian_vault::{Rotation, RotationPassword};
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -432,23 +432,67 @@ fn a_server_that_only_refuses_the_request_itself_gets_the_old_order() {
             let (_, device) = place.paired();
             place.wire.paths();
             let late = place.between(move |wire, request| match path(wire, &request).as_str() {
-                ASKS => answered(401, "unauthorized"),
-                KEYS_AT_ONCE if status == 405 => answered(status, "method-not-allowed"),
+                ASKS => Ok(SyncResponse {
+                    status: 401,
+                    body: SyncErrorBody {
+                        error: SyncErrorCode::parse("unauthorized").unwrap(),
+                        head: None,
+                        retry_after: None,
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                }),
                 KEYS_AT_ONCE => {
-                    let answer = wire.send(request);
-                    assert_eq!(answer.as_ref().unwrap().status, status);
-                    answer
+                    let answer = wire.send(request)?;
+                    assert_eq!(answer.status, 404);
+                    Ok(SyncResponse { status, ..answer })
                 }
                 _ => wire.send(request),
             });
             place.remove_over(&place.phone, &device, late).unwrap();
             assert!(!place.is_active(&device));
             let paths = place.wire.paths();
-            for once in [CHANGE_START, EPOCHS, CHANGE_FINISH] {
+            for once in [CHANGE_START, KEYS_AT_ONCE, EPOCHS, CHANGE_FINISH] {
                 let times = paths.iter().filter(|sent| *sent == once).count();
                 assert_eq!(times, 1, "{status} {once}");
             }
             place.fresh_sign_in().unwrap();
         }
     });
+}
+
+fn a_proxy_answering_unknown_paths_gets_the_old_order(older: bool) {
+    on(older, |place| {
+        for status in [200, 302, 400, 401, 403, 501] {
+            let (_, device) = place.paired();
+            place.wire.paths();
+            let strict = place.between(move |wire, request| match path(wire, &request).as_str() {
+                ASKS => Ok(SyncResponse {
+                    status,
+                    body: b"<html>unknown path</html>".to_vec(),
+                }),
+                KEYS_AT_ONCE => panic!("{status} looked like a new server"),
+                _ => wire.send(request),
+            });
+            place.remove_over(&place.phone, &device, strict).unwrap();
+            assert!(!place.is_active(&device));
+            let paths = place.wire.paths();
+            for once in [CHANGE_START, EPOCHS, CHANGE_FINISH] {
+                let times = paths.iter().filter(|sent| *sent == once).count();
+                assert_eq!(times, 1, "{status} {once}");
+            }
+            place.item(&place.phone, "after");
+            place.fresh_sign_in().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_strict_proxy_in_front_of_a_new_server_never_blocks_a_removal() {
+    a_proxy_answering_unknown_paths_gets_the_old_order(false);
+}
+
+#[test]
+fn a_strict_proxy_in_front_of_an_older_server_never_blocks_a_removal() {
+    a_proxy_answering_unknown_paths_gets_the_old_order(true);
 }
