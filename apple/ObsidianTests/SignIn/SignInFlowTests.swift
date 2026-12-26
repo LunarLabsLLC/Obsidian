@@ -38,10 +38,10 @@ final class SignInFlowTests: XCTestCase {
         browser = FakeBrowser()
     }
 
-    private func model(_ vault: FakeVault) -> AppModel {
+    private func model(_ vault: FakeVault, biometry: Biometry? = nil) -> AppModel {
         let browser = browser!
         return AppModel(
-            session: vault, watchDeviceLock: false, browser: { try await browser.open($0) }, biometry: nil
+            session: vault, watchDeviceLock: false, browser: { try await browser.open($0) }, biometry: biometry
         )
     }
 
@@ -258,6 +258,94 @@ final class SignInFlowTests: XCTestCase {
         XCTAssertFalse(model.signUpPending)
     }
 
+    func testARestartFinishesTheMoonsteadSignUp() async {
+        let vault = FakeVault()
+        vault.signUpAnswers = [.SyncTransport, .SignInOver, nil]
+        let first = model(vault)
+        await first.continueWithMoonstead()
+        await signedUp(first)
+        first.lock()
+        vault.enrolled = true
+
+        let restarted = model(vault, biometry: .faceID)
+        XCTAssertEqual(restarted.phase, .locked)
+        XCTAssertFalse(restarted.biometricUnlockReady, "a device unlock cannot finish the sign-up")
+        await restarted.unlock(password: password)
+
+        XCTAssertEqual(restarted.phase, .open)
+        XCTAssertEqual(browser.pages.count, 2)
+        XCTAssertEqual(vault.signUps.count, 3)
+        XCTAssertTrue(vault.signUps.allSatisfy { $0 == vault.signUps.first })
+        XCTAssertFalse(restarted.signUpPending)
+        XCTAssertTrue(restarted.biometricUnlockReady)
+    }
+
+    func testARestartFinishesTheSelfHostedSignUpOnTheSavedServerOnly() async {
+        let vault = FakeVault()
+        vault.signUpAnswers = [.SyncTransport, .SyncTransport, nil]
+        let first = await onSelfHosted(vault)
+        first.createAccount()
+        await signedUp(first)
+        first.lock()
+
+        let restarted = model(vault)
+        XCTAssertEqual(restarted.server, builtInServerUrl())
+        await restarted.unlock(password: password)
+        XCTAssertEqual(restarted.phase, .open, "a silent server kept the vault closed")
+        XCTAssertTrue(restarted.signUpPending)
+
+        restarted.lock()
+        await restarted.unlock(password: password)
+        XCTAssertFalse(restarted.signUpPending)
+        XCTAssertEqual(vault.signUps.map(\.server), Array(repeating: selfHosted.serverUrl, count: 3))
+        XCTAssertTrue(browser.pages.isEmpty)
+    }
+
+    func testLeavingTheAppWhileFinishingASignUpLocksTheVaultAndGoesOn() async {
+        let vault = FakeVault()
+        vault.signUpAnswers = [.SignInExpired, nil]
+        let model = model(vault)
+        await model.continueWithMoonstead()
+        browser.during = {
+            model.sceneLeftForeground()
+            XCTAssertTrue(vault.locked)
+            XCTAssertEqual(model.phase, .browser)
+            await model.cameBackToForeground()
+        }
+
+        await signedUp(model)
+
+        XCTAssertEqual(model.phase, .open)
+        XCTAssertFalse(vault.locked)
+        XCTAssertFalse(model.signUpPending)
+    }
+
+    func testAReturnInTheBackgroundNeverOpensTheVault() async {
+        let vault = FakeVault()
+        vault.signUpAnswers = [.SignInExpired]
+        let model = model(vault)
+        await model.continueWithMoonstead()
+        browser.during = { model.sceneLeftForeground() }
+
+        await signedUp(model)
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(vault.locked)
+        XCTAssertNil(model.signUpPassword)
+        XCTAssertTrue(model.signUpPending)
+    }
+
+    func testTheRecoveryKeyOpensAnAccountVaultWithoutAskingForANewPassword() async {
+        let vault = FakeVault(created: true)
+        vault.hasLocalPassword = false
+        let model = model(vault)
+
+        await model.unlock(recoveryKey: FakeVault.recoveryKey)
+
+        XCTAssertEqual(model.phase, .open)
+        XCTAssertFalse(model.enteringKey)
+    }
+
     func testWrongKeysNameTheFieldAndKeepWhatWasTyped() async {
         let vault = existing()
         vault.signInAnswers = [.WrongCredential, .SecretKeyMismatch, .SyncTransport]
@@ -319,6 +407,24 @@ final class SignInFlowTests: XCTestCase {
         XCTAssertTrue(model.usesMoonstead)
     }
 
+    func testRefusingAnotherInstanceKeepsTheCurrentOne() async {
+        let vault = FakeVault()
+        let model = await onSelfHosted(vault)
+        vault.checked = .success(
+            CheckedServer(serverUrl: "https://other.example.com", builtIn: false, signupMode: .open)
+        )
+        model.changeInstance()
+        model.address = "https://other.example.com"
+        await model.checkInstance()
+        XCTAssertNotNil(model.candidate)
+
+        model.leaveSignIn()
+
+        XCTAssertEqual(model.phase, .welcome)
+        XCTAssertNil(model.candidate)
+        XCTAssertEqual(model.server, selfHosted.serverUrl)
+    }
+
     func testTheBuiltInAddressNeedsNoWarning() async {
         let vault = FakeVault()
         vault.checked = .success(CheckedServer(serverUrl: builtInServerUrl(), builtIn: true, signupMode: .open))
@@ -349,6 +455,11 @@ final class SignInFlowTests: XCTestCase {
             (
                 "https://vault.example.com", .HostedServerRefused,
                 "vault.example.com uses an account system that this app does not support."
+            ),
+            (
+                "https://vault.example.com", .Unsupported,
+                "vault.example.com runs a version this app cannot use. "
+                    + "Update Obsidian, or ask the person who runs the server to update it."
             ),
         ]
         for (address, refusal, text) in answers {
@@ -425,20 +536,20 @@ final class SignInFlowTests: XCTestCase {
         let model = model(vault)
         await model.continueWithMoonstead()
 
-        XCTAssertFalse(model.useKit(Data("not a kit".utf8)))
-        XCTAssertNil(model.signInFault)
+        model.useKit(Data("not a kit".utf8))
+        XCTAssertEqual(model.signInFault, .kit("This is not the QR code of an Obsidian recovery kit."))
 
         vault.kit = .failure(.KitForAnotherAccount)
-        XCTAssertTrue(model.useKit(Data()))
+        model.useKit(Data())
         XCTAssertEqual(model.signInFault, .kit(Messages.kitOfAnotherAccount))
 
         vault.kit = .success(kit(for: "https://other.example.com"))
-        XCTAssertTrue(model.useKit(Data()))
+        model.useKit(Data())
         XCTAssertEqual(model.typed, SignInDraft())
         XCTAssertTrue(model.usesMoonstead)
 
         vault.kit = .success(kit(for: builtInServerUrl()))
-        XCTAssertTrue(model.useKit(Data()))
+        model.useKit(Data())
         XCTAssertNil(model.signInFault)
         XCTAssertEqual(model.typed.account, account)
         XCTAssertEqual(model.typed.secretKey, secretKey)
@@ -451,15 +562,27 @@ final class SignInFlowTests: XCTestCase {
         )
     }
 
-    func testLeavingTheAppKeepsTheStepAndClearsTheTypedSecrets() async {
+    func testLeavingTheAppKeepsTheTypedSecretsForAWhileOnly() async {
         let vault = FakeVault()
         let model = await onSelfHosted(vault)
         model.logIn()
         type(into: model)
 
-        model.sceneLeftForeground()
+        let typed = model.typed
 
+        model.sceneLeftForeground()
+        await model.cameBackToForeground()
         XCTAssertEqual(model.phase, .signIn)
+        XCTAssertEqual(model.typed, typed)
+
+        model.typedHold = .zero
+        model.sceneLeftForeground()
+        await model.cameBackToForeground()
+        XCTAssertEqual(model.phase, .signIn)
+        XCTAssertEqual(model.typed, SignInDraft(account: account))
+
+        type(into: model)
+        model.lock()
         XCTAssertEqual(model.typed, SignInDraft(account: account))
         XCTAssertEqual(model.server, selfHosted.serverUrl)
     }

@@ -58,13 +58,17 @@ return that belongs to no running sign-in is dropped. There is no custom URL sch
 provisioning profile that carries it, and the app listed under `webcredentials` in the portal's
 `apple-app-site-association`. None of these exist yet, so the browser step ends in "Moonstead did not answer".
 
-A chosen instance is only held in memory until a sign-in succeeds, so a fresh start shows the built-in server.
+A chosen instance is only held in memory until a vault exists, so a fresh start shows the built-in server.
 Vaults made here are account vaults. They open with the Secret Key and the master password, so the app keeps the
 Secret Key in the Keychain under `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, without a biometric gate, and
 never in iCloud Keychain. A vault made by an earlier version keeps opening with its master password alone.
 
-An unfinished sign-up continues after the next master password unlock while the app keeps running. After a
-relaunch the vault stays on this device only.
+A new vault keeps the address of its server beside it until the sign-up is finished. The next master password
+unlock continues there, also after a restart, and biometric unlock is not offered before that. A vault without
+such an address stays on this device only.
+
+A typed Secret Key and master password stay in memory for ten minutes after leaving the app. A lock, a cancel
+and a finished sign-in clear them.
 
 The recovery kit scanner uses VisionKit on the device and hands the text straight to the core. No simulator can
 run it.

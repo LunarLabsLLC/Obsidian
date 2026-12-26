@@ -115,11 +115,11 @@ private struct InstanceWarning: View {
                 }
                 .buttonStyle(PrimaryButtonStyle(icon: .actionConfirm))
                 .accessibilityIdentifier("use-instance")
-                Button("Keep Moonstead") {
-                    model.useInstance(nil)
+                Button("Keep \(ServerName.shown(model.server))") {
+                    model.leaveSignIn()
                 }
                 .buttonStyle(TextButtonStyle(style: .linkAction))
-                .accessibilityIdentifier("keep-moonstead")
+                .accessibilityIdentifier("keep-instance")
             }
         }
     }

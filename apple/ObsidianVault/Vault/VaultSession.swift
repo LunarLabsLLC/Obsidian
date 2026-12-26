@@ -69,6 +69,11 @@ public final class VaultSession: Vault, @unchecked Sendable {
         Biometry.available() != nil
     }
 
+    public var hasLocalPassword: Bool {
+        guard let methods = try? store.unlockMethods() else { return true }
+        return methods.password
+    }
+
     public var recoveryUnlockReady: Bool {
         guard let methods = try? store.unlockMethods() else { return false }
         return methods.recoveryKey
@@ -90,10 +95,11 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try store.accountId()
     }
 
-    public func createAccount(password: String) throws -> AccountCreated {
+    public func createAccount(password: String, server: String? = nil) throws -> AccountCreated {
         try accountGate.withLock {
             let created = try store.createAccount(password: Data(password.utf8), profile: .standard)
             do {
+                if let server { try write(server, to: pendingFile) }
                 try secretKeys.save(created.secretKey)
             } catch {
                 store.lock()
@@ -264,20 +270,34 @@ public final class VaultSession: Vault, @unchecked Sendable {
         return try? String(contentsOf: serverFile, encoding: .utf8)
     }
 
+    public var unfinishedSignUp: String? {
+        guard store.exists() else { return nil }
+        return try? String(contentsOf: pendingFile, encoding: .utf8)
+    }
+
+    private var pendingFile: URL {
+        directory.appendingPathComponent("pending-server")
+    }
+
+    private func write(_ server: String, to file: URL) throws {
+        try Data(server.utf8).write(to: file, options: [
+            .atomic, .completeFileProtectionUntilFirstUserAuthentication,
+        ])
+    }
+
     private var serverFile: URL {
         directory.appendingPathComponent("server")
     }
 
     private func remember(_ status: SyncStatus) {
         let pinned = status.registered ? status.serverUrl : nil
+        if pinned != nil { try? FileManager.default.removeItem(at: pendingFile) }
         guard pinned != linkedServer else { return }
         guard let server = pinned else {
             try? FileManager.default.removeItem(at: serverFile)
             return
         }
-        try? Data(server.utf8).write(to: serverFile, options: [
-            .atomic, .completeFileProtectionUntilFirstUserAuthentication,
-        ])
+        try? write(server, to: serverFile)
     }
 
     public func syncNow() throws -> SyncNowOutcome {

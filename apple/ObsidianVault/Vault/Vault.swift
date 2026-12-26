@@ -6,11 +6,13 @@ public protocol Vault: Sendable {
     var biometricUnlockReady: Bool { get }
     var biometricsEnrolled: Bool { get }
     var recoveryUnlockReady: Bool { get }
+    var hasLocalPassword: Bool { get }
     var linkedServer: String? { get }
+    var unfinishedSignUp: String? { get }
 
     func create(password: String) throws -> String
     func accountId() throws -> String?
-    func createAccount(password: String) throws -> AccountCreated
+    func createAccount(password: String, server: String?) throws -> AccountCreated
     func secretKey() throws -> Data
     func pendingRecoveryKey() throws -> String?
     func confirmRecoveryKey() throws

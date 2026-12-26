@@ -108,6 +108,29 @@ final class VaultSessionSyncTests: XCTestCase {
         XCTAssertNil(session.linkedServer)
     }
 
+    func testAPendingSignUpSurvivesARestartAndALocalVaultHasNone() throws {
+        let server = "https://vault.example.com"
+        _ = try session.createAccount(password: password, server: server)
+        session.lock()
+
+        let restarted = try VaultSession(directory: session.directory, service: session.service)
+        XCTAssertEqual(restarted.unfinishedSignUp, server)
+        XCTAssertFalse(restarted.hasLocalPassword)
+        try restarted.unlock(password: password)
+        XCTAssertFalse(try restarted.syncStatus().registered)
+        XCTAssertEqual(restarted.unfinishedSignUp, server, "a sign-up that never finished was forgotten")
+        restarted.lock()
+
+        let local = try VaultSession(
+            directory: directory.appendingPathComponent("local", isDirectory: true),
+            service: "gg.scala.obsidian.test.\(UUID().uuidString)"
+        )
+        _ = try local.create(password: password)
+        XCTAssertNil(local.unfinishedSignUp)
+        XCTAssertTrue(local.hasLocalPassword)
+        local.lock()
+    }
+
     func testARefusedSignInLeavesNoVaultAndNoSecretKey() throws {
         let created = try session.createAccount(password: password)
         let other = try VaultSession(

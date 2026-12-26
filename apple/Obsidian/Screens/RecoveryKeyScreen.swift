@@ -24,7 +24,7 @@ private struct RecoveryKeyShowStep: View {
         FlowScroll(error: nil) {
             VStack(alignment: .leading, spacing: Space.x20) {
                 FlowHeading(
-                    title: "Save your Recovery Key",
+                    title: kit == nil ? "Save your Recovery Key" : "Save your recovery kit",
                     text: """
                     Write it down or store it somewhere only you can reach. \
                     Obsidian shows it each time you unlock until you confirm you saved it, \
@@ -40,15 +40,15 @@ private struct RecoveryKeyShowStep: View {
                     labelled("Recovery Key", recoveryKeyBox)
                 } else {
                     recoveryKeyBox
-                }
 
-                Button {
-                    Clipboard.copy(recoveryKey)
-                    model.show(Messages.copied("Recovery Key"))
-                } label: {
-                    Text("Copy Recovery Key")
+                    Button {
+                        Clipboard.copy(recoveryKey)
+                        model.show(Messages.copied("Recovery Key"))
+                    } label: {
+                        Text("Copy Recovery Key")
+                    }
+                    .buttonStyle(TextButtonStyle())
                 }
-                .buttonStyle(TextButtonStyle())
 
                 Banner(
                     text: "The Recovery Key alone opens this vault. It is how you get back in if you forget your master password."

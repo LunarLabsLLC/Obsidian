@@ -366,13 +366,15 @@ final class FakeVault: Vault, @unchecked Sendable {
         exists ? "00000000000000000000000000000000" : nil
     }
 
-    func createAccount(password: String) throws -> AccountCreated {
+    func createAccount(password: String, server: String?) throws -> AccountCreated {
         interrupted()
         if let failure { throw failure }
         created = true
         locked = false
         pending = FakeVault.recoveryKey
         heldSecretKey = FakeVault.secretKey
+        unfinishedSignUp = server
+        hasLocalPassword = false
         return AccountCreated(accountId: "00000000000000000000000000000000", secretKey: FakeVault.secretKey)
     }
 
@@ -380,6 +382,8 @@ final class FakeVault: Vault, @unchecked Sendable {
     static let signInPage = URL(string: "https://portal.lunarlabs.dev/connect/obsidian?state=fake")!
 
     var linkedServer: String?
+    var unfinishedSignUp: String?
+    var hasLocalPassword = true
     var heldSecretKey: Data?
     var entersAs: Result<HostedAccount, ObsidianError> = .success(.new)
     var signInAnswers: [ObsidianError?] = []
@@ -459,6 +463,7 @@ final class FakeVault: Vault, @unchecked Sendable {
         syncServerUrl = server
         syncRegistered = true
         linkedServer = server
+        unfinishedSignUp = nil
     }
 
     func unlock(secretKey: Data, password: String) throws {

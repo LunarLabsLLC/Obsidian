@@ -168,8 +168,11 @@ final class AppModel: ObservableObject {
     @Published var signInFault: SignInFault?
     @Published var browserFailed = false
     var createsAccount = false
-    var signUpPending = false
     var signUpPassword: SymmetricKey?
+    var away = false
+    var typedHold = Duration.seconds(600)
+    private var typedUntil: ContinuousClock.Instant?
+    private var typedExpiry: Task<Void, Never>?
     var errand = BrowserErrand.enter
     var browserAttempt = 0
     var browserWork: Task<URL, Error>?
@@ -193,6 +196,8 @@ final class AppModel: ObservableObject {
             }
     }
 
+    var signUpPending: Bool { session.unfinishedSignUp != nil }
+
     var biometricUnlockReady: Bool {
         biometry != nil && biometricUnlockConfigured && !signUpPending
     }
@@ -207,10 +212,10 @@ final class AppModel: ObservableObject {
         failure = nil
         let era = generation
         let createsAccount = createsAccount
-        signUpPending = createsAccount
+        let server = server
         await work(era, opensVault: true) { [session] () throws -> String in
             guard createsAccount else { return try session.create(password: password) }
-            _ = try session.createAccount(password: password)
+            _ = try session.createAccount(password: password, server: server)
             guard let recoveryKey = try session.pendingRecoveryKey() else { throw VaultSessionError.noRecoveryKey }
             return recoveryKey
         } then: { [weak self] recoveryKey in
@@ -246,6 +251,7 @@ final class AppModel: ObservableObject {
         let era = generation
         await work(era, opensVault: true) { [session] in
             try session.unlock(password: password)
+            if session.unfinishedSignUp != nil { _ = try? session.syncStatus() }
         } then: { [weak self] _ in
             guard let self else { return }
             claim(era)
@@ -276,8 +282,12 @@ final class AppModel: ObservableObject {
         } then: { [weak self] _ in
             guard let self else { return }
             claim(era)
-            recoveryKey = key
             enteringKey = false
+            guard session.hasLocalPassword else {
+                await opened(era)
+                return
+            }
+            recoveryKey = key
             phase = .newPassword
         } failed: { [weak self] error in
             switch error {
@@ -558,6 +568,8 @@ final class AppModel: ObservableObject {
         signUpPassword = nil
         typed.secretKey = ""
         typed.password = ""
+        typedExpiry?.cancel()
+        typedUntil = nil
         setSyncLink(nil)
         syncing = false
         if restoring {
@@ -587,10 +599,29 @@ final class AppModel: ObservableObject {
     }
 
     func sceneLeftForeground() {
+        let held = typed
+        let password = phase == .browser && !busy ? signUpPassword : nil
+        let stays = signingIn && (password != nil || !session.exists)
+        away = true
         lock()
+        guard stays else { return }
+        typed = held
+        if password != nil {
+            signUpPassword = password
+            phase = .browser
+        }
+        typedUntil = ContinuousClock.now + typedHold
+        typedExpiry = Task { [weak self, typedHold] in
+            try? await Task.sleep(for: typedHold)
+            if !Task.isCancelled { self?.lock() }
+        }
     }
 
     func cameBackToForeground() async {
+        away = false
+        typedExpiry?.cancel()
+        if let typedUntil, ContinuousClock.now >= typedUntil { lock() }
+        typedUntil = nil
         await offerBiometrics()
     }
 
@@ -1014,6 +1045,7 @@ final class AppModel: ObservableObject {
         release()
         if session.exists {
             if signingIn || phase == .welcome || phase == .creating { phase = .locked }
+            typed = SignInDraft()
         } else if phase == .locked {
             phase = .welcome
         }

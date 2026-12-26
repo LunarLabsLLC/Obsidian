@@ -5,9 +5,10 @@ import Vision
 import VisionKit
 
 struct KitScannerSheet: View {
-    let read: (Data) -> Bool
+    let read: (Data) -> Void
     let close: () -> Void
     @Environment(\.palette) private var palette
+    @Environment(\.scenePhase) private var scenePhase
 
     static func allowed() async -> Bool {
         guard DataScannerViewController.isSupported else { return false }
@@ -23,12 +24,16 @@ struct KitScannerSheet: View {
             .padding(.horizontal, Space.x20)
             .padding(.vertical, Space.x8)
             KitScanner { payload in
-                if read(payload) { close() }
+                read(payload)
+                close()
             }
             .ignoresSafeArea(edges: .bottom)
             .accessibilityLabel("Scan your recovery kit")
         }
         .background(palette.surface)
+        .overlay {
+            if scenePhase != .active { PrivacyCover() }
+        }
     }
 }
 
@@ -71,7 +76,9 @@ private struct KitScanner: UIViewControllerRepresentable {
             allItems: [RecognizedItem]
         ) {
             for case .barcode(let code) in addedItems {
-                if let payload = code.payloadStringValue { found(Data(payload.utf8)) }
+                guard let payload = code.payloadStringValue else { continue }
+                found(Data(payload.utf8))
+                return
             }
         }
     }

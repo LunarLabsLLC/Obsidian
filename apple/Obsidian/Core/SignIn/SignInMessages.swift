@@ -9,6 +9,7 @@ extension Messages {
     This kit belongs to another account. Use the kit of the account you signed in with, \
     or go back and use another account.
     """
+    static let notAKit = "This is not the QR code of an Obsidian recovery kit."
     static let accountIdLength =
         "An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit."
     static let addressMissing = "Enter the server address."
@@ -19,6 +20,9 @@ extension Messages {
     static let addressMalformed = "Enter an HTTPS address, such as https://vault.example.org."
     static let tooManyAttempts = "Too many sign-in attempts. Wait a few minutes, then try again."
     static let noCamera = "Obsidian cannot use the camera. Type the keys from your recovery kit."
+
+    private static let signUpWaits =
+        "Your vault is on this device. Obsidian tries again the next time you unlock with your master password."
 
     static func kitOfAnotherServer(_ server: String) -> String {
         "This kit is for \(ServerName.shown(server)). Go back and change the instance first."
@@ -38,6 +42,8 @@ extension Messages {
             return "\(host) answered, but it is not an Obsidian server."
         case ObsidianError.HostedServerRefused:
             return "\(host) uses an account system that this app does not support."
+        case ObsidianError.Unsupported:
+            return "\(host) runs a version this app cannot use. Update Obsidian, or ask the person who runs the server to update it."
         default:
             return hosted ? moonsteadSilent : "\(host) did not answer. Check the address and your connection."
         }
@@ -74,16 +80,14 @@ extension Messages {
             return describe(error, biometry: nil)
         case ObsidianError.SyncHttp(let status) where status == 429:
             return tooManyAttempts
+        case ObsidianError.Unsupported:
+            return "\(serverRefused(error, server: server)) \(signUpWaits)"
+        case ObsidianError.SignInCancelled:
+            return "Your account is not finished. \(signUpWaits)"
         default:
             return server == builtInServerUrl()
-                ? """
-                Moonstead did not answer, so your account is not finished. Nothing is lost. \
-                Try again when you have a connection.
-                """
-                : """
-                \(ServerName.host(of: server)) did not register your account. Your keys and your kit stay valid. \
-                Obsidian tries again when you are connected.
-                """
+                ? "Moonstead did not answer, so your account is not finished. \(signUpWaits)"
+                : "\(ServerName.host(of: server)) did not register your account. \(signUpWaits)"
         }
     }
 }

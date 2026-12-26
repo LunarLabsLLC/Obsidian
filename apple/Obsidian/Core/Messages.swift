@@ -69,7 +69,7 @@ enum Messages {
             return "Your master password was not changed. Confirm with \(name) to save it."
         case DeviceKeyError.Unavailable:
             return "Your master password was not changed. Saving it needs \(name), which is unavailable right now."
-        case ObsidianError.NoMasterPassword, ObsidianError.NotEnrolled, ObsidianError.CredentialTooWeak:
+        case ObsidianError.NoMasterPassword, ObsidianError.NotEnrolled:
             return """
             Your master password was not changed, because this vault does not allow it after a Recovery Key unlock. \
             Your Recovery Key still opens it.

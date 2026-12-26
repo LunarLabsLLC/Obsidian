@@ -12,8 +12,8 @@ enum PrivacyCoverRule {
 
     private static func showsVaultContents(_ phase: AppModel.Phase) -> Bool {
         switch phase {
-        case .open, .recoveryKey: return true
-        case .welcome, .browser, .signIn, .instance, .creating, .locked, .newPassword: return false
+        case .open, .recoveryKey, .signIn: return true
+        case .welcome, .browser, .instance, .creating, .locked, .newPassword: return false
         }
     }
     #else

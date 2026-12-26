@@ -118,7 +118,6 @@ extension AppModel {
             case .success:
                 claim(era)
                 self.typed = SignInDraft()
-                signUpPending = false
                 await enterVault(era)
             case .failure(ObsidianError.SignInExpired) where hosted, .failure(ObsidianError.SignInOver) where hosted:
                 await openBrowser(for: .openVault)
@@ -132,36 +131,38 @@ extension AppModel {
         }
     }
 
-    func useKit(_ payload: Data) -> Bool {
-        guard phase == .signIn, !busy else { return true }
+    func useKit(_ payload: Data) {
+        guard phase == .signIn, !busy else { return }
         do {
             let kit = try session.readKit(payload)
             guard ServerName.host(of: kit.serverUrl) == ServerName.host(of: server) else {
                 signInFault = .kit(Messages.kitOfAnotherServer(kit.serverUrl))
-                return true
+                return
             }
             clearFailures()
             typed.account = kit.accountId
             typed.secretKey = String(decoding: kit.secretKey, as: UTF8.self)
-            return true
         } catch ObsidianError.KitForAnotherAccount {
             signInFault = .kit(Messages.kitOfAnotherAccount)
-            return true
         } catch {
-            return false
+            signInFault = .kit(Messages.notAKit)
         }
     }
 
     func finishSignUp() async {
         guard let password = signUpPassword, !busy else { return }
         clearFailures()
-        let server = server
-        let hosted = usesMoonstead
         let era = generation
-        await work(era) { [session] () -> Result<Void, Error> in
+        guard let server = session.unfinishedSignUp else {
+            await enterVault(era)
+            return
+        }
+        let hosted = server == builtInServerUrl()
+        await work(era, opensVault: true) { [session] () -> Result<Void, Error> in
             Result {
-                let secretKey = try session.secretKey()
                 let typed = password.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
+                if session.isLocked { try session.unlock(password: typed) }
+                let secretKey = try session.secretKey()
                 if hosted {
                     try session.signUpHosted(secretKey: secretKey, password: typed)
                 } else {
@@ -172,9 +173,13 @@ extension AppModel {
             }
         } then: { [weak self] result in
             guard let self, era == generation else { return }
+            guard !session.isLocked else {
+                lock()
+                return
+            }
+            claim(era)
             switch result {
             case .success:
-                signUpPending = false
                 createsAccount = false
                 await enterVault(era)
             case .failure(ObsidianError.SignInExpired) where hosted, .failure(ObsidianError.SignInOver) where hosted:
@@ -235,11 +240,15 @@ extension AppModel {
         }
         dropBrowser()
         session.cancelSignIn()
-        await signUpFailed(Messages.signUpFailed(ObsidianError.SignInCancelled, server: server), era: generation)
+        await signUpFailed(Messages.signUpFailed(ObsidianError.SignInCancelled, server: builtInServerUrl()), era: generation)
     }
 
     private func entered(_ account: HostedAccount) async {
         if errand == .finishSignUp {
+            guard !away else {
+                lock()
+                return
+            }
             await finishSignUp()
             return
         }
@@ -248,7 +257,7 @@ extension AppModel {
             startCreating()
         case .existing:
             phase = .signIn
-            if errand == .openVault, canOpenVault { await openVault() }
+            if errand == .openVault, canOpenVault, !away { await openVault() }
         }
     }
 
