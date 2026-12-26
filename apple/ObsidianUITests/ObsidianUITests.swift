@@ -354,6 +354,7 @@ final class ObsidianUITests: XCTestCase {
         app.buttons["edit-login"].tap()
         let website = app.textFields["Website"].firstMatch
         XCTAssertTrue(website.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.secureTextFields["Password"].firstMatch.value as? String, "Saved")
         website.tap()
         website.typeText("/sign-in")
         tap("save-login")

@@ -51,15 +51,26 @@ data class LoginDraft(
     val title: String = "",
     val username: String = "",
     val password: String = "",
-    val keepPassword: Boolean = false,
+    val savedPassword: Boolean = false,
+    val keepPassword: Boolean = savedPassword,
     val revealPassword: Boolean = false,
     val website: String = "",
     val note: String = "",
     val vaultId: String? = null,
 ) {
     val isNew: Boolean get() = itemId == null
+    val passwordField: String get() = if (keepPassword) SAVED_PASSWORD else password
+    val removesPassword: Boolean get() = savedPassword && !keepPassword && password.isEmpty()
+
+    fun withPassword(typed: String): LoginDraft = when {
+        typed == passwordField -> this
+        savedPassword -> copy(password = typed.trim(SAVED_PASSWORD_DOT), keepPassword = false)
+        else -> copy(password = typed)
+    }
 }
 
+private const val SAVED_PASSWORD_DOT = '\u2219'
+internal val SAVED_PASSWORD = "$SAVED_PASSWORD_DOT".repeat(12)
 internal const val REVEAL_MILLIS = 15_000L
 internal const val CLIPBOARD_NOTE =
     "Obsidian clears it in ${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds while it runs."

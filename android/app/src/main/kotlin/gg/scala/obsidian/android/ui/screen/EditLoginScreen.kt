@@ -205,15 +205,15 @@ fun EditLoginScreen(
             keyboard = KeyboardType.Email,
         )
         LineInput(
-            value = draft.password,
-            onValue = { value -> onChange { it.copy(password = value) } },
+            value = draft.passwordField,
+            onValue = { value -> onChange { it.withPassword(value) } },
             label = "Password",
             focus = passwordFocus,
             readOnly = busy,
             secret = true,
             revealed = draft.revealPassword,
-            hint = "Leave this empty to keep the saved password."
-                .takeIf { draft.keepPassword && draft.password.isEmpty() },
+            saved = draft.keepPassword,
+            hint = "Saving removes the saved password.".takeIf { draft.removesPassword },
         ) {
             GlyphButton(
                 R.drawable.ic_action_generate,
