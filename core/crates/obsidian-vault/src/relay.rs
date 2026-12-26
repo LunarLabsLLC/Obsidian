@@ -7,7 +7,7 @@ use crate::registry::{Entry, EntryKind, Hash, Registry, Signer, Via};
 use crate::{
     AccountId, DeviceId, ItemId, SyncRecord, SyncRecordState, VaultError, VaultId, VaultKind,
 };
-use obsidian_keys::{ItemRecord, WrappedItemKey};
+use obsidian_keys::{Fingerprint, ItemRecord, WrappedItemKey};
 
 pub const MAX_HLC_LEAD_MS: u64 = 300_000;
 
@@ -266,6 +266,15 @@ impl RelayRegistry {
 
     pub fn account_keys(&self) -> Option<(SealingPublicKey, VerifyingKey)> {
         self.registry.account_keys()
+    }
+
+    pub fn replaced_identity(&self, fingerprint: Fingerprint) -> bool {
+        let published: Vec<Fingerprint> = self
+            .registry
+            .published_identities()
+            .map(|identity| identity.fingerprint())
+            .collect();
+        published.contains(&fingerprint) && published.last() != Some(&fingerprint)
     }
 
     pub fn account_key_at(

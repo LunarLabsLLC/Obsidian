@@ -537,6 +537,21 @@ pub enum OrgCommand {
         limit: Option<usize>,
     },
     #[command(
+        about = "Hand the organizations you own over to your new account keys",
+        long_about = "Hand the organizations you own over to your new account keys. Replacing the account keys does this already; run it when that did not finish. It needs the replaced keys, which this device keeps until every organization is handed over. Members see the change once and are asked to compare your new fingerprint."
+    )]
+    HandOver {
+        #[arg(help = "Organization ID in lowercase hex [default: every organization you own]")]
+        org: Option<String>,
+        #[arg(
+            long,
+            value_name = "HEX",
+            requires = "org",
+            help = "Fingerprint of the organization's recovery key, to confirm that you made it"
+        )]
+        recovery_key: Option<String>,
+    },
+    #[command(
         subcommand,
         about = "See or withdraw an organization's recovery access to your account"
     )]

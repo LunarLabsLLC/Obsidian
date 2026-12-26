@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 pub use obsidian_keys::{
-    DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRoster, PolicyRules,
+    DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgOwnerHandover, OrgPolicy, OrgRoster,
+    PolicyRules,
 };
 use obsidian_vault::{ID_LEN, VaultId, VaultStore};
 
@@ -71,6 +72,72 @@ pub fn put_policy(
         &format!("/orgs/{}/policy/server", HEXLOWER.encode(&policy.org().0)),
         stamp,
         policy.to_cbor(),
+    )
+}
+
+const MAX_ORG_LIST_LEN: usize = 4096;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrgList {
+    pub owned: Vec<OrgId>,
+}
+
+impl OrgList {
+    pub fn to_cbor(&self) -> Vec<u8> {
+        encode(&WireOrgList {
+            v: WIRE_VERSION,
+            owned: self.owned.iter().map(|org| ByteArray::new(org.0)).collect(),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireOrgList = decode_canonical(bytes, MAX_ORG_LIST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        Ok(Self {
+            owned: wire
+                .owned
+                .into_iter()
+                .map(|org| OrgId(org.into_array()))
+                .collect(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireOrgList {
+    v: u64,
+    owned: Vec<ByteArray<ID_LEN>>,
+}
+
+pub fn list_owned_request(
+    client: &Client,
+    store: &VaultStore,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::ListOwnedOrgs,
+        "/orgs",
+        stamp,
+        Vec::new(),
+    )
+}
+
+pub fn hand_over_request(
+    client: &Client,
+    store: &VaultStore,
+    org: OrgId,
+    handover: &OrgOwnerHandover,
+    stamp: RequestStamp,
+) -> Result<ClientRequest, SyncError> {
+    client.request(
+        Some(&store.sync_signer()?),
+        Operation::HandOverOrg,
+        &format!("/orgs/{}/owner-key", HEXLOWER.encode(&org.0)),
+        stamp,
+        handover.to_cbor(),
     )
 }
 

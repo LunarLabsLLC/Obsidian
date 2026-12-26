@@ -14,7 +14,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 
 use super::error::SyncFailure;
 use super::membership::registered_identity;
-use super::org::{joined_by, member_of, owned_by};
+use super::org::{joined_by, member_of, owned_by, refuse_replaced_owner_key};
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
@@ -227,6 +227,7 @@ pub async fn set_key(
             return Err(SyncFailure::conflict());
         }
     }
+    refuse_replaced_owner_key(&state, &mut ledger.tx, &principal, &roster).await?;
     let event = match &current {
         Some(current) if current.key().fingerprint() != ork.fingerprint() => {
             Event::OrgRecoveryKeyRotated
@@ -312,7 +313,9 @@ pub async fn key(
     Ok(cbor(StatusCode::OK, ork))
 }
 
-fn published_key(stored: &Option<Vec<u8>>) -> Result<Option<PublishedOrgRecoveryKey>, SyncFailure> {
+pub(super) fn published_key(
+    stored: &Option<Vec<u8>>,
+) -> Result<Option<PublishedOrgRecoveryKey>, SyncFailure> {
     stored
         .as_deref()
         .map(PublishedOrgRecoveryKey::from_cbor)

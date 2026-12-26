@@ -74,7 +74,7 @@ pub(super) fn put_policy(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn org_events(h: &Harness) -> Vec<String> {
+pub(super) fn org_events(h: &Harness) -> Vec<String> {
     h.rt.block_on(
         sqlx::query_scalar("SELECT event FROM audit_log WHERE event LIKE 'org.%' ORDER BY seq")
             .fetch_all(&h.server.state.db),

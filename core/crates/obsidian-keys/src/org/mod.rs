@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use obsidian_account::{ACCOUNT_ID_LEN, AccountId};
 use obsidian_crypto::{
     KEY_LEN, SIGNATURE_LEN, Signature, SignatureAlgorithm, Suite, random_bytes, sha256,
@@ -5,6 +7,10 @@ use obsidian_crypto::{
 use obsidian_model::ID_LEN;
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
+
+mod handover;
+
+pub use handover::OrgOwnerHandover;
 
 use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{
@@ -15,9 +21,11 @@ use crate::{
 pub const ORG_GENESIS_LABEL: &str = "obsidian/v1/org-genesis";
 pub const ORG_POLICY_LABEL: &str = "obsidian/v1/org-policy";
 pub const MAX_ORG_NAME_LEN: usize = 128;
-const MAX_ORG_ROSTER_LEN: usize = 4096;
+pub const MAX_ORG_OWNER_HANDOVERS: usize = 255;
+const MAX_ORG_GENESIS_LEN: usize = 4096;
+const MAX_ORG_ROSTER_LEN: usize = 512 * 1024;
 const MAX_ORG_POLICY_LEN: usize = 512;
-const MAX_ORG_CREATION_LEN: usize = MAX_ORG_ROSTER_LEN + MAX_ORG_POLICY_LEN + 64;
+const MAX_ORG_CREATION_LEN: usize = MAX_ORG_GENESIS_LEN + MAX_ORG_POLICY_LEN + 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OrgId(pub [u8; ID_LEN]);
@@ -80,6 +88,7 @@ impl OrgGenesis {
 pub struct OrgRoster {
     genesis: OrgGenesis,
     owner: DirectoryEntry,
+    handovers: Vec<DirectoryEntry>,
 }
 
 impl OrgRoster {
@@ -104,7 +113,52 @@ impl OrgRoster {
         Ok(Self {
             genesis,
             owner: entry.clone(),
+            handovers: Vec::new(),
         })
+    }
+
+    fn chained(
+        genesis: OrgGenesis,
+        owner: DirectoryEntry,
+        handovers: Vec<DirectoryEntry>,
+    ) -> Result<Self, KeyError> {
+        if handovers.len() > MAX_ORG_OWNER_HANDOVERS {
+            return Err(KeyError::TooLarge);
+        }
+        genesis.check(owner.account(), owner.keys())?;
+        let roster = Self {
+            genesis,
+            owner,
+            handovers,
+        };
+        let chain = roster.owner_keys();
+        Pin::trust_on_first_use(&roster.owner)?.0.check(&chain)?;
+        let mut seen = HashSet::new();
+        let mut expected = Some(roster.owner.seq());
+        for entry in &chain {
+            if Some(entry.seq()) != expected || !seen.insert(entry.fingerprint()) {
+                return Err(KeyError::Malformed);
+            }
+            expected = entry.seq().checked_add(1);
+        }
+        Ok(roster)
+    }
+
+    fn owner_keys(&self) -> Vec<DirectoryEntry> {
+        std::iter::once(&self.owner)
+            .chain(&self.handovers)
+            .cloned()
+            .collect()
+    }
+
+    pub fn owner_key(&self) -> &DirectoryEntry {
+        self.handovers.last().unwrap_or(&self.owner)
+    }
+
+    pub fn names_owner_key(&self, fingerprint: Fingerprint) -> bool {
+        std::iter::once(&self.owner)
+            .chain(&self.handovers)
+            .any(|entry| entry.fingerprint() == fingerprint)
     }
 
     pub fn org(&self) -> OrgId {
@@ -119,8 +173,7 @@ impl OrgRoster {
         if self.genesis.org != org {
             return Err(KeyError::WrongOrganization);
         }
-        let (pin, identity, trust) = owner.check(std::slice::from_ref(&self.owner))?;
-        self.genesis.check(identity.account(), identity.keys())?;
+        let (pin, identity, trust) = owner.check(&self.owner_keys())?;
         Ok(VerifiedRoster {
             org,
             name: self.genesis.name.clone(),
@@ -135,16 +188,22 @@ impl OrgRoster {
         org: OrgId,
         owner: &Fingerprint,
     ) -> Result<VerifiedRoster, KeyError> {
-        let (pin, _, _) = Pin::verified_out_of_band(&self.owner, owner)?;
-        self.verify(org, &pin)
+        let chain = self.owner_keys();
+        let compared = chain
+            .iter()
+            .find(|entry| entry.fingerprint() == *owner)
+            .ok_or(KeyError::KeyChanged)?;
+        self.verify(org, &Pin::verified_out_of_band(compared, owner)?.0)
     }
 
     pub fn admits_recovery_key(&self, statement: &OrgRecoveryKeyStatement) -> Result<(), KeyError> {
-        statement.check(self.genesis.org, self.owner.account(), self.owner.keys())
+        let owner = self.owner_key();
+        statement.check(self.genesis.org, owner.account(), owner.keys())
     }
 
     pub fn admits_policy(&self, policy: &OrgPolicy) -> Result<(), KeyError> {
-        policy.check(self.genesis.org, self.owner.account(), self.owner.keys())
+        let owner = self.owner_key();
+        policy.check(self.genesis.org, owner.account(), owner.keys())
     }
 
     pub fn admits_policy_update(
@@ -152,8 +211,8 @@ impl OrgRoster {
         current: &OrgPolicy,
         next: &OrgPolicy,
     ) -> Result<(), KeyError> {
-        current.check(self.genesis.org, self.owner.account(), self.owner.keys())?;
-        next.check(self.genesis.org, self.owner.account(), self.owner.keys())?;
+        self.admits_policy(current)?;
+        self.admits_policy(next)?;
         current.check_next(next)
     }
 
@@ -166,6 +225,11 @@ impl OrgRoster {
             v: FORMAT_VERSION,
             owner: ByteBuf::from(self.owner.to_cbor()),
             genesis: ByteBuf::from(encode(&self.genesis.wire(true))),
+            handovers: self
+                .handovers
+                .iter()
+                .map(|entry| ByteBuf::from(entry.to_cbor()))
+                .collect(),
         }
     }
 
@@ -178,9 +242,13 @@ impl OrgRoster {
             return Err(KeyError::UnsupportedVersion);
         }
         let owner = DirectoryEntry::from_cbor(&wire.owner)?;
-        let genesis = OrgGenesis::from_wire(decode_canonical(&wire.genesis, MAX_ORG_ROSTER_LEN)?)?;
-        genesis.check(owner.account(), owner.keys())?;
-        Ok(Self { genesis, owner })
+        let genesis = OrgGenesis::from_wire(decode_canonical(&wire.genesis, MAX_ORG_GENESIS_LEN)?)?;
+        let handovers = wire
+            .handovers
+            .iter()
+            .map(|entry| DirectoryEntry::from_cbor(entry))
+            .collect::<Result<_, _>>()?;
+        Self::chained(genesis, owner, handovers)
     }
 }
 
@@ -315,6 +383,10 @@ impl OrgPolicy {
         self.seq
     }
 
+    pub fn rules(&self) -> PolicyRules {
+        self.rules
+    }
+
     pub fn prev_hash(&self) -> Option<[u8; KEY_LEN]> {
         self.prev_hash
     }
@@ -406,7 +478,7 @@ pub struct OrgCreation {
 
 impl OrgCreation {
     pub fn new(roster: OrgRoster, policy: OrgPolicy) -> Result<Self, KeyError> {
-        if policy.seq != 1 || policy.prev_hash.is_some() {
+        if policy.seq != 1 || policy.prev_hash.is_some() || !roster.handovers.is_empty() {
             return Err(KeyError::Malformed);
         }
         roster.admits_policy(&policy)?;
@@ -474,6 +546,8 @@ struct WireRoster {
     v: u64,
     owner: ByteBuf,
     genesis: ByteBuf,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    handovers: Vec<ByteBuf>,
 }
 
 #[derive(Serialize, Deserialize)]

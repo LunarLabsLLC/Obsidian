@@ -189,7 +189,7 @@ fn non_canonical_or_oversized_encodings_are_refused() {
     padded.push(0);
     assert!(OrgRoster::from_cbor(&padded).is_err());
     assert_eq!(
-        OrgRoster::from_cbor(&vec![0; 5000]).err(),
+        OrgRoster::from_cbor(&vec![0; 600_000]).err(),
         Some(KeyError::TooLarge)
     );
     let p1 = policy(&owner, ORG, 1);

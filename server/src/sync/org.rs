@@ -164,6 +164,7 @@ pub async fn update_policy(
         Err(KeyError::WrongSender) => return Err(SyncFailure::forbidden()),
         Err(_) => return Err(SyncFailure::invalid()),
     }
+    refuse_replaced_owner_key(&state, &mut ledger.tx, &principal, &roster).await?;
     if !db::update_policy(&mut *ledger.tx, org_id, current.seq(), &next).await? {
         return Err(SyncFailure::conflict());
     }
@@ -179,6 +180,19 @@ pub async fn update_policy(
     supersede_stale_policy(&mut ledger, &principal, &next).await?;
     ledger.commit().await?;
     Ok(cbor(StatusCode::OK, next.to_cbor()))
+}
+
+pub(super) async fn refuse_replaced_owner_key(
+    state: &AppState,
+    db: &mut AnyConnection,
+    principal: &SyncPrincipal,
+    roster: &OrgRoster,
+) -> Result<(), SyncFailure> {
+    let registry = state.registry_cache.current(db, principal.account).await?;
+    if registry.replaced_identity(roster.owner_key().fingerprint()) {
+        return Err(SyncFailure::forbidden());
+    }
+    Ok(())
 }
 
 pub async fn audit(

@@ -858,6 +858,59 @@ def check_keys_org_recovery_key():
                    verifies(publics["owner"], sig, label + bytes.fromhex(case["body_hex"])) == case["signed"])
 
 
+def check_keys_org_owner():
+    vectors = load_keys("org-owner.json")
+    labels = {name: vectors[f"{name}_label"].encode()
+              for name in ("continuity", "directory", "genesis", "policy", "statement")}
+    publics = {}
+    for name, keys in vectors["identities"].items():
+        publics[name] = raw(Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"])).public_key())
+        expect(f"keys org owner: {name}: ask", publics[name].hex() == keys["ask_pub_hex"])
+
+    def signed(encoded, label, public, field="sig"):
+        fields = decode(encoded)
+        body = check_vectors.encode({key: value for key, value in fields.items() if key not in ("sig", "cont")})
+        return verifies(public, fields[field], labels[label] + body)
+
+    def linked(roster):
+        fields = decode(roster)
+        chain = [fields["owner"], *fields.get("handovers", [])]
+        asks = [decode(entry)["ask"] for entry in chain]
+        own = all(signed(entry, "directory", ask) for entry, ask in zip(chain, asks))
+        links = [("cont" in decode(entry)) and signed(entry, "continuity", ask, "cont")
+                 for entry, ask in zip(chain[1:], asks)]
+        return own, all(links)
+
+    for at, state in enumerate(vectors["published"]):
+        owner, roster = publics[state["owner"]], bytes.fromhex(state["roster_hex"])
+        expect(f"keys org owner: published {at}: chain", linked(roster) == (True, True))
+        expect(f"keys org owner: published {at}: genesis",
+               signed(decode(roster)["genesis"], "genesis", publics["first"]))
+        for kind, label in (("policy_hex", "policy"), ("statement_hex", "statement")):
+            encoded = bytes.fromhex(state[kind])
+            expect(f"keys org owner: published {at}: {label}", signed(encoded, label, owner))
+            for name, public in publics.items():
+                expect(f"keys org owner: published {at}: {label} not by {name}",
+                       name == state["owner"] or not signed(encoded, label, public))
+    for case in vectors["refused_rosters"]:
+        own, links = linked(bytes.fromhex(case["raw_hex"]))
+        expect(f"keys org owner refused: {case['name']}: own signatures", own)
+        broken = case["name"] in ("a key left out", "another account", "first entry listed again") \
+            or case["name"].startswith("link signed")
+        expect(f"keys org owner refused: {case['name']}: links", links != broken)
+    for case in vectors["refused_handovers"]:
+        handover = decode(bytes.fromhex(case["raw_hex"]))
+        for field, label in (("policy", "policy"), ("recovery_key", "statement")):
+            if field in handover:
+                by_old = case["name"] == f"{field.replace('_', ' ')} signed by the replaced key"
+                public = publics["first"] if by_old else decode(handover["entry"])["ask"]
+                expect(f"keys org owner refused: {case['name']}: {label} signature",
+                       signed(handover[field], label, public))
+    for label, case in vectors["refused_after"].items():
+        expect(f"keys org owner: late {label} is really signed by the replaced key",
+               signed(bytes.fromhex(case["raw_hex"]), label, publics["first"]))
+
+
 def xchacha_seal(key, nonce, plaintext, aad):
     return ChaCha20Poly1305(hchacha20(key, nonce[:16])).encrypt(bytes(4) + nonce[16:], plaintext, aad)
 

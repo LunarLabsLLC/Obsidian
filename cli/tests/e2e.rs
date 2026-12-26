@@ -1720,6 +1720,191 @@ fn a_member_checks_and_withdraws_org_recovery_on_postgres() {
     on_postgres(org_recovery);
 }
 
+fn org_owner_handover(server: &Server) {
+    use obsidian_keys::{
+        DirectoryEntry, OrgCreation, OrgId, OrgPolicy, OrgRecoveryKey, OrgRecoveryKeyStatement,
+        OrgRoster, PolicyRules,
+    };
+    use obsidian_sync::org;
+    use obsidian_sync::session::stamp;
+
+    let [owner, member] = std::array::from_fn(|_| Home::new());
+    let kit = owner.init();
+    member.init();
+    for home in [&owner, &member] {
+        home.with_password(&["server", "signup", &server.url], "");
+    }
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    let (member_account, member_store, _, _) = linked_client(server, &member);
+    drop(member_store);
+    let (account, store, client, http) = linked_client(server, &owner);
+    let keys = store.identity_keys().unwrap();
+    let entry = DirectoryEntry::first(account, &keys);
+    let id = OrgId::generate().unwrap();
+    let rules = PolicyRules {
+        mfa_required: true,
+        external_sharing: false,
+    };
+    let creation = OrgCreation::new(
+        OrgRoster::create(id, "Acme", (&keys, &entry)).unwrap(),
+        OrgPolicy::sign(id, 1, rules, (&keys, &entry)).unwrap(),
+    )
+    .unwrap();
+    let created = org::create_request(&client, &store, &creation, stamp().unwrap());
+    assert_eq!(send(&http, created.unwrap()), 201);
+    let group = org::OrgGroupId::generate().unwrap();
+    let staff = org::OrgGroupCreateRequest::new(group, "Staff").unwrap();
+    let staff = org::create_group_request(&client, &store, id, &staff, stamp().unwrap());
+    assert_eq!(send(&http, staff.unwrap()), 201);
+    let joined =
+        org::add_group_member_request(&client, &store, id, group, member_account, stamp().unwrap());
+    assert_eq!(send(&http, joined.unwrap()), 204);
+    drop(store);
+
+    let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
+    let org = hex(&id.0);
+    let input = format!("{PASSWORD}\n");
+    let status = [
+        "--password-stdin",
+        "server",
+        "org",
+        "recovery",
+        "status",
+        &org,
+    ];
+    let compare = |fingerprint: &str| {
+        let mut args = status.to_vec();
+        args.extend(["--owner-fingerprint", fingerprint]);
+        member.json(&args, &input)
+    };
+    let hand_over = ["--password-stdin", "server", "org", "hand-over"];
+    let refused = |home: &Home, extra: &[&str], reason: &str| {
+        let output = home.run(&[&hand_over, extra].concat(), &input);
+        assert!(!output.status.success(), "{extra:?}");
+        let shown = String::from_utf8_lossy(&output.stderr);
+        assert!(shown.contains(reason), "{shown}");
+    };
+    let organizations = |state: &str| serde_json::json!([{"org": org.as_str(), "state": state}]);
+
+    let first = hex(&entry.fingerprint().0);
+    let shown = compare(&first);
+    assert_eq!(shown["owner_compared"], true);
+    assert!(shown["owner_replaced_fingerprint"].is_null());
+    refused(&member, &[], "you own no organization");
+    refused(&member, &[&org], "you do not own organization");
+    assert_eq!(
+        owner.json(&hand_over, &input)["organizations"],
+        organizations("current")
+    );
+
+    let rotated = rotate_keys(&owner, &recovery_key);
+    assert_eq!(rotated["organizations"], organizations("handed-over"));
+    let shown = member.ok(&status, &input);
+    assert!(shown.contains("CHANGED: the owner replaced"), "{shown}");
+    assert!(shown.contains(&format!("before: {first}")), "{shown}");
+    assert!(shown.contains("NOT COMPARED"), "{shown}");
+    let shown = member.ok(&status, &input);
+    assert!(!shown.contains("CHANGED"), "{shown}");
+    assert!(shown.contains("NOT COMPARED"), "{shown}");
+    let shown = member.json(&status, &input);
+    assert!(shown["owner_replaced_fingerprint"].is_null());
+    assert_eq!(shown["owner_compared"], false);
+    let second = shown["owner_fingerprint"].as_str().unwrap().to_owned();
+    assert_ne!(second, first);
+    assert_eq!(compare(&second)["owner_compared"], true);
+    assert!(!member.ok(&status, &input).contains("NOT COMPARED"));
+
+    let (_, store, _, _) = linked_client(server, &owner);
+    let keys = store.identity_keys().unwrap();
+    let entry = DirectoryEntry::first(account, &keys);
+    let ork = OrgRecoveryKey::generate(id).unwrap();
+    let statement = OrgRecoveryKeyStatement::sign(ork.public(), 1, (&keys, &entry)).unwrap();
+    overwrite(
+        server,
+        "UPDATE organizations SET recovery_key = $1 WHERE id = $2",
+        &[&statement.to_cbor(), &id.0],
+    );
+    drop(store);
+    let ork = hex(&ork.public().fingerprint().0);
+    let secret_key = kit["secret_key"].as_str().unwrap();
+    let second_device = signed_in(
+        server,
+        kit["account"].as_str().unwrap(),
+        PASSWORD,
+        secret_key,
+    );
+    let device = devices(&second_device)
+        .into_iter()
+        .find(|device| device["this_device"] == true)
+        .unwrap()["device"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let shown = owner.with_password(&["account", "rotate-keys"], &format!("{recovery_key}\n"));
+    assert!(shown.contains("NOT handed over"), "{shown}");
+    let resume = format!("obsidian server org hand-over {org} --recovery-key {ork}");
+    assert!(shown.contains(&resume), "{shown}");
+    assert_eq!(
+        member.json(&status, &input)["owner_fingerprint"],
+        second.as_str()
+    );
+    second_device.with_password(&["sync"], "");
+    refused(&second_device, &[], "hand-over");
+    refused(&owner, &[], &resume);
+    refused(&owner, &[&org, "--recovery-key", &first], &resume);
+    refused(&owner, &["--recovery-key", &ork], "required");
+    let done = owner.ok(
+        &[&hand_over[..], &[&org, "--recovery-key", &ork]].concat(),
+        &input,
+    );
+    assert!(done.contains("Handed organization Acme"), "{done}");
+    assert!(done.contains(&ork), "{done}");
+    let shown = member.json(&status, &input);
+    assert_eq!(shown["owner_replaced_fingerprint"], second.as_str());
+    assert_eq!(shown["recovery_key"]["fingerprint"], ork.as_str());
+    assert_eq!(shown["recovery_key"]["version"], 2);
+    let third = shown["owner_fingerprint"].clone();
+
+    let revoked = owner.run(
+        &["--json", "--password-stdin", "device", "revoke", &device],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    let (revoked, _) = revoked_off_a_terminal(&owner, &revoked);
+    assert_eq!(
+        revoked["organizations"],
+        organizations("confirm-recovery-key")
+    );
+    let file = owner.root.join("replaced-kit.txt");
+    let replaced = owner.with_password(
+        &[
+            "account",
+            "replace-recovery-key",
+            "--kit-file",
+            file.to_str().unwrap(),
+        ],
+        "",
+    );
+    assert!(replaced.contains(&resume), "{replaced}");
+    owner.ok(
+        &[&hand_over[..], &[&org, "--recovery-key", &ork]].concat(),
+        &input,
+    );
+    let shown = member.json(&status, &input);
+    assert_eq!(shown["owner_replaced_fingerprint"], third);
+    assert_eq!(shown["recovery_key"]["version"], 3);
+}
+
+#[test]
+fn an_owner_who_replaces_their_keys_keeps_the_organization_on_sqlite() {
+    org_owner_handover(&Server::start(None));
+}
+
+#[test]
+fn an_owner_who_replaces_their_keys_keeps_the_organization_on_postgres() {
+    on_postgres(org_owner_handover);
+}
+
 #[test]
 fn org_audit_export_and_report_support_after_and_limit() {
     let server = Server::start(None);

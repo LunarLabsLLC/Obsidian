@@ -131,6 +131,9 @@ pub fn execute(
         Command::Resolve { references, .. } => reference::resolve_all(store, references),
         Command::Totp { item, qr: true, .. } => item::setup_qr(store, item),
         Command::Totp { item, copy, .. } => item::totp(store, item, *copy),
+        Command::Server(ServerCommand::Org(OrgCommand::HandOver { org, recovery_key })) => {
+            server::org_owner::hand_over(store, org.as_deref(), recovery_key.as_deref())
+        }
         Command::Server(ServerCommand::Org(OrgCommand::Recovery(command))) => {
             server::org_recovery::execute(command, store)
         }

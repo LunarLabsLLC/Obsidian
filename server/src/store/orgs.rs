@@ -1,5 +1,5 @@
 use obsidian_account::AccountId;
-use obsidian_keys::{OrgCreation, OrgId, OrgPolicy};
+use obsidian_keys::{OrgCreation, OrgId, OrgPolicy, OrgRoster};
 use obsidian_sync::org::OrgGroupId;
 use obsidian_vault::VaultId;
 use sqlx::{Any, Executor, Row};
@@ -46,6 +46,18 @@ pub async fn owned<'e>(
         .fetch_one(db)
         .await
         .map(uint)
+}
+
+pub async fn owned_ids<'e>(
+    db: impl Executor<'e, Database = Any>,
+    owner: SyncAccountId,
+) -> Result<Vec<OrgId>, sqlx::Error> {
+    let rows: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT id FROM organizations WHERE owner_account_id = $1 ORDER BY id")
+            .bind(owner.to_vec())
+            .fetch_all(db)
+            .await?;
+    rows.iter().map(|bytes| array(bytes).map(OrgId)).collect()
 }
 
 pub async fn insert<'e>(
@@ -96,6 +108,26 @@ pub async fn update_policy<'e>(
     .bind(policy.to_cbor())
     .bind(int(policy.seq()))
     .bind(org.0.to_vec())
+    .bind(int(expected_seq))
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn hand_over<'e>(
+    db: impl Executor<'e, Database = Any>,
+    expected_seq: u64,
+    roster: &OrgRoster,
+    policy: &OrgPolicy,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "UPDATE organizations SET roster = $1, policy = $2, policy_seq = $3 \
+         WHERE id = $4 AND policy_seq = $5",
+    )
+    .bind(roster.to_cbor())
+    .bind(policy.to_cbor())
+    .bind(int(policy.seq()))
+    .bind(roster.org().0.to_vec())
     .bind(int(expected_seq))
     .execute(db)
     .await

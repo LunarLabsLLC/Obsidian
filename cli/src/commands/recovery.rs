@@ -259,7 +259,8 @@ fn finish(
     kit_file: Option<&std::path::Path>,
 ) -> Result<Reply, CliError> {
     discard(paths);
-    super::account::rotate_keys(paths, password, Some(recovery), None, false)?;
+    let org_notice =
+        super::account::replace_keys(paths, password, Some(recovery), None)?.into_org_notice();
     let _ = std::fs::remove_file(claim_file(paths));
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     kit(
@@ -270,7 +271,11 @@ fn finish(
         kit_file,
         Some("obsidian account rotate-secret-key"),
     )
-    .map(|reply| reply.with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
+    .map(|reply| {
+        reply
+            .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key())
+            .with_hint(&org_notice)
+    })
 }
 
 pub fn held(

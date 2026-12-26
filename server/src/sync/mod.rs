@@ -8,6 +8,7 @@ mod link;
 mod mailbox;
 mod membership;
 mod org;
+mod org_owner;
 mod org_recovery;
 pub mod proof;
 pub(crate) mod receipt;
@@ -33,6 +34,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route("/v1/links/{id}", delete(link::revoke))
         .route("/v1/orgs", post(org::create))
         .route("/v1/orgs/{id}/policy/server", put(org::update_policy))
+        .route("/v1/orgs/{id}/owner-key", put(org_owner::hand_over))
         .route(
             "/v1/orgs/{id}/admins/{account}",
             put(org::put_admin).delete(org::remove_admin),
@@ -121,6 +123,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(attachment::download).post(attachment::upload),
         )
         .route("/v1/links", get(link::list).post(link::create))
+        .route("/v1/orgs", get(org_owner::list))
         .route("/v1/orgs/{id}/members", get(org::roster))
         .route("/v1/orgs/{id}/audit", get(org::audit))
         .route("/v1/orgs/{id}/audit/report", get(org::audit_report))

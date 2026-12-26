@@ -723,12 +723,14 @@ pub fn revoke(
                         other_grants(&store, &working)
                     )));
                 }
-                super::account::rotate_keys(paths, password, Some(&recovery()?), None, false)?;
+                let org_notice =
+                    super::account::replace_keys(paths, password, Some(&recovery()?), None)?
+                        .into_org_notice();
                 store = super::account::unlock(paths, credential)?;
                 remove_member(&store, member, &mut pending)?;
-                true
+                Some(org_notice)
             }
-            done => done.map(|()| false)?,
+            done => done.map(|()| None)?,
         };
         renew_grants(&store, &kept)?;
         let ended = outdated(&store, &others, true)?;
@@ -746,10 +748,11 @@ pub fn revoke(
     let mut text = format!(
         "Revoked service account grant {token_hex}. {access} Values it already read are not erased.\n"
     );
-    if replaced {
+    if let Some(org_notice) = &replaced {
         text.push_str(
             "Replaced the account keys. Your other devices switch to them on their next sync. Your identity file changed too: export it again before you create a grant. Emergency access you gave has to be created again.\n",
         );
+        text.push_str(org_notice);
     }
     if !keep.is_empty() {
         text.push_str(&format!(
@@ -769,7 +772,7 @@ pub fn revoke(
             "token_id": token_hex,
             "revoked": true,
             "finished": true,
-            "keys_replaced": replaced,
+            "keys_replaced": replaced.is_some(),
             "kept_grants": keep.iter().map(|token| hex(token.0)).collect::<Vec<_>>(),
             "ended_grants": ended.iter().map(|grant| hex(grant.token_id().0)).collect::<Vec<_>>(),
         }),
