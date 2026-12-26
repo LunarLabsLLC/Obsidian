@@ -1,22 +1,23 @@
 mod auth;
 mod hosted;
 mod items;
+mod pairing;
 mod releases;
 mod security;
 mod sync;
 
 pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
+pub use pairing::{PairedAccount, PairingOffer, PairingScan, pairing_accept, pairing_offer};
 pub use security::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
     BreachRunView, FlaggedItemView, SecurityCheck, SecurityEntryView, SecurityFindingView,
     SecurityReportView, SecurityReportWithBreachView,
 };
 pub use sync::{
-    CheckedServer, PairingOffer, PairingScan, SyncBreachSource, SyncMethod, SyncNowOutcome,
-    SyncRequest, SyncResponse, SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport,
-    SyncTransportError, VaultSyncStatus, check_server, pairing_accept, pairing_offer,
-    sync_server_info,
+    CheckedServer, SyncBreachSource, SyncMethod, SyncNowOutcome, SyncRequest, SyncResponse,
+    SyncServerInfo, SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,
+    check_server, sync_server_info,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

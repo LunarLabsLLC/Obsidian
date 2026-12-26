@@ -1,5 +1,6 @@
 use std::fmt;
 
+use data_encoding::BASE64URL_NOPAD;
 use obsidian_account::SECRET_KEY_LEN;
 use obsidian_crypto::{
     ENCAPPED_KEY_LEN, KEY_LEN, PUBLIC_KEY_LEN, SEALING_PUBLIC_KEY_LEN, SealedBytes, SealingKey,
@@ -120,6 +121,21 @@ impl PairingQr {
 
     pub const fn pairing_id(&self) -> &[u8; PAIRING_ID_LEN] {
         &self.pairing_id
+    }
+
+    pub fn to_request(&self) -> Result<Zeroizing<String>, SyncError> {
+        Ok(Zeroizing::new(BASE64URL_NOPAD.encode(&self.to_cbor()?)))
+    }
+
+    pub fn from_request(request: &str) -> Result<Self, SyncError> {
+        let request = request.trim();
+        if request.len() > BASE64URL_NOPAD.encode_len(MAX_PAIRING_QR_LEN) {
+            return Err(SyncError::TooLarge);
+        }
+        let bytes = BASE64URL_NOPAD
+            .decode(request.as_bytes())
+            .map_err(|_| SyncError::Malformed)?;
+        Self::from_cbor(&Zeroizing::new(bytes))
     }
 
     pub fn read_secret(&self) -> &[u8; READ_SECRET_LEN] {

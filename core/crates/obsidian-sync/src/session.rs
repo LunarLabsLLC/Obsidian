@@ -1,20 +1,24 @@
+use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use data_encoding::BASE64URL_NOPAD;
 use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_keys::ServiceWrite;
 use obsidian_vault::{
     AccountCredential, BackupContents, DeviceId, MAX_VAULTS, RestoreReport, Rotation, SyncState,
     Unlock, VaultId, VaultStore, Via,
 };
+use serde::Serialize;
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    MaintenanceStatus, PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof,
-    RequestStamp, ServerReceipt, SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode,
-    VaultCreate, VaultRemoval, VerifiedPairing, buffer_history, ensure_history_span,
-    ensure_snapshot_capacity,
+    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PairingBootstrap, PairingRead, PendingPairing, Pull,
+    PushOutcome, RegistryResponse, RequestProof, RequestStamp, SnapshotPageResponse, SyncError,
+    SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval, VerifiedPairing, buffer_history,
+    ensure_history_span, ensure_snapshot_capacity,
 };
 
+use crate::cbor::encode;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
     PendingServiceWrites, SettledServiceWrites, list_writes, settle_writes,
@@ -22,6 +26,7 @@ use crate::service_account::{
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
 pub const MAX_SYNC_ATTEMPTS: usize = 5;
+pub const MAILBOX_HEADER: &str = "authorization";
 const CBOR_MEDIA_TYPE: &str = "application/cbor";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +78,27 @@ impl HttpRequest {
             url: proof.htu().to_owned(),
             headers: vec![(PROOF_HEADER, proof.to_header())],
             body: Vec::new(),
+        }
+    }
+
+    pub(crate) fn cbor(url: String, body: &impl Serialize) -> Self {
+        Self {
+            method: HttpMethod::Post,
+            url,
+            headers: vec![("content-type", CBOR_MEDIA_TYPE.to_owned())],
+            body: encode(body),
+        }
+    }
+
+    pub(crate) fn from_mailbox(method: HttpMethod, read: PairingRead<'_>, body: Vec<u8>) -> Self {
+        Self {
+            method,
+            url: read.url,
+            headers: vec![(
+                MAILBOX_HEADER,
+                format!("Bearer {}", BASE64URL_NOPAD.encode(read.secret)),
+            )],
+            body,
         }
     }
 }
@@ -162,6 +188,15 @@ impl<T: Transport> Session<T> {
         }
     }
 
+    pub(crate) fn poll(&mut self, request: HttpRequest) -> Result<Option<Vec<u8>>, SessionError> {
+        let response = self.send(request)?;
+        match response.status {
+            200 => Ok(Some(response.body)),
+            404 => Ok(None),
+            _ => Err(refused(&response)),
+        }
+    }
+
     pub fn register(
         &mut self,
         client: &mut Client,
@@ -182,37 +217,106 @@ impl<T: Transport> Session<T> {
         pending: PendingPairing,
         now_ms: u64,
     ) -> Result<VerifiedPairing, SessionError> {
+        self.try_join(pending, &|| now_ms)
+            .map_err(|(_, error)| error)
+    }
+
+    pub(crate) fn try_join(
+        &mut self,
+        pending: PendingPairing,
+        clock: &impl Fn() -> u64,
+    ) -> Result<VerifiedPairing, (Option<Box<PendingPairing>>, SessionError)> {
+        let entries = match self.join_registry(&pending, clock) {
+            Ok(entries) => entries,
+            Err(error) => return Err((Some(Box::new(pending)), error)),
+        };
+        let mut bootstrap = pending
+            .verify_registry(entries, clock())
+            .map_err(|error| (None, error.into()))?;
+        if let Err(error) = self.join_vaults(&mut bootstrap, clock) {
+            return Err((Some(Box::new(bootstrap.into_pending())), error));
+        }
+        bootstrap
+            .finish(clock())
+            .map_err(|error| (None, error.into()))
+    }
+
+    fn join_registry(
+        &mut self,
+        pending: &PendingPairing,
+        clock: &impl Fn() -> u64,
+    ) -> Result<Vec<Vec<u8>>, SessionError> {
         let target = pending.registry().seq;
         let mut entries: Vec<Vec<u8>> = Vec::new();
         while (entries.len() as u64) <= target {
             let after = entries.len().checked_sub(1).map(|last| last as u64);
-            let proof = pending.registry_request(after, now_ms, stamp()?)?;
+            let proof = pending.registry_request(after, clock(), stamp()?)?;
             let page =
                 RegistryResponse::from_cbor(&self.expect_ok(HttpRequest::from_proof(&proof))?)?;
             if page.entries.is_empty() {
                 return Err(SyncError::StaleResponse.into());
             }
-            entries.extend(page.entries);
+            let missing = (target + 1).saturating_sub(entries.len() as u64);
+            entries.extend(
+                page.entries
+                    .into_iter()
+                    .take(usize::try_from(missing).unwrap_or(usize::MAX)),
+            );
         }
-        let mut bootstrap = pending.verify_registry(entries, now_ms)?;
-        let pins = bootstrap.vault_pins().to_vec();
-        for pin in pins {
+        Ok(entries)
+    }
+
+    fn advance_registry(
+        &mut self,
+        bootstrap: &mut PairingBootstrap,
+        mut after: u64,
+        target: (u64, crate::Hash),
+        clock: &impl Fn() -> u64,
+    ) -> Result<(), SessionError> {
+        loop {
+            let proof = bootstrap.registry_request(after, clock(), stamp()?)?;
+            let page =
+                RegistryResponse::from_cbor(&self.expect_ok(HttpRequest::from_proof(&proof))?)?;
+            match bootstrap.receive_registry_page(&page.entries, target)? {
+                Some(next) => after = next,
+                None => return Ok(()),
+            }
+        }
+    }
+
+    pub(crate) fn join_vaults(
+        &mut self,
+        bootstrap: &mut PairingBootstrap,
+        clock: &impl Fn() -> u64,
+    ) -> Result<(), SessionError> {
+        for pin in bootstrap.vault_pins().to_vec() {
             let mut token: Option<String> = None;
+            let mut tokens = BTreeSet::new();
+            let mut first = None;
             let mut records = Vec::new();
             let (commit, receipt) = loop {
                 let proof =
-                    bootstrap.snapshot_request(pin.vault, token.as_deref(), now_ms, stamp()?)?;
+                    bootstrap.snapshot_request(pin.vault, token.as_deref(), clock(), stamp()?)?;
                 let page = SnapshotPageResponse::from_cbor(
                     &self.expect_ok(HttpRequest::from_proof(&proof))?,
                 )?;
-                let receipt = ServerReceipt::from_cbor(&page.receipt)?;
+                let receipt = page.parsed_receipt()?;
+                if let Some(after) = bootstrap.snapshot_registry(&proof, &receipt)? {
+                    self.advance_registry(bootstrap, after, receipt.registry, clock)?;
+                }
                 bootstrap.verify_snapshot_receipt(&proof, &receipt)?;
+                if first.get_or_insert_with(|| page.commit.clone()) != &page.commit {
+                    return Err(SyncError::HeadAdvanced.into());
+                }
                 ensure_snapshot_capacity(records.len(), page.records.len())?;
                 records.extend(page.records);
-                match page.next_page {
-                    Some(next) => token = Some(next),
-                    None => break (page.commit, receipt),
+                let Some(next) = page.next_page else {
+                    break (page.commit, receipt);
+                };
+                if tokens.len() >= MAX_RECORDS_PER_VAULT || !tokens.insert(next.clone()) {
+                    return Err(SyncError::InvalidField.into());
                 }
+                token = Some(next);
             };
             let head = receipt
                 .vaults
@@ -227,7 +331,7 @@ impl<T: Transport> Session<T> {
                     return Err(SyncError::Tampered.into());
                 }
                 let after = history.len().checked_sub(1).map(|last| last as u64);
-                let proof = bootstrap.history_request(pin.vault, after, now_ms, stamp()?)?;
+                let proof = bootstrap.history_request(pin.vault, after, clock(), stamp()?)?;
                 let page = CommitsReadResponse::from_cbor(
                     &self.expect_ok(HttpRequest::from_proof(&proof))?,
                 )?;
@@ -238,7 +342,7 @@ impl<T: Transport> Session<T> {
             }
             bootstrap.receive_snapshot(pin.vault, &history, records, receipt)?;
         }
-        Ok(bootstrap.finish(now_ms)?)
+        Ok(())
     }
 
     pub fn sync(

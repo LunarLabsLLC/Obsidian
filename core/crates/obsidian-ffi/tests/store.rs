@@ -1984,11 +1984,9 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
 }
 
 #[test]
-fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential() {
+fn sync_retries_after_http_413() {
     use obsidian_crypto::{SigningKey, SymmetricKey};
-    use obsidian_ffi::{
-        SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError, pairing_offer,
-    };
+    use obsidian_ffi::{SyncRequest, SyncResponse, SyncTransport, SyncTransportError};
     use obsidian_sync::{
         AccountCreateRequest, AccountCreateResponse, CommitWriteResponse, HeadsResponse,
         RequestProof, ServerInfo, ServerLimits, ServerReceipt, SignupMode, WIRE_VERSION,
@@ -2023,8 +2021,6 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
     let rejected = Mutex::new(false);
     let pushed = Arc::new(Mutex::new(false));
     let pushed_cb = pushed.clone();
-    let seen_registry_append = Arc::new(Mutex::new(0usize));
-    let seen_cb = seen_registry_append.clone();
     let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
         if request.url.ends_with("/v1/info") {
             return Ok::<_, SyncTransportError>(SyncResponse {
@@ -2145,10 +2141,6 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
                 .unwrap(),
             });
         }
-        if request.url.ends_with("/v1/registry") && matches!(request.method, SyncMethod::Post) {
-            *seen_cb.lock().unwrap() += 1;
-            return Err(SyncTransportError::Failed);
-        }
         panic!("unexpected request: {}", request.url);
     }));
     assert_eq!(
@@ -2174,141 +2166,6 @@ fn sync_retries_after_http_413_and_pairing_preserves_scan_after_wrong_credential
         Err(ObsidianError::RotationRequired)
     );
     assert_eq!(store.vaults().unwrap().len(), 1);
-
-    let pairing = pairing_transport(204);
-    let offer = pairing_offer(SYNC_SERVER.to_owned(), pairing.clone()).unwrap();
-    let scan = store
-        .pairing_scan(offer.qr().unwrap(), pairing.clone())
-        .unwrap();
-    let code = offer.pairing_code(pairing.clone()).unwrap().unwrap();
-    assert_eq!(
-        store
-            .pairing_scan_code(scan.clone(), pairing)
-            .unwrap()
-            .as_deref(),
-        Some(code.as_str())
-    );
-    assert_eq!(
-        store.pairing_confirm(
-            scan.clone(),
-            code.clone(),
-            device(&TestKey::new(Ok(ProtectionLevel::Software))),
-            transport.clone(),
-        ),
-        Err(ObsidianError::CredentialTooWeak)
-    );
-    assert_eq!(*seen_registry_append.lock().unwrap(), 0);
-    assert_eq!(
-        store.pairing_confirm(
-            scan.clone(),
-            code.clone(),
-            Credential::Password {
-                password: SecretBytes::from(b"wrong password guess!!".to_vec()),
-            },
-            transport.clone(),
-        ),
-        Err(ObsidianError::WrongCredential)
-    );
-    assert_eq!(*seen_registry_append.lock().unwrap(), 0);
-    assert_eq!(
-        store.pairing_confirm(
-            scan,
-            code,
-            Credential::Password {
-                password: SecretBytes::from(b"correct horse battery".to_vec()),
-            },
-            transport,
-        ),
-        Err(ObsidianError::PairingIncomplete)
-    );
-    assert_eq!(*seen_registry_append.lock().unwrap(), 1);
-}
-
-fn pairing_transport(reveal_status: u16) -> Arc<dyn obsidian_ffi::SyncTransport> {
-    use obsidian_ffi::{SyncMethod, SyncRequest, SyncResponse};
-    use obsidian_sync::{
-        MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse, ServerInfo,
-        ServerLimits, SignupMode,
-    };
-
-    let challenge = Mutex::new(None);
-    let reveal = Mutex::new(None);
-    Arc::new(SyncCallback(move |request: SyncRequest| {
-        let (status, body) = if request.url.ends_with("/v1/info") {
-            let info = ServerInfo {
-                identity: obsidian_sync::AccountIdentity::Local,
-                pairing_commit_reveal: true,
-                versions: vec![1],
-                signup_mode: SignupMode::Invite,
-                receipt_key: obsidian_crypto::SigningKey::generate()
-                    .unwrap()
-                    .verifying_key(),
-                limits: ServerLimits::default(),
-                breach_source: None,
-            };
-            (200, info.to_cbor().unwrap())
-        } else if request.url.ends_with("/v1/mailboxes") {
-            assert!(request.proof.is_some());
-            let mailbox = MailboxCreateRequest::from_cbor(&request.body).unwrap();
-            let MailboxKind::PairingChallenge { id, .. } = mailbox.kind else {
-                panic!("expected a pairing challenge");
-            };
-            *challenge.lock().unwrap() = Some(mailbox.blob);
-            (
-                201,
-                MailboxCreateResponse {
-                    id,
-                    expires_at: Some(1_900_000_000_000),
-                }
-                .to_cbor(),
-            )
-        } else if request.url.contains("/v1/mailboxes/") {
-            assert!(request.mailbox_read_secret.is_some());
-            let blob = challenge
-                .lock()
-                .unwrap()
-                .take()
-                .unwrap_or_else(stand_in_challenge);
-            (200, MailboxReadResponse { blob }.to_cbor().unwrap())
-        } else {
-            assert!(request.url.contains("/v1/pairing/reveals/"));
-            match request.method {
-                SyncMethod::Post => {
-                    assert!(request.mailbox_read_secret.is_some());
-                    *reveal.lock().unwrap() = Some(request.body);
-                    (reveal_status, Vec::new())
-                }
-                SyncMethod::Get => {
-                    assert!(request.proof.is_some());
-                    (200, reveal.lock().unwrap().take().unwrap())
-                }
-                SyncMethod::Delete => unreachable!("unexpected DELETE request"),
-            }
-        };
-        Ok(SyncResponse { status, body })
-    }))
-}
-
-fn stand_in_challenge() -> Vec<u8> {
-    let approver = obsidian_crypto::SigningKey::generate()
-        .unwrap()
-        .verifying_key()
-        .to_bytes();
-    [[7; 32], approver].concat()
-}
-
-#[test]
-fn pairing_reveal_conflict_ends_the_offer() {
-    let transport = pairing_transport(409);
-    let offer = obsidian_ffi::pairing_offer(SYNC_SERVER.to_owned(), transport.clone()).unwrap();
-    assert_eq!(
-        offer.pairing_code(transport.clone()),
-        Err(ObsidianError::PairingUsed)
-    );
-    assert_eq!(
-        offer.pairing_code(transport),
-        Err(ObsidianError::PairingUsed)
-    );
 }
 
 #[test]
@@ -2340,80 +2197,6 @@ fn pairing_refuses_a_server_without_commit_reveal() {
     );
 }
 
-#[test]
-fn pairing_checks_confirmation_before_sending_the_mailbox_secret() {
-    use obsidian_ffi::{
-        SyncMethod, SyncRequest, SyncResponse, SyncTransport, pairing_accept, pairing_offer,
-    };
-
-    let pairing = pairing_transport(204);
-    let offer = pairing_offer(SYNC_SERVER.to_owned(), pairing.clone()).unwrap();
-    let code = offer.pairing_code(pairing).unwrap().unwrap();
-    let calls = Arc::new(Mutex::new(0));
-    let seen = calls.clone();
-    let transport: Arc<dyn SyncTransport> = Arc::new(SyncCallback(move |request: SyncRequest| {
-        let mut calls = seen.lock().unwrap();
-        *calls += 1;
-        assert!(matches!(request.method, SyncMethod::Get));
-        assert!(
-            request
-                .url
-                .starts_with(&format!("{SYNC_SERVER}/v1/mailboxes/"))
-        );
-        assert!(request.body.is_empty());
-        assert!(request.proof.is_none());
-        assert!(request.mailbox_read_secret.is_some());
-        if *calls < 3 {
-            Ok(SyncResponse {
-                status: 404,
-                body: Vec::new(),
-            })
-        } else {
-            Ok(SyncResponse {
-                status: 200,
-                body: vec![0],
-            })
-        }
-    }));
-    let directory = TempDir::new();
-    let destination = directory.store("paired.sqlite");
-    let accept = |offer, code, transport| {
-        pairing_accept(
-            offer,
-            code,
-            transport,
-            destination.clone(),
-            NewProtection::Password {
-                password: SecretBytes::from(b"correct horse battery".to_vec()),
-                profile: PasswordProfile::Constrained,
-            },
-        )
-    };
-    assert_eq!(
-        accept(offer.clone(), String::new(), transport.clone()),
-        Err(ObsidianError::SyncIntegrity)
-    );
-    assert_eq!(*calls.lock().unwrap(), 0);
-    for _ in 0..2 {
-        assert_eq!(
-            accept(offer.clone(), code.clone(), transport.clone()),
-            Err(ObsidianError::SyncHttp { status: 404 })
-        );
-    }
-    assert_eq!(*calls.lock().unwrap(), 2);
-    assert!(offer.qr().is_ok());
-    assert_eq!(
-        accept(offer.clone(), code.clone(), transport.clone()),
-        Err(ObsidianError::InvalidData)
-    );
-    assert!(matches!(offer.qr(), Err(ObsidianError::PairingUsed)));
-    assert_eq!(
-        accept(offer, code, transport),
-        Err(ObsidianError::PairingUsed)
-    );
-    assert_eq!(*calls.lock().unwrap(), 3);
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Fault {
     Before,
@@ -2432,8 +2215,6 @@ struct RelayState {
     registry: Vec<Vec<u8>>,
     vaults: std::collections::BTreeMap<obsidian_vault::VaultId, RelayVault>,
     epochs: std::collections::BTreeMap<obsidian_vault::DeviceId, obsidian_sync::EpochBlobResponse>,
-    mailboxes: std::collections::BTreeMap<String, Option<Vec<u8>>>,
-    reveals: std::collections::BTreeMap<String, Vec<u8>>,
     fault: Option<(Fault, &'static str)>,
     serve_revoked: bool,
 }
@@ -2563,26 +2344,6 @@ impl Relay {
                 .unwrap(),
             );
         }
-        if let Some(id) = route.strip_prefix("/v1/pairing/reveals/")
-            && post
-        {
-            assert!(request.mailbox_read_secret.is_some());
-            if state.reveals.contains_key(id) {
-                return relay_response(409, Vec::new());
-            }
-            let reveal = PairingRevealRequest::from_cbor(&request.body).unwrap();
-            state.reveals.insert(id.to_owned(), reveal.nonce.to_vec());
-            return relay_response(204, Vec::new());
-        }
-        if let Some(id) = route.strip_prefix("/v1/mailboxes/")
-            && !post
-        {
-            assert!(request.mailbox_read_secret.is_some());
-            return match state.mailboxes.get_mut(id).and_then(Option::take) {
-                Some(blob) => relay_response(200, MailboxReadResponse { blob }.to_cbor().unwrap()),
-                None => relay_response(404, Vec::new()),
-            };
-        }
         if route == "/v1/accounts" {
             let account = AccountCreateRequest::from_cbor(&request.body).unwrap();
             let (registry, signer) = RelayRegistry::register(&account.entries).unwrap();
@@ -2668,48 +2429,6 @@ impl Relay {
                 state.registry.extend(append.entries);
                 let receipt = self.receipt(state, device, jti);
                 relay_response(200, RegistryAppendResponse { receipt }.to_cbor().unwrap())
-            }
-            (false, reveal) if reveal.starts_with("/v1/pairing/reveals/") => {
-                let id = reveal.trim_start_matches("/v1/pairing/reveals/");
-                match state.reveals.get(id) {
-                    Some(nonce) => relay_response(
-                        200,
-                        PairingRevealRequest {
-                            nonce: nonce.as_slice().try_into().unwrap(),
-                        }
-                        .to_cbor(),
-                    ),
-                    None => relay_response(404, Vec::new()),
-                }
-            }
-            (true, "/v1/mailboxes") => {
-                let mailbox = MailboxCreateRequest::from_cbor(&request.body).unwrap();
-                let id = match mailbox.kind {
-                    MailboxKind::Pairing { id, .. } | MailboxKind::PairingChallenge { id, .. } => {
-                        id
-                    }
-                    _ => return relay_response(400, Vec::new()),
-                };
-                let key = data_encoding::HEXLOWER.encode(&id);
-                let status = match state.mailboxes.entry(key) {
-                    std::collections::btree_map::Entry::Vacant(slot) => {
-                        slot.insert(Some(mailbox.blob));
-                        201
-                    }
-                    std::collections::btree_map::Entry::Occupied(slot)
-                        if slot.get().as_ref() == Some(&mailbox.blob) =>
-                    {
-                        200
-                    }
-                    std::collections::btree_map::Entry::Occupied(_) => {
-                        return relay_response(409, Vec::new());
-                    }
-                };
-                let body = MailboxCreateResponse {
-                    id,
-                    expires_at: Some(relay_now_ms() + PAIRING_TTL_MS / 2),
-                };
-                relay_response(status, body.to_cbor())
             }
             (true, "/v1/epochs") => {
                 let write = EpochWriteRequest::from_cbor(&request.body).unwrap();
@@ -3082,26 +2801,45 @@ fn a_linked_native_breach_check_distinguishes_a_refused_source() {
     }
 }
 
-fn confirmed_pairing(
-    sender: &ObsidianStore,
-    relay: &Arc<Relay>,
-) -> (
-    Arc<obsidian_ffi::PairingOffer>,
-    Arc<obsidian_ffi::PairingScan>,
-    String,
-) {
-    let offer = obsidian_ffi::pairing_offer(SYNC_SERVER.to_owned(), relay.transport()).unwrap();
-    let scan = sender
-        .pairing_scan(offer.qr().unwrap(), relay.transport())
-        .unwrap();
-    let code = offer.pairing_code(relay.transport()).unwrap().unwrap();
-    assert_eq!(
-        sender
-            .pairing_scan_code(scan.clone(), relay.transport())
-            .unwrap(),
-        Some(code.clone())
-    );
-    (offer, scan, code)
+struct RelayWire(Arc<Relay>);
+
+impl obsidian_sync::session::Transport for RelayWire {
+    fn send(
+        &mut self,
+        request: obsidian_sync::session::HttpRequest,
+    ) -> Result<obsidian_sync::session::HttpResponse, obsidian_sync::session::SessionError> {
+        obsidian_ffi::SyncTransport::send(self.0.as_ref(), request.into())
+            .map(|response| obsidian_sync::session::HttpResponse {
+                status: response.status,
+                body: response.body,
+            })
+            .map_err(|_| obsidian_sync::session::SessionError::Unreachable)
+    }
+}
+
+struct RawKey(Arc<dyn WrappingKey>);
+
+impl obsidian_crypto::DeviceWrappingKey for RawKey {
+    fn kind(&self) -> obsidian_crypto::DeviceKeyKind {
+        obsidian_crypto::DeviceKeyKind::Wrapping
+    }
+
+    fn wrap(&self, aad: &[u8], key: &[u8]) -> Result<Vec<u8>, obsidian_crypto::CryptoError> {
+        self.0
+            .wrap(aad.to_vec(), key.to_vec())
+            .map_err(|_| obsidian_crypto::CryptoError::DeviceKey)
+    }
+
+    fn unwrap(
+        &self,
+        aad: &[u8],
+        wrapped: &[u8],
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, obsidian_crypto::CryptoError> {
+        self.0
+            .unwrap(aad.to_vec(), wrapped.to_vec())
+            .map(|key| zeroize::Zeroizing::new(key.bytes().to_vec()))
+            .map_err(|_| obsidian_crypto::CryptoError::DeviceKey)
+    }
 }
 
 fn paired_store(
@@ -3111,28 +2849,76 @@ fn paired_store(
     credential: Credential,
     name: &str,
 ) -> (Arc<ObsidianStore>, obsidian_vault::DeviceId, String) {
-    let (offer, scan, code) = confirmed_pairing(sender, relay);
-    sender
-        .pairing_confirm(scan, code.clone(), credential, relay.transport())
+    use obsidian_crypto::Argon2Profile;
+    use obsidian_sync::session::{HttpRequest, Session, stamp};
+    use obsidian_sync::{
+        AccountIdentity, Client, MailboxCreateRequest, MailboxReadResponse, PairingOffer,
+        PairingScan, ServerInfo, ServerLimits, SignupMode, WIRE_VERSION,
+    };
+    use obsidian_vault::{Protection, Unlock, VaultStore};
+
+    let device_key = match &credential {
+        Credential::Device {
+            key: DeviceKey::Wrapping { key },
+        } => Some(RawKey(key.clone())),
+        _ => None,
+    };
+    let unlock = || match &device_key {
+        Some(key) => Unlock::Device(key),
+        None => Unlock::Password(MASTER_PASSWORD),
+    };
+    let info = ServerInfo {
+        identity: AccountIdentity::Local,
+        versions: vec![WIRE_VERSION],
+        pairing_commit_reveal: true,
+        signup_mode: SignupMode::Open,
+        receipt_key: relay.key.verifying_key(),
+        limits: ServerLimits::default(),
+        breach_source: None,
+    };
+    let sealed = |body: &[u8]| {
+        let blob = MailboxCreateRequest::from_cbor(body).unwrap().blob;
+        MailboxReadResponse { blob }.to_cbor().unwrap()
+    };
+    let now = relay_now_ms();
+    sender.lock();
+    let mut raw = VaultStore::unlock(&directory.0.join("linked.sqlite"), unlock()).unwrap();
+    let mut client = Client::open(&raw).unwrap();
+    let mut session = Session::new(RelayWire(relay.clone()));
+    session.sync(&mut client, &mut raw).unwrap();
+
+    let mut offer = PairingOffer::new(SYNC_SERVER.to_owned(), now, &info).unwrap();
+    let qr = offer.qr().to_cbor().unwrap();
+    let mut scan = PairingScan::new(&client, &qr, now, &info).unwrap();
+    let challenge = scan.challenge(&client, &raw, stamp().unwrap()).unwrap();
+    let (_, reveal, code) = offer.reveal(&sealed(challenge.body()), now).unwrap();
+    offer.accept_reveal(204, code).unwrap();
+    scan.accept_reveal(&reveal, now).unwrap();
+    let append = scan
+        .confirm(&client, &raw, unlock(), code, now, stamp().unwrap())
         .unwrap();
+    let appended = session
+        .send(HttpRequest::from_client(append.request()))
+        .unwrap();
+    let mailbox = append
+        .accept(&mut client, &mut raw, &appended.body, now, stamp().unwrap())
+        .unwrap();
+    let payload = sealed(mailbox.request(now).unwrap().body());
+    let device = session
+        .join(offer.accept(code, &payload, now).unwrap(), now)
+        .unwrap()
+        .install(
+            &directory.0.join(name),
+            Protection::Password(MASTER_PASSWORD, Argon2Profile::Constrained),
+            None,
+        )
+        .unwrap()
+        .device_id();
+    drop(raw);
+    sender.unlock(credential).unwrap();
     let paired = directory.store(name);
-    obsidian_ffi::pairing_accept(
-        offer,
-        code,
-        relay.transport(),
-        paired.clone(),
-        master_protection(),
-    )
-    .unwrap();
-    paired.sync_now(relay.transport()).unwrap();
-    paired.lock();
-    let device = obsidian_vault::VaultStore::unlock(
-        &directory.0.join(name),
-        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
-    )
-    .unwrap()
-    .device_id();
     paired.unlock(password_credential()).unwrap();
+    paired.sync_now(relay.transport()).unwrap();
     let id = data_encoding::HEXLOWER.encode(&device.0);
     (paired, device, id)
 }
@@ -3564,233 +3350,6 @@ fn maintenance_sync_rejects_omission_of_a_receipted_vault() {
         before
     );
     assert_eq!(store.items(None).unwrap()[0].item_id, pending);
-}
-
-#[test]
-fn pairing_finishes_when_the_registry_append_reply_is_lost() {
-    let directory = TempDir::new();
-    let relay = Relay::new();
-    let (store, _) = linked_store(&directory, &relay, master_protection());
-    let (offer, scan, code) = confirmed_pairing(&store, &relay);
-    relay.fail(Fault::After, "/v1/registry");
-    assert_eq!(
-        store.pairing_confirm(
-            scan.clone(),
-            code.clone(),
-            password_credential(),
-            relay.transport(),
-        ),
-        Err(ObsidianError::PairingIncomplete)
-    );
-    store
-        .pairing_confirm(scan, code.clone(), password_credential(), relay.transport())
-        .unwrap();
-    let joined = directory.store("resumed.sqlite");
-    obsidian_ffi::pairing_accept(
-        offer,
-        code,
-        relay.transport(),
-        joined.clone(),
-        master_protection(),
-    )
-    .unwrap();
-    joined.sync_now(relay.transport()).unwrap();
-    joined.lock();
-    let device = obsidian_vault::VaultStore::unlock(
-        &directory.0.join("resumed.sqlite"),
-        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
-    )
-    .unwrap()
-    .device_id();
-    assert!(relay.registry().is_active(device));
-    store.lock();
-    let sender = obsidian_vault::VaultStore::unlock(
-        &directory.0.join("linked.sqlite"),
-        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
-    )
-    .unwrap();
-    assert!(
-        sender
-            .devices()
-            .iter()
-            .any(|listed| listed.device == device && listed.revoked.is_none())
-    );
-}
-
-#[test]
-fn pairing_resumes_from_the_qr_after_restart_at_either_append_boundary() {
-    for (fault, route) in [
-        (Fault::Before, "/v1/mailboxes"),
-        (Fault::After, "/v1/registry"),
-    ] {
-        let directory = TempDir::new();
-        let relay = Relay::new();
-        let (store, _) = linked_store(&directory, &relay, master_protection());
-        let (offer, scan, code) = confirmed_pairing(&store, &relay);
-        let before = relay.registry().head();
-        relay.fail(fault, route);
-        assert_eq!(
-            store.pairing_confirm(scan, code.clone(), password_credential(), relay.transport()),
-            Err(ObsidianError::PairingIncomplete),
-            "{route}"
-        );
-        let appended = relay.registry().head();
-        assert_eq!(appended.0, before.0 + 1, "{route}");
-        assert_eq!(relay.state.lock().unwrap().mailboxes.len(), 1, "{route}");
-        drop(store);
-
-        let persisted = obsidian_vault::VaultStore::unlock(
-            &directory.0.join("linked.sqlite"),
-            obsidian_vault::Unlock::Password(MASTER_PASSWORD),
-        )
-        .unwrap()
-        .sync_state()
-        .unwrap()
-        .registry_head();
-        assert_eq!(
-            persisted,
-            if fault == Fault::Before {
-                appended
-            } else {
-                before
-            },
-            "{route}"
-        );
-        let store = directory.store("linked.sqlite");
-        store.unlock(password_credential()).unwrap();
-        store
-            .pairing_resume(
-                offer.qr().unwrap(),
-                password_credential(),
-                relay.transport(),
-            )
-            .unwrap();
-        let qr = offer.qr().unwrap();
-        assert_eq!(
-            store.pairing_resume(
-                offer.qr().unwrap(),
-                password_credential(),
-                relay.transport()
-            ),
-            Err(ObsidianError::SyncHttp { status: 409 })
-        );
-
-        let joined = directory.store("resumed.sqlite");
-        obsidian_ffi::pairing_accept(
-            offer,
-            code,
-            relay.transport(),
-            joined.clone(),
-            master_protection(),
-        )
-        .unwrap();
-        joined.sync_now(relay.transport()).unwrap();
-        assert_eq!(
-            store.pairing_resume(qr, password_credential(), relay.transport()),
-            Err(ObsidianError::SyncHttp { status: 409 })
-        );
-        assert_eq!(relay.registry().head(), appended, "{route}");
-    }
-}
-
-#[test]
-fn pairing_resume_requires_an_append_fresh_credentials_and_the_original_signer_at_the_tip() {
-    let directory = TempDir::new();
-    let relay = Relay::new();
-    let (store, _) = linked_store(&directory, &relay, master_protection());
-    let (other, _, _) = paired_store(
-        &directory,
-        &relay,
-        &store,
-        password_credential(),
-        "other.sqlite",
-    );
-    let (offer, scan, code) = confirmed_pairing(&store, &relay);
-    let resume = |store: &ObsidianStore, credential| {
-        store.pairing_resume(offer.qr().unwrap(), credential, relay.transport())
-    };
-    let before = relay.registry().head();
-    assert_eq!(
-        resume(&store, password_credential()),
-        Err(ObsidianError::PairingIncomplete)
-    );
-    assert_eq!(relay.registry().head(), before);
-
-    relay.fail(Fault::Before, "/v1/mailboxes");
-    assert_eq!(
-        store.pairing_confirm(scan, code, password_credential(), relay.transport()),
-        Err(ObsidianError::PairingIncomplete)
-    );
-    let appended = relay.registry().head();
-    let mailbox_count = relay.state.lock().unwrap().mailboxes.len();
-    assert_eq!(
-        resume(
-            &store,
-            Credential::Password {
-                password: b"wrong password".to_vec().into(),
-            },
-        ),
-        Err(ObsidianError::WrongCredential)
-    );
-    assert_eq!(
-        resume(&store, device(&TestKey::new(Ok(ProtectionLevel::Software)))),
-        Err(ObsidianError::CredentialTooWeak)
-    );
-    assert_eq!(
-        resume(&other, password_credential()),
-        Err(ObsidianError::SyncIntegrity)
-    );
-    assert_eq!(relay.registry().head(), appended);
-    assert_eq!(relay.state.lock().unwrap().mailboxes.len(), mailbox_count);
-
-    paired_store(
-        &directory,
-        &relay,
-        &other,
-        password_credential(),
-        "next.sqlite",
-    );
-    let advanced = relay.registry().head();
-    let mailbox_count = relay.state.lock().unwrap().mailboxes.len();
-    assert_eq!(
-        resume(&store, password_credential()),
-        Err(ObsidianError::SyncIntegrity)
-    );
-    assert_eq!(relay.registry().head(), advanced);
-    assert_eq!(relay.state.lock().unwrap().mailboxes.len(), mailbox_count);
-}
-
-#[test]
-fn pairing_retries_the_same_mailbox_when_the_publication_reply_is_lost() {
-    let directory = TempDir::new();
-    let relay = Relay::new();
-    let (store, _) = linked_store(&directory, &relay, master_protection());
-    let (offer, scan, code) = confirmed_pairing(&store, &relay);
-    relay.fail(Fault::After, "/v1/mailboxes");
-    assert_eq!(
-        store.pairing_confirm(
-            scan.clone(),
-            code.clone(),
-            password_credential(),
-            relay.transport()
-        ),
-        Err(ObsidianError::PairingIncomplete)
-    );
-    let appended = relay.registry().head();
-    store
-        .pairing_confirm(scan, code.clone(), password_credential(), relay.transport())
-        .unwrap();
-    let joined = directory.store("resumed.sqlite");
-    obsidian_ffi::pairing_accept(
-        offer,
-        code,
-        relay.transport(),
-        joined.clone(),
-        master_protection(),
-    )
-    .unwrap();
-    joined.sync_now(relay.transport()).unwrap();
-    assert_eq!(relay.registry().head(), appended);
 }
 
 #[test]

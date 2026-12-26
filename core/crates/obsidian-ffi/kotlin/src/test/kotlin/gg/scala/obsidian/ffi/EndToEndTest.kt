@@ -93,7 +93,7 @@ class EndToEndTest {
     }
 
     @Test
-    fun pairingUsesTheForeignTransportOnlyAfterCodeConfirmation() {
+    fun pairingInstallsNothingBeforeTheMasterPasswordWasChecked() {
         var requests = 0
         val transport = object : SyncTransport {
             override fun send(request: SyncRequest): SyncResponse {
@@ -119,23 +119,27 @@ class EndToEndTest {
         assertEquals(1, requests)
 
         val destination = ObsidianStore(directory.resolve("paired.sqlite").toString())
-        val protection = NewProtection.Device(DeviceKey.Wrapping(SoftwareDeviceKey()))
         assertFailsWith<ObsidianException> {
-            pairingAccept(offer, "000 000", transport, destination, protection)
+            offer.approvedAccount("correct horse battery".encodeToByteArray(), transport)
         }
+        assertFailsWith<ObsidianException.WrongCredential> {
+            pairingAccept(offer, transport, destination)
+        }
+        offer.cancel()
+        assertFailsWith<ObsidianException.PairingUsed> { offer.pairingCode(transport) }
         assertFalse(destination.exists())
         assertEquals(1, requests)
     }
 
     @Test
-    fun lockedPairingResumeDoesNotCallTheForeignTransport() {
+    fun lockedPairingScanDoesNotCallTheForeignTransport() {
         val store = ObsidianStore(directory.resolve("resume.sqlite").toString())
         val transport = object : SyncTransport {
-            override fun send(request: SyncRequest): SyncResponse = error("locked resume called transport")
+            override fun send(request: SyncRequest): SyncResponse = error("locked scan called transport")
         }
 
         assertFailsWith<ObsidianException.Locked> {
-            store.pairingResume(byteArrayOf(), Credential.Password(byteArrayOf()), transport)
+            store.pairingScan(byteArrayOf(), byteArrayOf(), transport)
         }
     }
 

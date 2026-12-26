@@ -6,6 +6,7 @@ import { ThemePicker } from '../kit/theme';
 import { Icon, Mark, Spinner, Status, Strength, strengthWord } from '../kit/visual';
 import { ImportFlow } from './Import';
 import { RestoreBackup } from './RestoreBackup';
+import { formatRecoveryKey } from './SecretKeyField';
 import { StageKey, StageLogo } from './Stage';
 
 type Step = 'account' | 'kit' | 'confirm' | 'theme' | 'import';
@@ -462,8 +463,8 @@ function Confirm({ kit, onBack, onConfirmed }: { kit: Kit; onBack: () => void; o
   const input = useRef<HTMLInputElement>(null);
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const expected = kit.recoveryKey.replace(/-/g, '').slice(-4).toUpperCase();
-    const ok = tail.trim().toUpperCase().replace(/O/g, '0') === expected;
+    const expected = formatRecoveryKey(kit.recoveryKey).slice(-4);
+    const ok = formatRecoveryKey(tail) === expected;
     setWrong(!ok);
     if (!ok) return input.current?.select();
     setBusy(true);

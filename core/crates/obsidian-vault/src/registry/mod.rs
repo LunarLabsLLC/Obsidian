@@ -3355,6 +3355,36 @@ mod tests {
         relay.append(&[vault_add(FIRST, &keys.first)], &[]).unwrap();
     }
 
+    #[test]
+    fn only_a_paired_device_names_the_device_that_let_it_in() {
+        let keys = keys();
+        let (mut registry, genesis_bytes) = genesis(&keys, LOCAL_SERVER);
+        let mut add = |device, key: &SigningKey, via| {
+            registry
+                .append(
+                    EntryKind::AddDevice {
+                        device,
+                        key: key.verifying_key(),
+                        encryption: Some(dek(0x42)),
+                        via,
+                        browser: false,
+                    },
+                    Signer::Device(FIRST),
+                    &[&keys.first],
+                )
+                .unwrap()
+        };
+        let stored = [
+            genesis_bytes,
+            add(SECOND, &keys.second, Via::Pairing),
+            add(THIRD, &keys.third, Via::PasswordCredential),
+        ];
+        let paired_by = |device| crate::relay::RelayRegistry::paired_by(&stored, device).unwrap();
+        assert_eq!(paired_by(SECOND), Some(FIRST));
+        assert_eq!(paired_by(FIRST), None);
+        assert_eq!(paired_by(THIRD), None);
+    }
+
     fn paired(registry: &mut Registry, keys: &Keys) -> Entry {
         let bytes = registry
             .append(

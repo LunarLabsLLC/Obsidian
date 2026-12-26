@@ -283,7 +283,7 @@ class HttpSyncTransportTest {
                         body.write(0x42)
                         body.flush()
                         wroteBody.set(true)
-                        if (it < 15) Thread.sleep(250)
+                        if (it < 15) Thread.sleep(1_000)
                     }
                 }
             } catch (_: IOException) {
@@ -296,7 +296,7 @@ class HttpSyncTransportTest {
             val transport = HttpSyncTransport(
                 allowLoopbackHttp = true,
                 readTimeoutMs = 10_000,
-                requestTimeoutMs = 1_000,
+                requestTimeoutMs = 3_000,
             )
             val start = System.nanoTime()
             assertThrows(SyncTransportException.Failed::class.java) {
@@ -312,7 +312,7 @@ class HttpSyncTransportTest {
             }
             val elapsedMs = NANOSECONDS.toMillis(System.nanoTime() - start)
             assertTrue(wroteBody.get())
-            assertTrue("Request took ${elapsedMs}ms", elapsedMs < 3_000)
+            assertTrue("Request took ${elapsedMs}ms", elapsedMs < 10_000)
         } finally {
             server.stop(0)
         }

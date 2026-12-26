@@ -87,7 +87,7 @@ export interface FakeOptions {
 }
 
 export function installFakeBackend(options: FakeOptions) {
-  const recoveryKey = 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0007';
+  const recoveryKey = 'DEM0-REC0-VERY-KEY0-N0TR-EA1E-XAMP-1E00-0000-0000-0000-0000-0017';
   const kitCreated = 1_764_633_600;
   const masterPassword = options.password;
   const accountId = options.accountId;

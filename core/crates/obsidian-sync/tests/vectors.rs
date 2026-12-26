@@ -74,6 +74,11 @@ fn error_name(error: SyncError) -> &'static str {
         SyncError::StaleResponse | SyncError::HeadAdvanced => "stale-response",
         SyncError::Counter(_) => "counter-drift",
         SyncError::WrongCredential => "wrong-credential",
+        SyncError::WrongCode => "wrong-code",
+        SyncError::PairingOver => "pairing-over",
+        SyncError::PairingUnconfirmed => "pairing-unconfirmed",
+        SyncError::OtherServer => "other-server",
+        SyncError::NoSecretKey => "no-secret-key",
     }
 }
 

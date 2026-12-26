@@ -14,6 +14,7 @@ pub mod org;
 pub mod org_owner;
 pub mod org_recovery;
 pub mod pairing;
+mod pairing_flow;
 mod pairing_session;
 pub mod proof;
 pub mod recovery;
@@ -53,6 +54,7 @@ pub use pairing::{
     SealedPairingPayload, VerificationCode, pairing_aad, pairing_commitment,
     pairing_transcript_hash, pairing_verification_code,
 };
+pub use pairing_flow::{MAX_CODE_ATTEMPTS, PairedDevice, PairingApproval, PairingJoin};
 pub use pairing_session::{
     PAIRING_TTL_MS, PairingAppend, PairingBootstrap, PairingMailbox, PairingOffer, PairingRead,
     PairingScan, PendingPairing, VerifiedPairing,
