@@ -10,15 +10,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import gg.scala.obsidian.android.vault.VaultSession
 import org.junit.Assert.assertEquals
 import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class RecoveryKeyResumeTest {
@@ -27,12 +24,8 @@ class RecoveryKeyResumeTest {
 
     @Test
     fun aRecoveryKeyLeftUnsavedIsShownAgainAfterUnlockingAndOnlyUntilItIsSaved() {
-        compose.waitUntil(WAIT) { shown("Create a vault") }
-        compose.onNodeWithText("Create a vault").performClick()
-        compose.waitUntil(WAIT) { shown("Create your vault") }
-        compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-        compose.pressCreateVault()
+        compose.waitUntil(WAIT) { compose.unlockShown() }
+        compose.unlockWith(PASSWORD)
         compose.waitUntil(WAIT) { shown("I saved it, continue") }
         val shownOnce = compose.shownRecoveryKey()
         val tail = shownOnce.takeLast(4)
@@ -63,7 +56,7 @@ class RecoveryKeyResumeTest {
         input.performTextInput(tail)
 
         leaveAndReturn()
-        unlock()
+        compose.unlockWith(PASSWORD)
         compose.waitUntil(WAIT) { shown("I saved it, continue") }
         assertEquals("a different recovery key came back", shownOnce, compose.shownRecoveryKey())
 
@@ -71,7 +64,7 @@ class RecoveryKeyResumeTest {
         compose.waitUntil(WAIT) { shown("Search all items") }
 
         leaveAndReturn()
-        unlock()
+        compose.unlockWith(PASSWORD)
         compose.waitUntil(WAIT) { shown("Search all items") }
     }
 
@@ -79,11 +72,6 @@ class RecoveryKeyResumeTest {
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         compose.waitUntil(WAIT) { compose.unlockShown() }
-    }
-
-    private fun unlock() {
-        compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.press("Unlock")
     }
 
     private fun shown(text: String) =
@@ -95,11 +83,6 @@ class RecoveryKeyResumeTest {
 
         @BeforeClass
         @JvmStatic
-        fun startWithoutAVault() {
-            val files = ApplicationProvider.getApplicationContext<android.content.Context>().filesDir
-            File(files, VaultSession.VAULT_FILE).delete()
-            files.listFiles { file -> file.name.startsWith(VaultSession.VAULT_FILE) }
-                ?.forEach(File::delete)
-        }
+        fun startWithAnUnsavedRecoveryKey() = seedVault(PASSWORD, recoveryKeySaved = false)
     }
 }

@@ -68,7 +68,7 @@ class VaultSessionSyncTest {
 
     @Test
     fun newVaultSyncStatusIsUnlinked() {
-        session.create("correct horse battery staple 42".toByteArray())
+        session.createLocal(file, "correct horse battery staple 42".toByteArray())
         session.confirmRecoveryKey()
         val status = session.syncStatus()
         assertEquals(32, status.accountId.length)

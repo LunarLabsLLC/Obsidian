@@ -2,6 +2,8 @@ package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.backup.BackupState
 import gg.scala.obsidian.android.backup.RestoreState
+import gg.scala.obsidian.android.signin.AccountKit
+import gg.scala.obsidian.android.signin.SignInState
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
@@ -23,11 +25,19 @@ enum class Field {
     REPEAT,
     RECOVERY_KEY,
     TITLE,
+    ADDRESS,
+    ACCOUNT_ID,
+    SECRET_KEY,
 }
 
 enum class Route {
     LOADING,
     WELCOME,
+    INSTANCE,
+    CONFIRM_INSTANCE,
+    CONNECT,
+    SIGN_IN,
+    SCAN_KIT,
     CREATE,
     RECOVERY_KEY,
     UNLOCK,
@@ -123,7 +133,13 @@ data class VaultUiState(
     val syncing: Boolean = false,
     val syncOutcome: SyncNowOutcome? = null,
     val maintenanceEntry: Long? = null,
+    val signIn: SignInState = SignInState(),
+    val kit: AccountKit? = null,
+    val syncedServer: String? = null,
 ) {
+    val readyToLogIn: Boolean
+        get() = signIn.accountId.isNotBlank() && signIn.secretKey.isNotBlank() && password.isNotEmpty()
+
     val securityBusy: Boolean
         get() = busy || securityLoading
 

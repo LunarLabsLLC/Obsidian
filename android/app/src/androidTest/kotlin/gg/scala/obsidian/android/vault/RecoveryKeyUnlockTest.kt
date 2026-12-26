@@ -39,7 +39,7 @@ class RecoveryKeyUnlockTest {
         directory.deleteRecursively()
         directory.mkdirs()
         session = vault("vault.sqlite")
-        recoveryKey = session.create(OLD.toByteArray())
+        recoveryKey = session.createLocal(File(directory, "vault.sqlite"), OLD.toByteArray())
     }
 
     @After
@@ -71,7 +71,7 @@ class RecoveryKeyUnlockTest {
             session.unlockWithRecoveryKey((typo + recoveryKey.drop(1)).toByteArray())
         }
         val other = vault("other.sqlite")
-        val foreign = other.create(OLD.toByteArray())
+        val foreign = other.createLocal(File(directory, "other.sqlite"), OLD.toByteArray())
         other.close()
         assertThrows(ObsidianException.WrongCredential::class.java) {
             session.unlockWithRecoveryKey(foreign.toByteArray())

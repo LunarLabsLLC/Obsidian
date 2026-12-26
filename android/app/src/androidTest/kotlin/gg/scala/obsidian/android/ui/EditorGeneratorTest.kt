@@ -8,7 +8,6 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -22,7 +21,6 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import gg.scala.obsidian.android.ui.theme.Appearance
 import gg.scala.obsidian.android.ui.theme.appearance
-import gg.scala.obsidian.android.vault.VaultSession
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -31,7 +29,6 @@ import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 /**
  * @author Luna
@@ -48,16 +45,8 @@ class EditorGeneratorTest {
 
     @Before
     fun openTheVault() {
-        compose.waitUntil(WAIT) { shown("Create a vault") || compose.unlockShown() }
-        if (compose.unlockShown()) return unlock()
-        compose.onNodeWithText("Create a vault").performClick()
-        await("Create your vault")
-        compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-        compose.pressCreateVault()
-        await("I saved it, continue")
-        compose.checkSavedRecoveryKey(compose.shownRecoveryKey())
-        await("Search all items")
+        compose.waitUntil(WAIT) { compose.unlockShown() }
+        unlock()
     }
 
     @After
@@ -167,8 +156,7 @@ class EditorGeneratorTest {
     }
 
     private fun unlock() {
-        compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
-        compose.press("Unlock")
+        compose.unlockWith(PASSWORD)
         await("Search all items")
     }
 
@@ -186,10 +174,6 @@ class EditorGeneratorTest {
 
         @BeforeClass
         @JvmStatic
-        fun startWithoutAVault() {
-            val files = context().filesDir
-            files.listFiles { file -> file.name.startsWith(VaultSession.VAULT_FILE) }
-                ?.forEach(File::delete)
-        }
+        fun startWithAVault() = seedVault(PASSWORD)
     }
 }

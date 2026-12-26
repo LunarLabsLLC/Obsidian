@@ -1,5 +1,6 @@
 package gg.scala.obsidian.android.ui
 
+import gg.scala.obsidian.android.ui.screen.signin.SignInActions
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
@@ -37,6 +38,7 @@ fun inertActions(
     reveal: (String) -> Unit = {},
     copy: (String, String, ItemSummary) -> Unit = { _, _, _ -> },
     copyPassword: (ItemSummary) -> Unit = {},
+    signIn: SignInActions = SignInActions(),
 ) = VaultActions(
     password = {},
     repeat = {},
@@ -93,4 +95,5 @@ fun inertActions(
     openRestoreFile = openRestoreFile,
     addRestored = addRestored,
     finishRestore = finishRestore,
+    signIn = signIn,
 )

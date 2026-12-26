@@ -18,9 +18,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.signin.AccountKit
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.FormField
 import gg.scala.obsidian.android.ui.component.Heading
@@ -43,6 +45,7 @@ fun RecoveryKeyScreen(
     onCopy: () -> Unit,
     onSaved: () -> Unit,
     busy: Boolean = false,
+    kit: AccountKit? = null,
 ) {
     var checking by remember(recoveryKey) { mutableStateOf(false) }
     BackHandler(enabled = checking) { if (!busy) checking = false }
@@ -62,7 +65,7 @@ fun RecoveryKeyScreen(
                 onShow = { checking = false },
             )
         } else {
-            ShowRecoveryKey(recoveryKey, onCopy, onContinue = { checking = true })
+            ShowRecoveryKey(recoveryKey, kit, onCopy, onContinue = { checking = true })
         }
     }
 }
@@ -70,11 +73,12 @@ fun RecoveryKeyScreen(
 @Composable
 private fun ShowRecoveryKey(
     recoveryKey: String,
+    kit: AccountKit?,
     onCopy: () -> Unit,
     onContinue: () -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
-        Heading("Save your Recovery Key")
+        Heading(if (kit == null) "Save your Recovery Key" else "Save your recovery kit")
         Label(
             value = "Write it down or store it somewhere only you can reach. Obsidian shows " +
                 "it each time you unlock until you confirm you saved it, and not again " +
@@ -83,22 +87,19 @@ private fun ShowRecoveryKey(
             color = colors.textSecondary,
         )
     }
-    Label(
-        value = breakingAfterHyphens(recoveryKey),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(Radius.medium))
-            .background(colors.bgInset)
-            .border(1.dp, colors.borderDefault, RoundedCornerShape(Radius.medium))
-            .padding(Space.snug),
-        style = text.secret,
-    )
+    if (kit == null) {
+        KitValue(breakingAfterHyphens(recoveryKey))
+    } else {
+        KitValue(kit.accountId, "Account ID")
+        KitValue(breakingAfterHyphens(kit.secretKey), "Secret Key")
+        KitValue(breakingAfterHyphens(recoveryKey), "Recovery Key")
+    }
     Banner(
         icon = R.drawable.ic_status_info,
         value = "The Recovery Key alone opens this vault. It is how you get back in if you forget " +
             "your master password.",
     )
-    Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
+    if (kit == null) Column(verticalArrangement = Arrangement.spacedBy(Space.small)) {
         SecondaryButton(
             value = "Copy Recovery Key",
             onClick = onCopy,
@@ -116,6 +117,24 @@ private fun ShowRecoveryKey(
         value = "I saved it, continue",
         onClick = onContinue,
         modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun KitValue(value: String, label: String? = null) = Column(
+    modifier = Modifier.semantics(mergeDescendants = true) {},
+    verticalArrangement = Arrangement.spacedBy(Space.small),
+) {
+    if (label != null) Label(label, style = text.fieldLabel, color = colors.textSecondary)
+    Label(
+        value = value,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.medium))
+            .background(colors.bgInset)
+            .border(1.dp, colors.borderDefault, RoundedCornerShape(Radius.medium))
+            .padding(Space.snug),
+        style = text.secret,
     )
 }
 

@@ -50,8 +50,8 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 import kotlin.math.roundToInt
 
-private const val TOP_SHARE = 0.28f
-private val TOP_MAX = 240.dp
+internal const val TOP_SHARE = 0.28f
+internal val TOP_MAX = 240.dp
 private val BOTTOM = 40.dp
 private val KEYBOARD_PADLOCK = 64.dp
 
@@ -107,7 +107,7 @@ fun UnlockScreen(
                     value = if (state.resuming) {
                         "Unlock to continue with the backup."
                     } else {
-                        "This vault is on this device only."
+                        state.syncedServer ?: "This vault is on this device only."
                     },
                     modifier = Modifier.collapse(keyboard).padding(top = Space.medium),
                     style = text.support.copy(lineBreak = LineBreak.Heading),

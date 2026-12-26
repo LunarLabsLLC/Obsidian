@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -77,6 +76,12 @@ import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
 import gg.scala.obsidian.android.ui.screen.actionBarHeight
+import gg.scala.obsidian.android.ui.screen.signin.ConfirmInstanceScreen
+import gg.scala.obsidian.android.ui.screen.signin.ConnectScreen
+import gg.scala.obsidian.android.ui.screen.signin.InstanceScreen
+import gg.scala.obsidian.android.ui.screen.signin.LogInScreen
+import gg.scala.obsidian.android.ui.screen.signin.ScanKitScreen
+import gg.scala.obsidian.android.ui.screen.signin.SignInActions
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -91,8 +96,6 @@ private const val NOTICE_MILLIS = 4_000L
 
 private const val PHONE_FOLDS_WIDTH = 1.48f
 private const val PHONE_FOLDS_HEIGHT = 0.32f
-private const val WIDE_FOLDS_WIDTH = 0.52f
-private const val WIDE_FOLDS_HEIGHT = 0.6f
 private const val UNLOCK_FOLDS_WIDTH = 1.56f
 private const val UNLOCK_FOLDS_START = -0.0392f
 
@@ -148,7 +151,6 @@ class VaultActions(
     val regenerate: ((GeneratorOptions) -> GeneratorOptions) -> Unit = {},
     val toggleGeneratedReveal: () -> Unit = {},
     val useGenerated: () -> Unit = {},
-    val startCreate: () -> Unit = {},
     val backToWelcome: () -> Unit = {},
     val openBackup: () -> Unit = {},
     val leaveBackup: () -> Unit = {},
@@ -162,6 +164,7 @@ class VaultActions(
     val finishRestore: () -> Unit = {},
     val syncNow: () -> Unit = {},
     val copyPassword: (ItemSummary) -> Unit = {},
+    val signIn: SignInActions = SignInActions(),
 )
 
 @Composable
@@ -179,7 +182,7 @@ fun ObsidianApp(
     LightSystemBars(status = folds() < 0.5f && !LocalDarkTheme.current, navigation = !LocalDarkTheme.current)
     Box(modifier.fillMaxSize().background(colors.bgSurface)) {
         if (onFolds) {
-            FoldsLayer(wide, unlock = state.route == Route.UNLOCK, Modifier.graphicsLayer { alpha = folds() })
+            FoldsLayer(unlock = wide || state.route == Route.UNLOCK, Modifier.graphicsLayer { alpha = folds() })
         }
         BoxWithConstraints(
             Modifier
@@ -204,11 +207,7 @@ private fun LightSystemBars(status: Boolean, navigation: Boolean) {
 }
 
 @Composable
-private fun FoldsLayer(
-    wide: Boolean,
-    unlock: Boolean,
-    modifier: Modifier = Modifier,
-) = BoxWithConstraints(modifier.fillMaxSize()) {
+private fun FoldsLayer(unlock: Boolean, modifier: Modifier = Modifier) = BoxWithConstraints(modifier.fillMaxSize()) {
     Folds(
         Modifier
             .wrapContentSize(Alignment.TopStart, unbounded = true)
@@ -218,15 +217,6 @@ private fun FoldsLayer(
                 maxHeight * PHONE_FOLDS_HEIGHT,
             ),
     )
-    if (wide && !unlock) {
-        Folds(
-            Modifier
-                .fillMaxWidth(WIDE_FOLDS_WIDTH)
-                .fillMaxHeight(WIDE_FOLDS_HEIGHT)
-                .align(Alignment.BottomEnd)
-                .rotate(180f),
-        )
-    }
 }
 
 @Composable
@@ -253,7 +243,34 @@ private fun VaultContent(
                 Route.LOADING -> Unit
                 Route.WELCOME -> {
                     SecureScreen()
-                    Pane(Sizes.formPane) { WelcomeScreen(onCreate = actions.startCreate) }
+                    Pane(Sizes.formPane) { WelcomeScreen(state.signIn, state.busy, actions.signIn) }
+                }
+                Route.INSTANCE -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.signIn.keepInstance)
+                    InstanceScreen(state, actions.signIn)
+                }
+                Route.CONFIRM_INSTANCE -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.signIn.backToAddress)
+                    state.signIn.checked?.let {
+                        ConfirmInstanceScreen(it, current = state.signIn.serverName, actions.signIn)
+                    }
+                }
+                Route.CONNECT -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.signIn.cancel)
+                    ConnectScreen(state, actions.signIn.retryConnect, actions.signIn.cancel)
+                }
+                Route.SIGN_IN -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.signIn.cancel)
+                    LogInScreen(state, actions.signIn, actions.password, actions.toggleReveal)
+                }
+                Route.SCAN_KIT -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.signIn.leaveScan)
+                    ScanKitScreen(actions.signIn.leaveScan, actions.signIn.kitScanned)
                 }
                 Route.CREATE -> {
                     SecureScreen()
@@ -279,6 +296,7 @@ private fun VaultContent(
                             onCopy = actions.copyRecoveryKey,
                             onSaved = actions.recoveryKeySaved,
                             busy = state.busy,
+                            kit = state.kit,
                         )
                     }
                 }
@@ -405,7 +423,7 @@ private fun VaultContent(
 }
 
 private fun inline(route: Route): Boolean =
-    route == Route.UNLOCK || route == Route.DEVICE_UNLOCK
+    route in setOf(Route.UNLOCK, Route.DEVICE_UNLOCK, Route.INSTANCE, Route.CONNECT, Route.SIGN_IN)
 
 @Composable
 private fun UnlockSteps(state: VaultUiState, actions: VaultActions) {
