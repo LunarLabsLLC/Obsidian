@@ -15,7 +15,7 @@ use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView, VaultStore};
 use serde_json::json;
 
 use super::org::parse_org;
-use super::org_restart::unconfirmed_owner;
+use super::org_restart::{unconfirmed_owner, unconfirmed_policy};
 use super::{expect_ok, linked};
 use crate::args::OrgRecoveryCommand;
 use crate::commands::service_account::{own_directory, parse_fingerprint};
@@ -135,8 +135,16 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
         .replaced_owner
         .map(|fingerprint| HEXLOWER.encode(&fingerprint.0));
     if let Some(replaced) = &replaced {
+        let change = match view.restarted {
+            true => {
+                "you restarted the organization with new account keys, and the old ones did not sign the change"
+            }
+            false => {
+                "the owner replaced their account keys and signed the change with the old ones"
+            }
+        };
         text.push_str(&format!(
-            "              CHANGED: the owner replaced their account keys and signed the change with the old ones\n              before: {replaced}\n"
+            "              CHANGED: {change}\n              before: {replaced}\n"
         ));
     }
     if !view.owner_compared {
@@ -204,6 +212,7 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
             "owner": hex(owner.account().0),
             "owner_fingerprint": owner_fp,
             "owner_replaced_fingerprint": replaced,
+            "owner_restarted": view.restarted,
             "owner_compared": view.owner_compared,
             "policy_version": view.policy.seq(),
             "first_check": view.first_seen,
@@ -399,6 +408,9 @@ pub(super) fn org_error(error: OrgError, org: &str) -> CliError {
             "organization {org} belongs to your account, but this device does not have the keys that own it. Run `obsidian sync` and try again. If you replaced your account keys on another device, run `obsidian server org hand-over {org}` there. If none of your devices has the old keys any more, `obsidian server org restart-owner {org}` shows how to go on. If you never replaced your keys, somebody else may have taken the organization over"
         )),
         OrgTrustError::OwnerRestarted(restarted) => unconfirmed_owner(org, &restarted),
+        OrgTrustError::PolicyNotConfirmed { policy, rules } => {
+            unconfirmed_policy(org, policy, rules)
+        }
         OrgTrustError::Unverified(_) | OrgTrustError::Rollback(_) => CliError::Damaged(format!(
             "{error}; the server may have replaced it, and nothing was accepted"
         )),

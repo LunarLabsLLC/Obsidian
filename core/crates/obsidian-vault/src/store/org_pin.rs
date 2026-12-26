@@ -38,6 +38,11 @@ pub enum OrgTrustError {
     OwnerKeyMissing,
     #[error("the organization owner started again with new keys that nobody confirmed here")]
     OwnerRestarted(RestartedOwner),
+    #[error("the organization policy is not the one that was confirmed")]
+    PolicyNotConfirmed {
+        policy: (u64, Hash),
+        rules: PolicyRules,
+    },
     #[error("the {0} is not signed by the organization owner")]
     Unverified(&'static str),
     #[error("the {0} is older than, or conflicts with, the one this device saw before")]
@@ -77,6 +82,7 @@ pub struct OrgView {
     pub recovery_key: OrgRecoveryKeyTrust,
     pub first_seen: bool,
     pub replaced_owner: Option<Fingerprint>,
+    pub restarted: bool,
     pub owner_compared: bool,
     pub handover: OwnerHandover,
     pub policy_confirmed: bool,
@@ -238,13 +244,21 @@ impl VaultStore {
             key_head,
             "organization recovery key",
         )?;
-        if restarted && !own && confirmed_policy != Some(policy_head.1) {
-            return Err(OrgTrustError::OwnerRestarted(RestartedOwner {
-                trusted,
-                newest,
-                policy: policy_head,
-                rules: policy.rules(),
-            }));
+        let rules = policy.rules();
+        let must_confirm = restarted && !own;
+        if confirmed_policy.map_or(must_confirm, |hash| hash != policy_head.1) {
+            return Err(match must_confirm {
+                true => OrgTrustError::OwnerRestarted(RestartedOwner {
+                    trusted,
+                    newest,
+                    policy: policy_head,
+                    rules,
+                }),
+                false => OrgTrustError::PolicyNotConfirmed {
+                    policy: policy_head,
+                    rules,
+                },
+            });
         }
         let first_seen = pinned
             .as_ref()
@@ -291,6 +305,7 @@ impl VaultStore {
             recovery_key: trust,
             first_seen,
             replaced_owner,
+            restarted,
             owner_compared,
             handover,
             policy_confirmed,
@@ -1701,5 +1716,47 @@ mod tests {
             assert_eq!(refused, Err(OrgTrustError::OwnerKeyMissing));
         }
         assert_eq!(pins(&owner), before);
+    }
+
+    #[test]
+    fn a_confirmed_policy_hash_always_binds_even_without_a_restart_to_confirm() {
+        let key = FixedKey::fixed();
+        let mut org = Org::owned_by(1);
+        let first = org.fingerprint();
+        let changed = |org: &Org| {
+            Err(OrgTrustError::PolicyNotConfirmed {
+                policy: (org.policy.seq(), org.policy.hash()),
+                rules: org.policy.rules(),
+            })
+        };
+        let new = org.restart(None);
+        let shown = org.policy.hash();
+        let (_fixture, mut new_device) = member(&key);
+        assert_eq!(
+            org.receive(&mut new_device, Some(first), None),
+            org.asks(first)
+        );
+        org.policy = org.next_policy();
+        assert_eq!(
+            org.confirm(&mut new_device, new, shown, None),
+            changed(&org)
+        );
+        assert!(pins(&new_device).is_empty());
+        org.confirm(&mut new_device, new, org.policy.hash(), None)
+            .unwrap();
+        let confirmed = pins(&new_device);
+        org.policy = org.next_policy();
+        assert_eq!(
+            org.confirm(&mut new_device, new, shown, None),
+            changed(&org)
+        );
+        assert_eq!(pins(&new_device), confirmed);
+
+        let (_own_fixture, mut owner, _, org) = owner(&key);
+        assert_eq!(
+            org.confirm(&mut owner, org.fingerprint(), shown, None),
+            changed(&org)
+        );
+        assert!(pins(&owner).is_empty());
     }
 }

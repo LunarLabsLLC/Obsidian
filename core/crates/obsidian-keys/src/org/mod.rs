@@ -180,6 +180,10 @@ impl OrgRoster {
             .any(|entry| entry.fingerprint() == fingerprint)
     }
 
+    pub fn was_restarted(&self) -> bool {
+        !self.restarts.is_empty()
+    }
+
     pub fn restarted_since(&self, fingerprint: Fingerprint) -> bool {
         self.names_owner_key(fingerprint)
             && !self

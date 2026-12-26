@@ -2139,7 +2139,29 @@ fn org_owner_restart(server: &Server) {
     state(&restarted, "restarted");
     assert_eq!(restarted.1["owner_fingerprint"], new);
     assert_eq!(restarted.1["hand_over_due"], false);
-    state(&run(&other_device, &["restart-owner"], &[]), "current");
+    let again = run(&other_device, &["restart-owner"], &[]);
+    state(&again, "current");
+    assert_eq!(again.1["owner_fingerprint"], new);
+    assert_eq!(again.1["restarted"], true);
+    let again = [
+        &["--password-stdin", "server", "org", "restart-owner"][..],
+        &[&org],
+    ]
+    .concat();
+    let again = other_device.ok(&again, &input);
+    assert!(again.contains(new), "{again}");
+    assert!(again.contains("confirm-owner"), "{again}");
+    let reasons = [
+        &format!("before: {first}")[..],
+        "you restarted the organization",
+    ];
+    let status_args = [&["--password-stdin", "server", "org"], &status[..], &[&org]].concat();
+    let seen = owner.ok(&status_args, &input);
+    assert!(reasons.iter().all(|reason| seen.contains(reason)), "{seen}");
+    assert!(
+        !seen.contains("signed the change with the old ones"),
+        "{seen}"
+    );
 
     for command in [&status[..], &["confirm-owner"]] {
         let asked = run(&member, command, &[]);
@@ -2186,6 +2208,15 @@ fn org_owner_restart(server: &Server) {
         let ended = ["--owner-fingerprint", first.as_str()];
         refused(&member, command, &ended, &["do not match the fingerprint"]);
     }
+
+    let typed = ["--owner-fingerprint", new, "--policy", &stranger];
+    state(&run(&member, &confirm, &typed), "policy-not-confirmed");
+    refused(
+        &member,
+        &confirm,
+        &typed,
+        &["nothing was confirmed", &rules],
+    );
 
     let rotated = rotate_keys(&other_device, kit["recovery_key"].as_str().unwrap());
     assert_eq!(rotated["organizations"][0]["state"], "handed-over");

@@ -88,6 +88,10 @@ fn fingerprint(keys: &IdentityKeys) -> Fingerprint {
     keys.public_at(2).fingerprint()
 }
 
+fn current(owner: Fingerprint, restarted: bool) -> Result<RestartOwner, OrgError> {
+    Ok(RestartOwner::Current { owner, restarted })
+}
+
 fn asks(result: &Result<OrgView, OrgError>, trusted: Fingerprint, published: &Published) -> bool {
     matches!(result, Err(OrgError::Trust(OrgTrustError::OwnerRestarted(shown)))
         if shown.trusted == trusted
@@ -172,7 +176,8 @@ fn a_member_follows_a_restart_only_after_confirming_the_new_owner() {
         };
         assert!(view.owner_compared);
         assert_eq!(ended_key, Some(ended));
-        assert_eq!(org.restart(&mut session), Ok(RestartOwner::Current));
+        let owner = view.roster.owner().fingerprint();
+        assert_eq!(org.restart(&mut session), current(owner, true));
         assert_eq!(events_of(h, RESTARTED), 1);
         assert_eq!(events_of(h, "org.recovery.key.removed"), 1);
 
@@ -202,8 +207,8 @@ fn a_member_follows_a_restart_only_after_confirming_the_new_owner() {
             .confirm(&mut session, device, new, after.policy.hash())
             .unwrap();
         assert_eq!(
-            (view.replaced_owner, view.owner_compared),
-            (Some(first), true)
+            (view.replaced_owner, view.owner_compared, view.restarted),
+            (Some(first), true, true)
         );
         assert_eq!(view.recovery_key, OrgRecoveryKeyTrust::Missing);
         reopen(device);
@@ -261,7 +266,10 @@ fn after_a_restart_recovery_starts_again_and_handovers_continue() {
 
         org.check_own(&mut session);
         rotate_keys(&mut session, &mut org.owner);
-        assert_eq!(org.restart(&mut session), Ok(RestartOwner::HandOver));
+        assert_eq!(
+            org.restart(&mut session),
+            Ok(RestartOwner::HandOver { restarted: true })
+        );
         assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
         let view = org.read(&mut session, &mut member.dev, None).unwrap();
         assert_eq!(view.replaced_owner, Some(new));
@@ -271,6 +279,7 @@ fn after_a_restart_recovery_starts_again_and_handovers_continue() {
         org.lose_old_keys(&mut session);
         org.restarted(&mut session);
         let again = org.published(&mut session);
+        assert!(!view.restarted);
         let read = org.read(&mut session, &mut member.dev, None);
         assert!(asks(&read, third, &again), "{read:?}");
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
@@ -282,9 +291,13 @@ fn a_restart_is_never_offered_while_the_owner_still_holds_the_old_key() {
     both(|h| {
         let mut session = h.session();
         let mut org = Org::new(h, &mut session);
-        assert_eq!(org.restart(&mut session), Ok(RestartOwner::Current));
+        let first = org.published(&mut session).roster.owner_key().fingerprint();
+        assert_eq!(org.restart(&mut session), current(first, false));
         rotate_keys(&mut session, &mut org.owner);
-        assert_eq!(org.restart(&mut session), Ok(RestartOwner::HandOver));
+        assert_eq!(
+            org.restart(&mut session),
+            Ok(RestartOwner::HandOver { restarted: false })
+        );
         assert_eq!(events_of(h, RESTARTED), 0);
         assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
     });
@@ -501,10 +514,8 @@ fn a_restart_that_was_cut_off_is_finished_later() {
         ));
         assert_eq!(events_of(h, RESTARTED), 1);
         reopen(&mut org.owner);
-        assert_eq!(
-            org.restart_with(&mut session, None),
-            Ok(RestartOwner::Current)
-        );
+        let mine = fingerprint(&org.owner.store.identity_keys().unwrap());
+        assert_eq!(org.restart_with(&mut session, None), current(mine, true));
         assert_eq!(events_of(h, RESTARTED), 1);
         rotate_keys(&mut session, &mut org.owner);
         assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));

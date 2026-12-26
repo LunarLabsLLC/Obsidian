@@ -31,16 +31,38 @@ pub fn restart_owner(
         .restart_org_owner(&mut client, store, org, policy)
         .map_err(|error| org_error(error, raw))?;
     match outcome {
-        RestartOwner::Current => Ok(Reply::new(
-            format!("Organization {raw} already has your current keys\n"),
-            json!({"org": raw, "state": "current"}),
-        )),
-        RestartOwner::HandOver => Err(CliError::Undelivered(
-            format!(
-                "this device still has the keys that own organization {raw}, so nobody has to confirm you again. Run `obsidian server org hand-over {raw}`"
-            ),
-            json!({"org": raw, "state": "hand-over"}),
-        )),
+        RestartOwner::Current { owner, restarted } => {
+            let mut text = format!("Organization {raw} already has your current keys\n");
+            if restarted {
+                text.push_str(&format!(
+                    "It was restarted, so every member who has not confirmed you since then still has to\n{}",
+                    tell_members(raw, &shown(&owner))
+                ));
+            }
+            Ok(Reply::new(
+                text,
+                json!({
+                    "org": raw,
+                    "state": "current",
+                    "owner_fingerprint": shown(&owner),
+                    "restarted": restarted,
+                }),
+            ))
+        }
+        RestartOwner::HandOver { restarted } => {
+            let confirmation = match restarted {
+                true => {
+                    "so it needs no second restart. Members who have not confirmed you since the last restart still have to, with your fingerprint after the handover"
+                }
+                false => "so nobody has to confirm you again",
+            };
+            Err(CliError::Undelivered(
+                format!(
+                    "this device still has the keys that own organization {raw}, {confirmation}. Run `obsidian server org hand-over {raw}`"
+                ),
+                json!({"org": raw, "state": "hand-over", "restarted": restarted}),
+            ))
+        }
         RestartOwner::Confirm(preview) => {
             let mine = own_identity(store, &client)?.fingerprint();
             Err(unconfirmed_restart(org, &preview, &mine))
@@ -67,7 +89,7 @@ fn unconfirmed_restart(org: OrgId, preview: &RestartPreview, mine: &Fingerprint)
         text.push_str(&format!("  recovery key               {}\n", shown(key)));
     }
     text.push_str(&format!(
-        "If the old keys are lost for good, you can restart the organization with your keys. It keeps its name, groups, vaults and these rules. The recovery key and every recovery enrolment end. Members accept nothing from the organization until each of them has compared your new fingerprint with you. This cannot be undone. To go on, run `obsidian server org restart-owner {id} --policy {hash}`"
+        "If the old keys are lost for good, you can restart the organization with your keys. It keeps its name, groups, vaults and these rules. The recovery key and every recovery enrolment end. Each member has to compare your new fingerprint with you: until then their device accepts neither the policy nor a recovery key of the organization, but vaults you share are not held back. This cannot be undone. To go on, run `obsidian server org restart-owner {id} --policy {hash}`"
     ));
     CliError::Undelivered(
         text,
@@ -83,17 +105,24 @@ fn unconfirmed_restart(org: OrgId, preview: &RestartPreview, mine: &Fingerprint)
     )
 }
 
+fn tell_members(id: &str, fingerprint: &str) -> String {
+    format!(
+        "  your fingerprint           {fingerprint}\nTell each member this fingerprint in person or by call. They confirm it with `obsidian server org confirm-owner {id}`\n"
+    )
+}
+
 fn restarted(org: OrgId, view: &OrgView, ended_key: Option<Fingerprint>) -> Reply {
     let id = hex(org.0);
     let mine = shown(&view.roster.owner().fingerprint());
     let mut text = format!(
-        "Restarted organization {} ({id}) with your keys. Members accept nothing from it until each of them has confirmed you\n  your fingerprint           {mine}\nTell each member this fingerprint in person or by call. They confirm it with `obsidian server org confirm-owner {id}`\nThe organization has no recovery key now, and earlier recovery enrolments have ended\n",
+        "Restarted organization {} ({id}) with your keys. Until a member has confirmed you, their device accepts neither its policy nor a recovery key. Shared vaults are not held back\n{}The organization has no recovery key now, and earlier recovery enrolments have ended\n",
         view.roster.name(),
+        tell_members(&id, &mine),
     );
     let ended = ended_key.as_ref().map(shown);
     if let Some(key) = &ended {
         text.push_str(&format!(
-            "The recovery key {key} no longer counts and cannot be used again. If you did not make it, tell the members who enrolled for it to run `obsidian account rotate-keys`\n"
+            "The recovery key {key} has ended: this server and every member who confirms you refuse it from now on. The server keeps the account keys members sealed for it, and whoever has that recovery key and those copies can open them. If you did not make it, or it was lost or stolen together with your old keys, tell the members who enrolled for it to run `obsidian account rotate-keys`\n"
         ));
     }
     let handed_over = view.handover == OwnerHandover::Current;
@@ -194,7 +223,7 @@ pub(super) fn unconfirmed_owner(id: &str, restarted: &RestartedOwner) -> CliErro
     let hash = HEXLOWER.encode(&hash);
     CliError::Undelivered(
         format!(
-            "the owner of organization {id} started again with new keys, and the old keys did not sign the change. The owner may have lost them, but whoever runs the server could also have made this. Nothing from the organization is accepted on this device until you confirm the owner\n  keys this device trusted   {}\n  keys the server shows now  {}\n{}Ask the owner for their fingerprint in person or by call, not in a message this server could change. If it is the second one above and you accept these rules, run `obsidian server org confirm-owner {id} --policy {hash} --owner-fingerprint <HEX>` with the fingerprint the owner told you. If it is not, do not confirm. Your recovery enrolments in this organization end with the confirmation",
+            "the owner of organization {id} started again with new keys, and the old keys did not sign the change. The owner may have lost them, but whoever runs the server could also have made this. This device accepts neither its policy nor a recovery key until you confirm the owner. Vaults shared with you are not held back\n  keys this device trusted   {}\n  keys the server shows now  {}\n{}Ask the owner for their fingerprint in person or by call, not in a message this server could change. If it is the second one above and you accept these rules, run `obsidian server org confirm-owner {id} --policy {hash} --owner-fingerprint <HEX>` with the fingerprint the owner told you. If it is not, do not confirm. Your recovery enrolments in this organization end with the confirmation",
             shown(&restarted.trusted),
             shown(&restarted.newest),
             policy_shown(version, restarted.rules),
@@ -205,6 +234,25 @@ pub(super) fn unconfirmed_owner(id: &str, restarted: &RestartedOwner) -> CliErro
             "owner_trusted_fingerprint": shown(&restarted.trusted),
             "owner_shown_fingerprint": shown(&restarted.newest),
             "policy": policy_json(version, &hash, restarted.rules),
+        }),
+    )
+}
+
+pub(super) fn unconfirmed_policy(
+    id: &str,
+    (version, hash): (u64, [u8; 32]),
+    rules: PolicyRules,
+) -> CliError {
+    let hash = HEXLOWER.encode(&hash);
+    CliError::Undelivered(
+        format!(
+            "the policy hash you gave is not the one of organization {id}, so nothing was confirmed or saved. The policy may have changed since it was shown to you\n{}If you accept these rules, run `obsidian server org confirm-owner {id} --policy {hash} --owner-fingerprint <HEX>` with the fingerprint the owner told you",
+            policy_shown(version, rules),
+        ),
+        json!({
+            "org": id,
+            "state": "policy-not-confirmed",
+            "policy": policy_json(version, &hash, rules),
         }),
     )
 }

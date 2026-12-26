@@ -130,8 +130,13 @@ pub struct RestartPreview {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RestartOwner {
-    Current,
-    HandOver,
+    Current {
+        owner: Fingerprint,
+        restarted: bool,
+    },
+    HandOver {
+        restarted: bool,
+    },
     Confirm(Box<RestartPreview>),
     Done {
         view: Box<OrgView>,
@@ -344,10 +349,16 @@ impl<T: Transport> Session<T> {
         let restart = match step {
             OwnerRestart::Signed(restart) => restart,
             OwnerRestart::KeyHeld => {
-                let (_, view) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
+                let (stored, view) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
+                let restarted = stored.roster.was_restarted();
                 return Ok(match view.handover {
-                    OwnerHandover::Current => RestartOwner::Current,
-                    OwnerHandover::Due | OwnerHandover::Signed { .. } => RestartOwner::HandOver,
+                    OwnerHandover::Current => RestartOwner::Current {
+                        owner: view.roster.owner().fingerprint(),
+                        restarted,
+                    },
+                    OwnerHandover::Due | OwnerHandover::Signed { .. } => {
+                        RestartOwner::HandOver { restarted }
+                    }
                 });
             }
             OwnerRestart::Unconfirmed { known_key } => {
