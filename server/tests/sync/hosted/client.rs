@@ -1,3 +1,5 @@
+mod pairing;
+
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -126,7 +128,7 @@ impl SyncTransport for ClientWire {
             self.log.lock().unwrap().push((request.url, false));
             return Ok(self.mint(&request.body));
         }
-        assert!(!request.json && request.mailbox_read_secret.is_none());
+        assert!(!request.json);
         let path = request.url.strip_prefix(self.server).unwrap().to_owned();
         self.log
             .lock()
@@ -142,6 +144,10 @@ impl SyncTransport for ClientWire {
                 .ticket
                 .map(|ticket| (HOSTED_TICKET_HEADER, BASE64URL_NOPAD.encode(ticket.bytes()))),
         );
+        headers.extend(request.mailbox_read_secret.map(|secret| {
+            let secret = BASE64URL_NOPAD.encode(secret.bytes());
+            ("authorization", format!("Bearer {secret}"))
+        }));
         let request = HttpRequest {
             method: match request.method {
                 SyncMethod::Get => HttpMethod::Get,
@@ -180,10 +186,17 @@ fn vector_issuer() -> Issuer {
 }
 
 fn hosted_with(change: impl FnOnce(&mut Config)) -> (Hosted, Arc<ClientWire>) {
+    hosted_on(sqlite_url, change)
+}
+
+fn hosted_on(
+    url: impl FnOnce(&Path) -> String,
+    change: impl FnOnce(&mut Config),
+) -> (Hosted, Arc<ClientWire>) {
     let issuer = vector_issuer();
     let public = HEXLOWER.encode(&issuer.0.verifying_key().to_bytes());
     let hosted = Hosted::open(
-        |dir| Some(sqlite_url(dir)),
+        |dir| Some(url(dir)),
         |config| {
             config.public_url = HOSTED_SERVER.to_owned();
             std::fs::write(config.hosted_keys_file.as_ref().unwrap(), public).unwrap();

@@ -33,6 +33,14 @@ pub enum SyncError {
     Counter(CounterDrift),
     #[error("the unlock credential did not verify")]
     WrongCredential,
+    #[error("the typed verification code is not the one the new device shows")]
+    WrongCode,
+    #[error("this pairing request was already used or is over")]
+    PairingOver,
+    #[error("the pairing request belongs to another server")]
+    OtherServer,
+    #[error("the approving device sent no Secret Key; update it")]
+    NoSecretKey,
     #[error(transparent)]
     Vault(#[from] VaultError),
     #[error(transparent)]

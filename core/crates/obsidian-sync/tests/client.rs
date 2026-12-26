@@ -672,16 +672,17 @@ fn exercise_pairing(forked: bool) {
             break (other, other_scan);
         }
     };
-    let Err((scan, SyncError::Tampered)) = Box::new(scan).try_confirm(
-        &client,
-        &store,
-        Unlock::Password(b"correct horse battery"),
-        alternative.code().unwrap(),
-        now,
-        server.stamp(),
-    ) else {
-        panic!("a mismatched code was accepted")
-    };
+    assert!(matches!(
+        scan.confirm(
+            &client,
+            &store,
+            Unlock::Password(b"correct horse battery"),
+            alternative.code().unwrap(),
+            now,
+            server.stamp(),
+        ),
+        Err(SyncError::Tampered)
+    ));
 
     let append = |scan: PairingScan, code, stamp| {
         scan.confirm(
@@ -695,7 +696,7 @@ fn exercise_pairing(forked: bool) {
         .unwrap()
     };
     let fork = append(fork_scan, alternative.code().unwrap(), server.stamp());
-    let pairing = append(*scan, code, server.stamp());
+    let pairing = append(scan, code, server.stamp());
     let mut fork_entries = client.state().registry_entries().to_vec();
     fork_entries.extend(
         RegistryAppendRequest::from_cbor(fork.request().body())
@@ -855,16 +856,16 @@ fn exercise_pairing(forked: bool) {
             read_secret_hash: obsidian_crypto::sha256(read.secret)
         }
     );
-    mailbox
-        .accept(
-            &MailboxCreateResponse {
-                id,
-                expires_at: Some(now + PAIRING_TTL_MS),
-            }
-            .to_cbor(),
-            now,
-        )
-        .unwrap();
+    let stored = |ahead| {
+        let created = MailboxCreateResponse {
+            id,
+            expires_at: Some(now + PAIRING_TTL_MS + ahead),
+        };
+        mailbox.accept(&created.to_cbor(), now)
+    };
+    stored(0).unwrap();
+    stored(300_000).unwrap();
+    assert!(matches!(stored(300_001), Err(SyncError::InvalidField)));
     let response = MailboxReadResponse { blob: create.blob }.to_cbor().unwrap();
 
     let pending = offer.accept(code, &response, now).unwrap();
@@ -1637,8 +1638,19 @@ fn session_sync_repulls_only_after_a_maintenance_write_refusal() {
 fn join_against(
     seq: u64,
     pages: Vec<Vec<obsidian_sync::WireRecord>>,
-    mut history: impl FnMut(usize) -> Option<Vec<Vec<u8>>>,
+    history: impl FnMut(usize) -> Option<Vec<Vec<u8>>>,
 ) -> (obsidian_sync::session::SessionError, usize) {
+    let (error, reads, _) = join_with_registry(seq, pages, history, 0, |_| None);
+    (error, reads)
+}
+
+fn join_with_registry(
+    seq: u64,
+    pages: Vec<Vec<obsidian_sync::WireRecord>>,
+    mut history: impl FnMut(usize) -> Option<Vec<Vec<u8>>>,
+    registry_ahead: u64,
+    mut registry_page: impl FnMut(usize) -> Option<Vec<Vec<u8>>>,
+) -> (obsidian_sync::session::SessionError, usize, usize) {
     use obsidian_sync::session::{HttpResponse, PROOF_HEADER, Session};
     use obsidian_sync::{
         MailboxCreateRequest, MailboxReadResponse, PairingOffer, RegistryAppendRequest,
@@ -1696,11 +1708,31 @@ fn join_against(
         .accept(code, &MailboxReadResponse { blob }.to_cbor().unwrap(), now)
         .unwrap();
 
+    let claimed = match registry_ahead {
+        0 => pin,
+        ahead => (pin.0 + ahead, [0x77; 32]),
+    };
     let key = server.key;
     let mut served = 0;
     let mut reads = 0;
+    let mut registry_reads = 0;
     let transport = TestTransport(|request: obsidian_sync::session::HttpRequest| {
         let ok = |body| HttpResponse { status: 200, body };
+        let unavailable = || HttpResponse {
+            status: 503,
+            body: Vec::new(),
+        };
+        if request.url.contains("/v1/registry?after=") {
+            registry_reads += 1;
+            return registry_page(registry_reads).map_or_else(unavailable, |entries| {
+                ok(RegistryResponse {
+                    entries,
+                    receipt: None,
+                }
+                .to_cbor()
+                .unwrap())
+            });
+        }
         if request.url.ends_with("/v1/registry") {
             return ok(RegistryResponse {
                 entries: entries.clone(),
@@ -1729,7 +1761,7 @@ fn join_against(
                     proof.device(),
                     *proof.jti(),
                     now,
-                    pin,
+                    claimed,
                     vec![ReceiptVault {
                         vault,
                         seq,
@@ -1753,14 +1785,24 @@ fn join_against(
             }
             .to_cbor()
             .unwrap()),
-            None => HttpResponse {
-                status: 503,
-                body: Vec::new(),
-            },
+            None => unavailable(),
         }
     });
     let error = Session::new(transport).join(pending, now).err().unwrap();
-    (error, reads)
+    (error, reads, registry_reads)
+}
+
+#[test]
+fn joining_verifies_a_registry_advance_before_reading_further_pages() {
+    let (error, reads, registry_reads) = join_with_registry(
+        1000,
+        vec![vec![]],
+        |_| None,
+        1_000_000,
+        |_| Some(vec![vec![0x42; 64]; 256]),
+    );
+    assert!(!refused(&error), "{error:?}");
+    assert_eq!((reads, registry_reads), (0, 1));
 }
 
 fn deleted_records(range: std::ops::Range<u32>) -> Vec<obsidian_sync::WireRecord> {

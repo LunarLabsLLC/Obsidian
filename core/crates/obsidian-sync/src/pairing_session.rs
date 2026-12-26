@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use obsidian_account::SECRET_KEY_LEN;
 use obsidian_crypto::{
@@ -12,7 +13,7 @@ use obsidian_vault::{FreshnessAnchor, Protection};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use zeroize::Zeroizing;
 
-use crate::client::{Operation, check_receipt_time, exact_head};
+use crate::client::{Operation, RECEIPT_AHEAD_LIMIT_SECS, check_receipt_time, exact_head};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, MailboxCreateRequest, MailboxCreateResponse,
     MailboxKind, MailboxReadResponse, PairingPayload, PairingQr, PairingRevealRequest,
@@ -190,7 +191,7 @@ pub struct PairingRead<'a> {
 }
 
 pub struct PairingScan {
-    qr: PairingQr,
+    qr: Arc<PairingQr>,
     secret_key: Option<Zeroizing<[u8; SECRET_KEY_LEN]>>,
     nonce_approver: Zeroizing<[u8; APPROVER_NONCE_LEN]>,
     approver: Option<VerifyingKey>,
@@ -209,7 +210,7 @@ impl PairingScan {
         check_server(client, &qr)?;
         check_expiry(&qr, now_ms)?;
         Ok(Self {
-            qr,
+            qr: Arc::new(qr),
             secret_key: None,
             nonce_approver: Zeroizing::new(random_bytes()?),
             approver: None,
@@ -304,7 +305,7 @@ impl PairingScan {
     }
 
     pub fn confirm(
-        self,
+        &self,
         client: &Client,
         store: &VaultStore,
         credential: Unlock<'_>,
@@ -312,71 +313,51 @@ impl PairingScan {
         now_ms: u64,
         stamp: RequestStamp,
     ) -> Result<PairingAppend, SyncError> {
-        Box::new(self)
-            .try_confirm(client, store, credential, confirmed_code, now_ms, stamp)
-            .map_err(|(_, error)| error)
-    }
-
-    pub fn try_confirm(
-        self: Box<Self>,
-        client: &Client,
-        store: &VaultStore,
-        credential: Unlock<'_>,
-        confirmed_code: VerificationCode,
-        now_ms: u64,
-        stamp: RequestStamp,
-    ) -> Result<PairingAppend, (Box<Self>, SyncError)> {
-        let prepared = (|| -> Result<(SyncState, Vec<u8>, ClientRequest), SyncError> {
-            let qr = &self.qr;
-            check_server(client, qr)?;
-            check_code(qr, self.code()?, confirmed_code, now_ms)?;
-            if client.needs_pull {
-                return Err(SyncError::StaleResponse);
-            }
-            let mut candidate = client.state().clone();
-            let key = store
-                .prepare_pairing(
-                    &mut candidate,
-                    DeviceId(*qr.pairing_id()),
-                    qr.dsk_pub(),
-                    qr.dek_pub().clone(),
-                    credential,
-                )
-                .map_err(pairing_credential_error)?;
-            let mailbox = self.mailbox(store, &candidate, key)?;
-            let body = RegistryAppendRequest {
-                deleted: Vec::new(),
-                entries: vec![
-                    candidate
-                        .registry_entries()
-                        .last()
-                        .ok_or(SyncError::InvalidField)?
-                        .clone(),
-                ],
-            }
-            .to_cbor()?;
-            let request = client.request(
-                Some(&store.sync_signer()?),
-                Operation::PairingAppend,
-                "/registry",
-                stamp,
-                body,
-            )?;
-            Ok((candidate, mailbox, request))
-        })();
-        match prepared {
-            Ok((candidate, mailbox, request)) => Ok(PairingAppend {
-                qr: self.qr,
-                request,
-                candidate,
-                mailbox,
-            }),
-            Err(error) => Err((self, error)),
+        let qr = &self.qr;
+        check_server(client, qr)?;
+        check_code(qr, self.code()?, confirmed_code, now_ms)?;
+        if client.needs_pull {
+            return Err(SyncError::StaleResponse);
         }
+        let mut candidate = client.state().clone();
+        let key = store
+            .prepare_pairing(
+                &mut candidate,
+                DeviceId(*qr.pairing_id()),
+                qr.dsk_pub(),
+                qr.dek_pub().clone(),
+                credential,
+            )
+            .map_err(pairing_credential_error)?;
+        let mailbox = self.mailbox(store, &candidate, key)?;
+        let body = RegistryAppendRequest {
+            deleted: Vec::new(),
+            entries: vec![
+                candidate
+                    .registry_entries()
+                    .last()
+                    .ok_or(SyncError::InvalidField)?
+                    .clone(),
+            ],
+        }
+        .to_cbor()?;
+        let request = client.request(
+            Some(&store.sync_signer()?),
+            Operation::PairingAppend,
+            "/registry",
+            stamp,
+            body,
+        )?;
+        Ok(PairingAppend {
+            qr: Arc::clone(qr),
+            request,
+            candidate,
+            mailbox,
+        })
     }
 
     pub fn resume(
-        self,
+        &self,
         client: &Client,
         store: &VaultStore,
         credential: Unlock<'_>,
@@ -416,7 +397,7 @@ impl PairingScan {
             .ok_or(SyncError::StaleResponse)?
             .clone();
         Ok(PairingMailbox {
-            qr: self.qr,
+            qr: Arc::clone(qr),
             request,
             receipt,
         })
@@ -479,7 +460,7 @@ fn pairing_credential_error(error: VaultError) -> SyncError {
 }
 
 pub struct PairingAppend {
-    qr: PairingQr,
+    qr: Arc<PairingQr>,
     request: ClientRequest,
     candidate: SyncState,
     mailbox: Vec<u8>,
@@ -522,7 +503,7 @@ impl PairingAppend {
 }
 
 pub struct PairingMailbox {
-    qr: PairingQr,
+    qr: Arc<PairingQr>,
     request: ClientRequest,
     receipt: ServerReceipt,
 }
@@ -570,7 +551,7 @@ impl PairingMailbox {
         if expiry <= now_ms {
             return Err(SyncError::Expired);
         }
-        if expiry - now_ms > PAIRING_TTL_MS {
+        if expiry - now_ms > PAIRING_TTL_MS + RECEIPT_AHEAD_LIMIT_SECS * 1000 {
             return Err(SyncError::InvalidField);
         }
         Ok(())
@@ -616,21 +597,39 @@ impl PendingPairing {
         now_ms: u64,
         stamp: RequestStamp,
     ) -> Result<RequestProof, SyncError> {
+        let query = after.map(|seq| format!("?after={seq}")).unwrap_or_default();
+        self.proof(
+            HttpMethod::Get,
+            &format!("{path}{query}"),
+            &[],
+            now_ms,
+            stamp,
+        )
+    }
+
+    pub(crate) fn proof(
+        &self,
+        method: HttpMethod,
+        path: &str,
+        body: &[u8],
+        now_ms: u64,
+        stamp: RequestStamp,
+    ) -> Result<RequestProof, SyncError> {
         check_expiry(&self.offer.qr, now_ms)?;
-        let mut url = format!("{}/v1{path}", self.offer.qr.server().trim_end_matches('/'));
-        if let Some(seq) = after {
-            url.push_str(&format!("?after={seq}"));
-        }
         RequestProof::sign(
             &self.offer.signing,
-            HttpMethod::Get,
-            &url,
+            method,
+            &self.url(path),
             stamp.now_secs,
             stamp.jti,
-            &[],
+            body,
             self.payload.account(),
             DeviceId(*self.offer.qr.pairing_id()),
         )
+    }
+
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("{}/v1{path}", self.offer.qr.server().trim_end_matches('/'))
     }
 
     pub fn verify_registry(
@@ -943,11 +942,11 @@ fn check_server(client: &Client, qr: &PairingQr) -> Result<(), SyncError> {
     {
         Ok(())
     } else {
-        Err(SyncError::InvalidField)
+        Err(SyncError::OtherServer)
     }
 }
 
-fn check_expiry(qr: &PairingQr, now_ms: u64) -> Result<(), SyncError> {
+pub(crate) fn check_expiry(qr: &PairingQr, now_ms: u64) -> Result<(), SyncError> {
     let remaining = qr.expiry().checked_sub(now_ms).ok_or(SyncError::Expired)?;
     if remaining == 0 {
         return Err(SyncError::Expired);

@@ -108,6 +108,10 @@ pub enum ObsidianError {
     PairingUsed,
     #[error("the device enrolment may have been appended without publishing the pairing mailbox")]
     PairingIncomplete,
+    #[error("the typed code is not the one the new device shows")]
+    PairingCodeMismatch,
+    #[error("the new device is connecting to another server")]
+    PairingOtherServer,
     #[error("the import file could not be read")]
     Import { reason: ImportFailure },
     #[error("no import preview with this ticket is waiting")]
@@ -362,6 +366,10 @@ impl From<SyncError> for ObsidianError {
             SyncError::UnsupportedVersion | SyncError::UnsupportedSuite => Self::Unsupported,
             SyncError::InvalidField => Self::InvalidInput,
             SyncError::WrongCredential => Self::WrongCredential,
+            SyncError::WrongCode => Self::PairingCodeMismatch,
+            SyncError::PairingOver => Self::PairingUsed,
+            SyncError::OtherServer => Self::PairingOtherServer,
+            SyncError::NoSecretKey => Self::InvalidData,
             SyncError::Tampered
             | SyncError::MissingVault
             | SyncError::Vault(
