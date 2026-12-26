@@ -5,13 +5,16 @@ import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.CheckedServer
 import gg.scala.obsidian.ffi.EmergencyRequestView
+import gg.scala.obsidian.ffi.HostedAccount
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.RecoveryClaimView
+import gg.scala.obsidian.ffi.RecoveryKitView
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -46,7 +49,29 @@ interface Vault {
 
     fun accountId(): String?
 
-    fun createAccount(password: ByteArray): AccountCreated
+    fun createAccount(password: ByteArray, serverUrl: String? = null): AccountCreated
+
+    fun hasLocalPassword(): Boolean
+
+    fun secretKey(): ByteArray?
+
+    fun syncedServer(): String?
+
+    fun unfinishedSignUp(): String?
+
+    fun finishSignUp(password: ByteArray)
+
+    fun builtInServer(): String
+
+    fun checkServer(address: String): CheckedServer
+
+    fun beginSignIn(): String
+
+    fun finishSignIn(returnUrl: ByteArray): HostedAccount
+
+    fun cancelSignIn()
+
+    fun readKit(serverUrl: String, payload: ByteArray): RecoveryKitView
 
     fun pendingRecoveryKey(): String
 
@@ -125,6 +150,8 @@ interface Vault {
         secretKey: ByteArray,
         password: ByteArray,
     ): String
+
+    fun signInHosted(accountId: String, secretKey: ByteArray, password: ByteArray)
 
     fun accountDeletionStatus(): AccountDeletionStatusView
 

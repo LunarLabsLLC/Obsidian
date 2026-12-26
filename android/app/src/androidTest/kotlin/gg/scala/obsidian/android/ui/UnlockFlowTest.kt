@@ -64,21 +64,24 @@ class UnlockFlowTest {
     private val models = object : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = VaultViewModel(
-            session = VaultSession(
-                File(directory, "vault.sqlite").path,
-                ALIAS,
-                accepts = { true },
-                authorize = KeyPrompt,
-            ),
+            session = session(),
             biometricsReady = { screenLock.isSet() },
             copyToClipboard = { _, _ -> },
         ) as T
     }
 
+    private fun session() = VaultSession(
+        File(directory, "vault.sqlite").path,
+        ALIAS,
+        accepts = { true },
+        authorize = KeyPrompt,
+    )
+
     @Before
-    fun startWithoutAVault() {
+    fun startWithAVault() {
         directory.deleteRecursively()
         directory.mkdirs()
+        recoveryKey = session().seed(PASSWORD)
         app.registerActivityLifecycleCallbacks(withTestSession)
     }
 
@@ -196,16 +199,8 @@ class UnlockFlowTest {
 
     private fun fromTheTurnOnStep(step: (ActivityScenario<ObsidianActivity>) -> Unit) =
         ActivityScenario.launch<ObsidianActivity>(obsidianActivityIntent()).use { scenario ->
-            await("Create a vault")
-            compose.onNodeWithText("Create a vault").performClick()
-            await("Create your vault")
-            compose.onNode(isToggleable()).assertIsOff()
-            compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
-            compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-            compose.pressCreateVault()
-            await("I saved it, continue")
-            recoveryKey = compose.shownRecoveryKey()
-            compose.checkSavedRecoveryKey(recoveryKey)
+            compose.waitUntil(WAIT) { compose.unlockShown() }
+            compose.unlockWith(PASSWORD)
             await("Search all items")
             compose.openFromMenu("Settings")
             await("Unlock with screen lock")

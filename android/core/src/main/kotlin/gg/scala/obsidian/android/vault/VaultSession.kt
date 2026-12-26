@@ -1,14 +1,20 @@
 package gg.scala.obsidian.android.vault
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import gg.scala.obsidian.android.vault.account.AccountEntry
+import gg.scala.obsidian.android.vault.account.AccountRecord
 import gg.scala.obsidian.ffi.AccountCreated
 import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.CheckedServer
 import gg.scala.obsidian.ffi.Credential
 import gg.scala.obsidian.ffi.DeviceKey
 import gg.scala.obsidian.ffi.EmergencyRequestView
+import gg.scala.obsidian.ffi.HostedAccount
+import gg.scala.obsidian.ffi.HostedSignIn
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
@@ -19,6 +25,7 @@ import gg.scala.obsidian.ffi.PasswordProfile
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.RecoveryClaimView
+import gg.scala.obsidian.ffi.RecoveryKitView
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -28,7 +35,10 @@ import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
 import gg.scala.obsidian.ffi.VaultView
 import gg.scala.obsidian.ffi.SyncTransport
+import gg.scala.obsidian.ffi.builtInServerUrl
+import gg.scala.obsidian.ffi.checkServer as checkAddress
 import gg.scala.obsidian.ffi.generatePassword
+import gg.scala.obsidian.ffi.parseRecoveryKitQr
 import gg.scala.obsidian.ffi.passwordStrength
 import gg.scala.obsidian.ffi.syncServerInfo
 import java.io.File
@@ -39,7 +49,7 @@ import javax.crypto.Cipher
  * @date 2026-12-11
  */
 class VaultSession(
-    path: String,
+    private val path: String,
     keyAlias: String,
     private val accepts: (ProtectionLevel) -> Boolean = HARDWARE::contains,
     private val transport: SyncTransport = HttpSyncTransport(),
@@ -47,6 +57,10 @@ class VaultSession(
 ) : Vault {
     private val store = ObsidianStore(path)
     private val key = VaultKey(keyAlias, authorize)
+    private val record = AccountRecord(path, "$keyAlias.secret")
+
+    @Volatile
+    private var signIn: HostedSignIn? = null
 
     override fun exists(): Boolean = store.exists()
 
@@ -77,16 +91,80 @@ class VaultSession(
 
     override fun accountId(): String? = store.accountId()
 
-    override fun createAccount(password: ByteArray): AccountCreated =
-        store.createAccount(password, PasswordProfile.STANDARD)
+    override fun createAccount(password: ByteArray, serverUrl: String?): AccountCreated {
+        val created = store.createAccount(password, PasswordProfile.STANDARD)
+        try {
+            record.write(created.accountId, serverUrl, created.secretKey)
+        } catch (failed: ObsidianException) {
+            created.secretKey.fill(0)
+            store.lock()
+            SQLiteDatabase.deleteDatabase(File(path))
+            throw failed
+        }
+        return created
+    }
+
+    override fun hasLocalPassword(): Boolean = store.unlockMethods().password
+
+    override fun secretKey(): ByteArray? = entry()?.let(record::secretKey)
+
+    override fun syncedServer(): String? = entry()?.takeIf { it.synced }?.server
+
+    override fun unfinishedSignUp(): String? {
+        val entry = entry()?.takeUnless { it.synced } ?: return null
+        val linked = store.syncStatus().takeIf { it.registered }?.serverUrl ?: return entry.server
+        record.markSynced(entry, linked)
+        return null
+    }
+
+    override fun finishSignUp(password: ByteArray) {
+        val entry = entry() ?: throw ObsidianException.NotAllowed()
+        val server = entry.server ?: throw ObsidianException.NotAllowed()
+        record.secretKey(entry).consumed { secretKey ->
+            if (server == builtInServer()) {
+                store.signUpHosted(running(), secretKey, password, transport)
+            } else {
+                store.signUpServer(server, null, secretKey, password, transport)
+            }
+        }
+        afterUnlock { record.markSynced(entry, server) }
+    }
+
+    override fun builtInServer(): String = builtInServerUrl()
+
+    override fun checkServer(address: String): CheckedServer = checkAddress(address, transport)
+
+    override fun beginSignIn(): String {
+        cancelSignIn()
+        return HostedSignIn().also { signIn = it }.browserUrl()
+    }
+
+    override fun finishSignIn(returnUrl: ByteArray): HostedAccount = running().finish(returnUrl, transport)
+
+    override fun cancelSignIn() {
+        signIn?.cancel()
+        signIn = null
+    }
+
+    override fun readKit(serverUrl: String, payload: ByteArray): RecoveryKitView {
+        val kit = if (serverUrl == builtInServer()) running().readKit(payload) else parseRecoveryKitQr(payload)
+        kit.recoveryKey.fill(0)
+        if (kit.serverUrl != serverUrl) {
+            kit.secretKey.fill(0)
+            throw ObsidianException.KitForAnotherAccount()
+        }
+        return kit
+    }
 
     override fun pendingRecoveryKey(): String = store.pendingNewRecoveryKey()?.grouped().orEmpty()
 
     override fun confirmRecoveryKey() = store.finishNewRecoveryKey(true)
 
     override fun unlockWithPassword(password: ByteArray) {
-        store.unlock(Credential.Password(password))
-        dropLostDeviceKey(Credential.Password(password))
+        withCredential(password) {
+            store.unlock(it)
+            dropLostDeviceKey(it)
+        }
     }
 
     override fun unlockWithAccount(secretKey: ByteArray, password: ByteArray) {
@@ -118,14 +196,14 @@ class VaultSession(
     override fun enrolDeviceKey(password: ByteArray) = try {
         key.create()
         if (!accepts(key.protectionLevel())) throw UnacceptedProtection()
-        store.enrolDevice(DeviceKey.Wrapping(key), Credential.Password(password), null)
+        withCredential(password) { store.enrolDevice(DeviceKey.Wrapping(key), it, transport) }
     } catch (refused: Exception) {
         key.discard()
         throw refused
     }
 
     override fun removeDeviceKey(password: ByteArray) {
-        store.removeDevice(Credential.Password(password), null)
+        withCredential(password) { store.removeDevice(it, transport) }
         key.discard()
     }
 
@@ -200,7 +278,15 @@ class VaultSession(
         accountId: String,
         secretKey: ByteArray,
         password: ByteArray,
-    ): String = store.signInServer(serverUrl, accountId, secretKey, password, PasswordProfile.STANDARD, transport)
+    ): String = recorded(accountId, serverUrl, secretKey) {
+        store.signInServer(serverUrl, accountId, secretKey, password, PasswordProfile.STANDARD, transport)
+    }
+
+    override fun signInHosted(accountId: String, secretKey: ByteArray, password: ByteArray) {
+        recorded(accountId, builtInServer(), secretKey) {
+            store.signInHosted(running(), secretKey, password, PasswordProfile.STANDARD, transport)
+        }
+    }
 
     override fun accountDeletionStatus(): AccountDeletionStatusView =
         store.accountDeletionStatus(transport)
@@ -231,9 +317,38 @@ class VaultSession(
 
     override fun denyEmergencyRequest(grantId: String) = store.denyEmergencyRequest(grantId, transport)
 
+    private fun running(): HostedSignIn = signIn ?: throw ObsidianException.SignInOver()
+
+    private fun entry(): AccountEntry? = record.read()?.takeIf { exists() && it.account == accountId() }
+
+    private fun recorded(typed: String, server: String, secretKey: ByteArray, signIn: () -> String): String {
+        if (exists()) throw ObsidianException.AlreadyExists()
+        val account = typed.filterNot { it.isWhitespace() || it == '-' }.lowercase()
+        record.write(account, server, secretKey)
+        val linked = try {
+            signIn()
+        } catch (refused: Exception) {
+            if (!exists()) record.clear()
+            throw refused
+        }
+        afterUnlock { record.read()?.let { record.markSynced(it, linked) } }
+        return linked
+    }
+
+    private fun withCredential(password: ByteArray, step: (Credential) -> Unit) {
+        val entry = entry() ?: return step(Credential.Password(password))
+        record.secretKey(entry).consumed { step(Credential.Account(it, password)) }
+    }
+
+    private inline fun <T> ByteArray.consumed(step: (ByteArray) -> T): T = try {
+        step(this)
+    } finally {
+        fill(0)
+    }
+
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {
-            store.removeDevice(credential, null)
+            store.removeDevice(credential, transport)
             key.discard()
         }
     }

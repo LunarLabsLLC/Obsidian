@@ -14,6 +14,18 @@ import gg.scala.obsidian.android.backup.RestoreState
 import gg.scala.obsidian.android.backup.RestoreStep
 import gg.scala.obsidian.android.backup.counts
 import gg.scala.obsidian.android.backup.review
+import gg.scala.obsidian.android.signin.AccountKit
+import gg.scala.obsidian.android.signin.BrowserStep
+import gg.scala.obsidian.android.signin.MOONSTEAD
+import gg.scala.obsidian.android.signin.SelfHosted
+import gg.scala.obsidian.android.signin.SignInFailure
+import gg.scala.obsidian.android.signin.SignInState
+import gg.scala.obsidian.android.signin.addressFailure
+import gg.scala.obsidian.android.signin.hostOf
+import gg.scala.obsidian.android.signin.kitFailure
+import gg.scala.obsidian.android.signin.signInFailure
+import gg.scala.obsidian.android.signin.signUpClosed
+import gg.scala.obsidian.android.signin.unanswered
 import gg.scala.obsidian.android.vault.RECOVERY_KEY_LENGTH
 import gg.scala.obsidian.android.vault.UnacceptedProtection
 import gg.scala.obsidian.android.vault.Vault
@@ -22,6 +34,7 @@ import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.DeviceKeyException
+import gg.scala.obsidian.ffi.HostedAccount
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
@@ -31,6 +44,7 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.SyncSignupMode
 import gg.scala.obsidian.ffi.SyncStatus
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -57,6 +71,7 @@ class VaultViewModel(
     private val strongBiometrics: () -> Boolean = { false },
     private val worker: CoroutineDispatcher = Dispatchers.IO,
     private val elapsedMillis: () -> Long = SystemClock::elapsedRealtime,
+    private val openBrowser: (String) -> Boolean = { false },
 ) : ViewModel() {
     private val state = MutableStateFlow(VaultUiState())
     private val gate = Any()
@@ -87,6 +102,9 @@ class VaultViewModel(
     private var restoreRequest = 0
     private var restoreHeldUntil: Long? = null
     private var restoreExpiry: Job? = null
+    private var unregistered: ByteArray? = null
+    private var typedUntil: Long? = null
+    private var typedExpiry: Job? = null
     private val restoreLane = worker.limitedParallelism(1)
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
@@ -109,12 +127,296 @@ class VaultViewModel(
     fun repeat(value: String) =
         state.update { it.copy(repeat = value, error = null, errorField = null) }
 
-    fun startCreate() = state.update {
-        if (it.route == Route.WELCOME) it.copy(route = Route.CREATE) else it
+    fun backToWelcome() {
+        synchronized(gate) {
+            if (state.value.route != Route.CREATE || state.value.busy) return
+            state.value = closed()
+        }
+        session.cancelSignIn()
     }
 
-    fun backToWelcome() = state.update {
-        if (it.route == Route.CREATE && !it.busy) closed() else it
+    fun continueWithMoonstead() = work { connect() }
+
+    fun createAccount() = state.update {
+        when {
+            it.route != Route.WELCOME || it.signIn.hosted -> it
+            !it.signIn.signUpOpen -> it.copy(error = signUpClosed(it.signIn.serverName), errorField = null)
+            else -> it.copy(route = Route.CREATE, error = null)
+        }
+    }
+
+    fun startLogIn() = state.update {
+        if (it.route != Route.WELCOME || it.signIn.hosted) it else it.copy(route = Route.SIGN_IN, error = null)
+    }
+
+    fun accountId(typed: String) = signInField { it.copy(accountId = typed) }
+
+    fun secretKey(typed: String) = signInField { it.copy(secretKey = typed) }
+
+    fun address(typed: String) = signInField { it.copy(address = typed) }
+
+    fun toggleSecretKey() = state.update {
+        it.copy(signIn = it.signIn.copy(secretKeyShown = !it.signIn.secretKeyShown))
+    }
+
+    private fun signInField(change: (SignInState) -> SignInState) = state.update {
+        it.copy(signIn = change(it.signIn).copy(retry = false), error = null, errorField = null)
+    }
+
+    private fun Work.connect() {
+        val url = session.beginSignIn()
+        val shown = update {
+            it.copy(
+                route = Route.CONNECT,
+                recoveryKey = "",
+                kit = null,
+                signIn = it.signIn.copy(step = BrowserStep.WAITING, retry = false),
+            )
+        }
+        if (shown && !openBrowser(url)) {
+            session.cancelSignIn()
+            update {
+                it.copy(
+                    signIn = it.signIn.copy(step = BrowserStep.UNANSWERED),
+                    error = "Obsidian could not open your browser. Try again.",
+                )
+            }
+        }
+    }
+
+    fun browserReturned(returnUrl: ByteArray) {
+        val wanted = state.value.let {
+            it.route == Route.CONNECT && it.signIn.step == BrowserStep.WAITING && !it.busy
+        }
+        if (!wanted) {
+            returnUrl.fill(0)
+            return
+        }
+        work {
+            val account = try {
+                returnUrl.consumed(session::finishSignIn)
+            } catch (_: ObsidianException.SignInReturnInvalid) {
+                return@work
+            } catch (_: ObsidianException.SignInCancelled) {
+                leaveConnect()
+                return@work
+            } catch (_: ObsidianException) {
+                update { it.unanswered() }
+                return@work
+            }
+            if (synchronized(gate) { unregistered != null }) {
+                register(browser = true)
+            } else if (account is HostedAccount.Existing) {
+                update {
+                    it.copy(route = Route.SIGN_IN, signIn = it.signIn.copy(accountId = account.accountId))
+                }
+                if (state.value.readyToLogIn) signIn()
+            } else {
+                update {
+                    it.copy(route = Route.CREATE, password = "", signIn = it.signIn.atWelcome())
+                }
+            }
+        }
+    }
+
+    private fun VaultUiState.unanswered(): VaultUiState = copy(
+        route = Route.CONNECT,
+        signIn = signIn.copy(step = BrowserStep.UNANSWERED),
+        error = unanswered(signIn),
+        errorField = null,
+    )
+
+    fun cancelSignIn() {
+        val finishing = synchronized(gate) { unregistered != null && !state.value.busy }
+        if (finishing && !session.isLocked()) work { leaveConnect() } else lock()
+        session.cancelSignIn()
+    }
+
+    private fun Work.leaveConnect() {
+        if (synchronized(gate) { unregistered == null } || session.isLocked()) {
+            val closed = closed()
+            update {
+                forgetUnregistered()
+                closed
+            }
+        } else {
+            showItems()
+        }
+    }
+
+    fun logIn() {
+        if (state.value.run { route == Route.SIGN_IN && readyToLogIn && !busy }) work { signIn() }
+    }
+
+    private fun Work.signIn() {
+        val typed = state.value
+        val form = typed.signIn
+        val server = form.server
+        try {
+            form.secretKey.trim().toByteArray().consumed { secretKey ->
+                typed.password.toByteArray().consumed { password ->
+                    if (server == null) {
+                        session.signInHosted(form.accountId, secretKey, password)
+                    } else {
+                        session.signInServer(server, form.accountId, secretKey, password)
+                    }
+                }
+            }
+        } catch (_: ObsidianException.SignInExpired) {
+            connect()
+            return
+        } catch (_: ObsidianException.SignInOver) {
+            connect()
+            return
+        } catch (refused: ObsidianException) {
+            val failure = signInFailure(refused, form) ?: SignInFailure(message(refused))
+            update {
+                it.copy(
+                    route = Route.SIGN_IN,
+                    error = failure.message,
+                    errorField = failure.field,
+                    signIn = it.signIn.copy(retry = failure.retry),
+                )
+            }
+            return
+        }
+        if (claim()) showItems()
+    }
+
+    private fun Work.register(browser: Boolean) {
+        val password = synchronized(gate) { unregistered?.copyOf() } ?: return
+        try {
+            password.consumed {
+                if (session.isLocked()) {
+                    session.unlockWithPassword(it)
+                    if (!claim()) return
+                }
+                session.finishSignUp(it)
+            }
+        } catch (refused: ObsidianException) {
+            val over = refused is ObsidianException.SignInExpired || refused is ObsidianException.SignInOver
+            when {
+                over && browser -> connect()
+                over -> update { it.copy(route = Route.CONNECT, signIn = it.signIn.copy(step = BrowserStep.READY)) }
+                else -> update {
+                    val failure = signInFailure(refused, it.signIn)
+                    it.unanswered().copy(
+                        recoveryKey = "",
+                        kit = null,
+                        error = failure?.message ?: message(refused),
+                    )
+                }
+            }
+            return
+        }
+        showItems()
+    }
+
+    fun retryConnect() = work {
+        if (synchronized(gate) { unregistered == null }) {
+            connect()
+        } else {
+            register(browser = true)
+        }
+    }
+
+    fun changeInstance() = state.update {
+        if (it.route != Route.WELCOME) it else it.copy(
+            route = Route.INSTANCE,
+            error = null,
+            signIn = it.signIn.copy(address = it.signIn.server.orEmpty(), selfHosted = true),
+        )
+    }
+
+    fun chooseSelfHosted(chosen: Boolean) = signInField { it.copy(selfHosted = chosen) }
+
+    fun checkAddress() {
+        val typed = state.value
+        if (typed.route != Route.INSTANCE || typed.busy) return
+        if (!typed.signIn.selfHosted) {
+            state.update { it.copy(route = Route.WELCOME, signIn = SignInState(), error = null, errorField = null) }
+            return
+        }
+        val address = typed.signIn.address.trim()
+        work {
+            val checked = try {
+                session.checkServer(address)
+            } catch (refused: ObsidianException) {
+                val failure = addressFailure(refused, address) ?: SignInFailure(message(refused), Field.ADDRESS)
+                update { it.copy(error = failure.message, errorField = failure.field) }
+                return@work
+            }
+            update {
+                when {
+                    it.route != Route.INSTANCE -> it
+                    checked.builtIn -> it.copy(route = Route.WELCOME, signIn = SignInState())
+                    else -> it.copy(
+                        route = Route.CONFIRM_INSTANCE,
+                        signIn = it.signIn.copy(
+                            checked = SelfHosted(checked.serverUrl, checked.signupMode == SyncSignupMode.OPEN),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun useInstance() = state.update {
+        val checked = it.signIn.checked
+        if (it.route != Route.CONFIRM_INSTANCE || checked == null) it else it.copy(
+            route = Route.WELCOME,
+            signIn = SignInState(server = checked.url, signUpOpen = checked.signUpOpen),
+        )
+    }
+
+    fun backToAddress() = state.update {
+        if (it.route != Route.CONFIRM_INSTANCE) it else it.copy(
+            route = Route.INSTANCE,
+            signIn = it.signIn.copy(checked = null),
+        )
+    }
+
+    fun keepInstance() {
+        synchronized(gate) {
+            if (state.value.route != Route.INSTANCE && state.value.route != Route.CONFIRM_INSTANCE) return
+        }
+        lock()
+    }
+
+    fun scanKit() = state.update {
+        if (it.route != Route.SIGN_IN || it.busy) it else it.copy(
+            route = Route.SCAN_KIT,
+            error = null,
+            errorField = null,
+        )
+    }
+
+    fun leaveScan() = state.update { if (it.route == Route.SCAN_KIT) it.copy(route = Route.SIGN_IN) else it }
+
+    fun kitScanned(payload: ByteArray) {
+        if (state.value.run { route != Route.SCAN_KIT || busy }) {
+            payload.fill(0)
+            return
+        }
+        work {
+            val server = state.value.signIn.server ?: session.builtInServer()
+            val kit = try {
+                payload.consumed { session.readKit(server, it) }
+            } catch (_: ObsidianException.SignInOver) {
+                connect()
+                return@work
+            } catch (refused: ObsidianException) {
+                update { it.copy(route = Route.SIGN_IN, error = kitFailure(refused), errorField = null) }
+                return@work
+            }
+            val secretKey = kit.secretKey.consumed(ByteArray::decodeToString)
+            update {
+                it.copy(
+                    route = Route.SIGN_IN,
+                    signIn = it.signIn.copy(accountId = kit.accountId, secretKey = secretKey, retry = false),
+                )
+            }
+        }
     }
 
     fun deviceUnlock(chosen: Boolean) = state.update { it.copy(deviceUnlock = chosen) }
@@ -156,16 +458,21 @@ class VaultViewModel(
         val typed = state.value
         work {
             var enrolled = false
-            val grouped = typed.password.toByteArray().consumed { password ->
-                session.create(password).also {
-                    enrolled = claim() && typed.deviceUnlock &&
-                        refusal { session.enrolDeviceKey(password) } == null
+            val server = typed.signIn.server ?: session.builtInServer()
+            val kit = typed.password.toByteArray().consumed { password ->
+                val created = session.createAccount(password, server)
+                if (claim()) {
+                    enrolled = typed.deviceUnlock && refusal { session.enrolDeviceKey(password) } == null
+                    holdUnregistered(password)
                 }
+                AccountKit(created.accountId, created.secretKey.consumed(ByteArray::decodeToString))
             }
+            val recoveryKey = session.pendingRecoveryKey()
             update {
                 it.copy(
                     route = Route.RECOVERY_KEY,
-                    recoveryKey = grouped,
+                    recoveryKey = recoveryKey,
+                    kit = kit,
                     password = "",
                     repeat = "",
                     strength = null,
@@ -177,15 +484,18 @@ class VaultViewModel(
 
     fun recoveryKeySaved() = work {
         session.confirmRecoveryKey()
-        showItems()
+        if (synchronized(gate) { unregistered != null }) register(browser = true) else showItems()
     }
 
     fun unlockWithPassword() {
         val typed = state.value.password
         work {
             if (!awaitItemWrites()) return@work
-            typed.toByteArray().consumed(session::unlockWithPassword)
-            if (!claim()) return@work
+            typed.toByteArray().consumed { password ->
+                session.unlockWithPassword(password)
+                if (!claim()) return@work
+                if (session.unfinishedSignUp() != null) holdUnregistered(password)
+            }
             opened()
         }
     }
@@ -225,6 +535,11 @@ class VaultViewModel(
                         errorField = mismatch?.let { Field.RECOVERY_KEY },
                     )
                 }
+                return@work
+            }
+            if (!session.hasLocalPassword()) {
+                key.fill(0)
+                if (claim()) opened()
                 return@work
             }
             if (!claim(key)) {
@@ -274,7 +589,10 @@ class VaultViewModel(
             forgetRecoveryKey()
             if (state.value.route == Route.BACKUP && backup?.step !in OUTLIVES_LOCK) dropBackup()
             if (state.value.route == Route.RESTORE) interruptRestore()
-            state.update { VaultUiState(deviceUnlockOff = it.deviceUnlockOff) }
+            forgetUnregistered()
+            state.update {
+                VaultUiState(deviceUnlockOff = it.deviceUnlockOff, signIn = it.signIn.atWelcome())
+            }
         }
         session.lock()
         val closed = closed()
@@ -574,11 +892,14 @@ class VaultViewModel(
 
     fun showBackupKit() = work {
         val pending = session.pendingRecoveryKey()
+        val kit = accountKit()
         synchronized(gate) {
             if (backup?.step != BackupStep.KEY_PENDING) return@synchronized
             show(BackupState())
             if (pending.isNotEmpty()) {
-                update { it.copy(route = Route.RECOVERY_KEY, recoveryKey = pending, backup = null) }
+                update {
+                    it.copy(route = Route.RECOVERY_KEY, recoveryKey = pending, kit = kit, backup = null)
+                }
             }
         }
     }
@@ -876,7 +1197,64 @@ class VaultViewModel(
         restore = null
     }
 
-    fun leftForeground() = lock()
+    fun leftForeground() {
+        val (left, password) = synchronized(gate) {
+            val left = state.value
+            left to unregistered.also { if (left.route == Route.CONNECT) unregistered = null }
+        }
+        if (left.route !in SIGNING_IN) {
+            lock()
+            if (left.route == Route.CREATE) {
+                state.update { if (it.route == Route.WELCOME) it.copy(route = Route.CREATE) else it }
+            }
+            return
+        }
+        if (left.busy || password != null) {
+            lock()
+            synchronized(gate) {
+                if (password == null && state.value.route != Route.WELCOME) return
+                unregistered = password
+                state.value = left.copy(
+                    busy = false,
+                    error = null,
+                    signIn = if (left.busy) left.signIn.copy(step = BrowserStep.READY) else left.signIn,
+                )
+            }
+        }
+        leaveScan()
+        holdTyped()
+    }
+
+    fun cameForeground() {
+        val until = typedUntil
+        typedExpiry?.cancel()
+        typedExpiry = null
+        typedUntil = null
+        if (until != null && elapsedMillis() >= until) dropTyped()
+    }
+
+    private fun holdTyped() {
+        typedExpiry?.cancel()
+        typedUntil = elapsedMillis() + HOLD_TYPED_MILLIS
+        typedExpiry = viewModelScope.launch {
+            delay(HOLD_TYPED_MILLIS)
+            dropTyped()
+        }
+    }
+
+    private fun dropTyped() {
+        if (synchronized(gate) { unregistered != null }) {
+            lock()
+        } else {
+            state.update {
+                if (it.route !in SIGNING_IN) it else it.copy(
+                    password = "",
+                    revealPassword = false,
+                    signIn = it.signIn.copy(secretKey = "", secretKeyShown = false),
+                )
+            }
+        }
+    }
 
     fun selectVault(vaultId: String?) {
         synchronized(gate) {
@@ -1494,11 +1872,19 @@ class VaultViewModel(
 
     private fun Work.opened() {
         val pending = session.pendingRecoveryKey()
-        if (pending.isNotEmpty()) {
-            update { it.copy(password = "", route = Route.RECOVERY_KEY, recoveryKey = pending) }
-            return
+        val kit = if (pending.isEmpty()) null else accountKit()
+        val server = session.unfinishedSignUp()?.takeUnless { it == session.builtInServer() }
+        update { it.copy(password = "", signIn = SignInState(server = server)) }
+        when {
+            pending.isNotEmpty() ->
+                update { it.copy(route = Route.RECOVERY_KEY, recoveryKey = pending, kit = kit) }
+            synchronized(gate) { unregistered != null } -> register(browser = false)
+            else -> showItems()
         }
-        showItems()
+    }
+
+    private fun accountKit(): AccountKit? = session.secretKey()?.let { secretKey ->
+        AccountKit(session.accountId().orEmpty(), secretKey.consumed(ByteArray::decodeToString))
     }
 
     private fun Work.showItems(notice: String? = null) {
@@ -1508,11 +1894,14 @@ class VaultViewModel(
         val shown = update {
             nativeUnlockGeneration = nativeGeneration
             forgetRecoveryKey()
+            forgetUnregistered()
             it.copy(
                 route = home(),
                 backup = backup,
                 restore = restore,
                 recoveryKey = "",
+                kit = null,
+                signIn = SignInState(),
                 password = "",
                 repeat = "",
                 strength = null,
@@ -1542,6 +1931,16 @@ class VaultViewModel(
         openedWith = null
     }
 
+    private fun holdUnregistered(password: ByteArray) = synchronized(gate) {
+        forgetUnregistered()
+        unregistered = password.copyOf()
+    }
+
+    private fun forgetUnregistered() {
+        unregistered?.fill(0)
+        unregistered = null
+    }
+
     private fun refusal(step: () -> Unit): Exception? = try {
         step()
         null
@@ -1561,6 +1960,8 @@ class VaultViewModel(
             deviceUnlockOff = state.value.deviceUnlockOff
                 ?: lossReason(ready).takeIf { !lossDismissed && session.deviceKeyLost() },
             resuming = restore != null,
+            signIn = if (exists) SignInState() else state.value.signIn.atWelcome(),
+            syncedServer = session.syncedServer()?.let { if (it == session.builtInServer()) MOONSTEAD else hostOf(it) },
         )
     }
 
@@ -1576,11 +1977,13 @@ class VaultViewModel(
             nativeUnlockGeneration = null
             clearGenerated()
             forgetRecoveryKey()
+            forgetUnregistered()
             dropBackup()
             dropRestore()
             syncLink = null
             state.value = VaultUiState()
         }
+        session.cancelSignIn()
         session.lock()
         session.close()
     }
@@ -1827,6 +2230,14 @@ class VaultViewModel(
         }
 
     private companion object {
+        val SIGNING_IN = setOf(
+            Route.INSTANCE,
+            Route.CONFIRM_INSTANCE,
+            Route.CONNECT,
+            Route.SIGN_IN,
+            Route.SCAN_KIT,
+        )
+        const val HOLD_TYPED_MILLIS = 600_000L
         val SETTING_A_PASSWORD = setOf(Route.CREATE, Route.NEW_PASSWORD)
         val OUTLIVES_LOCK = setOf(BackupStep.CHOOSING, BackupStep.WRITING)
         val LOCKED_AFTER_RESTART = setOf(Route.LOADING, Route.UNLOCK)

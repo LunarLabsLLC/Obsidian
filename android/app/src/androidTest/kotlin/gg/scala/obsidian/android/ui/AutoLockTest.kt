@@ -1,19 +1,12 @@
 package gg.scala.obsidian.android.ui
 
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
-import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import gg.scala.obsidian.android.vault.VaultSession
 import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class AutoLockTest {
@@ -22,14 +15,8 @@ class AutoLockTest {
 
     @Test
     fun leavingTheForegroundLocksTheVaultThatWasOpen() {
-        compose.waitUntil(WAIT) { shown("Create a vault") }
-        compose.onNodeWithText("Create a vault").performClick()
-        compose.waitUntil(WAIT) { shown("Create your vault") }
-        compose.onAllNodes(hasSetTextAction())[0].performTextInput(PASSWORD)
-        compose.onAllNodes(hasSetTextAction())[1].performTextInput(PASSWORD)
-        compose.pressCreateVault()
-        compose.waitUntil(WAIT) { shown("I saved it, continue") }
-        compose.checkSavedRecoveryKey(compose.shownRecoveryKey())
+        compose.waitUntil(WAIT) { compose.unlockShown() }
+        compose.unlockWith(PASSWORD)
         compose.waitUntil(WAIT) { shown("Search all items") }
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
@@ -47,11 +34,6 @@ class AutoLockTest {
 
         @BeforeClass
         @JvmStatic
-        fun startWithoutAVault() {
-            val files = ApplicationProvider.getApplicationContext<android.content.Context>().filesDir
-            File(files, VaultSession.VAULT_FILE).delete()
-            files.listFiles { file -> file.name.startsWith(VaultSession.VAULT_FILE) }
-                ?.forEach(File::delete)
-        }
+        fun startWithAVault() = seedVault(PASSWORD)
     }
 }

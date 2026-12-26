@@ -313,6 +313,7 @@ fun Banner(
     message: String? = null,
     warning: Boolean = false,
     announce: Boolean = false,
+    iconTint: Color? = null,
 ) = Row(
     modifier = modifier
         .fillMaxWidth()
@@ -326,7 +327,7 @@ fun Banner(
         icon,
         null,
         modifier = Modifier.padding(top = Space.hair),
-        tint = when {
+        tint = iconTint ?: when {
             error -> colors.statusDangerFg
             warning -> colors.statusWarningFg
             else -> colors.textSecondary

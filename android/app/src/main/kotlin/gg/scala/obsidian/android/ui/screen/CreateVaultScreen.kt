@@ -50,7 +50,7 @@ fun CreateVaultScreen(
             Padlock(CREATE_PADLOCK)
             Heading("Create your vault", style = text.pageTitle)
             Label(
-                value = "This vault stays on this device. Nothing is sent to a server.",
+                value = CREATE_NOTE,
                 style = text.support,
                 color = colors.textSecondary,
             )
@@ -82,6 +82,8 @@ fun CreateVaultScreen(
 }
 
 private val CREATE_PADLOCK = 56.dp
+private const val CREATE_NOTE =
+    "Your vault is encrypted on this device before anything is sent to the server."
 
 @Composable
 private fun RecoveryNotice(modifier: Modifier = Modifier) = Banner(
@@ -122,7 +124,7 @@ private fun WideCreate(
     Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
         Heading("Create your vault")
         Label(
-            value = "This vault is encrypted and stored only on this device.",
+            value = CREATE_NOTE,
             style = text.body,
             color = colors.textSecondary,
         )

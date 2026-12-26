@@ -8,7 +8,9 @@ import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.CheckedServer
 import gg.scala.obsidian.ffi.EmergencyRequestView
+import gg.scala.obsidian.ffi.HostedAccount
 import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
@@ -17,6 +19,7 @@ import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.RecoveryClaimView
+import gg.scala.obsidian.ffi.RecoveryKitView
 import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -27,6 +30,19 @@ import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncSignupMode
 import gg.scala.obsidian.ffi.SyncStatus
 import gg.scala.obsidian.ffi.VaultView
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+
+@OptIn(ExperimentalCoroutinesApi::class)
+internal fun TestScope.startCreate(model: VaultViewModel) {
+    model.changeInstance()
+    model.address("https://vault.example.com")
+    model.checkAddress()
+    advanceUntilIdle()
+    model.useInstance()
+    model.createAccount()
+}
 
 class FakeVault(
     private var created: Boolean = false,
@@ -331,16 +347,90 @@ class FakeVault(
 
     override fun serverInfo(serverUrl: String): SyncServerInfo = serverInfoResponse
 
-    override fun accountId(): String? = if (created) "00000000000000000000000000000000" else null
+    override fun accountId(): String? = ACCOUNT.takeIf { created }
 
-    override fun createAccount(password: ByteArray): AccountCreated {
+    override fun createAccount(password: ByteArray, serverUrl: String?): AccountCreated {
+        create(password)
+        accountVault = true
+        unfinished = serverUrl
+        return AccountCreated(accountId = ACCOUNT, secretKey = SECRET_KEY.toByteArray())
+    }
+
+    var accountVault = false
+    var unfinished: String? = null
+    var synced: String? = null
+    var hostedAccount: HostedAccount = HostedAccount.New
+    var failSignInWith: ObsidianException? = null
+    var failFinishWith: ObsidianException? = null
+    var failSignUpWith: ObsidianException? = null
+    var checked: (String) -> CheckedServer = { CheckedServer(it, false, SyncSignupMode.OPEN) }
+    var kit: () -> RecoveryKitView = { error("Unexpected kit") }
+    var signInRunning = false
+    var whileFinishing: (() -> Unit)? = null
+    val browserReturns = mutableListOf<String>()
+    val signIns = mutableListOf<List<String>>()
+    val signUps = mutableListOf<String>()
+
+    override fun hasLocalPassword(): Boolean = !accountVault
+
+    override fun secretKey(): ByteArray? = if (accountVault) SECRET_KEY.toByteArray() else null
+
+    override fun syncedServer(): String? = synced
+
+    override fun unfinishedSignUp(): String? = unfinished
+
+    override fun finishSignUp(password: ByteArray) {
         handed += password
+        if (locked) throw ObsidianException.Locked()
+        signUps += String(password)
+        if (unfinished == builtInServer() && !signInRunning) throw ObsidianException.SignInOver()
+        failSignUpWith?.also { failSignUpWith = null }?.let { throw it }
+        synced = unfinished
+        unfinished = null
+    }
+
+    override fun builtInServer(): String = HOSTED
+
+    override fun checkServer(address: String): CheckedServer = checked(address)
+
+    override fun beginSignIn(): String {
+        signInRunning = true
+        return "https://portal.example/connect"
+    }
+
+    override fun finishSignIn(returnUrl: ByteArray): HostedAccount {
+        handed += returnUrl
+        browserReturns += String(returnUrl)
+        whileFinishing?.also { whileFinishing = null }?.invoke()
+        failFinishWith?.also { failFinishWith = null }?.let { throw it }
+        if (!signInRunning) throw ObsidianException.SignInOver()
+        return hostedAccount
+    }
+
+    override fun cancelSignIn() {
+        signInRunning = false
+    }
+
+    override fun readKit(serverUrl: String, payload: ByteArray): RecoveryKitView {
+        handed += payload
+        return kit()
+    }
+
+    override fun signInHosted(accountId: String, secretKey: ByteArray, password: ByteArray) {
+        if (!signInRunning) throw ObsidianException.SignInOver()
+        signIn(HOSTED, accountId, secretKey, password)
+    }
+
+    private fun signIn(server: String, accountId: String, secretKey: ByteArray, password: ByteArray) {
+        handed += secretKey
+        handed += password
+        signIns += listOf(server, accountId, String(secretKey), String(password))
+        interrupted()
+        failSignInWith?.also { failSignInWith = null }?.let { throw it }
         created = true
         locked = false
-        return AccountCreated(
-            accountId = "00000000000000000000000000000000",
-            secretKey = "S1-00000-00000-00000-00000-00000-00000".toByteArray(),
-        )
+        accountVault = true
+        synced = server
     }
 
     override fun unlockWithAccount(secretKey: ByteArray, password: ByteArray) {
@@ -373,10 +463,7 @@ class FakeVault(
         secretKey: ByteArray,
         password: ByteArray,
     ): String {
-        handed += secretKey
-        handed += password
-        created = true
-        locked = false
+        signIn(serverUrl, accountId, secretKey, password)
         syncServerUrl = serverUrl
         syncRegistered = true
         return serverUrl
@@ -462,5 +549,8 @@ class FakeVault(
     private companion object {
         const val VAULT = "vault-1"
         const val RECOVERY_KEY = "aaaa bbbb cccc dddd"
+        const val HOSTED = "https://vault.example"
+        const val ACCOUNT = "00000000000000000000000000000000"
+        const val SECRET_KEY = "S1-00000-00000-00000-00000-00000-00000"
     }
 }

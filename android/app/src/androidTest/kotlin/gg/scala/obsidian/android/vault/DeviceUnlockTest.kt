@@ -78,6 +78,20 @@ class DeviceUnlockTest {
     }
 
     @Test
+    fun anAccountVaultIsEnrolledWithItsPasswordAloneBeforeItsFirstSync() {
+        session.close()
+        directory.deleteRecursively()
+        directory.mkdirs()
+        session = session()
+        session.createAccount(password(), "https://vault.example.com")
+        session.confirmRecoveryKey()
+        enrol()
+        session.lock()
+        assertEquals(1, prompted { session.unlockWithDeviceKey() })
+        assertFalse(session.isLocked())
+    }
+
+    @Test
     fun aScreenLockCheckWithoutThePromptDoesNotOpenTheVault() {
         enrol()
         session.lock()
