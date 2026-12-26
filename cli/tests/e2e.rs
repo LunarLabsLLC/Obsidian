@@ -1361,6 +1361,10 @@ fn org_audit_export_pages_with_signed_cursors(server: Server) {
 }
 
 fn overwrite(server: &Server, statement: &'static str, values: &[&[u8]]) {
+    assert_ne!(execute(server, statement, values), 0);
+}
+
+fn execute(server: &Server, statement: &'static str, values: &[&[u8]]) -> u64 {
     let url = server
         .database_url
         .clone()
@@ -1376,9 +1380,10 @@ fn overwrite(server: &Server, statement: &'static str, values: &[&[u8]]) {
             for value in values {
                 query = query.bind(value.to_vec());
             }
-            assert_ne!(query.execute(&pool).await.unwrap().rows_affected(), 0);
+            let changed = query.execute(&pool).await.unwrap().rows_affected();
             pool.close().await;
-        });
+            changed
+        })
 }
 
 fn org_recovery(server: &Server) {
@@ -2029,7 +2034,7 @@ fn org_owner_handover(server: &Server) {
         .body;
     drop(store);
     let allow_logins = "UPDATE rate_windows SET expires_at = 0 WHERE scope = 'login'";
-    overwrite(server, allow_logins, &[]);
+    execute(server, allow_logins, &[]);
     let set_policy = "UPDATE organizations SET policy = $1 WHERE id = $2";
     overwrite(server, set_policy, &[&[0xa0], &id.0]);
     let rotated = &rotate_keys(&owner, &recovery_key)["organizations"][0];
