@@ -90,7 +90,10 @@ fn a_forgotten_organization_needs_the_newest_fingerprint_and_its_rules_also_afte
         (shown.owner, shown.owner_compared, shown.policy),
         (second, true, 2)
     );
-    assert_eq!((shown.recovery_key, shown.forgotten), (Some(2), false));
+    assert_eq!(
+        (shown.recovery_key, shown.forgotten),
+        (trusted.recovery_key, false)
+    );
     assert_eq!((shown.signed_handover, shown.signed_restart), (None, None));
     let elsewhere = OrgId([9; ID_LEN]);
     assert_eq!(member.saved_org(elsewhere), Ok(None));
@@ -365,6 +368,7 @@ fn a_signed_restart_is_sent_after_forgetting_only_when_the_rules_are_confirmed_a
     forget(&mut owner);
     let saved = owner.saved_org(ORG).unwrap().unwrap();
     assert_eq!(saved.signed_restart, Some(promised));
+    assert!(!saved.owner_compared);
     assert_eq!(
         org.sign_restart(&mut owner, None, None),
         Ok(OwnerRestart::Unconfirmed { known_key: true })

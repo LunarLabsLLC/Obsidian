@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::linked;
 use super::org::parse_org;
-use super::org_forget::shown_version;
+use super::org_forget::{BEFORE, shown_version};
 use super::org_owner::{not_owned, parse_policy, rules_shown, shown};
 use super::org_recovery::{org_error, own_identity, unknown_org};
 use crate::commands::service_account::parse_fingerprint;
@@ -173,6 +173,7 @@ pub fn confirm_owner(
     let owner = owner_fingerprint.map(parse_fingerprint).transpose()?;
     let policy = policy.map(parse_policy).transpose()?;
     let (client, http) = linked(store)?;
+    let forgotten = store.saved_org(org)?.filter(|saved| saved.forgotten);
     let mut session = Session::new(&http);
     let view = match (owner, policy) {
         (Some(owner), Some(policy)) => {
@@ -199,10 +200,40 @@ pub fn confirm_owner(
             raw,
         ));
     }
-    Ok(confirmed(org, &view))
+    let accepted = store.saved_org(org)?.and_then(|saved| saved.recovery_key);
+    let known = forgotten.and_then(|saved| saved.recovery_key);
+    Ok(confirmed(org, &view, known, accepted))
 }
 
-fn confirmed(org: OrgId, view: &OrgView) -> Reply {
+type KeyHead = (u64, [u8; 32]);
+
+fn recovery_key_change(
+    known: KeyHead,
+    accepted: Option<KeyHead>,
+) -> Option<(&'static str, &'static str)> {
+    match accepted {
+        None => Some((
+            "missing",
+            "shows no signed recovery key, but this device knew one",
+        )),
+        Some(accepted) if accepted.0 < known.0 => Some((
+            "older",
+            "shows an older recovery key than the one this device knew",
+        )),
+        Some(accepted) if accepted.0 == known.0 && accepted != known => Some((
+            "another",
+            "shows another recovery key with the same version as the one this device knew",
+        )),
+        Some(_) => None,
+    }
+}
+
+fn confirmed(
+    org: OrgId,
+    view: &OrgView,
+    known: Option<KeyHead>,
+    accepted: Option<KeyHead>,
+) -> Reply {
     let id = hex(org.0);
     let fingerprint = shown(&view.roster.owner().fingerprint());
     let replaced = view.replaced_owner.as_ref().map(shown);
@@ -225,14 +256,38 @@ fn confirmed(org: OrgId, view: &OrgView) -> Reply {
     if replaced.is_some() && view.owner_compared {
         text.push_str("Your earlier recovery enrolments in this organization have ended\n");
     }
-    let key_version = match &view.recovery_key {
-        OrgRecoveryKeyTrust::Verified { seq, .. } => Some(*seq),
+    let key = match &view.recovery_key {
+        OrgRecoveryKeyTrust::Verified { key, .. } => Some(shown(&key.fingerprint())),
         OrgRecoveryKeyTrust::NotVerified(_) | OrgRecoveryKeyTrust::Missing => None,
     };
+    let key_version = accepted.map(|(version, _)| version);
+    let known_version = known.map(|(version, _)| version);
+    let key_change = known.and_then(|known| recovery_key_change(known, accepted));
     if view.first_seen {
         text.push_str(&format!(
-            "  recovery key               {}\nCompare these versions with the owner: this device cannot tell whether the server left out a newer one\n",
+            "  recovery key               {}\n",
             shown_version(key_version),
+        ));
+        if let Some(key) = &key {
+            text.push_str(&format!("  recovery key's fingerprint {key}\n"));
+        }
+        if known.is_some() {
+            text.push_str(&format!(
+                "  recovery key               {}, {BEFORE}\n",
+                shown_version(known_version),
+            ));
+        }
+        text.push_str("Compare these versions with the owner: this device cannot tell whether the server left out a newer one\n");
+    }
+    if let Some((_, change)) = key_change {
+        text.push_str(&format!(
+            "WARNING: the server {change} before you forgot the organization. That is expected only if what this device knew was false, or the owner restarted the organization or restored the server. Ask the owner in person or by call which recovery key is right, and compare its fingerprint with them before you enrol for it\n"
+        ));
+    }
+    let hand_over_due = view.handover != OwnerHandover::Current;
+    if hand_over_due {
+        text.push_str(&format!(
+            "You own this organization, but it still has keys you replaced. Run `obsidian server org hand-over {id}` now, before you tell anybody the fingerprint\n"
         ));
     }
     let hash = HEXLOWER.encode(&view.policy.hash());
@@ -242,6 +297,10 @@ fn confirmed(org: OrgId, view: &OrgView) -> Reply {
             "org": id,
             "first_check": view.first_seen,
             "recovery_key_version": key_version,
+            "recovery_key": key,
+            "known_recovery_key_version": known_version,
+            "recovery_key_change": key_change.map(|(change, _)| change),
+            "hand_over_due": hand_over_due,
             "state": if view.owner_compared { "confirmed" } else { "not-compared" },
             "owner_fingerprint": fingerprint,
             "owner_replaced_fingerprint": replaced,

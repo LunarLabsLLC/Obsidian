@@ -2250,8 +2250,16 @@ fn org_owner_restart(server: &Server) {
     state(&run(&member, &confirm, &typed), "confirmed");
 }
 
+fn forget_org(home: &Home, org: &str) {
+    let shown = org_json(home, org, &["forget"], &[]).1;
+    let saved = shown["saved_state"].as_str().unwrap();
+    assert!(org_json(home, org, &["forget"], &["--state", saved]).0);
+}
+
 fn org_forget(server: &Server) {
-    use obsidian_keys::{OrgPolicy, OrgRoster, PolicyRules};
+    use obsidian_keys::{
+        OrgPolicy, OrgRecoveryKey, OrgRecoveryKeyStatement, OrgRoster, PolicyRules,
+    };
     let [owner, member] = std::array::from_fn(|_| Home::new());
     let kit = owner.init();
     member.init();
@@ -2358,7 +2366,77 @@ fn org_forget(server: &Server) {
     let confirmed = typed(&first, &hash);
     state(&confirmed, "confirmed");
     assert_eq!(confirmed.1["first_check"], true);
+    assert_eq!(confirmed.1["hand_over_due"], false);
     assert!(org_json(&member, &org, &status, &[]).0);
+
+    let [ork, other] = std::array::from_fn(|_| OrgRecoveryKey::generate(id).unwrap());
+    let statement = |key: &OrgRecoveryKey, version| {
+        OrgRecoveryKeyStatement::sign(key.public(), version, signer)
+            .unwrap()
+            .to_cbor()
+    };
+    let publish = |statement: &[u8]| {
+        let set_key = "UPDATE organizations SET recovery_key = $1 WHERE id = $2";
+        overwrite(server, set_key, &[statement, &id.0]);
+    };
+    let remove = || {
+        let remove_key = "UPDATE organizations SET recovery_key = NULL WHERE id = $1";
+        overwrite(server, remove_key, &[&id.0]);
+    };
+    let newest = statement(&ork, 2);
+    let swapped = [
+        (Some(newest.clone()), None, "", &ork),
+        (Some(statement(&other, 3)), None, "", &other),
+        (
+            Some(statement(&other, 1)),
+            Some("older"),
+            "an older",
+            &other,
+        ),
+        (
+            Some(statement(&other, 2)),
+            Some("another"),
+            "another",
+            &other,
+        ),
+        (None, Some("missing"), "no signed", &ork),
+    ];
+    publish(&newest);
+    assert!(org_json(&member, &org, &status, &[]).0);
+    let kept = org_json(&member, &org, &["confirm-owner"], &[]).1;
+    assert_eq!(kept["recovery_key_version"], 2);
+    assert!(kept["known_recovery_key_version"].is_null(), "{kept}");
+    for (shown, change, warning, key) in swapped {
+        for json in [true, false] {
+            remove();
+            forget_org(&member, &org);
+            assert!(typed(&first, &hash).0);
+            publish(&newest);
+            assert!(org_json(&member, &org, &status, &[]).0);
+            forget_org(&member, &org);
+            match &shown {
+                Some(shown) => publish(shown),
+                None => remove(),
+            }
+            if json {
+                let confirmed = typed(&first, &hash).1;
+                let fingerprint = shown.as_ref().map(|_| hex(&key.public().fingerprint().0));
+                assert_eq!(confirmed["recovery_key_change"], serde_json::json!(change));
+                assert_eq!(confirmed["known_recovery_key_version"], 2);
+                assert_eq!(confirmed["recovery_key"], serde_json::json!(fingerprint));
+                continue;
+            }
+            let command = ["--password-stdin", "server", "org", "confirm-owner", &org];
+            let typed = ["--owner-fingerprint", &first, "--policy", &hash];
+            let text = member.ok(&[&command[..], &typed].concat(), &format!("{PASSWORD}\n"));
+            let warned = text.contains(&format!("WARNING: the server shows {warning}"));
+            assert_eq!(warned, change.is_some(), "{text}");
+            assert!(
+                text.contains("version 2, this device knew before"),
+                "{text}"
+            );
+        }
+    }
 
     let recovery_key = kit["recovery_key"].as_str().unwrap();
     let rotated = &rotate_keys(&owner, recovery_key)["organizations"][0];
@@ -2416,6 +2494,123 @@ fn org_forget(server: &Server) {
     let typed = ["--owner-fingerprint", new, "--policy", hash];
     let confirmed = org_json(&owner, &org, &["confirm-owner"], &typed);
     state(&confirmed, "confirmed");
+}
+
+fn owner_forgets_after_a_key_change(server: &Server) {
+    let [owner, member] = std::array::from_fn(|_| Home::new());
+    let kit = owner.init();
+    member.init();
+    for home in [&owner, &member] {
+        home.with_password(&["server", "signup", &server.url], "");
+    }
+    let (id, _) = staffed_org(server, &owner, &member);
+    let org = data_encoding::HEXLOWER.encode(&id.0);
+    assert!(org_json(&owner, &org, &["recovery", "status"], &[]).0);
+    rotate_keys(&owner, kit["recovery_key"].as_str().unwrap());
+    forget_org(&owner, &org);
+    let handed = org_json(&owner, &org, &["hand-over"], &[]).1;
+    assert_eq!(handed["organizations"][0]["state"], "failed");
+    let reasons = ["is NOT handed over", "org confirm-owner"];
+    let refused = org_refused(&owner, &org, &["hand-over"], &[], &reasons);
+    assert!(!refused.contains("org hand-over"), "{refused}");
+
+    let asked = org_json(&owner, &org, &["confirm-owner"], &[]).1;
+    let own = asked["own_fingerprint"].as_str().unwrap();
+    let hash = asked["policy"]["hash"].as_str().unwrap();
+    let command = ["--password-stdin", "server", "org", "confirm-owner", &org];
+    let typed = ["--owner-fingerprint", own, "--policy", hash];
+    let text = owner.ok(&[&command[..], &typed].concat(), &format!("{PASSWORD}\n"));
+    let due = format!("Run `obsidian server org hand-over {org}` now");
+    assert!(text.contains(&due), "{text}");
+    forget_org(&owner, &org);
+    let again = org_json(&owner, &org, &["confirm-owner"], &typed);
+    assert_eq!((again.0, &again.1["hand_over_due"]), (true, &true.into()));
+    assert!(org_json(&owner, &org, &["hand-over"], &["--policy", hash]).0);
+}
+
+#[test]
+fn an_owner_who_confirms_replaced_keys_is_told_to_hand_over_on_sqlite() {
+    owner_forgets_after_a_key_change(&Server::start(None));
+}
+
+#[test]
+fn an_owner_who_confirms_replaced_keys_is_told_to_hand_over_on_postgres() {
+    on_postgres(owner_forgets_after_a_key_change);
+}
+
+fn copy_files(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    std::fs::set_permissions(to, std::fs::metadata(from).unwrap().permissions()).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        match entry.file_type().unwrap().is_dir() {
+            true => copy_files(&entry.path(), &target),
+            false => drop(std::fs::copy(entry.path(), target).unwrap()),
+        }
+    }
+}
+
+#[test]
+fn after_a_whole_restore_the_owner_replaces_the_keys_again_before_members_confirm() {
+    let mut server = Server::start(None);
+    let [disk, owner, member] = std::array::from_fn(|_| Home::new());
+    let kit = owner.init();
+    member.init();
+    for home in [&owner, &member] {
+        home.with_password(&["server", "signup", &server.url], "");
+    }
+    let (id, entry) = staffed_org(&server, &owner, &member);
+    let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
+    let (org, first) = (hex(&id.0), hex(&entry.fingerprint().0));
+    let status = ["recovery", "status"];
+    assert!(org_json(&member, &org, &status, &["--owner-fingerprint", &first]).0);
+    assert!(org_json(&owner, &org, &status, &[]).0);
+
+    let stop = |server: &mut Server| {
+        server.child.kill().unwrap();
+        server.child.wait().unwrap();
+    };
+    stop(&mut server);
+    let on = |dir: &Path| {
+        let dir = dir.display().to_string();
+        let on = Server::launch_on(&server.listen, None, false, &[("OBSIDIAN_DATA_DIR", dir)]);
+        assert_eq!(on.url, server.url);
+        on
+    };
+    let [recovery_key, secret_key, account] =
+        ["recovery_key", "secret_key", "account"].map(|name| kit[name].as_str().unwrap());
+    let replace_keys = |home: &Home| {
+        let rotated = &rotate_keys(home, recovery_key)["organizations"][0];
+        let hash = rotated["policy"]["hash"].as_str().unwrap();
+        assert!(org_json(home, &org, &["hand-over"], &["--policy", hash]).0);
+        let status = org_json(home, &org, &status, &[]).1;
+        status["owner_fingerprint"].as_str().unwrap().to_owned()
+    };
+    let backup = disk.root.join("backup");
+    copy_files(&server.dir, &backup);
+    let mut later = on(&server.dir);
+    let lost = replace_keys(&owner);
+    assert!(org_json(&member, &org, &status, &[]).0);
+    stop(&mut later);
+    let restored = on(&backup);
+
+    for home in [&owner, &member] {
+        assert!(!org_json(home, &org, &status, &[]).0);
+    }
+    let owner = signed_in(&restored, account, PASSWORD, secret_key);
+    let newest = replace_keys(&owner);
+    assert!(newest != first && newest != lost);
+    assert!(!org_json(&member, &org, &["confirm-owner"], &[]).0);
+    forget_org(&member, &org);
+    let asked = org_json(&member, &org, &["confirm-owner"], &[]).1;
+    let hash = asked["policy"]["hash"].as_str().unwrap();
+    for (key, accepted) in [(&first, false), (&lost, false), (&newest, true)] {
+        let typed = ["--owner-fingerprint", key, "--policy", hash];
+        let confirmed = org_json(&member, &org, &["confirm-owner"], &typed);
+        assert_eq!(confirmed.0, accepted, "{}", confirmed.1);
+    }
+    assert!(org_json(&member, &org, &status, &[]).0);
 }
 
 #[test]

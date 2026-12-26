@@ -8,7 +8,7 @@ use super::org_restart::{policy_json, policy_shown};
 use crate::commands::Reply;
 use crate::error::CliError;
 
-const BEFORE: &str = "this device knew before you forgot it";
+pub(super) const BEFORE: &str = "this device knew before you forgot it";
 
 pub fn forget(store: &mut VaultStore, raw: &str, state: Option<&str>) -> Result<Reply, CliError> {
     let org = parse_org(raw)?;
@@ -26,17 +26,18 @@ pub fn forget(store: &mut VaultStore, raw: &str, state: Option<&str>) -> Result<
         }
         store.forget_org(org, saved.state)?;
     }
+    let recovery_key = saved.recovery_key.map(|(version, _)| version);
     Ok(Reply::new(
         format!(
             "This device forgot organization {raw} and accepts nothing from it until you confirm its owner, also after a restart\n  policy version             {}, {BEFORE}\n  recovery key               {}, {BEFORE}\nAsk the owner for their newest fingerprint in person or by call, not in a message this server could change, and compare these versions with them. Then run `obsidian server org confirm-owner {raw}`. If you own the organization and its old keys are lost, run `obsidian server org restart-owner {raw}` instead\n",
             saved.policy,
-            shown_version(saved.recovery_key),
+            shown_version(recovery_key),
         ),
         json!({
             "org": raw,
             "state": "forgotten",
             "known_policy_version": saved.policy,
-            "known_recovery_key_version": saved.recovery_key,
+            "known_recovery_key_version": recovery_key,
         }),
     ))
 }
@@ -50,6 +51,7 @@ pub(super) fn shown_version(version: Option<u64>) -> String {
 
 fn unconfirmed(id: &str, saved: &SavedOrg, other_state: bool) -> CliError {
     let hash = HEXLOWER.encode(&saved.state);
+    let recovery_key = saved.recovery_key.map(|(version, _)| version);
     let mut text = match other_state {
         true => "The hash you gave is not the one of the saved state, so nothing was forgotten. The state may have changed since it was shown to you\n".to_owned(),
         false => String::new(),
@@ -62,7 +64,7 @@ fn unconfirmed(id: &str, saved: &SavedOrg, other_state: bool) -> CliError {
         "This device has saved this about organization {id}, and nothing was changed yet\n  owner's fingerprint        {}{compared}\n  policy version             {}\n  recovery key               {}\n",
         shown(&saved.owner),
         saved.policy,
-        shown_version(saved.recovery_key),
+        shown_version(recovery_key),
     ));
     let signed = [
         ("handover", saved.signed_handover),
@@ -87,7 +89,7 @@ fn unconfirmed(id: &str, saved: &SavedOrg, other_state: bool) -> CliError {
             "owner_fingerprint": shown(&saved.owner),
             "owner_compared": saved.owner_compared,
             "policy_version": saved.policy,
-            "recovery_key_version": saved.recovery_key,
+            "recovery_key_version": recovery_key,
             "signed_handover": saved.signed_handover.as_ref().map(shown),
             "signed_restart": saved.signed_restart.as_ref().map(shown),
         }),

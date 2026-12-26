@@ -199,9 +199,13 @@ fn run(
             Err(why) => {
                 report.unfinished = true;
                 all_checked &= why == OrgError::Trust(OrgTrustError::OwnerKeyMissing);
+                let again = match why {
+                    OrgError::Trust(OrgTrustError::OwnerForgotten(_)) => String::new(),
+                    _ => format!(". Run `obsidian server org hand-over {id}` to try again"),
+                };
                 let why = org_error(why, &id).to_string();
                 report.text.push_str(&format!(
-                    "Organization {id} is NOT handed over to your new keys: {why}. Run `obsidian server org hand-over {id}` to try again\n"
+                    "Organization {id} is NOT handed over to your new keys: {why}{again}\n"
                 ));
                 json!({"org": id, "state": "failed", "error": why})
             }

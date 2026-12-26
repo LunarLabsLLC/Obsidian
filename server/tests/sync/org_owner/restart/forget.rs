@@ -258,3 +258,45 @@ fn a_key_change_after_forgetting_neither_trusts_the_organization_nor_loses_the_o
         assert_eq!(newest, fingerprint(&keys));
     });
 }
+
+#[test]
+fn a_false_restart_the_server_refused_does_not_cost_the_owner_the_replaced_key() {
+    both(|h| {
+        let mut session = h.session();
+        let mut org = Org::without_key(h, &mut session);
+        let id = org.id;
+        org.check_own(&mut session);
+        let before = org.published(&mut session);
+        let first = before.roster.owner_key().fingerprint();
+        rotate_keys(&mut session, &mut org.owner);
+        forget(&mut org.owner, id);
+
+        let foreign = IdentityKeys::generate().unwrap();
+        let account = obsidian_account::AccountId(org.owner.client.state().account().0);
+        let entry = DirectoryEntry::first(account, &foreign);
+        let signer = (&foreign, &entry);
+        let shown = Published {
+            roster: OrgRoster::create(id, "Acme", signer).unwrap(),
+            policy: OrgPolicy::sign(id, 1, LOOSER, signer).unwrap(),
+            statement: None,
+        };
+        let mut hostile = serving(h, &shown);
+        let sent = org.restart_with(&mut hostile, Some(shown.policy.hash()));
+        assert!(matches!(sent, Err(OrgError::Session(_))), "{sent:?}");
+        let unsent = saved(&org.owner, id);
+        assert!(unsent.signed_restart.is_some() && !unsent.owner_compared);
+        rotate_keys(&mut hostile, &mut org.owner);
+        reopen(&mut org.owner);
+
+        forget(&mut org.owner, id);
+        let confirmed = session.confirm_org_owner(
+            &org.owner.client,
+            &mut org.owner.store,
+            id,
+            first,
+            before.policy.hash(),
+        );
+        assert_eq!(confirmed.unwrap().unwrap().handover, OwnerHandover::Due);
+        assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
+    });
+}

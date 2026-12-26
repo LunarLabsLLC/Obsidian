@@ -41,7 +41,7 @@ pub struct SavedOrg {
     pub owner: Fingerprint,
     pub owner_compared: bool,
     pub policy: u64,
-    pub recovery_key: Option<u64>,
+    pub recovery_key: Option<(u64, Hash)>,
     pub signed_handover: Option<Fingerprint>,
     pub signed_restart: Option<Fingerprint>,
     pub forgotten: bool,
@@ -137,9 +137,9 @@ impl OrgPin {
         let restart = self.restart.as_ref().map(OrgOwnerRestart::entry);
         SavedOrg {
             owner: self.owner_fp,
-            owner_compared: !self.followed,
+            owner_compared: !self.followed && restart.is_none(),
             policy: self.policy.0,
-            recovery_key: self.recovery_key.map(|(seq, _)| seq),
+            recovery_key: self.recovery_key,
             signed_handover: handover.map(DirectoryEntry::fingerprint),
             signed_restart: restart.map(DirectoryEntry::fingerprint),
             forgotten: self.forgotten,
@@ -160,7 +160,8 @@ impl OrgPins {
         let restarted = |pin: &OrgPin| Some(pin.restart.as_ref()?.entry().fingerprint());
         let mut needed: Vec<_> = self.pins.iter().map(|pin| pin.owner_fp).collect();
         needed.extend(self.pins.iter().filter_map(restarted));
-        let oldest = match self.unlisted {
+        let unsent_restart = self.pins.iter().any(|pin| pin.restart.is_some());
+        let oldest = match self.unlisted || unsent_restart {
             true => 0,
             false => history
                 .iter()
