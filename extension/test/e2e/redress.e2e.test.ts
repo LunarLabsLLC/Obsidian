@@ -356,7 +356,8 @@ for (const name of browsers) {
         );
         await tab.evaluate(COVERS[cover]);
         await triggers[trigger](tab, attacker);
-        const prompt = await maybeFrame(tab, "save-prompt.html", 3000);
+        const typed = trigger === "typed submit";
+        const prompt = await maybeFrame(tab, "save-prompt.html", typed ? 15000 : 3000);
         let state = "";
         let styles: Record<string, string>[] = [];
         if (prompt) {
@@ -377,6 +378,7 @@ for (const name of browsers) {
           `#158 ${trigger} ${cover}`,
           JSON.stringify({ trustedSubmit: trusted, prompted: prompt !== null, state, overwritten: stored === attacker }),
         );
+        if (typed) expect(prompt).not.toBeNull();
         if (!inert) {
           expect(stored).not.toBe(attacker);
           return;
