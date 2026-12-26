@@ -1162,17 +1162,20 @@ fn a_recovery_key_hidden_while_signing_is_asked_for_and_can_still_be_refused() {
     for replace in [true, false] {
         let mut session = h.session();
         let mut org = Org::new(&h, &mut session);
-        rotate_keys(&mut session, &mut org.owner);
         let hidden = HttpResponse {
             status: 404,
             body: Vec::new(),
         };
         let stale = Some(("/recovery/key", hidden));
-        let mut lagging = dropping(&h, std::sync::Arc::default(), stale);
+        let seen = std::sync::Arc::default();
+        let mut lagging = dropping(&h, std::sync::Arc::clone(&seen), stale);
+        rotate_keys(&mut lagging, &mut org.owner);
         let own = OrgRecoveryKey::generate(org.id).unwrap();
         let replaced = RecoveryKeyChoice::Replace(Box::new(own.public().clone()));
         let first = org.hand_over_with(&mut lagging, Some(replaced.clone()));
         assert!(first.is_err());
+        let withheld = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(withheld.recovery_key().unwrap().seq(), 1);
         let Ok(HandOver::Confirm(shown)) = org.offer(&mut session, &Confirmed::default()) else {
             panic!("the hidden recovery key was not shown");
         };
