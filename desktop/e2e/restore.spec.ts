@@ -214,7 +214,7 @@ test('setup opens a backup from its import step and returns there on cancel', as
   await page.goto('/');
   await page.getByRole('button', { name: 'Save kit' }).click();
   await page.getByRole('button', { name: 'I saved it, continue' }).click();
-  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0007');
+  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0017');
   await page.getByRole('button', { name: 'Confirm' }).click();
   await page.getByRole('button', { name: 'Continue' }).click();
   const source = page.getByRole('button', { name: 'Obsidian backup' });

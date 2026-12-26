@@ -77,7 +77,7 @@ test('sign-up shows every error, prints the kit, confirms going back and can sta
   await account();
   await page.getByRole('button', { name: 'Save kit' }).click();
   await page.getByRole('button', { name: 'I saved it, continue' }).click();
-  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0007');
+  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('ool7');
   await page.getByRole('button', { name: 'Confirm' }).click();
   const banner = page.getByRole('alert').filter({ hasText: 'The server did not register your account.' });
   await expect(banner).toContainText('vault.example.org could not be reached.');
@@ -829,7 +829,7 @@ test('a recovery kit that was never saved comes back after unlocking', async ({ 
   await expect(page.getByText('Saved as a text file')).toBeVisible();
   await page.getByRole('button', { name: 'I saved it, continue' }).click();
   await expect(page.getByRole('heading', { name: 'Check your kit' })).toBeVisible();
-  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0007');
+  await page.getByRole('textbox', { name: 'Last four characters of the Recovery Key' }).fill('0017');
   await page.getByRole('button', { name: 'Confirm' }).click();
   await expect(page.getByRole('heading', { name: 'Choose a theme' })).toBeVisible();
 });
