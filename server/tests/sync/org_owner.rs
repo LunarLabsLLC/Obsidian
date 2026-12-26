@@ -409,6 +409,37 @@ fn a_handover_that_was_cut_off_is_finished_later() {
 }
 
 #[test]
+fn another_owner_device_finishes_only_if_it_knew_the_organization_before() {
+    both(|h| {
+        for knew in [true, false] {
+            let mut session = h.session();
+            let mut org = Org::new(h, &mut session);
+            let mut second = pair(&mut session, &mut org.owner);
+            if knew {
+                session
+                    .check_org(&second.client, &mut second.store, org.id, None)
+                    .unwrap();
+            }
+            rotate_keys(&mut session, &mut org.owner);
+            sync(&mut session, &mut second).unwrap();
+            let handed = session.hand_over_org(
+                &second.client,
+                &mut second.store,
+                org.id,
+                Some(org.ork.public().fingerprint()),
+            );
+            if knew {
+                assert!(matches!(handed, Ok(HandOver::Done(_))));
+                assert_eq!(org.hand_over(&mut session).unwrap(), HandOver::Current);
+            } else {
+                assert_eq!(handed, Err(OrgError::Trust(OrgTrustError::OwnerKeyMissing)));
+                assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
+            }
+        }
+    });
+}
+
+#[test]
 fn an_unsigned_or_missing_recovery_key_is_not_carried_over() {
     both(|h| {
         let mut session = h.session();
