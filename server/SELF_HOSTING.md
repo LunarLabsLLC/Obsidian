@@ -257,16 +257,18 @@ Files you attached after the backup are not in the export, so attach them again.
 
 #### Organizations after a restore
 
-A device remembers the owner, the policy version and the recovery key of an organization it has checked, and refuses anything older. After a restore this can stop the device of an owner who gave the organization new keys after the backup, and the devices of members who saw that change. The same happens to a device that a hostile server once showed something false.
+A device remembers the owner, the policy version and the recovery key of an organization it has checked, and refuses anything older. If the owner replaced their account keys after the backup, the restore undid that change for the account and for the organization, and the devices that saw it refuse the server.
 
-A refusal is also what an attack looks like. First make sure that the restore, or something else you know of, explains it. Then, on each device that refuses the organization:
+**The restore made the replaced keys valid again.** If the owner replaced them because they may have been stolen, whoever has them can use them again until step 2 is done.
 
-1. `obsidian server org forget <ORG_HEX>` changes nothing and shows what the device has saved. Compare the owner's fingerprint and the policy version with the owner, in person or by call.
-2. Run it again with `--state` and the hash it showed. From now on the device accepts nothing from this organization until its owner is confirmed. The other data in the vault stays.
-3. As the owner, run `obsidian server org restart-owner <ORG_HEX>` if the server lists keys you no longer have. Tell every member your new fingerprint in person or by call.
-4. As a member, run `obsidian server org confirm-owner <ORG_HEX>`. Compare the policy version with the owner, then run it again with `--policy` and the hash of the rules, and `--owner-fingerprint` with the newest fingerprint the owner told you. An older one is refused.
+A refusal is also what an attack looks like. First make sure that the restore, or something else you know of, explains it. Then go on in this order:
 
-Members whose devices do not refuse the organization skip steps 1 and 2.
+1. **Owner:** if your device is refused, set it up again as in [Devices after a restore](#devices-after-a-restore). This needs no `forget`.
+2. **Owner:** run `obsidian account rotate-keys`, then `obsidian server org hand-over <ORG_HEX>` and confirm the rules it shows. Do this before you tell anybody a fingerprint. Then read your new fingerprint with `obsidian server org recovery status <ORG_HEX>` and tell it to every member in person or by call.
+3. **Members whose device refuses the organization:** run `obsidian server org forget <ORG_HEX>`. It changes nothing and shows what the device has saved. Run it again with `--state` and the hash it showed. From now on the device accepts nothing from this organization until its owner is confirmed; the other data in the vault stays. Then run `obsidian server org confirm-owner <ORG_HEX>`, compare the policy version and the recovery key with the owner, and run it again with `--policy` and the hash of the rules, and `--owner-fingerprint` with the newest fingerprint from step 2. An older one is refused. Other members follow the change by themselves and only compare the fingerprint.
+4. **Only if the owner's old keys are lost on every device, or the server lost just the organization's change and not the account's:** the owner runs `obsidian server org restart-owner <ORG_HEX>` instead of `hand-over`. If their own device refuses the organization, they run `forget` first. Every member then has to run `confirm-owner` with the new fingerprint.
+
+The same `forget` and `confirm-owner` help a device that a hostile server once showed something false.
 
 Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
 
