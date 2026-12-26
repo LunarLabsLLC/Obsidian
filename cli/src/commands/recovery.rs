@@ -6,7 +6,7 @@ use obsidian_sync::recovery::{
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, HttpMethod, RecoveryProof, SyncErrorBody, SyncErrorCode};
-use obsidian_vault::VaultStore;
+use obsidian_vault::{AccountCredential, VaultStore};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -213,17 +213,18 @@ pub fn recover(
         CliError::Invalid("stopped for the test".to_owned()),
     )
     .and_then(|()| {
-        auth::reset_credential(
+        auth::change_credential(
             &http,
             (
                 account,
                 release.login,
                 &SessionKey::from_bytes(*release.session),
             ),
-            slot.epoch(),
-            &root_key,
-            &secret_key,
-            &password,
+            (&root_key, slot.epoch()),
+            AccountCredential {
+                secret_key: &secret_key,
+                password: &password,
+            },
         )
     })
     .and_then(|()| {

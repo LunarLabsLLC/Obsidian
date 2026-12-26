@@ -1,28 +1,27 @@
 use obsidian_account::{
-    AccountId, DeviceEnrolment, DeviceKind, ExportKey, LoginClient, RegistrationClient,
-    RootKeySlot, SecretKey, SessionKey,
+    AccountId, DeviceEnrolment, DeviceKind, RegistrationClient, RootKeySlot, SecretKey,
 };
 use obsidian_crypto::{Argon2Profile, RecoveryId, SealingPublicKey, SigningKey, SymmetricKey};
 use obsidian_sync::auth::{
-    AccountDeletionStatus, EnrolDeviceRequest, EnrolDeviceResponse, ErrorBody, LoginFinishRequest,
-    LoginFinishResponse, LoginStartRequest, LoginStartResponse, RegisterFinishRequest,
-    RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse, account_deletion_request,
-    cancel_account_deletion_request, normalize_email, schedule_account_deletion_request,
+    AccountDeletionStatus, EnrolDeviceRequest, EnrolDeviceResponse, ErrorBody,
+    RegisterFinishRequest, RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse,
+    account_deletion_request, cancel_account_deletion_request, normalize_email,
+    schedule_account_deletion_request,
 };
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, Transport,
 };
 use obsidian_sync::{
-    Client, MAX_COMMIT_REQUEST_LEN, RegistryResponse, RequestProof, SignIn, SignInSetup,
-    validate_server_url,
+    AccountLogin, Client, MAX_COMMIT_REQUEST_LEN, RegistryResponse, RequestProof, SignIn,
+    SignInSetup, validate_server_url,
 };
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultError};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::hosted::{Entry, HostedSignIn, Ticket};
-use super::sync::{fetch_server_info, now_ms};
+use super::sync::{fetch_server_info, now_ms, wire_error};
 use super::*;
 
 pub(super) const PROFILE: Argon2Profile = Argon2Profile::Standard;
@@ -137,22 +136,6 @@ impl Transport for PlainWire<'_> {
     }
 }
 
-struct OpaqueLogin {
-    account: AccountId,
-    login: [u8; 16],
-    session_key: SessionKey,
-    export_key: ExportKey,
-    finished: LoginFinishResponse,
-}
-
-impl OpaqueLogin {
-    fn root_key(&self) -> Result<SymmetricKey, ObsidianError> {
-        RootKeySlot::from_cbor(&self.finished.server_slot)
-            .and_then(|slot| slot.open_server_password(self.account, &self.export_key))
-            .map_err(|_| ObsidianError::WrongCredential)
-    }
-}
-
 struct RegistrationInput<'a> {
     email: Option<&'a str>,
     account: AccountId,
@@ -168,6 +151,7 @@ pub(super) fn refusal(status: u16, body: &[u8]) -> ObsidianError {
         (403, Ok("second-factor-required")) => ObsidianError::SecondFactorRequired,
         (403, Ok("account-blocked")) => ObsidianError::AccountBlocked,
         (409, Ok("account-exists")) => ObsidianError::HostedAccountExists,
+        (409, Ok("no-account")) => ObsidianError::HostedAccountMismatch,
         _ => ObsidianError::SyncHttp { status },
     }
 }
@@ -263,44 +247,20 @@ fn login_opaque(
     secret_key: &SecretKey,
     password: &str,
     ticket: Option<&Ticket>,
-) -> Result<OpaqueLogin, ObsidianError> {
-    let (client, request) =
-        LoginClient::start(secret_key, password).map_err(|_| ObsidianError::WrongCredential)?;
-    let started: LoginStartResponse = wire.post_cbor(
-        server,
-        "/v1/auth/opaque/login/start",
-        ticket,
-        &LoginStartRequest {
-            account: ByteArray::new(account.0),
-            request: ByteBuf::from(request),
-        },
-    )?;
-    let profile = Argon2Profile::from_name(&started.profile).ok_or(ObsidianError::Unsupported)?;
-    let outcome = client
-        .finish(account, profile, &started.response)
-        .map_err(|_| ObsidianError::WrongCredential)?;
-    let finished: LoginFinishResponse = wire.post_cbor(
-        server,
-        "/v1/auth/opaque/login/finish",
-        None,
-        &LoginFinishRequest {
-            login: started.login,
-            finalization: ByteBuf::from(outcome.finalization),
-        },
-    )?;
-    Ok(OpaqueLogin {
-        account,
-        login: started.login.into_array(),
-        session_key: outcome.session_key,
-        export_key: outcome.export_key,
-        finished,
-    })
+) -> Result<AccountLogin, ObsidianError> {
+    let credential = AccountCredential {
+        secret_key,
+        password,
+    };
+    SyncSession::new(&mut *wire)
+        .login(server, account, credential, ticket.map(|ticket| &**ticket))
+        .map_err(|error| wire_error(error, wire.failure.take()))
 }
 
 fn enrol_device(
     wire: &mut PlainWire<'_>,
     server: &str,
-    login: &OpaqueLogin,
+    login: &AccountLogin,
 ) -> Result<(SigningKey, [u8; 16]), ObsidianError> {
     let key = SigningKey::from_seed(SymmetricKey::generate()?);
     let (mac, signature) = DeviceEnrolment {

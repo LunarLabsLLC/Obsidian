@@ -310,6 +310,40 @@ pub async fn device_key<'e>(
         .transpose()
 }
 
+pub async fn first_sync_due<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+    device: [u8; 16],
+) -> Result<bool, sqlx::Error> {
+    let due: Option<i64> = sqlx::query_scalar(
+        "SELECT active FROM sync_devices \
+         WHERE account_id = $1 AND device_id = $2 AND first_synced_at IS NULL",
+    )
+    .bind(account.to_vec())
+    .bind(device.to_vec())
+    .fetch_optional(db)
+    .await?;
+    Ok(due.is_some())
+}
+
+pub async fn record_first_sync<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+    device: [u8; 16],
+    at: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE sync_devices SET first_synced_at = $1 \
+         WHERE account_id = $2 AND device_id = $3 AND first_synced_at IS NULL",
+    )
+    .bind(at)
+    .bind(account.to_vec())
+    .bind(device.to_vec())
+    .execute(db)
+    .await
+    .map(drop)
+}
+
 pub struct StoredHead {
     pub vault: VaultId,
     pub seq: u64,
@@ -983,9 +1017,10 @@ pub async fn read_pairing_sender<'e>(
     at: u64,
 ) -> Result<Option<Vec<u8>>, sqlx::Error> {
     sqlx::query_scalar(
-        "SELECT device_id FROM sync_mailboxes \
-         WHERE id = $1 AND kind = 'pairing' AND account_id = $2 \
-           AND consumed_at IS NOT NULL AND expires_at > $3",
+        "SELECT m.device_id FROM sync_mailboxes m \
+         JOIN sync_devices d ON d.account_id = m.account_id AND d.device_id = m.id \
+         WHERE m.id = $1 AND m.kind = 'pairing' AND m.account_id = $2 \
+           AND m.consumed_at IS NOT NULL AND m.expires_at > $3 AND d.first_synced_at IS NULL",
     )
     .bind(paired.to_vec())
     .bind(account.to_vec())

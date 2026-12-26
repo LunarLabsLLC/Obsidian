@@ -113,6 +113,12 @@ pub trait Transport {
     fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError>;
 }
 
+impl<T: Transport> Transport for &mut T {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        (**self).send(request)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
     #[error(transparent)]
@@ -394,7 +400,7 @@ impl<T: Transport> Session<T> {
         }
     }
 
-    fn sync_for_write(
+    pub(crate) fn sync_for_write(
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
@@ -802,12 +808,23 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
     ) -> Result<bool, SessionError> {
+        let landed = self.resume_landing(client, store)?;
+        if landed {
+            self.complete_key_rotation(client, store, rotation)?;
+        }
+        Ok(landed)
+    }
+
+    pub(crate) fn resume_landing(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
         let Some(pending) = store.pending_linked_epoch()? else {
             return Ok(false);
         };
         let response = self.send(EpochRotation::probe(client, &pending, stamp()?)?)?;
         if EpochRotation::landed(&pending, response.status, &response.body)? {
-            self.complete_key_rotation(client, store, rotation)?;
             return Ok(true);
         }
         for _ in 0..MAX_SYNC_ATTEMPTS {
@@ -820,7 +837,6 @@ impl<T: Transport> Session<T> {
             match response.status {
                 200 | 201 => {
                     resent.accept(client, &response.body)?;
-                    self.complete_key_rotation(client, store, rotation)?;
                     return Ok(true);
                 }
                 409 => {}
@@ -838,20 +854,33 @@ impl<T: Transport> Session<T> {
         sign_in: Option<DeviceId>,
         revoke: Option<DeviceId>,
     ) -> Result<(), SessionError> {
+        self.land_keys(client, store, rotation, sign_in, revoke)?;
+        self.complete_key_rotation(client, store, rotation)
+    }
+
+    pub(crate) fn land_keys(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+        sign_in: Option<DeviceId>,
+        revoke: Option<DeviceId>,
+    ) -> Result<(), SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
-            if self.resume_key_rotation(client, store, rotation)? {
+            if self.resume_landing(client, store)? {
                 return Ok(());
             }
+            let known = sign_in.filter(|device| store.active_devices().contains(device));
             self.sync_for_write(client, store)?;
+            if known.is_some_and(|device| !store.active_devices().contains(&device)) {
+                return Err(SessionError::Contended);
+            }
             self.pin_owned_orgs(client, store)?;
             let prepared =
                 EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
             let response = self.send(HttpRequest::from_client(prepared.request()))?;
             match response.status {
-                200 | 201 => {
-                    prepared.accept(client, &response.body)?;
-                    return self.complete_key_rotation(client, store, rotation);
-                }
+                200 | 201 => return Ok(prepared.accept(client, &response.body)?),
                 status if status >= 500 => return Err(refused(&response)),
                 _ => {}
             }
@@ -859,7 +888,7 @@ impl<T: Transport> Session<T> {
         Err(SessionError::Contended)
     }
 
-    fn complete_key_rotation(
+    pub(crate) fn complete_key_rotation(
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
@@ -867,7 +896,12 @@ impl<T: Transport> Session<T> {
     ) -> Result<(), SessionError> {
         store.complete_linked_epoch(rotation)?;
         *client = Client::open(store)?;
-        self.pull(client, store)
+        match self.pull(client, store) {
+            Err(
+                SessionError::Unreachable | SessionError::Contended | SessionError::Refused { .. },
+            ) => Ok(()),
+            read => read,
+        }
     }
 }
 

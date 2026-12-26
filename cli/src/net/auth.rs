@@ -1,36 +1,19 @@
 use obsidian_account::{
-    AccountId, CredentialChange, DeviceEnrolment, DeviceKind, ExportKey, LoginClient,
-    RegistrationClient, RootKeySlot, SecretKey, SessionKey,
+    AccountId, DeviceEnrolment, DeviceKind, RegistrationClient, RootKeySlot, SecretKey, SessionKey,
 };
 use obsidian_crypto::{Argon2Profile, RecoveryId, SealingPublicKey, SigningKey, SymmetricKey};
+use obsidian_sync::AccountLogin;
 use obsidian_sync::auth::{
-    CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
-    EnrolDeviceRequest, EnrolDeviceResponse, LoginFinishRequest, LoginFinishResponse,
-    LoginStartRequest, LoginStartResponse, RegisterFinishRequest, RegisterFinishResponse,
+    EnrolDeviceRequest, EnrolDeviceResponse, RegisterFinishRequest, RegisterFinishResponse,
     RegisterStartRequest, RegisterStartResponse,
 };
+use obsidian_vault::AccountCredential;
 use serde_bytes::{ByteArray, ByteBuf};
 
-use super::http::Http;
+use super::http::{Http, failed, over, over_while};
 use crate::error::CliError;
 
 pub const PROFILE: Argon2Profile = Argon2Profile::Standard;
-
-pub struct Login {
-    pub account: AccountId,
-    pub login: [u8; 16],
-    pub session_key: SessionKey,
-    pub export_key: ExportKey,
-    pub finished: LoginFinishResponse,
-}
-
-impl Login {
-    pub fn root_key(&self) -> Result<SymmetricKey, CliError> {
-        RootKeySlot::from_cbor(&self.finished.server_slot)
-            .and_then(|slot| slot.open_server_password(self.account, &self.export_key))
-            .map_err(|_| CliError::WrongCredentials)
-    }
-}
 
 pub struct Registration<'a> {
     pub email: Option<&'a str>,
@@ -121,7 +104,7 @@ pub fn login(
     account: AccountId,
     secret_key: &SecretKey,
     password: &str,
-) -> Result<Login, CliError> {
+) -> Result<AccountLogin, CliError> {
     login_while(http, account, secret_key, password, || true)
 }
 
@@ -131,39 +114,18 @@ pub fn login_while(
     secret_key: &SecretKey,
     password: &str,
     live: impl Fn() -> bool,
-) -> Result<Login, CliError> {
-    let (client, request) = LoginClient::start(secret_key, password).map_err(account_error)?;
-    require_live(&live)?;
-    let started: LoginStartResponse = http.post(
-        "/v1/auth/opaque/login/start",
-        &LoginStartRequest {
-            account: ByteArray::new(account.0),
-            request: ByteBuf::from(request),
-        },
-    )?;
-    let profile = Argon2Profile::from_name(&started.profile)
-        .ok_or_else(|| CliError::Server("the server sent an unknown profile".to_owned()))?;
-    let outcome = client
-        .finish(account, profile, &started.response)
-        .map_err(|_| CliError::WrongCredentials)?;
-    require_live(&live)?;
-    let finished: LoginFinishResponse = http.post(
-        "/v1/auth/opaque/login/finish",
-        &LoginFinishRequest {
-            login: started.login,
-            finalization: ByteBuf::from(outcome.finalization),
-        },
-    )?;
-    Ok(Login {
-        account,
-        login: started.login.into_array(),
-        session_key: outcome.session_key,
-        export_key: outcome.export_key,
-        finished,
-    })
+) -> Result<AccountLogin, CliError> {
+    let credential = AccountCredential {
+        secret_key,
+        password,
+    };
+    let mut session = over_while(http, &live);
+    session
+        .login(&http.server, account, credential, None)
+        .map_err(|error| failed(&mut session, error))
 }
 
-pub fn enrol(http: &Http, login: &Login) -> Result<(SigningKey, [u8; 16]), CliError> {
+pub fn enrol(http: &Http, login: &AccountLogin) -> Result<(SigningKey, [u8; 16]), CliError> {
     let key = SigningKey::from_seed(SymmetricKey::generate()?);
     let (mac, signature) = DeviceEnrolment {
         account: login.account,
@@ -188,64 +150,14 @@ pub fn enrol(http: &Http, login: &Login) -> Result<(SigningKey, [u8; 16]), CliEr
 
 pub fn change_credential(
     http: &Http,
-    login: &Login,
-    epoch: u64,
-    root_key: &SymmetricKey,
-    secret_key: &SecretKey,
-    password: &str,
+    login: (AccountId, [u8; 16], &SessionKey),
+    root: (&SymmetricKey, u64),
+    credential: AccountCredential<'_>,
 ) -> Result<(), CliError> {
-    reset_credential(
-        http,
-        (login.account, login.login, &login.session_key),
-        epoch,
-        root_key,
-        secret_key,
-        password,
-    )
-}
-
-pub fn reset_credential(
-    http: &Http,
-    (account, login, session_key): (AccountId, [u8; 16], &SessionKey),
-    epoch: u64,
-    root_key: &SymmetricKey,
-    secret_key: &SecretKey,
-    password: &str,
-) -> Result<(), CliError> {
-    let (client, request) =
-        RegistrationClient::start(secret_key, password).map_err(account_error)?;
-    let started: CredentialChangeStartResponse = http.post(
-        "/v1/auth/opaque/change/start",
-        &CredentialChangeStartRequest {
-            login: ByteArray::new(login),
-            request: ByteBuf::from(request),
-        },
-    )?;
-    let outcome = client
-        .finish(account, PROFILE, &started.response)
-        .map_err(account_error)?;
-    let server_slot =
-        RootKeySlot::seal_server_password(account, epoch, root_key, &outcome.export_key)
-            .map_err(account_error)?
-            .to_cbor();
-    let mac = CredentialChange {
-        account,
-        login,
-        profile: PROFILE,
-        upload: &outcome.upload,
-        server_slot: &server_slot,
-    }
-    .authenticate(session_key);
-    http.post_empty(
-        "/v1/auth/opaque/change/finish",
-        &CredentialChangeFinishRequest {
-            mac: ByteArray::new(mac),
-            login: ByteArray::new(login),
-            upload: ByteBuf::from(outcome.upload),
-            profile: PROFILE.name().to_owned(),
-            server_slot: ByteBuf::from(server_slot),
-        },
-    )
+    let mut session = over(http);
+    session
+        .change_credential(&http.server, login, root, credential)
+        .map_err(|error| failed(&mut session, error))
 }
 
 fn require_live(live: &impl Fn() -> bool) -> Result<(), CliError> {

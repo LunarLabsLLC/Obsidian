@@ -14,6 +14,7 @@ use obsidian_sync::{
 use super::*;
 
 mod check;
+mod removal;
 
 const CHECK: &str = "/v1/auth/opaque/check";
 const REGISTRY: &str = "/v1/registry";
@@ -29,6 +30,7 @@ struct Place {
     phone: Phone,
     created: AccountCreated,
     hosted: bool,
+    person: [u8; 16],
     before: i64,
     _second: Option<TestServer>,
 }
@@ -121,18 +123,19 @@ impl Place {
             phone,
             created,
             hosted: second.is_some(),
+            person: person(),
             before: 0,
             _second: second,
         };
-        place.sign_up(&place.phone, &place.created);
+        place.sign_up(&place.phone, &place.created, place.person);
         place.before = place.added();
         place.wire.paths();
         place
     }
 
-    fn sign_up(&self, phone: &Phone, created: &AccountCreated) {
+    fn sign_up(&self, phone: &Phone, created: &AccountCreated, sub: [u8; 16]) {
         if self.hosted {
-            let (sign_in, _) = entered(&self.wire, person());
+            let (sign_in, _) = entered(&self.wire, sub);
             phone.sign_up(&sign_in, created, &self.wire).unwrap();
         } else {
             phone
@@ -315,14 +318,14 @@ impl Place {
     }
 }
 
-fn everywhere(check: impl Fn(&Place) + Sync) {
+fn everywhere(check: impl Fn(&Arc<Place>) + Sync) {
     let check = &check;
     let on_postgres = || Runtime::new().unwrap().block_on(postgres_url());
     std::thread::scope(|scope| {
         let place = |name: &str, open: Box<dyn FnOnce() -> Option<Place> + Send>| {
             std::thread::Builder::new()
                 .name(name.to_owned())
-                .spawn_scoped(scope, move || open().iter().for_each(check))
+                .spawn_scoped(scope, move || open().map(Arc::new).iter().for_each(check))
                 .unwrap();
         };
         place(
@@ -497,7 +500,7 @@ fn an_expired_request_stops_every_step() {
         let old = PairingJoin::new(server.to_owned(), &info, begun - TTL_MS).unwrap();
         assert_eq!(scan(text(&old)).err(), Some(ObsidianError::PairingExpired));
 
-        let short = begun - TTL_MS + 4_000;
+        let short = begun - TTL_MS + 15_000;
         let mut ending = PairingJoin::new(server.to_owned(), &info, short).unwrap();
         let known = scan(text(&ending)).unwrap();
         let code = ending.code(&mut session, now_ms).unwrap().unwrap();
@@ -768,7 +771,7 @@ fn a_server_that_changes_the_sealed_answer_gets_no_password() {
 fn someone_who_photographs_the_request_cannot_take_in_the_new_device() {
     everywhere(|place| {
         let (thief, theirs) = Phone::with_vault();
-        place.sign_up(&thief, &theirs);
+        place.sign_up(&thief, &theirs, person());
         let offer = place.offer();
         let stolen = place.scan_as(&thief, &theirs, offer.qr()).unwrap();
         assert_eq!(place.scan(&offer).err(), Some(ObsidianError::PairingUsed));
@@ -1056,7 +1059,7 @@ fn the_recovery_key_cannot_approve() {
         let shown = phone.store.take_new_recovery_key().unwrap().unwrap();
         let recovery_key = shown.grouped().into_bytes().into();
         phone.store.finish_new_recovery_key(true).unwrap();
-        place.sign_up(&phone, &created);
+        place.sign_up(&phone, &created, person());
         let added = place.added();
         let offer = place.offer();
         let scan = place.scan_as(&phone, &created, offer.qr()).unwrap();

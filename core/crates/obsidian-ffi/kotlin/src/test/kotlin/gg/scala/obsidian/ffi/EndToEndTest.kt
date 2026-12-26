@@ -144,6 +144,45 @@ class EndToEndTest {
     }
 
     @Test
+    fun removingADeviceReportsTypedErrorsWithoutARequest() {
+        val transport = object : SyncTransport {
+            override fun send(request: SyncRequest): SyncResponse = error("a refused removal called transport")
+        }
+        val store = ObsidianStore(directory.resolve("removal.sqlite").toString())
+        val stranger = "00".repeat(16)
+        val password = "correct horse battery staple".encodeToByteArray()
+        val created = store.createAccount(password, PasswordProfile.CONSTRAINED)
+        fun remove() = store.revokeDevice(
+            stranger,
+            Credential.Account(created.secretKey, password),
+            null,
+            null,
+            null,
+            transport,
+            null,
+        )
+
+        assertFailsWith<ObsidianException.NotFound> { remove() }
+        assertEquals(null, store.unfinishedDeviceRemoval())
+        assertEquals(null, store.signInBehind())
+        store.dismissSignInBehind()
+        store.dismissUnfinishedDeviceRemoval()
+        store.lock()
+        assertFailsWith<ObsidianException.Locked> { remove() }
+        assertFailsWith<ObsidianException.Locked> { store.unfinishedDeviceRemoval() }
+        assertFailsWith<ObsidianException.Locked> { store.signInBehind() }
+    }
+
+    @Test
+    fun confirmingAnAccountAsksTheBrowserForAConfirmation() {
+        val confirmation = HostedSignIn.forConfirmation()
+        assertTrue("act=confirm" in confirmation.browserUrl())
+        confirmation.cancel()
+        assertFailsWith<ObsidianException.SignInOver> { confirmation.browserUrl() }
+        HostedSignIn().use { assertTrue("act=enter" in it.browserUrl()) }
+    }
+
+    @Test
     fun createLockAndUnlockWithAKotlinDeviceKey() {
         val key = SoftwareDeviceKey()
         val store = ObsidianStore(directory.resolve("vault.sqlite").toString())

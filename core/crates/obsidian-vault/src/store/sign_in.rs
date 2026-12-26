@@ -32,6 +32,11 @@ impl SignInIdentity {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignInBehind {
+    pub removed: Option<DeviceId>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct WireSignInIdentity {
@@ -133,6 +138,27 @@ impl VaultStore {
     ) -> Result<(SymmetricKey, u64), VaultError> {
         let opened = self.reauthenticated(&Unlock::Account(credential))?;
         Ok((opened.user_key, self.registry.epoch()))
+    }
+
+    pub fn sign_in_behind(&self) -> Result<Option<SignInBehind>, VaultError> {
+        let Some(slot) = db::slot(&self.connection, SIGN_IN_BEHIND_SLOT)? else {
+            return Ok(None);
+        };
+        let removed = match slot.as_slice() {
+            [] => None,
+            device => Some(DeviceId(
+                device.try_into().map_err(|_| VaultError::InvalidField)?,
+            )),
+        };
+        Ok(Some(SignInBehind { removed }))
+    }
+
+    pub fn set_sign_in_behind(&mut self, behind: Option<SignInBehind>) -> Result<(), VaultError> {
+        if self.sign_in_behind()? == behind {
+            return Ok(());
+        }
+        let slot = behind.map(|behind| behind.removed.map_or(Vec::new(), |id| id.0.to_vec()));
+        self.apply(vec![emergency::slot_change(SIGN_IN_BEHIND_SLOT, slot)])
     }
 
     pub fn require_matching_signup_key(&self, server_key: &SymmetricKey) -> Result<(), VaultError> {

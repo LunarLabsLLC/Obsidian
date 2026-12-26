@@ -15,7 +15,7 @@ pub use model::{
     AccountCreated, AccountDeletionStatusView, AccountSignUpResult, BackupInfo, Credential,
     EmergencyRequestView, FolderView, NewProtection, PasswordProfile, PasswordStrength,
     RecoveryClaimView, RecoveryKeyDisplay, RestoreItemView, RestoreOutcome, RestorePreview,
-    RestoreSummary, SecretBytes, UnlockMethods, VaultView,
+    RestoreSummary, SecretBytes, SignInBehind, UnlockMethods, VaultView,
 };
 pub use store::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,

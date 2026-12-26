@@ -19,7 +19,7 @@ use crate::api::error::ApiError;
 use crate::audit::Event;
 use crate::audit::Ledger;
 use crate::config::TwoStepMinimum;
-use crate::state::{HOSTED_TICKET_TTL_SECS, SessionGrant, now_secs, timestamp};
+use crate::state::{CredentialHash, HOSTED_TICKET_TTL_SECS, SessionGrant, now_secs, timestamp};
 use crate::store::accounts::{self, NewAccount};
 use crate::store::hosted::{self as db, OwnerRef, Ticket, TicketHash, TicketKind};
 use crate::store::sync::SyncAccountId;
@@ -139,6 +139,7 @@ pub async fn spend_login_ticket(
     tx: &mut AnyConnection,
     hash: &TicketHash,
     account: AccountId,
+    credential: CredentialHash,
 ) -> Result<SessionGrant, ApiError> {
     let ticket = db::spend_ticket(&mut *tx, hash, now_secs())
         .await?
@@ -155,6 +156,7 @@ pub async fn spend_login_ticket(
     Ok(SessionGrant::Hosted {
         ticket: ticket.kind,
         registration,
+        credential,
     })
 }
 

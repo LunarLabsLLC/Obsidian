@@ -941,7 +941,7 @@ fn a_revocation_whose_place_another_device_took_is_dropped_and_redone() {
 }
 
 #[test]
-fn a_discarded_revocation_drops_the_device_from_the_reseal_list() {
+fn a_discarded_revocation_keeps_the_device_as_a_reminder() {
     let h = Harness::sqlite();
     let (mut session, mut a, b, c) = three_devices(&h);
     let revoked = c.store.device_id();
@@ -962,9 +962,11 @@ fn a_discarded_revocation_drops_the_device_from_the_reseal_list() {
     );
     a.store.discard_linked_epoch().unwrap();
     assert!(a.store.active_devices().contains(&revoked));
+    assert_eq!(a.store.unfinished_revocation(), Ok(Some(revoked)));
     assert!(a.store.reseal_plan().unwrap().is_none());
     revoke(&mut session, &mut a, b.store.device_id());
     assert!(a.store.reseal_plan().unwrap().is_some());
+    assert_eq!(a.store.unfinished_revocation(), Ok(Some(revoked)));
 }
 
 #[test]
