@@ -204,6 +204,16 @@ impl Place {
             .unwrap();
     }
 
+    fn cut_off(&self, step: &'static str) -> Arc<dyn SyncTransport> {
+        let mut armed = true;
+        self.between(move |wire, request| {
+            if path(wire, &request) == step && std::mem::take(&mut armed) {
+                return Err(SyncTransportError::Failed);
+            }
+            wire.send(request)
+        })
+    }
+
     fn at_once(
         &self,
         when: &'static str,
@@ -455,17 +465,17 @@ fn this_device_the_sign_in_identity_and_strangers_are_told_apart() {
             .store
             .unlock(place.credential(MASTER_PASSWORD))
             .unwrap();
-        let mut left = vec![device];
-        while let Some(device) = left.pop() {
+        for device in [sign_in, device] {
             for (wanted, error) in [
                 (&own, ObsidianError::NotAllowed),
-                (&sign_in, ObsidianError::NotAllowed),
                 (&"00".repeat(16), ObsidianError::NotFound),
             ] {
                 assert_eq!(place.remove(&place.phone, wanted).err(), Some(error));
             }
             assert!(!place.phone.store.revocation_unfinished().unwrap());
             place.remove(&place.phone, &device).unwrap();
+            assert!(!place.is_active(&device));
+            place.fresh_sign_in().unwrap();
         }
         place.phone.store.lock();
         let last = HEXLOWER.encode(&place.opened(&place.phone).device_id().0);
@@ -522,18 +532,6 @@ fn interrupted_at(step: &'static str) {
                 again.store.unfinished_device_removal(),
                 Ok(staged.then(|| device.clone()))
             );
-            if step == EPOCHS {
-                let identity = login.finished.identity.unwrap();
-                let (_, sign_in) = obsidian_vault::sign_in_identity_device(&identity).unwrap();
-                assert_eq!(
-                    place.remove(&again, &HEXLOWER.encode(&sign_in.0)).err(),
-                    Some(ObsidianError::NotAllowed)
-                );
-                assert_eq!(
-                    again.store.unfinished_device_removal(),
-                    Ok(Some(device.clone()))
-                );
-            }
             let shown = place.remove(&again, &device).unwrap();
             assert!(!place.is_active(&device));
             assert_eq!(again.store.unfinished_device_removal(), Ok(None));
@@ -654,6 +652,24 @@ fn another_device_that_removes_it_first_wins() {
         let (other, _) = shown.lock().unwrap().take().unwrap();
         place.item(&place.phone, "after");
         assert_eq!(place.titles(&other), ["after"]);
+        place.fresh_sign_in().unwrap();
+    });
+}
+
+#[test]
+fn a_device_that_changes_its_identity_meanwhile_is_still_removed() {
+    everywhere(|place| {
+        let (stolen, device) = place.paired();
+        let before = place.added();
+        let helper = Arc::clone(place);
+        let racing = place.at_once(LOGIN_START, move || helper.learn_password(&stolen));
+        let mut asked = place.remove_over(&place.phone, &device, racing).err();
+        if place.hosted {
+            assert_eq!(asked, Some(ObsidianError::SignInExpired));
+            asked = place.remove(&place.phone, &device).err();
+        }
+        assert_eq!(asked, None);
+        assert_eq!(place.added(), before - 1);
         place.fresh_sign_in().unwrap();
     });
 }

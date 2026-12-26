@@ -497,6 +497,10 @@ impl ObsidianStore {
         })
     }
 
+    pub fn dismiss_unfinished_device_removal(&self) -> Result<(), ObsidianError> {
+        self.with(|session| Ok(session.store.dismiss_unfinished_revocation()?))
+    }
+
     pub fn sign_in_behind(&self) -> Result<Option<SignInBehind>, ObsidianError> {
         self.with(|session| {
             Ok(session.store.sign_in_behind()?.map(|behind| SignInBehind {

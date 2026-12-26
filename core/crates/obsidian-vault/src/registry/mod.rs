@@ -1107,6 +1107,13 @@ impl Registry {
         }
     }
 
+    pub(crate) fn current(&self, mut device: DeviceId) -> Option<DeviceId> {
+        while let Some(next) = self.devices.get(&device)?.successor {
+            device = next;
+        }
+        self.active(device).map(|_| device)
+    }
+
     pub(crate) fn listed_devices(&self) -> Vec<ListedDevice> {
         self.devices
             .iter()

@@ -5,7 +5,7 @@ use obsidian_account::{
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, SymmetricKey};
 use obsidian_vault::{
     AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, SignInBehind,
-    SignInIdentity, Unlock, VaultError, VaultStore, sign_in_identity_device,
+    Unlock, VaultError, VaultStore, sign_in_identity_device,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -60,13 +60,6 @@ impl AccountLogin {
             .transpose()?
             .map(|(_, device)| device))
     }
-
-    fn identity_opens(&self, root_key: &SymmetricKey) -> bool {
-        self.finished.identity.as_ref().is_some_and(|identity| {
-            let account = obsidian_vault::AccountId(self.account.0);
-            SignInIdentity::open(root_key, account, identity).is_ok()
-        })
-    }
 }
 
 pub struct KeyChange<'a> {
@@ -87,8 +80,11 @@ impl<'a> KeyChange<'a> {
     }
 
     fn removes(&self, store: &VaultStore) -> bool {
-        self.revoke
-            .is_some_and(|device| store.active_devices().contains(&device))
+        self.revokes(store).is_some()
+    }
+
+    fn revokes(&self, store: &VaultStore) -> Option<DeviceId> {
+        self.revoke.and_then(|device| store.current_device(device))
     }
 
     fn wanted(&self, store: &VaultStore, server_epoch: u64) -> bool {
@@ -217,7 +213,7 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         change: &KeyChange<'_>,
     ) -> Result<(), SessionError> {
-        if change.revoke == Some(store.device_id()) {
+        if change.revokes(store) == Some(store.device_id()) {
             return Err(SyncError::NotRemovable.into());
         }
         store
@@ -235,9 +231,10 @@ impl<T: Transport> Session<T> {
             let pending = store.pending_linked_epoch()?.is_some();
             if !pending {
                 self.sync_for_write(client, store)?;
-                if change
-                    .revoke
-                    .is_some_and(|wanted| !store.devices().iter().any(|one| one.device == wanted))
+                if !change.removes(store)
+                    && change.revoke.is_some_and(|wanted| {
+                        !store.devices().iter().any(|one| one.device == wanted)
+                    })
                 {
                     return Err(VaultError::NotFound.into());
                 }
@@ -245,14 +242,17 @@ impl<T: Transport> Session<T> {
             let login = match self.login(&server, account, change.credential, ticket.take()) {
                 Err(SessionError::Sync(SyncError::WrongCredential)) => {
                     if self.resume_landing(client, store)? {
-                        let removed = store.unfinished_revocation()?;
+                        let removed = store.pending_revocation()?;
                         store.set_sign_in_behind(Some(SignInBehind { removed }))?;
                         self.complete_key_rotation(client, store, rotation)?;
+                    } else if pending {
+                        self.pull(client, store)?;
                     }
-                    let finished = store.sign_in_behind()?.is_some() && !change.removes(store);
-                    return Err(match finished {
-                        true => SyncError::PasswordChangedElsewhere,
-                        false => SyncError::WrongCredential,
+                    let behind = store.sign_in_behind()?.is_some();
+                    return Err(match (behind, change.revoke, change.removes(store)) {
+                        (true, _, false) => SyncError::PasswordChangedElsewhere,
+                        (false, Some(_), false) => SyncError::AlreadyRemoved,
+                        _ => SyncError::PasswordOutdated,
                     }
                     .into());
                 }
@@ -260,21 +260,20 @@ impl<T: Transport> Session<T> {
             };
             let server_epoch = login.root_epoch()?;
             let sign_in = login.sign_in_device()?;
-            if change.revoke.is_some()
-                && change.revoke == sign_in
-                && (login.identity_opens(&login.root_key()?)
-                    || login.identity_opens(&store.next_account_root_key(change.credential)?.0))
-            {
-                return Err(SyncError::NotRemovable.into());
-            }
             let removing = change.removes(store);
             let landed = if pending || change.wanted(store, server_epoch) {
-                match self.land_keys(client, store, rotation, sign_in, change.revoke) {
+                let revoke = change.revokes(store).or(change.revoke);
+                match self.land_keys(client, store, rotation, sign_in, revoke) {
                     Ok(()) => true,
                     Err(
                         SessionError::Contended
                         | SessionError::Sync(SyncError::Vault(VaultError::NotFound)),
-                    ) if change.revoke.is_some() && !change.removes(store) => false,
+                    ) if change.revoke.is_some() => {
+                        if change.removes(store) {
+                            continue;
+                        }
+                        false
+                    }
                     Err(SessionError::Contended) => continue,
                     Err(error) => return Err(error),
                 }

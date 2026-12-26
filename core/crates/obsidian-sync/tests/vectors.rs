@@ -82,6 +82,7 @@ fn error_name(error: SyncError) -> &'static str {
         SyncError::NotRemovable => "not-removable",
         SyncError::AlreadyRemoved => "already-removed",
         SyncError::PasswordChangedElsewhere => "password-changed-elsewhere",
+        SyncError::PasswordOutdated => "password-outdated",
     }
 }
 

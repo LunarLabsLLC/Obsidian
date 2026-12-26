@@ -1258,6 +1258,10 @@ impl VaultStore {
         self.registry.active_devices().collect()
     }
 
+    pub fn current_device(&self, device: DeviceId) -> Option<DeviceId> {
+        self.registry.current(device)
+    }
+
     pub fn devices(&self) -> Vec<crate::ListedDevice> {
         self.registry.listed_devices()
     }

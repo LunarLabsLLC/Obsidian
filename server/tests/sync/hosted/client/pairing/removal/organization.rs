@@ -128,6 +128,20 @@ fn a_broken_organization_list_neither_stops_a_removal_nor_costs_the_old_key() {
 }
 
 #[test]
+fn two_removals_with_a_broken_list_keep_the_first_owner_key() {
+    everywhere(|place| {
+        let org = place.organization();
+        for _ in 0..2 {
+            let (_, device) = place.paired();
+            let broken = place.answering(503, b"");
+            place.remove_over(&place.phone, &device, broken).unwrap();
+        }
+        place.hands_over(org);
+        place.fresh_sign_in().unwrap();
+    });
+}
+
+#[test]
 fn a_failed_local_write_before_the_new_keys_changes_nothing() {
     everywhere(|place| {
         let org = place.organization();
