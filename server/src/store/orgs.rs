@@ -338,6 +338,21 @@ pub async fn remove_group_member<'e>(
     .map(|result| result.rows_affected() == 1)
 }
 
+pub async fn is_org_member<'e>(
+    db: impl Executor<'e, Database = Any>,
+    org: OrgId,
+    account: AccountId,
+) -> Result<bool, sqlx::Error> {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT 1 FROM org_group_members WHERE org_id = $1 AND account_id = $2 LIMIT 1",
+    )
+    .bind(org.0.to_vec())
+    .bind(account.0.to_vec())
+    .fetch_optional(db)
+    .await?;
+    Ok(found.is_some())
+}
+
 pub async fn group_members<'e>(
     db: impl Executor<'e, Database = Any>,
     org: OrgId,
