@@ -235,7 +235,10 @@ export function passkeyClient(token: string, win: BridgeWindow, native: NativeCr
 }
 
 export function offerPasskeyToken(win: EventTarget, token: string): void {
-  const announce = () => win.dispatchEvent(new CustomEvent(PASSKEY_TOKEN, { detail: token }));
+  const announce = () => {
+    if (!win.dispatchEvent(new CustomEvent(PASSKEY_TOKEN, { detail: token, cancelable: true })))
+      win.removeEventListener(PASSKEY_HELLO, announce);
+  };
   win.addEventListener(PASSKEY_HELLO, announce);
   announce();
 }
@@ -254,6 +257,7 @@ export function installPasskeyHook(win: Window & typeof globalThis): void {
     const token = (event as CustomEvent).detail;
     if (client || typeof token !== "string") return;
     client = passkeyClient(token, win as unknown as BridgeWindow, native);
+    event.preventDefault();
     win.removeEventListener(PASSKEY_TOKEN, onToken);
   };
   win.addEventListener(PASSKEY_TOKEN, onToken);

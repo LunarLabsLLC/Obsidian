@@ -4,6 +4,8 @@ import {
   installPasskeyHook,
   offerPasskeyToken,
   PASSKEY_CHANNEL,
+  PASSKEY_HELLO,
+  PASSKEY_TOKEN,
   passkeyClient,
   startPasskeyBridge,
 } from "../../../src/content/passkey-bridge.ts";
@@ -296,6 +298,18 @@ describe("passkey page hook", () => {
     expect(sent(send)).toEqual(["page:passkey"]);
     expect(native.create).not.toHaveBeenCalled();
   });
+
+  for (const first of ["hook", "content script"])
+    test(`a page that asks later gets no token when the ${first} loaded first`, () => {
+      const { win, hooked } = page();
+      if (first === "hook") installPasskeyHook(hooked);
+      bridge(win);
+      if (first !== "hook") installPasskeyHook(hooked);
+      const heard = mock(() => undefined);
+      win.addEventListener(PASSKEY_TOKEN, heard);
+      win.dispatchEvent(new CustomEvent(PASSKEY_HELLO));
+      expect(heard).not.toHaveBeenCalled();
+    });
 
   test("only create and get are replaced, keeping their property flags, and other calls reach the native API", async () => {
     const { win, credentials, native, hooked } = page();

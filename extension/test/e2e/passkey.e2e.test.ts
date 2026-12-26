@@ -87,6 +87,11 @@ for (const name of browsers) {
       );
       expect(await outcome(page)).toBe("TypeError: The publicKey creation options are not valid.");
       expect(await page.evaluate<string[]>("Object.keys(window).filter((key) => /obsidian|passkey/i.test(key))")).toEqual([]);
+      expect(
+        await page.evaluate<number>(
+          `(() => { let heard = 0; addEventListener("obsidian-passkey-token", () => heard++); dispatchEvent(new CustomEvent("obsidian-passkey-hello")); return heard; })()`,
+        ),
+      ).toBe(0);
       await page.close();
     });
 
