@@ -3897,6 +3897,10 @@ fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) 
         &format!("{NEW_PASSWORD}\n{recovery_key}\n"),
     );
     assert_eq!(rotated["rotated"], true, "{rotated}");
+    assert_eq!(
+        rotated.get("sign_in_replaced"),
+        Some(&serde_json::Value::Null)
+    );
     signed_in(&server, &account, NEW_PASSWORD, &secret_key);
 }
 
@@ -6480,6 +6484,10 @@ fn revoked_off_a_terminal(home: &Home, output: &Output) -> (serde_json::Value, S
         "{reply}"
     );
     assert!(reply["recovery_key"].is_null());
+    assert_eq!(
+        reply.get("sign_in_replaced"),
+        Some(&serde_json::Value::Null)
+    );
     let replacement = home.shown_kit()["recovery_key"]
         .as_str()
         .unwrap()
@@ -7254,6 +7262,10 @@ fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
     std::fs::remove_file(&leftover).unwrap();
     let recovered = stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
     assert!(recovered["secret_key"].is_null());
+    assert_eq!(
+        recovered.get("sign_in_replaced"),
+        Some(&serde_json::Value::Null)
+    );
     assert!(
         read_kit(&recovered_kit_file(&r))["secret_key"]
             .as_str()
