@@ -81,6 +81,39 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(draft.username, "mara@example.com")
         XCTAssertEqual(draft.url, "https://mail.example.com")
         XCTAssertTrue(draft.password.isEmpty)
+        XCTAssertEqual(draft.passwordField, LoginDraft.savedDots)
+        XCTAssertEqual(draft.passwordField.count, 12)
+
+        let bare = LoginDraft.from(ItemView(summary: summary, fields: []))
+        XCTAssertEqual(bare.passwordField, "")
+        XCTAssertFalse(bare.keepsPassword)
+        XCTAssertFalse(bare.removesPassword)
+    }
+
+    func testDotsAreNeverPartOfATypedPassword() {
+        let summary = ItemSummary(
+            vaultId: "v", itemId: "i", kind: "login", title: "Example Mail", subtitle: "", host: nil, updatedUnixSeconds: 1
+        )
+        let password = ItemFieldView(name: "password", kind: "hidden", concealed: true, value: nil)
+        let opened = LoginDraft.from(ItemView(summary: summary, fields: [password]))
+        let dots = LoginDraft.savedDots
+        let some = String(dots.dropLast())
+        let cases: [([String], String)] = [
+            (["\(dots)n", "\(dots)new"], "new"),
+            (["n\(dots)", "new"], "new"),
+            (["\(some)•new•\(some)"], "•new•"),
+            ([some], ""),
+        ]
+        for (typed, expected) in cases {
+            var draft = opened
+            for text in typed { draft.passwordField = text }
+            XCTAssertEqual(draft.passwordField, expected)
+            XCTAssertEqual(draft.password, expected)
+            XCTAssertEqual(draft.removesPassword, expected.isEmpty)
+        }
+        var untouched = opened
+        untouched.passwordField = dots
+        XCTAssertEqual(untouched, opened)
     }
 
     func testStrengthWordsMatchThePrototype() {
