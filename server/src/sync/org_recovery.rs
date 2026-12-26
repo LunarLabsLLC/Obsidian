@@ -6,8 +6,8 @@ use axum::response::Response;
 use obsidian_crypto::sha256;
 use obsidian_keys::{
     KeyError, OrgId, OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId,
-    OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRecoveryRevocation, OrgRoster,
-    PublishedOrgRecoveryKey, org_policy_digest,
+    OrgRecoveryKeyStatement, OrgRecoveryRevocation, OrgRoster, PublishedOrgRecoveryKey,
+    org_policy_digest,
 };
 use obsidian_sync::org_recovery::{OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -58,12 +58,17 @@ pub async fn enrol(
         }
         return Ok(cbor(StatusCode::OK, existing.enrolment_cbor));
     }
-    let ork = signed_key(&stored_org.recovery_key)?.ok_or_else(SyncFailure::conflict)?;
+    let published = published_key(&stored_org.recovery_key)?;
+    let ork = signed_statement(&published)
+        .ok_or_else(SyncFailure::conflict)?
+        .key();
+    let roster = OrgRoster::from_cbor(&stored_org.roster).map_err(|_| SyncFailure::internal())?;
+    refuse_replaced_owner_key(&state, &mut ledger.tx, stored_org.owner, &roster).await?;
     let member = registered_identity(&state, &mut ledger.tx, principal.owner)
         .await?
         .ok_or_else(SyncFailure::forbidden)?;
     enrolment
-        .verify(org, &ork, &member, &digest)
+        .verify(org, ork, &member, &digest)
         .map_err(enrolment_refusal)?;
     let mut active = 0;
     for stored in db::list(&mut *ledger.tx, org, Some(principal.owner), false).await? {
@@ -219,22 +224,21 @@ pub async fn set_key(
     let roster = OrgRoster::from_cbor(&stored_org.roster).map_err(|_| SyncFailure::internal())?;
     roster.admits_recovery_key(&statement).map_err(refusal)?;
     let current = published_key(&stored_org.recovery_key)?;
-    if let Some(PublishedOrgRecoveryKey::Signed(current)) = &current {
-        if *current == statement {
-            return Ok(StatusCode::NO_CONTENT);
-        }
-        if statement.seq() <= current.seq() {
-            return Err(SyncFailure::conflict());
-        }
+    let signed = signed_statement(&current);
+    if signed == Some(&statement) {
+        return Ok(StatusCode::NO_CONTENT);
     }
-    refuse_replaced_owner_key(&state, &mut ledger.tx, &principal, &roster).await?;
+    if OrgRecoveryKeyStatement::next_seq(signed) != Some(statement.seq()) {
+        return Err(SyncFailure::conflict());
+    }
+    refuse_replaced_owner_key(&state, &mut ledger.tx, principal.account, &roster).await?;
     let event = match &current {
         Some(current) if current.key().fingerprint() != ork.fingerprint() => {
             Event::OrgRecoveryKeyRotated
         }
         _ => Event::OrgRecoveryKeySet,
     };
-    orgs::set_recovery_key(&mut *ledger.tx, org, &statement.to_cbor()).await?;
+    orgs::set_recovery_key(&mut *ledger.tx, org, Some(statement.to_cbor())).await?;
     ledger
         .append_for_org(
             event,
@@ -323,11 +327,13 @@ pub(super) fn published_key(
         .map_err(|_| SyncFailure::internal())
 }
 
-fn signed_key(stored: &Option<Vec<u8>>) -> Result<Option<OrgRecoveryPublic>, SyncFailure> {
-    Ok(match published_key(stored)? {
-        Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement.key().clone()),
+pub(super) fn signed_statement(
+    published: &Option<PublishedOrgRecoveryKey>,
+) -> Option<&OrgRecoveryKeyStatement> {
+    match published {
+        Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement),
         Some(PublishedOrgRecoveryKey::Unsigned(_)) | None => None,
-    })
+    }
 }
 
 fn policy_digest(stored: &[u8]) -> Result<[u8; 32], SyncFailure> {

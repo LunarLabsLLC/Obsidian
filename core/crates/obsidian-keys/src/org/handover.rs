@@ -3,7 +3,10 @@ use serde_bytes::ByteBuf;
 
 use super::{OrgPolicy, OrgRoster};
 use crate::cbor::{decode_canonical, encode};
-use crate::{DirectoryEntry, FORMAT_VERSION, IdentityKeys, KeyError, OrgRecoveryKeyStatement};
+use crate::{
+    DirectoryEntry, FORMAT_VERSION, IdentityKeys, KeyError, OrgRecoveryKeyStatement,
+    OrgRecoveryPublic,
+};
 
 const MAX_OWNER_HANDOVER_LEN: usize = 8 * 1024;
 
@@ -18,23 +21,23 @@ impl OrgOwnerHandover {
     pub fn sign(
         roster: &OrgRoster,
         policy: &OrgPolicy,
-        recovery_key: Option<&OrgRecoveryKeyStatement>,
-        current: &IdentityKeys,
-        next: &IdentityKeys,
+        held: Option<&OrgRecoveryKeyStatement>,
+        carried: Option<&OrgRecoveryPublic>,
+        (current, next): (&IdentityKeys, &IdentityKeys),
     ) -> Result<Self, KeyError> {
         let entry = roster.owner_key().rotate(current, next)?;
         let signer = (next, &entry);
         let handover = Self {
             policy: policy.advance(policy.rules, signer)?,
-            recovery_key: recovery_key
-                .map(|held| {
-                    let seq = held.seq().checked_add(1).ok_or(KeyError::Malformed)?;
-                    OrgRecoveryKeyStatement::sign(held.key(), seq, signer)
+            recovery_key: carried
+                .map(|key| {
+                    let seq = OrgRecoveryKeyStatement::next_seq(held).ok_or(KeyError::Malformed)?;
+                    OrgRecoveryKeyStatement::sign(key, seq, signer)
                 })
                 .transpose()?,
             entry,
         };
-        roster.hand_over(policy, recovery_key, &handover)?;
+        roster.hand_over(policy, held, &handover)?;
         Ok(handover)
     }
 
@@ -82,7 +85,7 @@ impl OrgRoster {
     pub fn hand_over(
         &self,
         policy: &OrgPolicy,
-        recovery_key: Option<&OrgRecoveryKeyStatement>,
+        held: Option<&OrgRecoveryKeyStatement>,
         handover: &OrgOwnerHandover,
     ) -> Result<Self, KeyError> {
         self.admits_policy(policy)?;
@@ -94,16 +97,14 @@ impl OrgRoster {
         if policy.rules != handover.policy.rules {
             return Err(KeyError::PolicyMismatch);
         }
-        match (recovery_key, &handover.recovery_key) {
-            (None, None) => {}
-            (Some(held), Some(renewed))
-                if held.key() == renewed.key()
-                    && held.seq().checked_add(1) == Some(renewed.seq()) =>
-            {
-                self.admits_recovery_key(held)?;
-                next.admits_recovery_key(renewed)?;
+        if let Some(held) = held {
+            self.admits_recovery_key(held)?;
+        }
+        if let Some(carried) = &handover.recovery_key {
+            next.admits_recovery_key(carried)?;
+            if OrgRecoveryKeyStatement::next_seq(held) != Some(carried.seq()) {
+                return Err(KeyError::WrongKey);
             }
-            _ => return Err(KeyError::WrongKey),
         }
         Ok(next)
     }

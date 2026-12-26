@@ -1785,6 +1785,16 @@ fn org_owner_handover(server: &Server) {
         assert!(shown.contains(reason), "{shown}");
     };
     let organizations = |state: &str| serde_json::json!([{"org": org.as_str(), "state": state}]);
+    let confirm = |shown: &serde_json::Value, recovery_key: Option<&str>, policy: bool| {
+        let shown = &shown["organizations"][0];
+        assert_eq!(shown["state"], "confirm", "{shown}");
+        assert_eq!(shown["recovery_key"].as_str(), recovery_key);
+        assert_eq!(shown["policy"].is_null(), !policy, "{shown}");
+        shown["policy"]["hash"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
 
     let first = hex(&entry.fingerprint().0);
     let shown = compare(&first);
@@ -1798,7 +1808,21 @@ fn org_owner_handover(server: &Server) {
     );
 
     let rotated = rotate_keys(&owner, &recovery_key);
-    assert_eq!(rotated["organizations"], organizations("handed-over"));
+    let policy = confirm(&rotated, None, true);
+    let shown = &rotated["organizations"][0]["policy"];
+    assert_eq!(shown["two_step_required"], true);
+    assert_eq!(shown["external_sharing"], false);
+    let resume = format!("obsidian server org hand-over {org} --policy {policy}");
+    refused(&owner, &[], &resume);
+    refused(&owner, &[], "requires two-step sign-in  yes");
+    refused(&owner, &[&org, "--policy", &first], &resume);
+    refused(&owner, &[&org, "--policy", "00"], "64-digit");
+    let done = owner.ok(
+        &[&hand_over[..], &[&org, "--policy", &policy]].concat(),
+        &input,
+    );
+    assert!(done.contains("recovery key               none"), "{done}");
+    assert!(done.contains("Recovery enrolments made before"), "{done}");
     let shown = member.ok(&status, &input);
     assert!(shown.contains("CHANGED: the owner replaced"), "{shown}");
     assert!(shown.contains(&format!("before: {first}")), "{shown}");
@@ -1854,6 +1878,7 @@ fn org_owner_handover(server: &Server) {
     refused(&owner, &[], &resume);
     refused(&owner, &[&org, "--recovery-key", &first], &resume);
     refused(&owner, &["--recovery-key", &ork], "required");
+    refused(&owner, &["--no-recovery-key"], "required");
     let done = owner.ok(
         &[&hand_over[..], &[&org, "--recovery-key", &ork]].concat(),
         &input,
@@ -1871,28 +1896,122 @@ fn org_owner_handover(server: &Server) {
         &format!("{PASSWORD}\n{recovery_key}\n"),
     );
     let (revoked, _) = revoked_off_a_terminal(&owner, &revoked);
-    assert_eq!(
-        revoked["organizations"],
-        organizations("confirm-recovery-key")
-    );
+    confirm(&revoked, Some(&ork), false);
     let file = owner.root.join("replaced-kit.txt");
-    let replaced = owner.with_password(
+    let replaced = owner.json(
         &[
+            "--password-stdin",
             "account",
             "replace-recovery-key",
             "--kit-file",
             file.to_str().unwrap(),
         ],
-        "",
+        &input,
     );
-    assert!(replaced.contains(&resume), "{replaced}");
+    confirm(&replaced, Some(&ork), false);
     owner.ok(
         &[&hand_over[..], &[&org, "--recovery-key", &ork]].concat(),
         &input,
     );
     let shown = member.json(&status, &input);
     assert_eq!(shown["owner_replaced_fingerprint"], third);
-    assert_eq!(shown["recovery_key"]["version"], 3);
+    assert_eq!(shown["recovery_key"]["version"], 4);
+
+    let recovery_key = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("Recovery Key"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    confirm(&rotate_keys(&owner, &recovery_key), Some(&ork), false);
+    let own = OrgRecoveryKey::generate(id).unwrap();
+    let elsewhere = OrgRecoveryKey::generate(OrgId::generate().unwrap()).unwrap();
+    let key_file = |name: &str, bytes: &[u8]| {
+        let path = owner.root.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let own_file = key_file("own-key", &own.public().to_cbor());
+    let other_file = key_file("other-key", &elsewhere.public().to_cbor());
+    let broken = key_file("broken-key", b"not a key");
+    let missing = owner.root.join("no-such-key");
+    for (path, reason) in [
+        (other_file.as_str(), "another organization"),
+        (broken.as_str(), "is not the public recovery key"),
+        (missing.to_str().unwrap(), "cannot be read"),
+    ] {
+        refused(&owner, &[&org, "--new-recovery-key", path], reason);
+    }
+    let both = [&org, "--new-recovery-key", &own_file, "--no-recovery-key"];
+    refused(&owner, &both, "cannot be used with");
+    let done = owner.ok(
+        &[&hand_over[..], &[&org, "--new-recovery-key", &own_file]].concat(),
+        &input,
+    );
+    let own = hex(&own.public().fingerprint().0);
+    assert!(done.contains(&own), "{done}");
+    assert!(done.contains("have to enrol again"), "{done}");
+    let shown = member.json(&status, &input);
+    assert_eq!(shown["recovery_key"]["fingerprint"], own.as_str());
+    assert_eq!(shown["recovery_key"]["version"], 5);
+
+    let service_file = owner.root.join("service.identity");
+    let service = member.json(
+        &[
+            "--password-stdin",
+            "service-account",
+            "identity",
+            "--out",
+            service_file.to_str().unwrap(),
+        ],
+        &input,
+    );
+    let granted = owner.json(
+        &[
+            "--password-stdin",
+            "service-account",
+            "create",
+            "--service-identity",
+            service_file.to_str().unwrap(),
+            "--service-fingerprint",
+            service["fingerprint"].as_str().unwrap(),
+            "--vault",
+            "Personal:view",
+            "--expires",
+            "7d",
+        ],
+        &input,
+    );
+    let revoked = owner.json(
+        &[
+            "--password-stdin",
+            "service-account",
+            "revoke",
+            granted["token_id"].as_str().unwrap(),
+        ],
+        &format!("{PASSWORD}\n{recovery_key}\n"),
+    );
+    assert_eq!(revoked["keys_replaced"], true);
+    confirm(&revoked, Some(&own), false);
+    owner.ok(
+        &[&hand_over[..], &[&org, "--no-recovery-key"]].concat(),
+        &input,
+    );
+    let shown = member.ok(&status, &input);
+    assert!(shown.contains("Recovery key  none"), "{shown}");
+    assert!(shown.contains("a recovery key from before"), "{shown}");
+
+    let account = hex(&account.0);
+    let recovered = Home::new();
+    let recover = || recover(&recovered, server, &account, &recovery_key, NEW_PASSWORD);
+    assert_eq!(stdout_json(&recover())["held"], true);
+    set_clock(server, 7 * 24 * 3600 * 1000 + 60_000);
+    let policy = confirm(&stdout_json(&recover()), None, true);
+    recovered.ok(
+        &[&hand_over[..], &[&org, "--policy", &policy]].concat(),
+        &format!("{NEW_PASSWORD}\n"),
+    );
 }
 
 #[test]

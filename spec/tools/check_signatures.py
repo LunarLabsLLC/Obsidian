@@ -898,13 +898,13 @@ def check_keys_org_owner():
         broken = case["name"] in ("a key left out", "another account", "first entry listed again") \
             or case["name"].startswith("link signed")
         expect(f"keys org owner refused: {case['name']}: links", links != broken)
-    for case in vectors["refused_handovers"]:
+    for case in vectors["accepted_handovers"] + vectors["refused_handovers"]:
         handover = decode(bytes.fromhex(case["raw_hex"]))
         for field, label in (("policy", "policy"), ("recovery_key", "statement")):
             if field in handover:
                 by_old = case["name"] == f"{field.replace('_', ' ')} signed by the replaced key"
                 public = publics["first"] if by_old else decode(handover["entry"])["ask"]
-                expect(f"keys org owner refused: {case['name']}: {label} signature",
+                expect(f"keys org owner: {case['name']}: {label} signature",
                        signed(handover[field], label, public))
     for label, case in vectors["refused_after"].items():
         expect(f"keys org owner: late {label} is really signed by the replaced key",

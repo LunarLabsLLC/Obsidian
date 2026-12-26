@@ -86,10 +86,10 @@ pub async fn insert<'e>(
 pub async fn set_recovery_key<'e>(
     db: impl Executor<'e, Database = Any>,
     org: OrgId,
-    recovery_key: &[u8],
+    recovery_key: Option<Vec<u8>>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE organizations SET recovery_key = $1 WHERE id = $2")
-        .bind(recovery_key.to_vec())
+        .bind(recovery_key)
         .bind(org.0.to_vec())
         .execute(db)
         .await

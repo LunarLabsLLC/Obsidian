@@ -26,7 +26,7 @@ pub use emergency::{EmergencyRelease, MAX_EMERGENCY_PINS, ReleasedVault};
 pub use epoch::{PendingEpoch, StagedVault};
 pub use import::{ImportEntry, ImportTarget};
 pub use linked::{PendingIdentity, PreparedVault};
-pub use org_pin::{MAX_ORG_PINS, OrgRecoveryKeyTrust, OrgTrustError, OrgView};
+pub use org_pin::{MAX_ORG_PINS, OrgRecoveryKeyTrust, OrgTrustError, OrgView, OwnerHandover};
 #[cfg(not(target_arch = "wasm32"))]
 use platform::SystemClock;
 pub use platform::{ByteStore, Clock, Monotonic};

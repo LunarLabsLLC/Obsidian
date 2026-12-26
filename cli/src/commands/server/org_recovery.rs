@@ -149,6 +149,9 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
     let key = match &view.recovery_key {
         OrgRecoveryKeyTrust::Missing => {
             text.push_str("Recovery key  none\n");
+            if replaced.is_some() {
+                text.push_str("              a recovery key from before the owner's key change no longer counts\n");
+            }
             json!({"state": "none"})
         }
         OrgRecoveryKeyTrust::NotVerified(key) => {

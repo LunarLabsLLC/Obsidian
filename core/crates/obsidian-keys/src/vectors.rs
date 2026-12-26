@@ -1475,8 +1475,8 @@ impl PublishedOrg {
             &self.roster,
             &self.policy,
             Some(&self.statement),
-            current,
-            next,
+            Some(self.statement.key()),
+            (current, next),
         )
         .unwrap()
     }
@@ -1570,7 +1570,7 @@ fn org_owner() -> Value {
         ..rules
     };
     json!({
-        "description": "Organization owner key handover. The roster is canonical CBOR {v, owner, genesis, handovers?}: owner is the key directory entry the genesis names, and handovers lists the later entries of that same directory chain, oldest first, left out when empty. Each entry carries cont, the signature by the key before it over continuity_label || body, exactly as in directory.json, so no new signature exists. seq rises by one per entry, no fingerprint repeats, and only the newest key speaks for the organization. A handover is canonical CBOR {v, entry, policy, recovery_key?}: the next entry, the current policy signed again by the new key with seq + 1 and the previous hash, and the current recovery key statement signed again by the new key with seq + 1. published lists what a server holds before and after each handover. refused_handovers are offered to published[0]; refused_after are signed by the replaced key and offered to published[1].",
+        "description": "Organization owner key handover. The roster is canonical CBOR {v, owner, genesis, handovers?}: owner is the key directory entry the genesis names, and handovers lists the later entries of that same directory chain, oldest first, left out when empty. Each entry carries cont, the signature by the key before it over continuity_label || body, exactly as in directory.json, so no new signature exists. seq rises by one per entry, no fingerprint repeats, and only the newest key speaks for the organization. A handover is canonical CBOR {v, entry, policy, recovery_key?}: the next entry, the current policy signed again by the new key with seq + 1 and the previous hash, and a recovery key statement signed by the new key: the current key or another one with seq + 1, or seq 1 if none was signed before. Without recovery_key the organization has no recovery key afterwards. published lists what a server holds before and after each handover. accepted_handovers and refused_handovers are offered to published[0]; refused_after are signed by the replaced key and offered to published[1].",
         "continuity_label": DIRECTORY_CONTINUITY_LABEL,
         "directory_label": DIRECTORY_LABEL,
         "genesis_label": ORG_GENESIS_LABEL,
@@ -1586,6 +1586,10 @@ fn org_owner() -> Value {
         },
         "published": [created.json(), once.json(), twice.json()],
         "handovers_hex": [hex::encode(&handover), hex::encode(to_third.to_cbor())],
+        "accepted_handovers": [
+            json!({"name": "recovery key replaced", "raw_hex": hex::encode(statement(&org_recovery_key(OTHER_ORK_SEED), 2, by_second))}),
+            json!({"name": "recovery key dropped", "raw_hex": hex::encode(without_field(&handover, "recovery_key"))}),
+        ],
         "refused_rosters": [
             refused("a key left out", "key-changed", chain(&[to_third.entry().to_cbor()])),
             refused("link signed by another key", "key-changed", chain(&[relinked(DIRECTORY_CONTINUITY_LABEL, &other)])),
@@ -1600,8 +1604,7 @@ fn org_owner() -> Value {
             refused("skipped policy", "policy-out-of-order", policy(OrgPolicy::sign_update(ORG, 3, created.policy.hash(), rules, by_second))),
             refused("policy bound to another", "policy-out-of-order", policy(OrgPolicy::sign_update(ORG, 2, POLICY_DIGEST, rules, by_second))),
             refused("policy signed by the replaced key", "wrong-sender", policy(created.policy.advance(rules, by_first))),
-            refused("recovery key left out", "wrong-key", without_field(&handover, "recovery_key")),
-            refused("recovery key swapped", "wrong-key", statement(&org_recovery_key(OTHER_ORK_SEED), 2, by_second)),
+            refused("recovery key swapped at a later version", "wrong-key", statement(&org_recovery_key(OTHER_ORK_SEED), 3, by_second)),
             refused("recovery key version kept", "wrong-key", statement(&ork, 1, by_second)),
             refused("recovery key signed by the replaced key", "wrong-sender", statement(&ork, 2, by_first)),
         ],
@@ -2492,9 +2495,19 @@ fn the_shared_owner_handovers_replay_and_their_refusals_hold() {
         let raw = bytes(&case["raw_hex"]);
         assert_eq!(OrgRoster::from_cbor(&raw).err(), expected(case), "{case}");
     }
-    let refused = cases("refused_handovers");
-    assert_eq!(refused.len(), 8);
     let (roster, policy, statement) = &published[0];
+    let accepted = cases("accepted_handovers");
+    assert_eq!(accepted.len(), 2);
+    for (case, seq) in accepted.iter().zip([Some(2), None]) {
+        let handover = OrgOwnerHandover::from_cbor(&bytes(&case["raw_hex"])).unwrap();
+        let next = roster.hand_over(policy, Some(statement), &handover);
+        assert_eq!(next.unwrap(), published[1].0, "{case}");
+        let carried = handover.recovery_key();
+        assert_eq!(carried.map(OrgRecoveryKeyStatement::seq), seq);
+        assert!(carried.is_none_or(|carried| carried.key() != statement.key()));
+    }
+    let refused = cases("refused_handovers");
+    assert_eq!(refused.len(), 7);
     for case in &refused {
         let handover = OrgOwnerHandover::from_cbor(&bytes(&case["raw_hex"])).unwrap();
         let accepted = roster.hand_over(policy, Some(statement), &handover);

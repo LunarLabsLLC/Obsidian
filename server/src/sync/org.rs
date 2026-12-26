@@ -28,6 +28,7 @@ use crate::state::now_secs;
 use crate::store::begin_read;
 use crate::store::membership as membership_db;
 use crate::store::orgs::{self as db, StoredOrg};
+use crate::store::sync::SyncAccountId;
 
 pub const MAX_OWNED_ORGS: u64 = 16;
 pub const MAX_ORG_ADMINS: u64 = 64;
@@ -164,7 +165,7 @@ pub async fn update_policy(
         Err(KeyError::WrongSender) => return Err(SyncFailure::forbidden()),
         Err(_) => return Err(SyncFailure::invalid()),
     }
-    refuse_replaced_owner_key(&state, &mut ledger.tx, &principal, &roster).await?;
+    refuse_replaced_owner_key(&state, &mut ledger.tx, principal.account, &roster).await?;
     if !db::update_policy(&mut *ledger.tx, org_id, current.seq(), &next).await? {
         return Err(SyncFailure::conflict());
     }
@@ -185,10 +186,10 @@ pub async fn update_policy(
 pub(super) async fn refuse_replaced_owner_key(
     state: &AppState,
     db: &mut AnyConnection,
-    principal: &SyncPrincipal,
+    owner: SyncAccountId,
     roster: &OrgRoster,
 ) -> Result<(), SyncFailure> {
-    let registry = state.registry_cache.current(db, principal.account).await?;
+    let registry = state.registry_cache.current(db, owner).await?;
     if registry.replaced_identity(roster.owner_key().fingerprint()) {
         return Err(SyncFailure::forbidden());
     }

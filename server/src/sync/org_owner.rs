@@ -4,14 +4,13 @@ use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_keys::{
-    KeyError, OrgId, OrgOwnerHandover, OrgPolicy, OrgRoster, PublishedOrgRecoveryKey,
+    KeyError, OrgId, OrgOwnerHandover, OrgPolicy, OrgRecoveryKeyStatement, OrgRoster,
 };
 use obsidian_sync::org::OrgList;
 
 use super::error::SyncFailure;
-use super::membership::registered_identity;
 use super::org::owned_by;
-use super::org_recovery::{published_key, supersede_stale_policy};
+use super::org_recovery::{published_key, signed_statement, supersede_stale_policy};
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
@@ -49,39 +48,55 @@ pub async fn hand_over(
     let mut ledger = state.writable_ledger().await?;
     let stored = owned_by(&mut *ledger.tx, &principal, org).await?;
     let roster = OrgRoster::from_cbor(&stored.roster).map_err(|_| SyncFailure::internal())?;
-    if roster.owner_key() == handover.entry() {
-        return Ok(cbor(StatusCode::OK, stored.roster));
-    }
-    let registered = registered_identity(&state, &mut ledger.tx, principal.owner)
-        .await?
-        .ok_or_else(SyncFailure::forbidden)?;
-    if registered.fingerprint() != handover.entry().fingerprint() {
-        return Err(SyncFailure::forbidden());
-    }
     let policy = OrgPolicy::from_cbor(&stored.policy).map_err(|_| SyncFailure::internal())?;
     let published = published_key(&stored.recovery_key)?;
-    let recovery_key = match &published {
-        Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement),
-        Some(PublishedOrgRecoveryKey::Unsigned(_)) | None => None,
-    };
+    let held = signed_statement(&published);
+    let carried = handover.recovery_key();
+    if roster.owner_key() == handover.entry() {
+        if policy != *handover.policy() || held != carried {
+            return Err(SyncFailure::conflict());
+        }
+        return Ok(cbor(StatusCode::OK, stored.roster));
+    }
+    let registry = state
+        .registry_cache
+        .current(&mut ledger.tx, principal.account)
+        .await?;
+    if !registry.succeeds_identity(
+        roster.owner_key().fingerprint(),
+        handover.entry().fingerprint(),
+    ) {
+        return Err(SyncFailure::forbidden());
+    }
     let next = roster
-        .hand_over(&policy, recovery_key, &handover)
+        .hand_over(&policy, held, &handover)
         .map_err(refusal)?;
     if !db::hand_over(&mut *ledger.tx, policy.seq(), &next, handover.policy()).await? {
         return Err(SyncFailure::conflict());
     }
-    if let Some(statement) = handover.recovery_key() {
-        db::set_recovery_key(&mut *ledger.tx, org, &statement.to_cbor()).await?;
+    if held.is_some() || carried.is_some() {
+        let statement = carried.map(OrgRecoveryKeyStatement::to_cbor);
+        db::set_recovery_key(&mut *ledger.tx, org, statement).await?;
     }
-    ledger
-        .append_for_org(
-            Event::OrgOwnerKeyChanged,
-            org,
-            Some(principal.owner),
-            Some(principal.device),
-            None,
-        )
-        .await?;
+    let recovery_key = match (held, carried) {
+        (Some(held), Some(carried)) if held.key() != carried.key() => {
+            Some(Event::OrgRecoveryKeyRotated)
+        }
+        (Some(_), None) => Some(Event::OrgRecoveryKeyRemoved),
+        (None, Some(_)) => Some(Event::OrgRecoveryKeySet),
+        _ => None,
+    };
+    for event in std::iter::once(Event::OrgOwnerKeyChanged).chain(recovery_key) {
+        ledger
+            .append_for_org(
+                event,
+                org,
+                Some(principal.owner),
+                Some(principal.device),
+                None,
+            )
+            .await?;
+    }
     supersede_stale_policy(&mut ledger, &principal, handover.policy()).await?;
     ledger.commit().await?;
     Ok(cbor(StatusCode::OK, next.to_cbor()))

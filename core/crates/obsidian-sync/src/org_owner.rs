@@ -1,5 +1,9 @@
-use obsidian_keys::{Fingerprint, KeyError, OrgId, OrgPolicy, OrgRoster, PublishedOrgRecoveryKey};
-use obsidian_vault::{OrgTrustError, OrgView, VaultError, VaultStore};
+use obsidian_crypto::KEY_LEN;
+use obsidian_keys::{
+    Fingerprint, KeyError, OrgId, OrgPolicy, OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRoster,
+    PolicyRules, PublishedOrgRecoveryKey,
+};
+use obsidian_vault::{OrgTrustError, OrgView, OwnerHandover, VaultError, VaultStore};
 
 use crate::org::{OrgList, hand_over_request, list_owned_request, policy_request, roster_request};
 use crate::org_recovery::key_request;
@@ -25,11 +29,69 @@ pub struct PublishedOrg {
     pub recovery_key: Option<PublishedOrgRecoveryKey>,
 }
 
+impl PublishedOrg {
+    fn statement(&self) -> Option<&OrgRecoveryKeyStatement> {
+        match &self.recovery_key {
+            Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement),
+            Some(PublishedOrgRecoveryKey::Unsigned(_)) | None => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryKeyChoice {
+    Keep(Fingerprint),
+    Replace(Box<OrgRecoveryPublic>),
+    Remove,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Confirmed {
+    pub recovery_key: Option<RecoveryKeyChoice>,
+    pub policy: Option<[u8; KEY_LEN]>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unconfirmed {
+    pub recovery_key: Option<Fingerprint>,
+    pub policy: Option<([u8; KEY_LEN], PolicyRules)>,
+}
+
+impl Confirmed {
+    fn missing(&self, published: &PublishedOrg, view: &OrgView) -> Option<Unconfirmed> {
+        let recovery_key = published
+            .statement()
+            .map(|statement| statement.key().fingerprint())
+            .filter(|published| match &self.recovery_key {
+                Some(RecoveryKeyChoice::Keep(confirmed)) => confirmed != published,
+                Some(RecoveryKeyChoice::Replace(_) | RecoveryKeyChoice::Remove) => false,
+                None => true,
+            });
+        let policy = published.policy.hash();
+        let policy = (!view.policy_confirmed && self.policy != Some(policy))
+            .then(|| (policy, published.policy.rules()));
+        (recovery_key.is_some() || policy.is_some()).then_some(Unconfirmed {
+            recovery_key,
+            policy,
+        })
+    }
+
+    fn carried<'a>(&'a self, published: &'a PublishedOrg) -> Option<&'a OrgRecoveryPublic> {
+        match &self.recovery_key {
+            Some(RecoveryKeyChoice::Replace(key)) => Some(key),
+            Some(RecoveryKeyChoice::Remove) => None,
+            Some(RecoveryKeyChoice::Keep(_)) | None => {
+                published.statement().map(OrgRecoveryKeyStatement::key)
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandOver {
     Current,
     Done(Box<OrgView>),
-    ConfirmRecoveryKey(Fingerprint),
+    Confirm(Unconfirmed),
 }
 
 impl<T: Transport> Session<T> {
@@ -111,18 +173,20 @@ impl<T: Transport> Session<T> {
         client: &Client,
         store: &mut VaultStore,
     ) -> Result<(), SessionError> {
-        for org in self.owned_orgs(client, store)?.unwrap_or_default() {
+        let owned = self.owned_orgs(client, store)?;
+        let mut unlisted = owned.is_none();
+        for org in owned.unwrap_or_default() {
             match self.check_org(client, store, org, None) {
-                Err(OrgError::Session(error)) => return Err(error),
-                Err(OrgError::Trust(OrgTrustError::Store(error)))
-                    if error != VaultError::TooLarge =>
-                {
-                    return Err(error.into());
+                Ok(Some(_)) | Err(OrgError::Trust(OrgTrustError::OwnerKeyMissing)) => {}
+                Ok(None) | Err(OrgError::Trust(OrgTrustError::Store(VaultError::TooLarge))) => {
+                    unlisted = true;
                 }
-                Ok(_) | Err(OrgError::Unreadable(_) | OrgError::Trust(_)) => {}
+                Err(OrgError::Session(error)) => return Err(error),
+                Err(OrgError::Trust(OrgTrustError::Store(error))) => return Err(error.into()),
+                Err(error) => return Err(SessionError::Organization(error.to_string())),
             }
         }
-        Ok(())
+        Ok(store.keep_replaced_keys(unlisted)?)
     }
 
     pub fn hand_over_org(
@@ -130,31 +194,39 @@ impl<T: Transport> Session<T> {
         client: &Client,
         store: &mut VaultStore,
         org: OrgId,
-        confirmed_recovery_key: Option<Fingerprint>,
+        confirmed: &Confirmed,
     ) -> Result<HandOver, OrgError> {
         let gone = || SessionError::Refused {
             status: 404,
             code: None,
         };
-        let (published, _) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
-        let Some(handover) = store.sign_org_handover(
-            &published.roster,
-            &published.policy,
-            published.recovery_key.as_ref(),
-        )?
-        else {
-            return Ok(HandOver::Current);
-        };
-        if let Some(statement) = handover.recovery_key() {
-            let fingerprint = statement.key().fingerprint();
-            if confirmed_recovery_key != Some(fingerprint) {
-                return Ok(HandOver::ConfirmRecoveryKey(fingerprint));
+        let mut sent = None;
+        loop {
+            let (published, view) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
+            if sent.is_some_and(|key| !published.roster.names_owner_key(key)) {
+                return Err(OrgTrustError::Rollback("organization owner key").into());
             }
+            if view.handover == OwnerHandover::Due
+                && let Some(missing) = confirmed.missing(&published, &view)
+            {
+                return Ok(HandOver::Confirm(missing));
+            }
+            let Some(handover) = store.sign_org_handover(
+                &published.roster,
+                &published.policy,
+                published.statement(),
+                confirmed.carried(&published),
+            )?
+            else {
+                return Ok(match sent {
+                    Some(_) => HandOver::Done(Box::new(view)),
+                    None => HandOver::Current,
+                });
+            };
+            let request = hand_over_request(client, store, org, &handover, stamp()?)
+                .map_err(SessionError::from)?;
+            self.expect_ok(HttpRequest::from_client(&request))?;
+            sent = Some(handover.entry().fingerprint());
         }
-        let request = hand_over_request(client, store, org, &handover, stamp()?)
-            .map_err(SessionError::from)?;
-        self.expect_ok(HttpRequest::from_client(&request))?;
-        let (_, view) = self.check_org(client, store, org, None)?.ok_or_else(gone)?;
-        Ok(HandOver::Done(Box::new(view)))
     }
 }

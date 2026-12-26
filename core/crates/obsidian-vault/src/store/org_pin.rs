@@ -1,20 +1,20 @@
 use obsidian_crypto::KEY_LEN;
 use obsidian_keys::{
-    FINGERPRINT_LEN, Fingerprint, OrgId, OrgOwnerHandover, OrgPolicy, OrgRecoveryPublic, OrgRoster,
-    PublishedOrgRecoveryKey, VerifiedRoster,
+    FINGERPRINT_LEN, Fingerprint, IdentityKeys, OrgId, OrgOwnerHandover, OrgPolicy,
+    OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRoster, PublishedOrgRecoveryKey, VerifiedRoster,
 };
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use serde_bytes::ByteArray;
+use serde_bytes::{ByteArray, ByteBuf};
 
-use super::emergency::fingerprint;
-use super::{Change, ORG_PINS_SLOT, VaultStore, db};
+use super::emergency::{fingerprint, slot_change};
+use super::{ORG_PINS_SLOT, VaultStore, db};
 use crate::cbor::{decode_canonical, encode};
-use crate::registry::Hash;
+use crate::registry::{Hash, Registry};
 use crate::{ID_LEN, VaultError};
 
 pub const MAX_ORG_PINS: usize = 64;
-const MAX_PINS_LEN: usize = 32 * 1024;
+const MAX_PINS_LEN: usize = 256 * 1024;
 const PINS_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -42,6 +42,13 @@ pub enum OrgRecoveryKeyTrust {
     Verified { key: OrgRecoveryPublic, seq: u64 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OwnerHandover {
+    Current,
+    Due,
+    Signed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrgView {
     pub roster: VerifiedRoster,
@@ -50,6 +57,8 @@ pub struct OrgView {
     pub first_seen: bool,
     pub replaced_owner: Option<Fingerprint>,
     pub owner_compared: bool,
+    pub handover: OwnerHandover,
+    pub policy_confirmed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +67,31 @@ struct OrgPin {
     owner_fp: Fingerprint,
     followed: bool,
     policy: (u64, Hash),
+    unconfirmed: bool,
     recovery_key: Option<(u64, Hash)>,
+    handover: Option<OrgOwnerHandover>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OrgPins {
+    pins: Vec<OrgPin>,
+    unlisted: bool,
+}
+
+impl OrgPins {
+    fn needed_keys(&self, registry: &Registry) -> Vec<Fingerprint> {
+        let history = registry.identity_history();
+        let mut needed: Vec<_> = self.pins.iter().map(|pin| pin.owner_fp).collect();
+        let oldest = match self.unlisted {
+            true => 0,
+            false => history
+                .iter()
+                .position(|key| needed.contains(key))
+                .unwrap_or(history.len()),
+        };
+        needed.extend(history[oldest..].iter().rev());
+        needed
+    }
 }
 
 impl VaultStore {
@@ -70,9 +103,9 @@ impl VaultStore {
         policy: OrgPolicy,
         recovery_key: Option<PublishedOrgRecoveryKey>,
     ) -> Result<OrgView, OrgTrustError> {
-        let mut pins = read_pins(&self.connection)?;
-        let known = pins.iter().position(|pin| pin.org == org);
-        let pinned = known.map(|index| pins[index].clone());
+        let mut saved = read_pins(&self.connection)?;
+        let known = saved.pins.iter().position(|pin| pin.org == org);
+        let pinned = known.map(|index| saved.pins[index].clone());
         let newest = roster.owner_key().fingerprint();
         let own = roster.owner() == self.own_account();
         if own && self.held_identity(newest)?.is_none() {
@@ -120,33 +153,48 @@ impl VaultStore {
                 )
             }
         };
+        let same_owner = pinned.as_ref().filter(|pin| pin.owner_fp == newest);
         advance(
-            pinned.as_ref().and_then(|pin| pin.recovery_key),
+            same_owner.and_then(|pin| pin.recovery_key),
             key_head,
             "organization recovery key",
         )?;
         let first_seen = pinned
             .as_ref()
             .is_none_or(|pin| pin.recovery_key.is_none() && key_head.is_some());
+        let signed = same_owner.and_then(|pin| pin.handover.clone());
+        let handover = match &signed {
+            _ if !own || fingerprint(&self.identity_keys()?) == newest => OwnerHandover::Current,
+            Some(_) => OwnerHandover::Signed,
+            None => OwnerHandover::Due,
+        };
         let next = OrgPin {
             org,
             owner_fp: newest,
             followed: !owner_compared,
             policy: policy_head,
+            unconfirmed: own
+                && pinned.as_ref().is_none_or(|pin| {
+                    let signed = pin.handover.as_ref().map(|signed| signed.policy().hash());
+                    match pin.policy == policy_head {
+                        true => pin.unconfirmed,
+                        false => signed != Some(policy_head.1),
+                    }
+                }),
             recovery_key: key_head,
+            handover: signed,
         };
+        let policy_confirmed = !next.unconfirmed;
         if pinned.as_ref() != Some(&next) {
             match known {
-                Some(index) => pins[index] = next,
-                None if pins.len() >= MAX_ORG_PINS => return Err(VaultError::TooLarge.into()),
-                None => pins.push(next),
+                Some(index) => saved.pins[index] = next,
+                None if saved.pins.len() >= MAX_ORG_PINS => {
+                    return Err(VaultError::TooLarge.into());
+                }
+                None => saved.pins.push(next),
             }
-            pins.sort_by_key(|pin| pin.org);
-            let owners = pins.iter().map(|pin| pin.owner_fp).collect();
-            self.apply(vec![
-                Change::Slot(ORG_PINS_SLOT, encode_pins(&pins)),
-                self.keep_identities_for_orgs(owners)?,
-            ])?;
+            saved.pins.sort_by_key(|pin| pin.org);
+            self.write_org_pins(&saved)?;
         }
         Ok(OrgView {
             roster,
@@ -155,38 +203,77 @@ impl VaultStore {
             first_seen,
             replaced_owner,
             owner_compared,
+            handover,
+            policy_confirmed,
         })
     }
 
     pub fn sign_org_handover(
-        &self,
+        &mut self,
         roster: &OrgRoster,
         policy: &OrgPolicy,
-        recovery_key: Option<&PublishedOrgRecoveryKey>,
+        held: Option<&OrgRecoveryKeyStatement>,
+        carried: Option<&OrgRecoveryPublic>,
     ) -> Result<Option<OrgOwnerHandover>, OrgTrustError> {
-        let next = self.identity_keys()?;
         let newest = roster.owner_key().fingerprint();
-        if newest == fingerprint(&next) {
+        if newest == fingerprint(&self.identity_keys()?) {
             return Ok(None);
         }
         let current = self
             .held_identity(newest)?
             .ok_or(OrgTrustError::OwnerKeyMissing)?;
-        let recovery_key = match recovery_key {
-            Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement),
-            Some(PublishedOrgRecoveryKey::Unsigned(_)) | None => None,
-        };
-        OrgOwnerHandover::sign(roster, policy, recovery_key, &current, &next)
-            .map(Some)
-            .map_err(|error| VaultError::from(error).into())
+        let mut saved = read_pins(&self.connection)?;
+        let pin = saved
+            .pins
+            .iter_mut()
+            .find(|pin| pin.org == roster.org() && pin.owner_fp == newest)
+            .ok_or(OrgTrustError::OwnerUnknown)?;
+        if let Some(signed) = &pin.handover {
+            return Ok(Some(signed.clone()));
+        }
+        let next = self.identity_after(newest)?;
+        let handover = OrgOwnerHandover::sign(roster, policy, held, carried, (&current, &next))
+            .map_err(VaultError::from)?;
+        pin.handover = Some(handover.clone());
+        pin.unconfirmed = false;
+        self.write_org_pins(&saved)?;
+        Ok(Some(handover))
+    }
+
+    fn identity_after(&self, replaced: Fingerprint) -> Result<IdentityKeys, VaultError> {
+        let history = self.registry.identity_history();
+        let later = history.iter().skip_while(|key| **key != replaced).skip(1);
+        for key in later {
+            if let Some(keys) = self.held_identity(*key)? {
+                return Ok(keys);
+            }
+        }
+        self.identity_keys()
+    }
+
+    pub fn keep_replaced_keys(&mut self, unlisted: bool) -> Result<(), VaultError> {
+        let mut saved = read_pins(&self.connection)?;
+        if saved.unlisted == unlisted {
+            return Ok(());
+        }
+        saved.unlisted = unlisted;
+        self.write_org_pins(&saved)
+    }
+
+    fn write_org_pins(&mut self, saved: &OrgPins) -> Result<(), VaultError> {
+        let slot = (*saved != OrgPins::default()).then(|| encode_pins(saved));
+        self.apply(vec![
+            slot_change(ORG_PINS_SLOT, slot),
+            self.keep_identities_for_orgs(saved.needed_keys(&self.registry))?,
+        ])
     }
 }
 
-pub(super) fn org_owner_keys(connection: &Connection) -> Result<Vec<Fingerprint>, VaultError> {
-    Ok(read_pins(connection)?
-        .into_iter()
-        .map(|pin| pin.owner_fp)
-        .collect())
+pub(super) fn org_owner_keys(
+    connection: &Connection,
+    registry: &Registry,
+) -> Result<Vec<Fingerprint>, VaultError> {
+    Ok(read_pins(connection)?.needed_keys(registry))
 }
 
 fn advance(
@@ -204,33 +291,40 @@ fn advance(
     }
 }
 
-fn read_pins(connection: &Connection) -> Result<Vec<OrgPin>, VaultError> {
+fn read_pins(connection: &Connection) -> Result<OrgPins, VaultError> {
     match db::slot(connection, ORG_PINS_SLOT)? {
         Some(bytes) => decode_pins(&bytes),
-        None => Ok(Vec::new()),
+        None => Ok(OrgPins::default()),
     }
 }
 
-fn encode_pins(pins: &[OrgPin]) -> Vec<u8> {
+fn encode_pins(saved: &OrgPins) -> Vec<u8> {
     encode(&WirePins {
         v: PINS_VERSION,
-        pins: pins
+        unlisted: saved.unlisted,
+        pins: saved
+            .pins
             .iter()
             .map(|pin| WirePin {
                 org: ByteArray::new(pin.org.0),
                 policy: WireHead::of(pin.policy),
                 followed: pin.followed,
+                handover: pin
+                    .handover
+                    .as_ref()
+                    .map(|handover| ByteBuf::from(handover.to_cbor())),
                 owner_fp: ByteArray::new(pin.owner_fp.0),
+                unconfirmed: pin.unconfirmed,
                 recovery_key: pin.recovery_key.map(WireHead::of),
             })
             .collect(),
     })
 }
 
-fn decode_pins(bytes: &[u8]) -> Result<Vec<OrgPin>, VaultError> {
+fn decode_pins(bytes: &[u8]) -> Result<OrgPins, VaultError> {
     let wire: WirePins = decode_canonical(bytes, MAX_PINS_LEN)?;
     if wire.v != PINS_VERSION
-        || wire.pins.is_empty()
+        || (wire.pins.is_empty() && !wire.unlisted)
         || wire.pins.len() > MAX_ORG_PINS
         || wire
             .pins
@@ -239,23 +333,37 @@ fn decode_pins(bytes: &[u8]) -> Result<Vec<OrgPin>, VaultError> {
     {
         return Err(VaultError::Tampered);
     }
-    Ok(wire
+    let pins = wire
         .pins
         .into_iter()
-        .map(|pin| OrgPin {
-            org: OrgId(pin.org.into_array()),
-            owner_fp: Fingerprint(pin.owner_fp.into_array()),
-            followed: pin.followed,
-            policy: pin.policy.head(),
-            recovery_key: pin.recovery_key.map(WireHead::head),
+        .map(|pin| {
+            Ok(OrgPin {
+                org: OrgId(pin.org.into_array()),
+                owner_fp: Fingerprint(pin.owner_fp.into_array()),
+                followed: pin.followed,
+                policy: pin.policy.head(),
+                unconfirmed: pin.unconfirmed,
+                recovery_key: pin.recovery_key.map(WireHead::head),
+                handover: pin
+                    .handover
+                    .map(|handover| OrgOwnerHandover::from_cbor(&handover))
+                    .transpose()
+                    .map_err(|_| VaultError::Tampered)?,
+            })
         })
-        .collect())
+        .collect::<Result<_, VaultError>>()?;
+    Ok(OrgPins {
+        pins,
+        unlisted: wire.unlisted,
+    })
 }
 
 #[derive(Serialize, Deserialize)]
 struct WirePins {
     v: u64,
     pins: Vec<WirePin>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unlisted: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -264,7 +372,11 @@ struct WirePin {
     policy: WireHead,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     followed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handover: Option<ByteBuf>,
     owner_fp: ByteArray<FINGERPRINT_LEN>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unconfirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     recovery_key: Option<WireHead>,
 }
@@ -299,7 +411,7 @@ mod tests {
     use crate::store::emergency::{MAX_RETAINED_KEYS, MAX_RETAINED_LEN};
     use crate::store::tests::{FixedKey, Fixture, fixture};
     use crate::store::{
-        EMERGENCY_KEYS_SLOT, Protection, RecoveryKey, Rotation, RotationRecovery, Unlock,
+        Change, EMERGENCY_KEYS_SLOT, Protection, RecoveryKey, Rotation, RotationRecovery, Unlock,
     };
 
     const ORG: OrgId = OrgId([0x31; ID_LEN]);
@@ -382,8 +494,8 @@ mod tests {
                 &self.roster,
                 &self.policy,
                 Some(statement),
-                &self.keys,
-                &next,
+                Some(statement.key()),
+                (&self.keys, &next),
             )
             .unwrap();
             self.take(&handover, &held);
@@ -408,7 +520,38 @@ mod tests {
     }
 
     fn pins(member: &VaultStore) -> Vec<OrgPin> {
-        read_pins(&member.connection).unwrap()
+        read_pins(&member.connection).unwrap().pins
+    }
+
+    fn sign(
+        owner: &mut VaultStore,
+        org: &Org,
+        held: Option<&PublishedOrgRecoveryKey>,
+    ) -> Result<Option<OrgOwnerHandover>, OrgTrustError> {
+        let held = match held {
+            Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement),
+            _ => None,
+        };
+        let carried = held.map(OrgRecoveryKeyStatement::key);
+        owner.sign_org_handover(&org.roster, &org.policy, held, carried)
+    }
+
+    fn retained(store: &VaultStore) -> Option<usize> {
+        db::slot(&store.connection, EMERGENCY_KEYS_SLOT)
+            .unwrap()
+            .map(|bytes| bytes.len())
+    }
+
+    fn owner(key: &FixedKey) -> (Fixture, VaultStore, RecoveryKey, Org) {
+        let (fixture, mut owner) = member(key);
+        let recovery_key = owner.create_recovery_key().unwrap();
+        owner.mark_recovery_key_displayed().unwrap();
+        let org = Org::owned_with(owner.own_account(), owner.identity_keys().unwrap());
+        (fixture, owner, recovery_key, org)
+    }
+
+    fn own_fingerprint(owner: &VaultStore) -> Fingerprint {
+        fingerprint(&owner.identity_keys().unwrap())
     }
 
     const KEY_ROLLBACK: OrgTrustError = OrgTrustError::Rollback("organization recovery key");
@@ -634,8 +777,10 @@ mod tests {
             unreachable!()
         };
         let thief = IdentityKeys::generate().unwrap();
+        let carried = Some(statement.key());
+        let signers = (&org.keys, &thief);
         let theft =
-            OrgOwnerHandover::sign(&roster, &policy, Some(statement), &org.keys, &thief).unwrap();
+            OrgOwnerHandover::sign(&roster, &policy, Some(statement), carried, signers).unwrap();
         let late_policy = org.next_policy();
         let late_key = org.signed(3);
         org.receive(&mut member, Some(first), Some(held.clone()))
@@ -681,69 +826,180 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_keeps_the_replaced_key_until_the_organization_has_the_new_one() {
+    fn the_owner_keeps_replaced_keys_and_hands_over_one_key_change_at_a_time() {
         let key = FixedKey::fixed();
-        let (fixture, mut owner) = member(&key);
-        let recovery_key = owner.create_recovery_key().unwrap();
-        owner.mark_recovery_key_displayed().unwrap();
-        let mut org = Org::owned_with(owner.own_account(), owner.identity_keys().unwrap());
-        let held = org.signed(1);
+        let (fixture, mut owner, recovery_key, mut org) = owner(&key);
+        let mut held = org.signed(1);
         let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
         assert!(view.owner_compared);
-        assert_eq!(
-            owner.sign_org_handover(&org.roster, &org.policy, Some(&held)),
-            Ok(None)
-        );
+        assert_eq!(view.handover, OwnerHandover::Current);
+        assert_eq!(sign(&mut owner, &org, Some(&held)), Ok(None));
         rotate(&mut owner, &key, &recovery_key);
+        let second = own_fingerprint(&owner);
+        rotate(&mut owner, &key, &recovery_key);
+        let third = own_fingerprint(&owner);
+        drop(owner);
+        let mut owner = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert!(retained(&owner).unwrap() / 2 * MAX_RETAINED_KEYS <= MAX_RETAINED_LEN);
+        for next in [second, third] {
+            let replaced = org.fingerprint();
+            let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
+            assert_eq!(view.handover, OwnerHandover::Due);
+            let handover = sign(&mut owner, &org, Some(&held)).unwrap().unwrap();
+            assert_eq!(handover.entry().fingerprint(), next);
+            org.take(&handover, &held);
+            let renewed = handover.recovery_key().cloned().unwrap();
+            held = PublishedOrgRecoveryKey::Signed(renewed);
+            let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
+            assert_eq!(
+                (view.replaced_owner, view.owner_compared),
+                (Some(replaced), true)
+            );
+        }
+        assert_eq!(sign(&mut owner, &org, Some(&held)), Ok(None));
+        assert_eq!(retained(&owner), None);
+    }
+
+    #[test]
+    fn a_signed_handover_survives_a_restart_and_later_key_changes_and_is_never_signed_anew() {
+        let key = FixedKey::fixed();
+        let (fixture, mut owner, recovery_key, mut org) = owner(&key);
+        let held = org.signed(1);
+        org.receive(&mut owner, None, Some(held.clone())).unwrap();
+        rotate(&mut owner, &key, &recovery_key);
+        let second = own_fingerprint(&owner);
+        org.receive(&mut owner, None, Some(held.clone())).unwrap();
+        let signed = sign(&mut owner, &org, Some(&held)).unwrap().unwrap();
         rotate(&mut owner, &key, &recovery_key);
         drop(owner);
         let mut owner = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
         let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
-        assert_eq!((view.replaced_owner, view.owner_compared), (None, true));
-        let unsigned = owner
-            .sign_org_handover(&org.roster, &org.policy, Some(&org.unsigned()))
-            .unwrap()
-            .unwrap();
-        assert_eq!(unsigned.recovery_key(), None);
-        let handover = owner
-            .sign_org_handover(&org.roster, &org.policy, Some(&held))
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            handover.entry().fingerprint(),
-            fingerprint(&owner.identity_keys().unwrap())
-        );
-        let retained = |store: &VaultStore| {
-            db::slot(&store.connection, EMERGENCY_KEYS_SLOT)
-                .unwrap()
-                .map(|bytes| bytes.len())
-        };
-        assert!(retained(&owner).unwrap() * MAX_RETAINED_KEYS <= MAX_RETAINED_LEN);
-        let first = org.fingerprint();
-        org.take(&handover, &held);
-        let renewed = handover
+        assert_eq!(view.handover, OwnerHandover::Signed);
+        for carried in [Some(OrgRecoveryKey::generate(ORG).unwrap()), None] {
+            let carried = carried.as_ref().map(OrgRecoveryKey::public);
+            assert_eq!(
+                owner.sign_org_handover(&org.roster, &org.policy, None, carried),
+                Ok(Some(signed.clone()))
+            );
+        }
+        org.take(&signed, &held);
+        let renewed = signed
             .recovery_key()
             .cloned()
             .map(PublishedOrgRecoveryKey::Signed);
-        let view = org.receive(&mut owner, None, renewed).unwrap();
-        assert_eq!(
-            (view.replaced_owner, view.owner_compared),
-            (Some(first), true)
+        let view = org.receive(&mut owner, None, renewed.clone()).unwrap();
+        assert_eq!(view.handover, OwnerHandover::Due);
+        assert!(view.policy_confirmed);
+        assert_eq!(pins(&owner)[0].handover, None);
+        let next = sign(&mut owner, &org, renewed.as_ref()).unwrap().unwrap();
+        assert_eq!(next.entry().previous(), Some(second));
+        assert_eq!(next.entry().fingerprint(), own_fingerprint(&owner));
+    }
+
+    #[test]
+    fn a_policy_this_device_did_not_confirm_stays_unconfirmed_until_it_is_signed() {
+        let key = FixedKey::fixed();
+        let (_fixture, mut owner, recovery_key, mut org) = owner(&key);
+        for _ in 0..2 {
+            let view = org.receive(&mut owner, None, None).unwrap();
+            assert!(!view.policy_confirmed);
+        }
+        rotate(&mut owner, &key, &recovery_key);
+        org.receive(&mut owner, None, None).unwrap();
+        sign(&mut owner, &org, None).unwrap().unwrap();
+        assert!(
+            org.receive(&mut owner, None, None)
+                .unwrap()
+                .policy_confirmed
         );
+        org.policy = org.next_policy();
+        for _ in 0..2 {
+            let view = org.receive(&mut owner, None, None).unwrap();
+            assert!(!view.policy_confirmed);
+        }
+        let (_other, mut reader) = member(&key);
+        let view = org.receive(&mut reader, Some(org.fingerprint()), None);
+        assert!(view.unwrap().policy_confirmed);
+    }
+
+    #[test]
+    fn a_new_owner_key_may_drop_the_recovery_key_and_start_again_at_the_first_version() {
+        let key = FixedKey::fixed();
+        let (_fixture, mut follower) = member(&key);
+        let (_other, mut late) = member(&key);
+        let mut org = Org::owned_by(1);
+        let first = Some(org.fingerprint());
+        for member in [&mut follower, &mut late] {
+            org.receive(member, first, Some(org.signed(u64::MAX)))
+                .unwrap();
+            assert_eq!(org.receive(member, None, None), Err(KEY_ROLLBACK));
+        }
+        let PublishedOrgRecoveryKey::Signed(top) = org.signed(u64::MAX) else {
+            unreachable!()
+        };
+        let next = IdentityKeys::generate().unwrap();
+        let signers = (&org.keys, &next);
+        let handover =
+            OrgOwnerHandover::sign(&org.roster, &org.policy, Some(&top), None, signers).unwrap();
+        org.take(&handover, &PublishedOrgRecoveryKey::Signed(top));
+        org.keys = next;
+        let view = org.receive(&mut follower, None, None).unwrap();
+        assert_eq!(view.recovery_key, OrgRecoveryKeyTrust::Missing);
+        for member in [&mut follower, &mut late] {
+            let view = org.receive(member, None, Some(org.signed(1))).unwrap();
+            assert!(matches!(
+                view.recovery_key,
+                OrgRecoveryKeyTrust::Verified { seq: 1, .. }
+            ));
+            assert_eq!(org.receive(member, None, None), Err(KEY_ROLLBACK));
+        }
+    }
+
+    #[test]
+    fn replaced_keys_stay_while_the_organization_list_is_unknown_but_not_without_bound() {
+        let key = FixedKey::fixed();
+        let (fixture, mut owner, recovery_key, org) = owner(&key);
+        owner.keep_replaced_keys(true).unwrap();
+        rotate(&mut owner, &key, &recovery_key);
+        rotate(&mut owner, &key, &recovery_key);
+        drop(owner);
+        let mut owner = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
+        assert!(owner.held_identity(org.fingerprint()).unwrap().is_some());
+        org.receive(&mut owner, None, Some(org.signed(1))).unwrap();
+        owner.keep_replaced_keys(false).unwrap();
+        assert!(owner.held_identity(org.fingerprint()).unwrap().is_some());
+        owner.keep_replaced_keys(true).unwrap();
+        let mut newest = org.fingerprint();
+        for _ in 0..MAX_RETAINED_KEYS {
+            newest = own_fingerprint(&owner);
+            rotate(&mut owner, &key, &recovery_key);
+        }
+        for kept in [org.fingerprint(), newest] {
+            assert!(owner.held_identity(kept).unwrap().is_some());
+        }
+        assert!(retained(&owner).unwrap() <= MAX_RETAINED_LEN);
+    }
+
+    #[test]
+    fn keys_kept_for_an_unknown_list_go_away_once_it_shows_no_organization() {
+        let key = FixedKey::fixed();
+        let (_fixture, mut owner, recovery_key, _) = owner(&key);
+        owner.keep_replaced_keys(true).unwrap();
+        rotate(&mut owner, &key, &recovery_key);
+        assert!(retained(&owner).is_some());
+        owner.keep_replaced_keys(false).unwrap();
         assert_eq!(retained(&owner), None);
+        assert_eq!(db::slot(&owner.connection, ORG_PINS_SLOT), Ok(None));
     }
 
     #[test]
     fn a_lost_owner_key_signs_nothing_and_a_stranger_in_my_account_is_refused() {
         let key = FixedKey::fixed();
-        let (_fixture, mut owner) = member(&key);
-        let recovery_key = owner.create_recovery_key().unwrap();
-        owner.mark_recovery_key_displayed().unwrap();
-        let org = Org::owned_with(owner.own_account(), owner.identity_keys().unwrap());
+        let (_fixture, mut owner, recovery_key, org) = owner(&key);
         rotate(&mut owner, &key, &recovery_key);
         let held = org.signed(1);
         assert_eq!(
-            owner.sign_org_handover(&org.roster, &org.policy, Some(&held)),
+            sign(&mut owner, &org, Some(&held)),
             Err(OrgTrustError::OwnerKeyMissing)
         );
         for given in [None, Some(org.fingerprint())] {
@@ -772,21 +1028,34 @@ mod tests {
 
     #[test]
     fn pins_are_bounded_and_refuse_a_damaged_slot() {
+        let org = Org::owned_by(1);
+        let next = IdentityKeys::generate().unwrap();
+        let signers = (&org.keys, &next);
+        let ork = Some(org.ork.public());
+        let handover =
+            OrgOwnerHandover::sign(&org.roster, &org.policy, None, ork, signers).unwrap();
         let pin = |org: u8| OrgPin {
             org: OrgId([org; ID_LEN]),
             owner_fp: Fingerprint([org; FINGERPRINT_LEN]),
             followed: org.is_multiple_of(3),
             policy: (1, [org; KEY_LEN]),
+            unconfirmed: org.is_multiple_of(5),
             recovery_key: org.is_multiple_of(2).then_some((2, [org; KEY_LEN])),
+            handover: Some(handover.clone()),
         };
-        let full: Vec<_> = (0..MAX_ORG_PINS as u8).map(pin).collect();
+        let saved = |pins: Vec<OrgPin>, unlisted| OrgPins { pins, unlisted };
+        let full = saved((0..MAX_ORG_PINS as u8).map(pin).collect(), true);
         let encoded = encode_pins(&full);
         assert!(encoded.len() <= MAX_PINS_LEN);
-        assert_eq!(decode_pins(&encoded), Ok(full.clone()));
+        assert_eq!(decode_pins(&encoded), Ok(full));
+        assert_eq!(
+            decode_pins(&encode_pins(&saved(Vec::new(), true))),
+            Ok(saved(Vec::new(), true))
+        );
         let over: Vec<_> = (0..=MAX_ORG_PINS as u8).map(pin).collect();
         for refused in [Vec::new(), over, vec![pin(2), pin(1)], vec![pin(1), pin(1)]] {
             assert_eq!(
-                decode_pins(&encode_pins(&refused)),
+                decode_pins(&encode_pins(&saved(refused, false))),
                 Err(VaultError::Tampered)
             );
         }
@@ -802,7 +1071,7 @@ mod tests {
         member
             .apply(vec![Change::Slot(
                 ORG_PINS_SLOT,
-                encode_pins(&(64..128).map(pin).collect::<Vec<_>>()),
+                encode_pins(&saved((64..128).map(pin).collect(), false)),
             )])
             .unwrap();
         assert_eq!(

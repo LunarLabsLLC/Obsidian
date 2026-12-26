@@ -11,8 +11,9 @@ use obsidian_keys::{
     OrgRecoveryKeyStatement, OrgRoster, PolicyRules, PublishedOrgRecoveryKey,
 };
 use obsidian_sync::org::{OrgGroupCreateRequest, OrgGroupId};
-use obsidian_sync::org_owner::{HandOver, OrgError};
-use obsidian_vault::OrgTrustError;
+use obsidian_sync::org_owner::{Confirmed, HandOver, OrgError, RecoveryKeyChoice, Unconfirmed};
+use obsidian_sync::session::SessionError;
+use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView};
 
 const LOOSER: PolicyRules = PolicyRules {
     mfa_required: false,
@@ -116,13 +117,45 @@ impl Org {
     }
 
     fn hand_over(&mut self, session: &mut Session<Wire<'_>>) -> Result<HandOver, OrgError> {
-        let confirmed = Some(self.ork.public().fingerprint());
-        session.hand_over_org(
-            &self.owner.client,
-            &mut self.owner.store,
-            self.id,
-            confirmed,
-        )
+        let kept = self.ork.public().fingerprint();
+        self.hand_over_with(session, Some(RecoveryKeyChoice::Keep(kept)))
+    }
+
+    fn hand_over_with(
+        &mut self,
+        session: &mut Session<Wire<'_>>,
+        recovery_key: Option<RecoveryKeyChoice>,
+    ) -> Result<HandOver, OrgError> {
+        let confirmed = Confirmed {
+            recovery_key,
+            policy: Some(self.published(session).policy.hash()),
+        };
+        self.offer(session, &confirmed)
+    }
+
+    fn offer(
+        &mut self,
+        session: &mut Session<Wire<'_>>,
+        confirmed: &Confirmed,
+    ) -> Result<HandOver, OrgError> {
+        let owner = &mut self.owner;
+        session.hand_over_org(&owner.client, &mut owner.store, self.id, confirmed)
+    }
+
+    fn check_own(&mut self, session: &mut Session<Wire<'_>>) {
+        let owner = &mut self.owner;
+        session
+            .check_org(&owner.client, &mut owner.store, self.id, None)
+            .unwrap();
+    }
+
+    fn check(&self, session: &mut Session<Wire<'_>>, device: &mut Device) -> OrgView {
+        let first = self.published(session).roster.owner_key().fingerprint();
+        session
+            .check_org(&device.client, &mut device.store, self.id, Some(first))
+            .unwrap()
+            .unwrap()
+            .1
     }
 
     fn send(
@@ -148,8 +181,11 @@ fn signed_handover(
         &published.roster,
         &published.policy,
         published.statement.as_ref(),
-        current,
-        next,
+        published
+            .statement
+            .as_ref()
+            .map(OrgRecoveryKeyStatement::key),
+        (current, next),
     )
     .unwrap()
 }
@@ -206,13 +242,13 @@ fn the_owner_hands_over_after_a_key_change_and_a_member_follows() {
         let unchanged = check(&mut session, None);
         assert_eq!(unchanged.replaced_owner, None);
 
-        for confirmed in [None, Some(first)] {
-            let held = session
-                .hand_over_org(&org.owner.client, &mut org.owner.store, org.id, confirmed)
-                .unwrap();
+        for confirmed in [None, Some(RecoveryKeyChoice::Keep(first))] {
             assert_eq!(
-                held,
-                HandOver::ConfirmRecoveryKey(org.ork.public().fingerprint())
+                org.hand_over_with(&mut session, confirmed).unwrap(),
+                HandOver::Confirm(Unconfirmed {
+                    recovery_key: Some(org.ork.public().fingerprint()),
+                    policy: None,
+                })
             );
         }
         assert_eq!(key_changes(h), 0);
@@ -287,11 +323,6 @@ fn a_leaked_old_key_a_stranger_or_a_changed_handover_moves_nothing() {
                 404
             );
         }
-        let without_key = OrgOwnerHandover::sign(&before.roster, &before.policy, None, &old, &next);
-        assert_eq!(
-            refusal(&org.send(&mut session, &org.owner, without_key.unwrap().to_cbor())).0,
-            409
-        );
         let skipped = Published {
             policy: before
                 .policy
@@ -358,7 +389,7 @@ fn several_key_changes_are_handed_over_one_by_one_or_together() {
         rotate_keys(&mut session, &mut org.owner);
         assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
         let newest = org.published(&mut session).roster.owner_key().clone();
-        assert_eq!((newest.seq(), key_changes(h)), (4, 3));
+        assert_eq!((newest.seq(), key_changes(h)), (5, 4));
         let (_, view) = session
             .check_org(client, store, org.id, None)
             .unwrap()
@@ -422,12 +453,12 @@ fn another_owner_device_finishes_only_if_it_knew_the_organization_before() {
             }
             rotate_keys(&mut session, &mut org.owner);
             sync(&mut session, &mut second).unwrap();
-            let handed = session.hand_over_org(
-                &second.client,
-                &mut second.store,
-                org.id,
-                Some(org.ork.public().fingerprint()),
-            );
+            let confirmed = Confirmed {
+                recovery_key: Some(RecoveryKeyChoice::Keep(org.ork.public().fingerprint())),
+                policy: Some(org.published(&mut session).policy.hash()),
+            };
+            let handed =
+                session.hand_over_org(&second.client, &mut second.store, org.id, &confirmed);
             if knew {
                 assert!(matches!(handed, Ok(HandOver::Done(_))));
                 assert_eq!(org.hand_over(&mut session).unwrap(), HandOver::Current);
@@ -455,9 +486,7 @@ fn an_unsigned_or_missing_recovery_key_is_not_carried_over() {
                 .unwrap();
             }
             rotate_keys(&mut session, &mut org.owner);
-            let handed = session
-                .hand_over_org(&org.owner.client, &mut org.owner.store, org.id, None)
-                .unwrap();
+            let handed = org.hand_over_with(&mut session, None).unwrap();
             assert!(matches!(handed, HandOver::Done(_)));
             let key = get_key(&mut session, &org.owner, org.id);
             if unsigned {
@@ -530,11 +559,9 @@ fn a_key_change_waits_for_the_organization_list_but_not_for_an_older_server() {
     }
     rotate_keys(&mut session, &mut org.owner);
     assert_eq!(org.owner.store.epoch(), epoch + 1);
+    reopen(&mut org.owner);
     session.transport.intercept = None;
-    assert_eq!(
-        org.hand_over(&mut session),
-        Err(OrgError::Trust(OrgTrustError::OwnerKeyMissing))
-    );
+    assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
 }
 
 #[test]
@@ -573,4 +600,385 @@ fn a_member_reading_during_the_handover_reads_again() {
             None => assert_eq!(checked.unwrap().unwrap().1.replaced_owner, Some(first)),
         }
     }
+}
+
+fn events_of(h: &Harness, name: &str) -> usize {
+    let events = org_events(h);
+    events.iter().filter(|event| *event == name).count()
+}
+
+#[test]
+fn a_recovery_key_version_rises_by_one_and_never_blocks_the_handover() {
+    both(|h| {
+        let mut session = h.session();
+        let mut org = Org::without_key(h, &mut session);
+        let before = org.published(&mut session);
+        for (seq, status) in [
+            (2, 409),
+            (u64::MAX, 409),
+            (1, 204),
+            (3, 409),
+            (u64::MAX, 409),
+            (2, 204),
+        ] {
+            let statement = org.statement(&before, seq);
+            assert_eq!(org.put_key(&mut session, &statement).status, status);
+        }
+        rotate_keys(&mut session, &mut org.owner);
+        assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
+
+        let top = org.statement(&org.published(&mut session), u64::MAX);
+        h.rt.block_on(
+            sqlx::query("UPDATE organizations SET recovery_key = $1 WHERE id = $2")
+                .bind(top.to_cbor())
+                .bind(org.id.0.to_vec())
+                .execute(&h.server.state.db),
+        )
+        .unwrap();
+        rotate_keys(&mut session, &mut org.owner);
+        assert!(org.hand_over(&mut session).is_err());
+        let removed = org.hand_over_with(&mut session, Some(RecoveryKeyChoice::Remove));
+        assert!(matches!(removed, Ok(HandOver::Done(_))));
+        let first = org.statement(&org.published(&mut session), 1);
+        assert_eq!(org.put_key(&mut session, &first).status, 204);
+    });
+}
+
+#[test]
+fn an_owner_replaces_or_removes_a_foreign_recovery_key_while_handing_over() {
+    both(|h| {
+        for replace in [true, false] {
+            let mut session = h.session();
+            let mut org = Org::new(h, &mut session);
+            let mut member = org.member(h, &mut session);
+            org.check(&mut session, &mut member.dev);
+            let before = org.published(&mut session);
+            let foreign = OrgRecoveryKey::generate(org.id).unwrap();
+            let genuine = std::mem::replace(&mut org.ork, foreign);
+            let planted = org.statement(&before, 2);
+            assert_eq!(org.put_key(&mut session, &planted).status, 204);
+            let enrolment = member.enrolment(&org.ork, &before.policy);
+            assert_eq!(enrol(&mut session, &member.dev, &enrolment).status, 201);
+            rotate_keys(&mut session, &mut org.owner);
+            let late = member.enrolment(&org.ork, &before.policy);
+            assert_eq!(
+                refusal(&enrol(&mut session, &member.dev, &late)),
+                (403, "forbidden".to_owned())
+            );
+            let Ok(HandOver::Confirm(shown)) = org.hand_over_with(&mut session, None) else {
+                panic!("the planted recovery key was not shown");
+            };
+            assert_eq!(shown.recovery_key, Some(org.ork.public().fingerprint()));
+
+            let count = |name| events_of(h, name);
+            let changes = ["org.recovery.key.rotated", "org.recovery.key.removed"];
+            let logged = changes.map(count);
+            let (choice, expected) = match replace {
+                true => (
+                    RecoveryKeyChoice::Replace(Box::new(genuine.public().clone())),
+                    OrgRecoveryKeyTrust::Verified {
+                        key: genuine.public().clone(),
+                        seq: 3,
+                    },
+                ),
+                false => (RecoveryKeyChoice::Remove, OrgRecoveryKeyTrust::Missing),
+            };
+            let handed = org.hand_over_with(&mut session, Some(choice)).unwrap();
+            assert!(matches!(handed, HandOver::Done(_)));
+            let expected_changes = [
+                logged[0] + usize::from(replace),
+                logged[1] + usize::from(!replace),
+            ];
+            assert_eq!(changes.map(count), expected_changes);
+            assert_eq!(
+                superseded(&enrolments(&mut session, &org.owner, org.id)),
+                [(enrolment.id().0, true)]
+            );
+            let after = org.published(&mut session);
+            let refused = member.enrolment(&org.ork, &after.policy);
+            assert_eq!(refusal(&enrol(&mut session, &member.dev, &refused)).0, 409);
+            let (client, store) = (&member.dev.client, &mut member.dev.store);
+            let (_, view) = session
+                .check_org(client, store, org.id, None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(view.recovery_key, expected);
+            if replace {
+                let enrolment = member.enrolment(&genuine, &after.policy);
+                assert_eq!(enrol(&mut session, &member.dev, &enrolment).status, 201);
+            }
+            h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_repeated_handover_that_differs_from_the_stored_one_is_a_conflict() {
+    both(|h| {
+        let mut session = h.session();
+        let mut org = Org::new(h, &mut session);
+        let old = org.owner.store.identity_keys().unwrap();
+        let before = org.published(&mut session);
+        rotate_keys(&mut session, &mut org.owner);
+        let next = org.owner.store.identity_keys().unwrap();
+        let handover = signed_handover(&before, &old, &next);
+        let mut send = |handover: &OrgOwnerHandover| {
+            org.send(&mut session, &org.owner, handover.to_cbor())
+                .status
+        };
+        assert_eq!(send(&handover), 200);
+        assert_eq!(send(&handover), 200);
+        let another = OrgRecoveryKey::generate(org.id).unwrap();
+        for carried in [Some(another.public()), None] {
+            let altered = OrgOwnerHandover::sign(
+                &before.roster,
+                &before.policy,
+                before.statement.as_ref(),
+                carried,
+                (&old, &next),
+            );
+            assert_eq!(send(&altered.unwrap()), 409);
+        }
+        let after = org.published(&mut session);
+        assert_eq!(after.statement.as_ref(), handover.recovery_key());
+        let later = after
+            .policy
+            .advance(LOOSER, (&next, after.roster.owner_key()))
+            .unwrap();
+        assert_eq!(put_policy(&mut session, &org.owner, &later).status, 200);
+        let repeated = org.send(&mut session, &org.owner, handover.to_cbor());
+        assert_eq!(refusal(&repeated).0, 409);
+        assert_eq!(key_changes(h), 1);
+    });
+}
+
+#[test]
+fn an_unreadable_or_untrusted_organization_stops_the_key_change() {
+    let h = Harness::sqlite();
+    for (ending, body) in [
+        ("/policy", vec![0xa0]),
+        ("/members", vec![0xa0]),
+        ("/recovery/key", vec![0xa0]),
+        ("/recovery/key", Vec::new()),
+    ] {
+        let mut session = h.session();
+        let mut org = Org::new(&h, &mut session);
+        org.check_own(&mut session);
+        let missing = body.is_empty();
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            match request.method == HttpMethod::Get && request.url.contains(ending) {
+                true => HttpResponse {
+                    status: if missing { 404 } else { 200 },
+                    body: body.clone(),
+                },
+                false => response,
+            }
+        }));
+        let epoch = org.owner.store.epoch();
+        let refused = session.rotate_keys(
+            &mut org.owner.client,
+            &mut org.owner.store,
+            super::epochs::rotation(),
+            None,
+            None,
+        );
+        assert!(
+            matches!(refused, Err(SessionError::Organization(_))),
+            "{ending}: {refused:?}"
+        );
+        assert_eq!(org.owner.store.epoch(), epoch);
+        session.transport.tamper = None;
+        rotate_keys(&mut session, &mut org.owner);
+        assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
+    }
+}
+
+#[test]
+fn a_listed_organization_the_server_then_hides_does_not_cost_the_old_key() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let mut org = Org::new(&h, &mut session);
+    session.transport.tamper = Some(Box::new(|request, response| {
+        match request.method == HttpMethod::Get && request.url.ends_with("/members") {
+            true => HttpResponse {
+                status: 404,
+                body: Vec::new(),
+            },
+            false => response,
+        }
+    }));
+    rotate_keys(&mut session, &mut org.owner);
+    rotate_keys(&mut session, &mut org.owner);
+    session.transport.tamper = None;
+    assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
+}
+
+#[test]
+fn a_policy_the_owner_did_not_confirm_is_shown_before_it_is_signed_again() {
+    both(|h| {
+        let mut session = h.session();
+        let mut org = Org::without_key(h, &mut session);
+        org.check_own(&mut session);
+        rotate_keys(&mut session, &mut org.owner);
+        let nothing = Confirmed::default();
+        let first = org.offer(&mut session, &nothing).unwrap();
+        assert!(matches!(first, HandOver::Confirm(_)), "{first:?}");
+        let handed = org.hand_over_with(&mut session, None).unwrap();
+        assert!(matches!(handed, HandOver::Done(_)));
+
+        rotate_keys(&mut session, &mut org.owner);
+        let handed = org.offer(&mut session, &nothing).unwrap();
+        assert!(matches!(handed, HandOver::Done(_)), "{handed:?}");
+
+        let before = org.published(&mut session);
+        let old = org.owner.store.identity_keys().unwrap();
+        let looser = before
+            .policy
+            .advance(LOOSER, (&old, before.roster.owner_key()))
+            .unwrap();
+        assert_eq!(put_policy(&mut session, &org.owner, &looser).status, 200);
+        rotate_keys(&mut session, &mut org.owner);
+        reopen(&mut org.owner);
+        let shown = HandOver::Confirm(Unconfirmed {
+            recovery_key: None,
+            policy: Some((looser.hash(), LOOSER)),
+        });
+        let changes = key_changes(h);
+        for policy in [None, Some(before.policy.hash())] {
+            let confirmed = Confirmed {
+                recovery_key: None,
+                policy,
+            };
+            assert_eq!(org.offer(&mut session, &confirmed), Ok(shown.clone()));
+        }
+        assert_eq!(key_changes(h), changes);
+        let handed = org.hand_over_with(&mut session, None).unwrap();
+        assert!(matches!(handed, HandOver::Done(_)));
+    });
+}
+
+fn follow(
+    device: &mut Device,
+    org: OrgId,
+    roster: &OrgRoster,
+    policy: &OrgPolicy,
+    statement: Option<&OrgRecoveryKeyStatement>,
+) -> Result<OrgView, OrgTrustError> {
+    let key = statement.cloned().map(PublishedOrgRecoveryKey::Signed);
+    device
+        .store
+        .receive_org(org, None, roster, policy.clone(), key)
+}
+
+#[test]
+fn a_server_that_withheld_a_handover_cannot_split_members_later() {
+    use std::sync::{Arc, Mutex};
+    both(|h| {
+        for changed_by_another_device in [false, true] {
+            let mut session = h.session();
+            let mut org = Org::new(h, &mut session);
+            let mut member = org.member(h, &mut session);
+            org.check(&mut session, &mut member.dev);
+            let mut second = pair(&mut session, &mut org.owner);
+            org.check(&mut session, &mut second);
+            let before = org.published(&mut session);
+            rotate_keys(&mut session, &mut org.owner);
+            sync(&mut session, &mut second).unwrap();
+
+            let sent = Arc::new(Mutex::new(None));
+            let seen = sent.clone();
+            let mut dropping = h.session();
+            dropping.transport.intercept = Some(Box::new(move |request| {
+                owner_key_put(request).then(|| {
+                    *seen.lock().unwrap() = Some(request.body.clone());
+                    HttpResponse {
+                        status: 502,
+                        body: Vec::new(),
+                    }
+                })
+            }));
+            assert!(org.hand_over(&mut dropping).is_err());
+            let withheld = sent.lock().unwrap().take().unwrap();
+            let withheld = OrgOwnerHandover::from_cbor(&withheld).unwrap();
+            reopen(&mut org.owner);
+
+            if changed_by_another_device {
+                rotate_keys(&mut session, &mut second);
+                sync(&mut session, &mut org.owner).unwrap();
+                std::mem::swap(&mut second, &mut org.owner);
+            } else {
+                rotate_keys(&mut session, &mut org.owner);
+                reopen(&mut org.owner);
+            }
+            assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
+            let real = org.published(&mut session);
+            assert!(real.roster.names_owner_key(withheld.entry().fingerprint()));
+
+            let held = before.statement.as_ref();
+            let shown = before
+                .roster
+                .hand_over(&before.policy, held, &withheld)
+                .unwrap();
+            let device = &mut member.dev;
+            let carried = withheld.recovery_key();
+            follow(device, org.id, &shown, withheld.policy(), carried).unwrap();
+            let statement = real.statement.as_ref();
+            let view = follow(device, org.id, &real.roster, &real.policy, statement).unwrap();
+            assert_eq!(view.replaced_owner, Some(withheld.entry().fingerprint()));
+        }
+    });
+}
+
+#[test]
+fn a_signed_handover_is_finished_unchanged_before_the_next_one() {
+    both(|h| {
+        let mut session = h.session();
+        let mut org = Org::new(h, &mut session);
+        rotate_keys(&mut session, &mut org.owner);
+        let mut dropping = h.session();
+        dropping.transport.intercept = Some(Box::new(|request| {
+            owner_key_put(request).then(|| HttpResponse {
+                status: 502,
+                body: Vec::new(),
+            })
+        }));
+        assert!(org.hand_over(&mut dropping).is_err());
+        rotate_keys(&mut session, &mut org.owner);
+        reopen(&mut org.owner);
+        let shown = org.offer(&mut session, &Confirmed::default()).unwrap();
+        assert_eq!(key_changes(h), 1);
+        assert_eq!(
+            shown,
+            HandOver::Confirm(Unconfirmed {
+                recovery_key: Some(org.ork.public().fingerprint()),
+                policy: None,
+            })
+        );
+        let removed = org.hand_over_with(&mut session, Some(RecoveryKeyChoice::Remove));
+        assert!(matches!(removed, Ok(HandOver::Done(_))));
+        assert_eq!(key_changes(h), 2);
+        assert!(org.published(&mut session).statement.is_none());
+    });
+}
+
+#[test]
+fn a_server_that_confirms_a_handover_without_storing_it_is_not_believed() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let mut org = Org::new(&h, &mut session);
+    rotate_keys(&mut session, &mut org.owner);
+    let mut lying = h.session();
+    lying.transport.intercept = Some(Box::new(|request| {
+        owner_key_put(request).then(|| HttpResponse {
+            status: 200,
+            body: Vec::new(),
+        })
+    }));
+    assert_eq!(
+        org.hand_over(&mut lying),
+        Err(OrgError::Trust(OrgTrustError::Rollback(
+            "organization owner key"
+        )))
+    );
+    assert!(matches!(org.hand_over(&mut session), Ok(HandOver::Done(_))));
 }

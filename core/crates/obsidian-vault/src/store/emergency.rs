@@ -267,7 +267,7 @@ impl VaultStore {
             &self.user_key,
             self.registry.account(),
             None,
-            &wanted_keys(&pins, org_owner_keys(&self.connection)?),
+            &wanted_keys(&pins, org_owner_keys(&self.connection, &self.registry)?),
             &self.user_key,
         )?;
         self.apply(vec![
@@ -286,7 +286,10 @@ impl VaultStore {
             &self.user_key,
             self.registry.account(),
             Some((self.registry.epoch(), &self.keyring)),
-            &wanted_keys(&read_pins(connection)?, org_owner_keys(connection)?),
+            &wanted_keys(
+                &read_pins(connection)?,
+                org_owner_keys(connection, &self.registry)?,
+            ),
             next,
         )?;
         match retained {
@@ -438,9 +441,10 @@ pub(super) fn open_items(
     Ok(items)
 }
 
-fn wanted_keys(pins: &[EmergencyPin], mut org_owners: Vec<Fingerprint>) -> Vec<Fingerprint> {
-    org_owners.extend(pins.iter().map(|pin| pin.contact_fp));
-    org_owners
+fn wanted_keys(pins: &[EmergencyPin], org_owners: Vec<Fingerprint>) -> Vec<Fingerprint> {
+    let mut wanted: Vec<_> = pins.iter().map(|pin| pin.contact_fp).collect();
+    wanted.extend(org_owners);
+    wanted
 }
 
 pub(super) fn fingerprint(keys: &IdentityKeys) -> Fingerprint {
@@ -451,7 +455,7 @@ fn fingerprint_of(keyring: &Keyring) -> Result<Fingerprint, VaultError> {
     Ok(fingerprint(&keyring.identity_keys()?))
 }
 
-fn slot_change(name: &'static str, bytes: Option<Vec<u8>>) -> Change {
+pub(super) fn slot_change(name: &'static str, bytes: Option<Vec<u8>>) -> Change {
     match bytes {
         Some(bytes) => Change::Slot(name, bytes),
         None => Change::DeleteSlot(name),
@@ -470,12 +474,22 @@ fn retained_slot(
     if let Some((epoch, keyring)) = retiring {
         candidates.push((epoch, keyring.for_emergency_retention()?));
     }
-    let mut keys: Vec<WireRetainedKey> = Vec::new();
+    let mut kept = BTreeMap::new();
     for (epoch, keyring) in candidates {
         let fingerprint = fingerprint_of(&keyring)?;
-        if keys.iter().any(|kept| kept.epoch == epoch) || !wanted.contains(&fingerprint) {
-            continue;
+        if let Some(rank) = wanted.iter().position(|key| *key == fingerprint) {
+            kept.entry(epoch).or_insert((rank, keyring));
         }
+    }
+    while kept.len() > MAX_RETAINED_KEYS {
+        let last = kept.iter().max_by_key(|(_, (rank, _))| *rank);
+        let Some(epoch) = last.map(|(epoch, _)| *epoch) else {
+            break;
+        };
+        kept.remove(&epoch);
+    }
+    let mut keys: Vec<WireRetainedKey> = Vec::new();
+    for (epoch, (_, keyring)) in kept {
         let sealed =
             keyring.seal_as(seal_under, &WrapContext::RetainedKeyring { account, epoch })?;
         keys.push(WireRetainedKey {
@@ -484,7 +498,6 @@ fn retained_slot(
             nonce: ByteArray::new(*sealed.nonce.as_bytes()),
         });
     }
-    keys.sort_by_key(|key| key.epoch);
     Ok((!keys.is_empty()).then(|| {
         encode(&WireRetained {
             v: PINS_VERSION,
@@ -1062,7 +1075,7 @@ pub(super) mod tests {
                 .unwrap();
             let hand_over = |store: &mut VaultStore| {
                 let handover = store
-                    .sign_org_handover(&roster, &policy, None)
+                    .sign_org_handover(&roster, &policy, None, None)
                     .unwrap()
                     .unwrap();
                 let next = roster.hand_over(&policy, None, &handover).unwrap();

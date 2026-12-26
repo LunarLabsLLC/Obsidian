@@ -233,8 +233,8 @@ pub struct Replaced {
 }
 
 impl Replaced {
-    pub fn into_org_notice(self) -> String {
-        self.orgs.text
+    pub fn into_orgs(self) -> Report {
+        self.orgs
     }
 }
 
@@ -307,7 +307,7 @@ pub fn rotate_keys(
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
         let note = format!("{}{}", resealed.note(false), orgs.text);
-        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.orgs});
+        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.json()});
         if !super::init::on_terminal(json) {
             return Err(CliError::Undelivered(
                 format!(
@@ -340,9 +340,9 @@ pub fn rotate_keys(
         } else {
             "Replaced the account keys.\n".to_owned()
         },
-        json!({"rotated": true, "epoch": epoch, "synced": linked, "organizations": orgs.orgs}),
+        json!({"rotated": true, "epoch": epoch, "synced": linked}),
     )
-    .with_hint(&orgs.text))
+    .with_orgs(&orgs))
 }
 
 fn rotate_on_server(
@@ -482,7 +482,8 @@ pub fn replace_recovery_key(
         kit_file,
         Some("obsidian account replace-recovery-key"),
     )
-    .map(|reply| reply.with_hint(&orgs.text))
+    .map(|reply| reply.with_orgs(&orgs))
+    .map_err(|why| orgs.with_failure(why))
 }
 
 const CONFIRM_DELETION: &str = "delete my account";

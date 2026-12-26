@@ -2018,11 +2018,12 @@ def handover_fault(vectors, held, handover):
         return "policy-out-of-order"
     if any(policy[rule] != old_policy[rule] for rule in ("mfa_required", "external_sharing")):
         return "policy-mismatch"
-    old, raw = decode(unhex(held["statement_hex"])), handover.get("recovery_key")
-    renewed = decode(raw) if raw else {}
-    if (renewed.get("ork_pub"), renewed.get("seq")) != (old["ork_pub"], old["seq"] + 1):
-        return "wrong-key"
-    return None if renewed["signer_fp"] == new_fp else "wrong-sender"
+    if "recovery_key" not in handover:
+        return None
+    old, carried = decode(unhex(held["statement_hex"])), decode(handover["recovery_key"])
+    if carried["signer_fp"] != new_fp:
+        return "wrong-sender"
+    return None if carried["seq"] == old["seq"] + 1 else "wrong-key"
 
 
 def check_keys_org_owner():
@@ -2059,6 +2060,15 @@ def check_keys_org_owner():
                                            "recovery_key": unhex(after["statement_hex"])}), raw)
         expect(f"{label}: entry", decode(unhex(after["roster_hex"]))["handovers"][-1], fields["entry"])
         expect(f"{label}: accepted", handover_fault(vectors, held, fields), None)
+    held = vectors["published"][0]
+    for case, seq in zip(vectors["accepted_handovers"], (2, None), strict=True):
+        label, raw = f"{prefix} accepted: {case['name']}", unhex(case["raw_hex"])
+        canonical(f"{label}: canonical", raw)
+        fields = decode(raw)
+        carried = decode(fields["recovery_key"]) if "recovery_key" in fields else {}
+        expect(f"{label}: accepted", handover_fault(vectors, held, fields), None)
+        expect(f"{label}: version", carried.get("seq"), seq)
+        expect(f"{label}: not the held key", carried.get("ork_pub") != decode(unhex(held["statement_hex"]))["ork_pub"], True)
     for case in vectors["refused_rosters"]:
         label, raw = f"{prefix} refused: {case['name']}", unhex(case["raw_hex"])
         canonical(f"{label}: canonical", raw)

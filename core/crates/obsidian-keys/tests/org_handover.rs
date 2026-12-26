@@ -52,8 +52,8 @@ impl Org {
             &self.roster,
             &self.policy,
             self.recovery_key.as_ref(),
-            &self.keys,
-            next,
+            self.recovery_key.as_ref().map(OrgRecoveryKeyStatement::key),
+            (&self.keys, next),
         )
         .unwrap()
     }
@@ -327,7 +327,7 @@ fn a_handover_may_not_change_the_rules_or_skip_a_policy() {
 }
 
 #[test]
-fn a_handover_carries_exactly_the_published_recovery_key() {
+fn a_handover_carries_the_next_version_of_the_same_another_or_no_recovery_key() {
     let org = Org::new(Person::new(1));
     let next = IdentityKeys::generate().unwrap();
     let handover = org.signed(&next);
@@ -337,13 +337,18 @@ fn a_handover_carries_exactly_the_published_recovery_key() {
     let with = |statement: Option<&OrgRecoveryKeyStatement>| {
         org.accept(&assembled(entry, policy, statement)).err()
     };
-    assert_eq!(with(None), Some(KeyError::WrongKey));
-    let swapped = OrgRecoveryKey::generate(ORG).unwrap();
-    let swapped = OrgRecoveryKeyStatement::sign(swapped.public(), 2, signer).unwrap();
-    assert_eq!(with(Some(&swapped)), Some(KeyError::WrongKey));
-    for seq in [1, 3] {
-        let moved = OrgRecoveryKeyStatement::sign(held.key(), seq, signer).unwrap();
-        assert_eq!(with(Some(&moved)), Some(KeyError::WrongKey));
+    assert_eq!(with(None), None);
+    let another = OrgRecoveryKey::generate(ORG).unwrap();
+    for key in [held.key(), another.public()] {
+        for (seq, refusal) in [
+            (1, Some(KeyError::WrongKey)),
+            (2, None),
+            (3, Some(KeyError::WrongKey)),
+            (u64::MAX, Some(KeyError::WrongKey)),
+        ] {
+            let carried = OrgRecoveryKeyStatement::sign(key, seq, signer).unwrap();
+            assert_eq!(with(Some(&carried)), refusal);
+        }
     }
     let by_old = OrgRecoveryKeyStatement::sign(held.key(), 2, (&org.keys, org.entry())).unwrap();
     assert_eq!(with(Some(&by_old)), Some(KeyError::WrongSender));
@@ -360,6 +365,31 @@ fn a_handover_carries_exactly_the_published_recovery_key() {
             .err(),
         Some(KeyError::WrongSender)
     );
+    let elsewhere = OrgRecoveryKey::generate(OrgId([0x0b; 16])).unwrap();
+    let elsewhere = OrgRecoveryKeyStatement::sign(elsewhere.public(), 2, signer).unwrap();
+    assert_eq!(with(Some(&elsewhere)), Some(KeyError::WrongOrganization));
+}
+
+#[test]
+fn a_first_recovery_key_starts_at_one_and_a_key_at_the_last_version_can_only_be_dropped() {
+    let mut org = Org::new(Person::new(1));
+    let next = IdentityKeys::generate().unwrap();
+    let ork = OrgRecoveryKey::generate(ORG).unwrap();
+    let top =
+        OrgRecoveryKeyStatement::sign(ork.public(), u64::MAX, (&org.keys, org.entry())).unwrap();
+    let sign = |held: Option<&OrgRecoveryKeyStatement>, carried| {
+        OrgOwnerHandover::sign(&org.roster, &org.policy, held, carried, (&org.keys, &next))
+    };
+    let first = sign(None, Some(ork.public())).unwrap();
+    assert_eq!(first.recovery_key().unwrap().seq(), 1);
+    assert_eq!(
+        sign(Some(&top), Some(ork.public())).err(),
+        Some(KeyError::Malformed)
+    );
+    let dropped = sign(Some(&top), None).unwrap();
+    assert_eq!(dropped.recovery_key(), None);
+    org.recovery_key = Some(top);
+    assert!(org.accept(&dropped).is_ok());
 }
 
 #[test]
@@ -369,17 +399,12 @@ fn only_the_current_owner_key_signs_a_handover() {
     let stranger = IdentityKeys::generate().unwrap();
     let handover = org.signed(&next);
     let sign = |roster: &OrgRoster, from: &OrgOwnerHandover, current, next| {
-        OrgOwnerHandover::sign(roster, from.policy(), from.recovery_key(), current, next).err()
+        let held = from.recovery_key();
+        let carried = held.map(OrgRecoveryKeyStatement::key);
+        OrgOwnerHandover::sign(roster, from.policy(), held, carried, (current, next)).err()
     };
     let first = |current, next| {
-        OrgOwnerHandover::sign(
-            &org.roster,
-            &org.policy,
-            org.recovery_key.as_ref(),
-            current,
-            next,
-        )
-        .err()
+        OrgOwnerHandover::sign(&org.roster, &org.policy, None, None, (current, next)).err()
     };
     assert_eq!(first(&stranger, &next), Some(KeyError::WrongKey));
     assert_eq!(first(&org.keys, &org.keys), Some(KeyError::Malformed));

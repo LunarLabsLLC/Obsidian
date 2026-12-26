@@ -1138,17 +1138,21 @@ fn a_recovery_key_needs_the_owners_signature_and_a_higher_version() {
         );
         assert_eq!(refusal(&get_key(&mut session, &org.device, org.id)).0, 404);
 
-        assert_eq!(org.publish(&mut session, org.ork.public(), 2).status, 204);
-        for (key, seq) in [(&next, 1), (&next, 2), (&org.ork, 1)] {
+        assert_eq!(
+            refusal(&org.publish(&mut session, org.ork.public(), 2)).0,
+            409
+        );
+        assert_eq!(org.publish(&mut session, org.ork.public(), 1).status, 204);
+        for (key, seq) in [(&next, 1), (&next, 3), (&org.ork, 3), (&next, u64::MAX)] {
             assert_eq!(
                 refusal(&org.publish(&mut session, key.public(), seq)).0,
                 409
             );
         }
-        assert_eq!(org.publish(&mut session, org.ork.public(), 2).status, 204);
-        assert_eq!(org.publish(&mut session, next.public(), 3).status, 204);
+        assert_eq!(org.publish(&mut session, org.ork.public(), 1).status, 204);
+        assert_eq!(org.publish(&mut session, next.public(), 2).status, 204);
         assert_eq!(
-            refusal(&org.publish(&mut session, org.ork.public(), 2)).0,
+            refusal(&org.publish(&mut session, org.ork.public(), 1)).0,
             409
         );
         let page = audit_page(&audit(&mut session, &org.device, org.id, None));

@@ -269,12 +269,16 @@ impl RelayRegistry {
     }
 
     pub fn replaced_identity(&self, fingerprint: Fingerprint) -> bool {
-        let published: Vec<Fingerprint> = self
-            .registry
-            .published_identities()
-            .map(|identity| identity.fingerprint())
-            .collect();
+        let published = self.registry.identity_history();
         published.contains(&fingerprint) && published.last() != Some(&fingerprint)
+    }
+
+    pub fn succeeds_identity(&self, replaced: Fingerprint, next: Fingerprint) -> bool {
+        let published = self.registry.identity_history();
+        match published.iter().position(|known| *known == replaced) {
+            Some(at) => published[at + 1..].contains(&next),
+            None => published.last() == Some(&next),
+        }
     }
 
     pub fn account_key_at(

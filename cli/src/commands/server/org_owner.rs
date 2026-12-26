@@ -1,9 +1,12 @@
+use std::io::Read;
+use std::path::Path;
+
 use data_encoding::HEXLOWER;
-use obsidian_keys::Fingerprint;
+use obsidian_keys::{OrgRecoveryPublic, PolicyRules};
 use obsidian_sync::org::OrgId;
-use obsidian_sync::org_owner::HandOver;
+use obsidian_sync::org_owner::{Confirmed, HandOver, OrgError, RecoveryKeyChoice, Unconfirmed};
 use obsidian_sync::session::Session;
-use obsidian_vault::{OrgRecoveryKeyTrust, OrgView, VaultStore};
+use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView, VaultStore};
 use serde_json::{Value, json};
 
 use super::linked;
@@ -13,28 +16,94 @@ use crate::commands::service_account::parse_fingerprint;
 use crate::commands::{Reply, hex};
 use crate::error::CliError;
 
-#[derive(Default)]
+const MAX_RECOVERY_KEY_FILE_LEN: u64 = 2048;
+
+pub enum KeyArg<'a> {
+    Keep(&'a str),
+    Replace(&'a Path),
+    Remove,
+}
+
 pub struct Report {
     pub text: String,
-    pub orgs: Vec<Value>,
+    orgs: Option<Vec<Value>>,
     unfinished: bool,
+}
+
+impl Default for Report {
+    fn default() -> Self {
+        Self {
+            text: String::new(),
+            orgs: Some(Vec::new()),
+            unfinished: false,
+        }
+    }
+}
+
+impl Report {
+    fn unchecked(text: String) -> Self {
+        Self {
+            text,
+            orgs: None,
+            unfinished: true,
+        }
+    }
+
+    pub fn json(&self) -> Value {
+        json!(self.orgs)
+    }
+
+    pub fn with_failure(&self, why: CliError) -> CliError {
+        match self.unfinished {
+            true => CliError::Undelivered(
+                format!("{why}\n{}", self.text.trim_end()),
+                json!({"organizations": self.json()}),
+            ),
+            false => why,
+        }
+    }
 }
 
 pub fn hand_over(
     store: &mut VaultStore,
     org: Option<&str>,
-    recovery_key: Option<&str>,
+    recovery_key: Option<KeyArg<'_>>,
+    policy: Option<&str>,
 ) -> Result<Reply, CliError> {
     let wanted = org.map(parse_org).transpose()?;
-    let confirmed = recovery_key.map(parse_fingerprint).transpose()?;
-    let report = run(store, wanted, confirmed)?.ok_or(CliError::ServerOutdated)?;
-    if report.orgs.is_empty() {
+    let recovery_key = match recovery_key {
+        None => None,
+        Some(KeyArg::Keep(confirmed)) => {
+            Some(RecoveryKeyChoice::Keep(parse_fingerprint(confirmed)?))
+        }
+        Some(KeyArg::Replace(file)) => Some(RecoveryKeyChoice::Replace(Box::new(
+            load_recovery_key(file, wanted)?,
+        ))),
+        Some(KeyArg::Remove) => Some(RecoveryKeyChoice::Remove),
+    };
+    let policy = policy
+        .map(|policy| {
+            HEXLOWER
+                .decode(policy.as_bytes())
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    CliError::Invalid("expected a 64-digit lowercase hex policy hash".to_owned())
+                })
+        })
+        .transpose()?;
+    let confirmed = Confirmed {
+        recovery_key,
+        policy,
+    };
+    let report = run(store, wanted, &confirmed)?.ok_or(CliError::ServerOutdated)?;
+    let details = json!({"organizations": report.json()});
+    if report.orgs.is_none_or(|orgs| orgs.is_empty()) {
         return Err(CliError::Invalid(match org {
             Some(org) => format!("you do not own organization {org} on this server"),
             None => "you own no organization on this server".to_owned(),
         }));
     }
-    let details = json!({"organizations": report.orgs});
     if report.unfinished {
         return Err(CliError::Undelivered(
             report.text.trim_end().to_owned(),
@@ -44,27 +113,41 @@ pub fn hand_over(
     Ok(Reply::new(report.text, details))
 }
 
+fn load_recovery_key(file: &Path, org: Option<OrgId>) -> Result<OrgRecoveryPublic, CliError> {
+    let invalid = |why: &str| CliError::Invalid(format!("{} {why}", file.display()));
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|opened| {
+            opened
+                .take(MAX_RECOVERY_KEY_FILE_LEN + 1)
+                .read_to_end(&mut bytes)
+        })
+        .map_err(|error| invalid(&format!("cannot be read: {error}")))?;
+    let key = OrgRecoveryPublic::from_cbor(&bytes)
+        .map_err(|_| invalid("is not the public recovery key of an organization"))?;
+    if org != Some(key.org()) {
+        return Err(invalid("is the recovery key of another organization"));
+    }
+    Ok(key)
+}
+
 pub fn after_rotation(store: &mut VaultStore) -> Report {
-    match run(store, None, None) {
+    match run(store, None, &Confirmed::default()) {
         Ok(Some(report)) => report,
-        Ok(None) => Report {
-            text: "This server is too old to hand organizations over. If you own one, its members keep your replaced keys as the owner's, and its policy can no longer change.\n"
+        Ok(None) => Report::unchecked(
+            "This server is too old to hand organizations over. This device keeps your replaced keys. If you own an organization, run `obsidian server org hand-over` here after the server is updated; until then members keep your replaced keys as the owner's and the policy cannot change.\n"
                 .to_owned(),
-            ..Report::default()
-        },
-        Err(why) => Report {
-            text: format!(
-                "Could not check whether you own an organization: {why}. If you do, run `obsidian server org hand-over` to give it your new keys.\n"
-            ),
-            ..Report::default()
-        },
+        ),
+        Err(why) => Report::unchecked(format!(
+            "Could not check whether you own an organization: {why}. If you do, run `obsidian server org hand-over` to give it your new keys.\n"
+        )),
     }
 }
 
 fn run(
     store: &mut VaultStore,
     wanted: Option<OrgId>,
-    confirmed: Option<Fingerprint>,
+    confirmed: &Confirmed,
 ) -> Result<Option<Report>, CliError> {
     let (client, http) = linked(store)?;
     let mut session = Session::new(&http);
@@ -72,6 +155,8 @@ fn run(
         return Ok(None);
     };
     let mut report = Report::default();
+    let mut orgs = Vec::new();
+    let mut all_checked = wanted.is_none();
     for org in owned
         .into_iter()
         .filter(|org| wanted.is_none_or(|wanted| wanted == *org))
@@ -82,49 +167,95 @@ fn run(
                 report.text.push_str(&format!(
                     "Organization {id} already has your current keys\n"
                 ));
-                "current"
+                json!({"org": id, "state": "current"})
             }
             Ok(HandOver::Done(view)) => {
                 report.text.push_str(&handed_over(&id, &view));
-                "handed-over"
+                json!({"org": id, "state": "handed-over"})
             }
-            Ok(HandOver::ConfirmRecoveryKey(fingerprint)) => {
-                let fingerprint = HEXLOWER.encode(&fingerprint.0);
+            Ok(HandOver::Confirm(missing)) => {
                 report.unfinished = true;
-                report.text.push_str(&format!(
-                    "Organization {id} is NOT handed over to your new keys yet, because it has a recovery key that needs your new signature. If you made the recovery key {fingerprint}, run `obsidian server org hand-over {id} --recovery-key {fingerprint}`. If you did not, somebody else published it: do not confirm it\n"
-                ));
-                "confirm-recovery-key"
+                report.text.push_str(&unconfirmed(&id, &missing));
+                json!({
+                    "org": id,
+                    "state": "confirm",
+                    "recovery_key": missing.recovery_key.map(|key| HEXLOWER.encode(&key.0)),
+                    "policy": missing.policy.map(|(hash, rules)| json!({
+                        "hash": HEXLOWER.encode(&hash),
+                        "two_step_required": rules.mfa_required,
+                        "external_sharing": rules.external_sharing,
+                    })),
+                })
             }
             Err(why) => {
                 report.unfinished = true;
+                all_checked &= why == OrgError::Trust(OrgTrustError::OwnerKeyMissing);
                 report.text.push_str(&format!(
                     "Organization {id} is NOT handed over to your new keys: {}. Run `obsidian server org hand-over {id}` to try again\n",
                     org_error(why, &id)
                 ));
-                "failed"
+                json!({"org": id, "state": "failed"})
             }
         };
-        report.orgs.push(json!({"org": id, "state": state}));
+        orgs.push(state);
     }
+    if all_checked {
+        store.keep_replaced_keys(false)?;
+    }
+    report.orgs = Some(orgs);
     Ok(Some(report))
 }
 
-fn handed_over(id: &str, view: &OrgView) -> String {
+fn rules_shown(rules: PolicyRules) -> String {
     let answer = |set: bool| if set { "yes" } else { "no" };
-    let rules = view.policy.rules();
-    let mut text = format!(
-        "Handed organization {} ({id}) over to your new keys. Members see the change once and are asked to compare your fingerprint\n  your fingerprint           {}\n  requires two-step sign-in  {}\n  sharing outside allowed    {}\n",
-        view.roster.name(),
-        HEXLOWER.encode(&view.roster.owner().fingerprint().0),
+    format!(
+        "  requires two-step sign-in  {}\n  sharing outside allowed    {}\n",
         answer(rules.mfa_required),
         answer(rules.external_sharing),
+    )
+}
+
+fn unconfirmed(id: &str, missing: &Unconfirmed) -> String {
+    let mut text = format!(
+        "Organization {id} is NOT handed over to your new keys yet. Somebody who stole your old keys could have changed what is shown here, so check it first\n"
     );
-    if let OrgRecoveryKeyTrust::Verified { key, .. } = &view.recovery_key {
-        text.push_str(&format!(
-            "  recovery key               {}\n",
+    let mut command = format!("obsidian server org hand-over {id}");
+    if let Some((hash, rules)) = &missing.policy {
+        text.push_str(&rules_shown(*rules));
+        command.push_str(&format!(" --policy {}", HEXLOWER.encode(hash)));
+    }
+    let key = missing.recovery_key.map(|key| HEXLOWER.encode(&key.0));
+    let chosen = |choice: &str| format!("`{command} {choice}`");
+    match key {
+        None => text.push_str(&format!("To sign it with your new keys, run `{command}`\n")),
+        Some(key) => text.push_str(&format!(
+            "  recovery key               {key}\nIf you made this recovery key, run {}. If you did not, do not confirm it: run {} to remove it, or {} to replace it with your own\n",
+            chosen(&format!("--recovery-key {key}")),
+            chosen("--no-recovery-key"),
+            chosen("--new-recovery-key <FILE>"),
+        )),
+    }
+    if missing.policy.is_some() {
+        text.push_str("The handover keeps these rules. If they are not yours, change them as soon as it is done\n");
+    }
+    text
+}
+
+fn handed_over(id: &str, view: &OrgView) -> String {
+    let mut text = format!(
+        "Handed organization {} ({id}) over to your new keys. Members see the change once and are asked to compare your fingerprint\n  your fingerprint           {}\n{}",
+        view.roster.name(),
+        HEXLOWER.encode(&view.roster.owner().fingerprint().0),
+        rules_shown(view.policy.rules()),
+    );
+    match &view.recovery_key {
+        OrgRecoveryKeyTrust::Verified { key, .. } => text.push_str(&format!(
+            "  recovery key               {}\nRecovery enrolments made before this have ended, so members have to enrol again\n",
             HEXLOWER.encode(&key.fingerprint().0)
-        ));
+        )),
+        OrgRecoveryKeyTrust::Missing | OrgRecoveryKeyTrust::NotVerified(_) => text.push_str(
+            "  recovery key               none\nRecovery enrolments made before this have ended\n",
+        ),
     }
     text
 }
