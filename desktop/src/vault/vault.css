@@ -1,6 +1,6 @@
 .vault {
   --sidebar-w: 248px;
-  --list-w: 417px;
+  --list-w: 416px;
 }
 
 .sidebar__brand {
@@ -126,6 +126,10 @@
   height: 1px;
   margin: 12px 4px;
   padding: 0;
+}
+
+.vault .splitter--sidebar {
+  margin-left: -1px;
 }
 
 .vault .splitter--sidebar:not(:hover, [data-dragging]) {
