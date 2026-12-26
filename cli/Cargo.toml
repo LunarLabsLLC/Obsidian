@@ -42,7 +42,7 @@ sha2 = "0.11.2"
 rustix = { version = "1.1.6", features = ["pipe"] }
 ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
 sha1 = "0.11.0"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "any", "postgres"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "any", "postgres", "sqlite"] }
 tokio = { version = "1.54.1", features = ["rt", "net", "time"] }
 
 [lints]

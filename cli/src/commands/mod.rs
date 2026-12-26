@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use crate::args::{
-    BackupCommand, Command, DeviceCommand, SecurityCommand, ServerCommand, VaultCommand,
+    BackupCommand, Command, DeviceCommand, OrgCommand, SecurityCommand, ServerCommand, VaultCommand,
 };
 use crate::error::CliError;
 use crate::secret::SecretJson;
@@ -131,6 +131,9 @@ pub fn execute(
         Command::Resolve { references, .. } => reference::resolve_all(store, references),
         Command::Totp { item, qr: true, .. } => item::setup_qr(store, item),
         Command::Totp { item, copy, .. } => item::totp(store, item, *copy),
+        Command::Server(ServerCommand::Org(OrgCommand::Recovery(command))) => {
+            server::org_recovery::execute(command, store)
+        }
         Command::Server(ServerCommand::Status) => server::status(store),
         Command::Server(ServerCommand::Maintenance { url: None }) => {
             server::maintenance_linked(store)

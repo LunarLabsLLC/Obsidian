@@ -37,7 +37,7 @@ impl<'a> From<&'a OrgAuditEntry> for AuditLine<'a> {
     }
 }
 
-fn parse_org(org: &str) -> Result<OrgId, CliError> {
+pub(super) fn parse_org(org: &str) -> Result<OrgId, CliError> {
     HEXLOWER
         .decode(org.as_bytes())
         .ok()

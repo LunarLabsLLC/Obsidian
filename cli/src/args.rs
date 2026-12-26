@@ -536,6 +536,37 @@ pub enum OrgCommand {
         )]
         limit: Option<usize>,
     },
+    #[command(
+        subcommand,
+        about = "See or withdraw an organization's recovery access to your account"
+    )]
+    Recovery(OrgRecoveryCommand),
+}
+
+#[derive(Subcommand)]
+pub enum OrgRecoveryCommand {
+    #[command(
+        about = "Check the organization's recovery key and policy and list your own enrolments",
+        long_about = "Check the organization's recovery key and policy against the owner's signature and list your own recovery enrolments. The first check on a device needs the owner's fingerprint; later checks reuse it and refuse a policy or recovery key older than the last one seen."
+    )]
+    Status {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "64-character lowercase hex fingerprint of the organization owner, compared with them in person or by call"
+        )]
+        owner_fingerprint: Option<String>,
+    },
+    #[command(
+        about = "Revoke every recovery enrolment you made in the organization",
+        long_about = "Revoke every recovery enrolment you made in the organization. This also works after you left it. It cannot take back a copy of the sealed account key that somebody already has; `obsidian account rotate-keys` replaces the account keys."
+    )]
+    Revoke {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+    },
 }
 
 #[derive(Subcommand)]
