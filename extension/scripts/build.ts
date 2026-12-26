@@ -55,7 +55,7 @@ function manifest(browser: "chromium" | "firefox") {
       : {
           background: { scripts: ["background.js"], type: "module" },
           browser_specific_settings: {
-            gecko: { id: "extension@obsidian.scala.gg", strict_min_version: "128.0", data_collection_permissions: { required: ["none"] } },
+            gecko: { id: "extension@obsidian.scala.gg", strict_min_version: "153.0", data_collection_permissions: { required: ["none"] } },
           },
         }),
   };

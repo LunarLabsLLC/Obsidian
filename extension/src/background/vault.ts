@@ -21,6 +21,7 @@ export interface StoredPasskey {
 export interface PasskeyRegisterInput {
   rpId: string;
   origin: string;
+  registrableDomain: string | null;
   challenge: string;
   userHandle: string;
   username: string;
@@ -41,6 +42,7 @@ export interface PasskeyRegistration {
 export interface PasskeyAssertInput {
   rpId: string;
   origin: string;
+  registrableDomain: string | null;
   challenge: string;
   credentialId: string;
   verificationRequired?: boolean;

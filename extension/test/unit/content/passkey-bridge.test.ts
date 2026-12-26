@@ -172,6 +172,28 @@ describe("passkey bridge", () => {
     }
   });
 
+  test("a ceremony the vault cancels does not say why", async () => {
+    for (const reason of ["vault-locked", "timeout", "navigation"]) {
+      const { client } = setup(async () => ({ ok: false, error: "cancelled", reason }));
+      await expect(client.get(getOptions())).rejects.toMatchObject({ name: "NotAllowedError" });
+    }
+  });
+
+  test("a second request cancels the first one in the background", async () => {
+    let first = true;
+    const { send, client } = setup((message) => {
+      if (message.kind !== "page:passkey") return Promise.resolve(null);
+      if (!first) return Promise.resolve({ ok: false, error: "no-credentials" });
+      first = false;
+      return new Promise(() => undefined);
+    });
+    const dropped = client.get(getOptions());
+    await tick();
+    expect(await client.get(getOptions())).toBe(nativeCredential);
+    await expect(dropped).rejects.toMatchObject({ name: "AbortError" });
+    expect(sent(send)).toEqual(["page:passkey", "page:passkey-cancel", "page:passkey"]);
+  });
+
   test("an existing passkey is reported as InvalidStateError", async () => {
     const { client, native } = setup(async () => ({ ok: false, error: "excluded" }));
     await expect(client.create(createOptions())).rejects.toMatchObject({ name: "InvalidStateError" });

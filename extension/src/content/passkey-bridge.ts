@@ -102,10 +102,9 @@ function outcomeOf(operation: PasskeyOperation, result: unknown): PasskeyBridgeO
   if (!isRecord(result)) return NATIVE;
   if (result.ok === true) return credentialOutcome(operation, result.value);
   switch (result.error) {
-    case "cancelled":
-      return failure(result.reason === "timeout" ? "NotAllowedError" : "AbortError");
     case "excluded":
       return failure("InvalidStateError");
+    case "cancelled":
     case "not-allowed":
     case "verification-required":
     case "failed":
@@ -159,7 +158,7 @@ export function startPasskeyBridge(
     if (!message) return;
     if (message.type === "cancel") return inFlight.get(message.id)?.(failure("AbortError"), true);
     if (inFlight.has(message.id)) return;
-    for (const finish of [...inFlight.values()]) finish(failure("AbortError"), false);
+    for (const finish of [...inFlight.values()]) finish(failure("AbortError"), true);
     if (passkeyPolicyDenial(message.operation, win)) return reply(message.id, NATIVE);
     run(message);
   };
