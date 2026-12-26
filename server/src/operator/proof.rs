@@ -8,9 +8,9 @@ use axum::response::Response;
 use obsidian_crypto::VerifyingKey;
 use obsidian_sync::{HttpMethod, RequestProof};
 
+use super::request::refuse;
 use crate::AppState;
 use crate::api::error::ApiError;
-use crate::audit::Event;
 use crate::auth::proof::accept_once;
 use crate::state::now_secs;
 use crate::store::operator::{self as db, CredentialId, OperatorScope};
@@ -103,14 +103,6 @@ pub async fn require_scope(
     if allowed {
         return Ok(());
     }
-    let mut ledger = state.ledger().await?;
-    ledger
-        .append(
-            Event::OperatorRequestRefused,
-            None,
-            Some(principal.credential_id),
-        )
-        .await?;
-    ledger.commit().await?;
+    refuse(state.ledger().await?, principal.credential_id).await?;
     Err(ApiError::Unauthorized)
 }

@@ -2,8 +2,9 @@ use obsidian_crypto::{VerifyingKey, random_bytes};
 use sqlx::AnyPool;
 
 use crate::audit::{Event, Ledger};
-use crate::state::timestamp;
+use crate::state::{now_secs, timestamp};
 use crate::store::operator::{self as db, Credential, CredentialId, OperatorScope};
+use crate::store::plans;
 
 #[derive(Debug, thiserror::Error)]
 pub enum KeyError {
@@ -49,14 +50,27 @@ pub async fn add(
     Ok(id)
 }
 
-pub async fn revoke(db: &AnyPool, id: CredentialId) -> Result<(), KeyError> {
+pub async fn revoke(db: &AnyPool, id: CredentialId, revoke_grants: bool) -> Result<(), KeyError> {
     let mut ledger = Ledger::operator(db).await?;
-    if !db::revoke_credential(&mut *ledger.tx, id, timestamp()).await? {
+    let revoked = db::revoke_credential(&mut *ledger.tx, id, timestamp()).await?;
+    let ended = if revoke_grants {
+        plans::revoke_credential_grants(&mut *ledger.tx, id, now_secs()).await?
+    } else {
+        Vec::new()
+    };
+    if !revoked && ended.is_empty() {
         return Err(KeyError::NotFound);
     }
-    ledger
-        .append(Event::OperatorCredentialRevoked, None, Some(id))
-        .await?;
+    if revoked {
+        ledger
+            .append(Event::OperatorCredentialRevoked, None, Some(id))
+            .await?;
+    }
+    for account in ended {
+        ledger
+            .append(Event::PlanGrantRevoked, account, Some(id))
+            .await?;
+    }
     ledger.commit().await?;
     Ok(())
 }

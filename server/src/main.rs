@@ -522,7 +522,7 @@ async fn grant_plan(
 }
 
 async fn operator_key(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'static, str>> {
-    const USAGE: &str = "usage: obsidian-server operator-key add <name> <pubkey hex> <scope> | revoke <credential hex> | list [--json]";
+    const USAGE: &str = "usage: obsidian-server operator-key add <name> <pubkey hex> <scope> | revoke <credential hex> [--revoke-grants] | list [--json]";
     let args: Vec<String> = args
         .map(OsString::into_string)
         .collect::<Result<_, _>>()
@@ -549,7 +549,7 @@ async fn operator_key(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'s
             writeln!(std::io::stdout().lock(), "{}", HEXLOWER.encode(&id))
                 .map_err(|_| Cow::Borrowed("operator-key could not write stdout"))
         }
-        ["revoke", id_hex] => {
+        ["revoke", id_hex, flags @ ..] if matches!(flags, [] | ["--revoke-grants"]) => {
             let id: [u8; 16] = HEXLOWER
                 .decode(id_hex.as_bytes())
                 .ok()
@@ -559,7 +559,7 @@ async fn operator_key(args: impl Iterator<Item = OsString>) -> Result<(), Cow<'s
             let db = connect_for_operator(&url)
                 .await
                 .map_err(|_| "operator-key could not open the database")?;
-            operator_keys::revoke(&db, id)
+            operator_keys::revoke(&db, id, !flags.is_empty())
                 .await
                 .map_err(|error| match error {
                     operator_keys::KeyError::Database(_) => {

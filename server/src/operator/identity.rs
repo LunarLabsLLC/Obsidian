@@ -1,17 +1,16 @@
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
-use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_crypto::sha256;
-use obsidian_sync::cbor::{decode_canonical, encode};
+use obsidian_sync::cbor::encode;
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteArray;
 
-use super::proof::{MAX_OPERATOR_BODY_LEN, OperatorPrincipal, require_scope};
+use super::proof::{OperatorPrincipal, require_scope};
+use super::request::{RequestKey, begin, decode_write, finish};
 use crate::AppState;
-use crate::api::cbor::CBOR_MEDIA_TYPE;
 use crate::api::error::ApiError;
 use crate::audit::Event;
 use crate::state::now_secs;
@@ -79,35 +78,16 @@ pub async fn delete(
     body: Bytes,
 ) -> Result<Response, ApiError> {
     require_scope(&state, principal, principal.scope.allows_identity_write()).await?;
-    if query.is_some() {
-        return Err(ApiError::InvalidRequest);
-    }
-    if headers.get(CONTENT_TYPE).map(|value| value.as_bytes()) != Some(CBOR_MEDIA_TYPE.as_bytes()) {
-        return Err(ApiError::UnsupportedMediaType);
-    }
-    let request: OperatorIdentityDeleteRequest =
-        decode_canonical(&body, MAX_OPERATOR_BODY_LEN).map_err(|_| ApiError::Malformed)?;
+    let request: OperatorIdentityDeleteRequest = decode_write(query.as_deref(), &headers, &body)?;
     let owner_ref = request.owner_ref.into_array();
-    let request_id = request.request_id.into_array();
-    let body_hash = sha256(&body);
+    let key = RequestKey {
+        id: request.request_id.into_array(),
+        hash: sha256(&body),
+    };
     let dialect = Dialect::of(&state.db).ok_or(ApiError::Internal)?;
-    let mut ledger = state.writable_ledger().await?;
-    if let Some(stored) =
-        db::find_request(&mut *ledger.tx, principal.credential_id, request_id).await?
-    {
-        if stored.body_hash == body_hash {
-            let status = StatusCode::from_u16(stored.status).map_err(|_| ApiError::Internal)?;
-            return Ok(cbor(status, stored.response));
-        }
-        ledger
-            .append(
-                Event::OperatorRequestRefused,
-                None,
-                Some(principal.credential_id),
-            )
-            .await?;
-        ledger.commit().await?;
-        return Err(ApiError::Conflict);
+    let (mut ledger, reply) = begin(&state, principal, &key).await?;
+    if let Some(reply) = reply {
+        return Ok(reply);
     }
     let now = now_secs();
     let account = hosted_db::linked_account(&mut *ledger.tx, owner_ref).await?;
@@ -140,21 +120,11 @@ pub async fn delete(
         status: status_name.to_owned(),
         deleted_at,
     });
-    db::store_request(
-        &mut *ledger.tx,
-        principal.credential_id,
-        request_id,
-        &body_hash,
-        StatusCode::OK.as_u16(),
-        &encoded,
-        now,
-    )
-    .await?;
-    ledger.commit().await?;
+    let reply = finish(ledger, principal, &key, StatusCode::OK, encoded, now).await?;
     if deleted_at.is_some() {
         crate::account::deletion::remove_pending_files(&state).await;
     }
-    Ok(cbor(StatusCode::OK, encoded))
+    Ok(reply)
 }
 
 pub async fn deletions(
@@ -262,6 +232,7 @@ mod tests {
     use obsidian_sync::cbor::validate_canonical;
 
     use super::*;
+    use crate::operator::proof::MAX_OPERATOR_BODY_LEN;
 
     #[test]
     fn operator_identity_wire_types_encode_canonically() {
