@@ -315,3 +315,28 @@ fn an_interrupted_removal_is_finished_before_the_handover_is_checked() {
         assert_eq!(place.handovers(&again), due(org));
     });
 }
+
+#[test]
+fn a_forgotten_organization_is_never_reported_as_handed_over() {
+    for handed_over in [false, true] {
+        everywhere(|place| {
+            let org = place.organization();
+            let (_, device) = place.paired();
+            place.remove(&place.phone, &device).unwrap();
+            if handed_over {
+                place.hands_over(org);
+                assert_eq!(place.handovers(&place.phone), Ok(vec![]));
+            }
+            place.with_store(|_, _, store| {
+                let saved = store.saved_org(org).unwrap().unwrap();
+                store.forget_org(org, saved.state).unwrap();
+            });
+            for _ in 0..2 {
+                assert_eq!(
+                    place.handovers(&place.phone),
+                    found(org, HandoverState::NotChecked)
+                );
+            }
+        });
+    }
+}
