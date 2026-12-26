@@ -76,6 +76,20 @@ class ChangedTests(unittest.TestCase):
         for changed in ("Cargo.lock", "core/crates/a/Cargo.toml", "rust-toolchain.toml", ".shipyard/versions"):
             self.assertEqual(self.main_after_merge(changed=changed), "run", changed)
 
+    def test_a_full_run_ignores_what_changed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            author = ("-c", "user.name=ci", "-c", "user.email=ci@example.com")
+            git(repo, "init", "-q", "-b", "main")
+            git(repo, *author, "commit", "-q", "--allow-empty", "-m", "base")
+            (repo / "README.md").write_text("changed")
+            git(repo, "add", "-A")
+            git(repo, *author, "commit", "-q", "-m", "change")
+            for full, expected in (("", "skip"), ("1", "run")):
+                env = dict(os.environ, SHIPYARD_EVENT="push", OBSIDIAN_CI_FULL=full)
+                result = subprocess.run(["bash", str(SCRIPT), "rust"], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(result.stdout.strip(), expected, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
