@@ -1120,21 +1120,18 @@ impl Registry {
         self.active(device).map(|_| device)
     }
 
-    pub(crate) fn sign_in_identities(&self) -> Vec<DeviceId> {
-        let joined_with_password = |device: DeviceId| {
-            self.devices
-                .get(&device)
-                .is_some_and(|record| record.via == Some(Via::PasswordCredential))
-                && self.predecessors(device).is_empty()
-        };
-        self.active_devices()
-            .filter(|device| joined_with_password(*device))
-            .filter(|device| {
-                self.devices[device]
-                    .adder
-                    .is_some_and(|adder| !joined_with_password(adder))
-            })
-            .collect()
+    fn password_adder(&self, device: DeviceId) -> Option<DeviceId> {
+        let record = self.devices.get(&device)?;
+        let adder = record.adder?;
+        let rotated = self.devices.get(&adder).is_some_and(|old| {
+            old.successor == Some(device) && old.removed == Some(record.added + 1)
+        });
+        (record.via == Some(Via::PasswordCredential) && !rotated).then_some(adder)
+    }
+
+    pub(crate) fn joined_as_sign_in_identity(&self, device: DeviceId) -> bool {
+        self.password_adder(device)
+            .is_some_and(|adder| self.password_adder(adder).is_none())
     }
 
     pub(crate) fn listed_devices(&self) -> Vec<ListedDevice> {
@@ -4206,28 +4203,43 @@ mod tests {
                 )
                 .unwrap();
         };
-        assert_eq!(registry.sign_in_identities(), []);
+        let replace = |registry: &mut Registry, (old, new): (DeviceId, u8), signer: &SigningKey| {
+            registry
+                .append(
+                    EntryKind::ReplaceDevice {
+                        old,
+                        new: id(new),
+                        last: BTreeMap::new(),
+                    },
+                    Signer::Device(id(new)),
+                    &[&key(new), signer],
+                )
+                .unwrap();
+        };
+        let found = |registry: &Registry| -> Vec<DeviceId> {
+            registry
+                .active_devices()
+                .filter(|device| registry.joined_as_sign_in_identity(*device))
+                .collect()
+        };
+        assert_eq!(found(&registry), []);
         join(&mut registry, 0x51, FIRST, &keys.first);
-        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        assert_eq!(found(&registry), [id(0x51)]);
         join(&mut registry, 0x52, id(0x51), &key(0x51));
-        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        assert_eq!(found(&registry), [id(0x51)]);
         join(&mut registry, 0x53, id(0x52), &key(0x52));
-        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        assert_eq!(found(&registry), [id(0x51)]);
         join(&mut registry, 0x54, id(0x52), &key(0x52));
-        registry
-            .append(
-                EntryKind::ReplaceDevice {
-                    old: id(0x52),
-                    new: id(0x54),
-                    last: BTreeMap::new(),
-                },
-                Signer::Device(id(0x54)),
-                &[&key(0x54), &key(0x52)],
-            )
-            .unwrap();
-        assert_eq!(registry.sign_in_identities(), [id(0x51)]);
+        replace(&mut registry, (id(0x52), 0x54), &key(0x52));
+        assert_eq!(found(&registry), [id(0x51)]);
         join(&mut registry, 0x55, id(0x54), &key(0x54));
-        assert_eq!(registry.sign_in_identities(), [id(0x51), id(0x55)]);
+        assert_eq!(found(&registry), [id(0x51), id(0x55)]);
+
+        join(&mut registry, 0x56, id(0x51), &key(0x51));
+        replace(&mut registry, (id(0x56), 0x51), &key(0x56));
+        assert_eq!(found(&registry), [id(0x51), id(0x55)]);
+        replace(&mut registry, (FIRST, 0x51), &keys.first);
+        assert_eq!(found(&registry), [id(0x51), id(0x55)]);
         registry
             .append(
                 EntryKind::RevokeDevice {
@@ -4238,7 +4250,7 @@ mod tests {
                 &[&keys.second],
             )
             .unwrap();
-        assert_eq!(registry.sign_in_identities(), [id(0x55)]);
+        assert_eq!(found(&registry), [id(0x55)]);
     }
 
     #[test]

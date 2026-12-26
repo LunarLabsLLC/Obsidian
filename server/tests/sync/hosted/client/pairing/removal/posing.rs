@@ -1,13 +1,14 @@
-use obsidian_crypto::encrypt;
+use obsidian_crypto::{SealingKey, encrypt};
 use obsidian_sync::auth::SignInIdentityRequest;
-use obsidian_sync::{EpochRotation, EpochWriteRequest, RequestProof};
-use obsidian_vault::{Rotation, RotationPassword, WrapContext};
-use serde_bytes::ByteArray;
+use obsidian_sync::{EpochRotation, EpochWriteRequest, RegistryAppendRequest, RequestProof};
+use obsidian_vault::{Rotation, RotationPassword, SignInIdentity, SyncState, WrapContext};
+use serde_bytes::{ByteArray, ByteBuf};
 
 use super::super::check::Paired;
 use super::*;
 
 const UPLOAD: &str = "/v1/sign-in";
+const ENTRY_LABEL: &[u8] = b"obsidian/v1/registry-entry";
 
 #[derive(serde::Serialize)]
 struct Sealed {
@@ -18,6 +19,39 @@ struct Sealed {
     suite: u64,
     device: ByteArray<16>,
     account: ByteArray<16>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SignedEntry {
+    body: ByteBuf,
+    sigs: Vec<ByteArray<64>>,
+}
+
+#[derive(serde::Serialize)]
+struct EntryBody {
+    v: u64,
+    seq: u64,
+    body: Replaced,
+    prev: ByteArray<32>,
+    r#type: &'static str,
+    epoch: u64,
+    suite: u64,
+    signer: EntrySigner,
+    account: ByteArray<16>,
+    sig_alg: u64,
+    min_suite: u64,
+}
+
+#[derive(serde::Serialize)]
+struct Replaced {
+    new: ByteArray<16>,
+    old: ByteArray<16>,
+    r#final: [u64; 0],
+}
+
+#[derive(serde::Serialize)]
+struct EntrySigner {
+    device: ByteArray<16>,
 }
 
 fn sealed_for(
@@ -50,6 +84,86 @@ fn sealed_for(
 }
 
 impl Place {
+    pub(super) fn takes_over_a_throwaway(&self) {
+        self.posed.store(true, Ordering::SeqCst);
+        let old = std::str::from_utf8(MASTER_PASSWORD).unwrap();
+        let login = self.log_in(old).unwrap();
+        let (root, account) = (login.root_key().unwrap(), login.account);
+        let account = obsidian_vault::AccountId(account.0);
+        let stored = login.finished.identity.as_ref().unwrap();
+        let (genuine, epoch) = SignInIdentity::open(&root, account, stored).unwrap();
+        self.phone.store.lock();
+        let mut store = self.opened(&self.phone);
+        let mut client = Client::open(&store).unwrap();
+        let mut session = Session::new(Raw(self.wire.clone()));
+        session.sync(&mut client, &mut store).unwrap();
+        let entries = client.state().registry_entries().to_vec();
+        let mut state =
+            SyncState::open_sign_in_registry(entries, account, &root, &genuine, epoch).unwrap();
+        let throwaway = SigningKey::generate().unwrap();
+        let sealing = SealingKey::from_seed(&SymmetricKey::generate().unwrap()).unwrap();
+        let device = DeviceId([0x5a; 16]);
+        state
+            .sign_in_device(
+                &genuine,
+                device,
+                throwaway.verifying_key(),
+                sealing.public_key(),
+            )
+            .unwrap();
+        let (seq, prev) = state.registry_head();
+        let added = state.registry_entries().last().unwrap().clone();
+        let body = encode(&EntryBody {
+            v: 3,
+            seq: seq + 1,
+            body: Replaced {
+                new: ByteArray::new(genuine.device().0),
+                old: ByteArray::new(device.0),
+                r#final: [],
+            },
+            prev: ByteArray::new(prev),
+            r#type: "replace-device",
+            epoch,
+            suite: 2,
+            signer: EntrySigner {
+                device: ByteArray::new(genuine.device().0),
+            },
+            account: ByteArray::new(account.0),
+            sig_alg: 1,
+            min_suite: 2,
+        });
+        let message = [ENTRY_LABEL, &body].concat();
+        let sigs = [genuine.signing_key(), &throwaway]
+            .map(|key| ByteArray::new(key.sign(&message).to_bytes()))
+            .to_vec();
+        let replaced = encode(&SignedEntry {
+            body: ByteBuf::from(body),
+            sigs,
+        });
+        let body = RegistryAppendRequest {
+            deleted: Vec::new(),
+            entries: vec![added, replaced],
+        }
+        .to_cbor()
+        .unwrap();
+        let stamp = stamp();
+        let proof = RequestProof::sign(
+            genuine.signing_key(),
+            HttpMethod::Post,
+            &format!("{}{REGISTRY}", self.wire.server),
+            stamp.now_secs,
+            stamp.jti,
+            &body,
+            account,
+            genuine.device(),
+        )
+        .unwrap();
+        let mut request = HttpRequest::from_proof(&proof);
+        request.method = HttpMethod::Post;
+        request.body = body;
+        assert_eq!(session.send(request).unwrap().status, 200);
+    }
+
     pub(super) fn rotates_and_names(&self, stolen: &Phone, named: Option<DeviceId>) -> DeviceId {
         self.posed.store(true, Ordering::SeqCst);
         stolen.store.lock();

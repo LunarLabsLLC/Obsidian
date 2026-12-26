@@ -19,22 +19,33 @@ pub fn sign_in_warning(replaced: Option<&SignInReplaced>) -> String {
     let Some(replaced) = replaced else {
         return String::new();
     };
-    let named: Vec<String> = replaced.devices.iter().map(|id| hex(id.0)).collect();
-    let named = match named.is_empty() {
+    let [devices, removed] = [&replaced.devices, &replaced.removed].map(|ids| {
+        ids.iter()
+            .map(|id| hex(id.0))
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let named = match devices.is_empty() {
         true => String::new(),
         false => format!(
-            " Look first at {}: joined the way the sign-in data does, but not in use.",
-            named.join(", ")
+            " Look first at {devices}. This is only a hint: sign-in data joins the account the same way."
+        ),
+    };
+    let removed = match removed.is_empty() {
+        true => String::new(),
+        false => format!(
+            " That data named {removed}, which is removed now: if you know it, sign in on it again."
         ),
     };
     format!(
-        "warning: the sign-in data the server kept for this account did not fit its keys, so someone may have replaced it. Check `obsidian device list` and run `obsidian device revoke <DEVICE>` for every device you do not know.{named} `obsidian device dismiss-warning` ends this warning.\n"
+        "warning: the sign-in data the server kept for this account did not fit its keys, so someone may have replaced it. Check `obsidian device list` and run `obsidian device revoke <DEVICE>` for every device you do not know.{named}{removed} `obsidian device dismiss-warning` ends this warning.\n"
     )
 }
 
 pub fn sign_in_json(replaced: Option<&SignInReplaced>) -> Value {
     json!(replaced.map(|replaced| json!({
-        "devices": replaced.devices.iter().map(|id| hex(id.0)).collect::<Vec<_>>()
+        "devices": replaced.devices.iter().map(|id| hex(id.0)).collect::<Vec<_>>(),
+        "removed": replaced.removed.iter().map(|id| hex(id.0)).collect::<Vec<_>>()
     })))
 }
 

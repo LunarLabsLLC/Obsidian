@@ -107,7 +107,7 @@ impl<T: Transport> Session<T> {
         let Some(stored) = login.finished.identity.as_deref() else {
             return Ok(());
         };
-        if store.pending_linked_epoch()?.is_some() || store.holds_sign_in_identity(stored)? {
+        if self.resume_landing(client, store)? || store.holds_sign_in_identity(stored)? {
             return Ok(());
         }
         let known = store.epoch();

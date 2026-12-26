@@ -41,6 +41,7 @@ pub struct SignInBehind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInReplaced {
     pub devices: Vec<DeviceId>,
+    pub removed: Vec<DeviceId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -158,9 +159,7 @@ impl VaultStore {
         Ok((opened.user_key, self.registry.epoch()))
     }
 
-    fn sign_in_notices(
-        &self,
-    ) -> Result<(Option<SignInBehind>, Option<SignInReplaced>), VaultError> {
+    fn sign_in_notices(&self) -> Result<(Option<SignInBehind>, Option<Vec<DeviceId>>), VaultError> {
         let Some(slot) = db::slot(&self.connection, SIGN_IN_BEHIND_SLOT)? else {
             return Ok((None, None));
         };
@@ -181,16 +180,14 @@ impl VaultStore {
         let replaced = wire.replaced.into_iter();
         Ok((
             wire.behind.map(|removed| behind(&removed)).transpose()?,
-            Some(SignInReplaced {
-                devices: replaced.map(|id| DeviceId(id.into_array())).collect(),
-            }),
+            Some(replaced.map(|id| DeviceId(id.into_array())).collect()),
         ))
     }
 
     fn set_sign_in_notices(
         &mut self,
         behind: Option<SignInBehind>,
-        replaced: Option<SignInReplaced>,
+        replaced: Option<Vec<DeviceId>>,
     ) -> Result<(), VaultError> {
         if self.sign_in_notices()? == (behind, replaced.clone()) {
             return Ok(());
@@ -201,7 +198,6 @@ impl VaultStore {
             Some(replaced) => Some(encode(&WireNotices {
                 behind: behind.map(ByteBuf::from),
                 replaced: replaced
-                    .devices
                     .into_iter()
                     .map(|id| ByteArray::new(id.0))
                     .collect(),
@@ -221,11 +217,13 @@ impl VaultStore {
 
     pub fn sign_in_replaced(&self) -> Result<Option<SignInReplaced>, VaultError> {
         let (_, replaced) = self.sign_in_notices()?;
-        Ok(replaced.map(|mut replaced| {
-            replaced
-                .devices
-                .retain(|device| self.registry.active(*device).is_some());
-            replaced
+        Ok(replaced.map(|named| {
+            let (mut devices, mut removed): (Vec<_>, Vec<_>) = named
+                .into_iter()
+                .partition(|device| self.registry.joined_as_sign_in_identity(*device));
+            devices.retain(|device| self.registry.active(*device).is_some());
+            removed.retain(|device| self.registry.current(*device).is_none());
+            SignInReplaced { devices, removed }
         }))
     }
 
@@ -236,16 +234,25 @@ impl VaultStore {
 
     pub fn raise_sign_in_replaced(&mut self, stored: &[u8]) -> Result<(), VaultError> {
         let named = sign_in_identity_device(stored).map(|(_, device)| device);
-        let mut devices = self.registry.sign_in_identities();
-        devices.retain(|device| named != Ok(*device));
-        let (behind, _) = self.sign_in_notices()?;
-        self.set_sign_in_notices(behind, Some(SignInReplaced { devices }))
+        let (behind, earlier) = self.sign_in_notices()?;
+        let mut devices = earlier.unwrap_or_default();
+        devices.extend(
+            self.registry
+                .active_devices()
+                .filter(|device| !devices.contains(device))
+                .filter(|device| {
+                    self.registry.joined_as_sign_in_identity(*device) != (named == Ok(*device))
+                })
+                .collect::<Vec<_>>(),
+        );
+        self.set_sign_in_notices(behind, Some(devices))
     }
 
     pub fn holds_sign_in_identity(&self, stored: &[u8]) -> Result<bool, VaultError> {
         match open_identity(&self.user_key, self.registry.account(), stored) {
             Ok((identity, epoch)) => Ok(epoch == self.registry.epoch()
-                && self.registry.active(identity.device) == Some(identity.signer.verifying_key())),
+                && self.registry.active(identity.device) == Some(identity.signer.verifying_key())
+                && self.registry.joined_as_sign_in_identity(identity.device)),
             Err(error @ (VaultError::UnsupportedVersion | VaultError::UnsupportedSuite)) => {
                 Err(error)
             }
@@ -465,6 +472,13 @@ mod tests {
         }
     }
     fn identity_of(store: &mut VaultStore) -> Identity {
+        joined(store, Via::PasswordCredential, None)
+    }
+
+    fn joined(store: &mut VaultStore, via: Via, adder: Option<&Identity>) -> Identity {
+        let (adder, key) = adder.map_or((store.device, &store.signer), |adder| {
+            (adder.device, &adder.signer)
+        });
         let identity = Identity::generate().unwrap();
         let entry = store
             .registry
@@ -474,15 +488,44 @@ mod tests {
                     device: identity.device,
                     key: identity.signer.verifying_key(),
                     encryption: Some(identity.encryption_public().unwrap()),
-                    via: Via::PasswordCredential,
+                    via,
                     browser: false,
                 },
-                Signer::Device(store.device),
-                &[&store.signer],
+                Signer::Device(adder),
+                &[key],
             )
             .unwrap();
         store.apply(vec![Change::Registry(entry)]).unwrap();
         identity
+    }
+
+    fn revoke(store: &mut VaultStore, device: DeviceId) {
+        let last = BTreeMap::new();
+        store
+            .registry
+            .append(
+                EntryKind::RevokeDevice { device, last },
+                Signer::Device(store.device),
+                &[&store.signer],
+            )
+            .unwrap();
+    }
+
+    fn replace(store: &mut VaultStore, old: &Identity, new: &Identity) {
+        let entry = store
+            .registry
+            .clone()
+            .append(
+                EntryKind::ReplaceDevice {
+                    old: old.device,
+                    new: new.device,
+                    last: BTreeMap::new(),
+                },
+                Signer::Device(new.device),
+                &[&new.signer, &old.signer],
+            )
+            .unwrap();
+        store.apply(vec![Change::Registry(entry)]).unwrap();
     }
 
     fn sealed_at(store: &VaultStore, identity: &Identity, epoch: u64) -> Vec<u8> {
@@ -539,6 +582,64 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_joined_another_way_is_never_held() {
+        let fixture = crate::store::tests::fixture();
+        let mut store = created(&fixture);
+        let genuine = identity_of(&mut store);
+        let paired = joined(&mut store, Via::Pairing, None);
+        let signed_in = joined(&mut store, Via::PasswordCredential, Some(&genuine));
+        let rotated = joined(&mut store, Via::PasswordCredential, Some(&paired));
+        replace(&mut store, &paired, &rotated);
+        let next = joined(&mut store, Via::PasswordCredential, Some(&rotated));
+        let epoch = store.registry.epoch();
+        for (identity, held) in [
+            (&genuine, true),
+            (&paired, false),
+            (&signed_in, false),
+            (&rotated, false),
+            (&next, true),
+        ] {
+            let sealed = sealed_at(&store, identity, epoch);
+            assert_eq!(store.holds_sign_in_identity(&sealed), Ok(held));
+        }
+    }
+
+    #[test]
+    fn a_named_device_stays_named_until_it_is_removed() {
+        let fixture = crate::store::tests::fixture();
+        let mut store = created(&fixture);
+        let first = identity_of(&mut store);
+        let second = identity_of(&mut store);
+        let phone = joined(&mut store, Via::PasswordCredential, Some(&first));
+        let told = |store: &VaultStore, devices: &[&Identity], removed: &[&Identity]| {
+            let replaced = store.sign_in_replaced().unwrap().unwrap();
+            let ids = |listed: &[&Identity]| -> BTreeSet<DeviceId> {
+                listed.iter().map(|identity| identity.device).collect()
+            };
+            assert_eq!(replaced.devices.len(), devices.len());
+            assert_eq!(BTreeSet::from_iter(replaced.devices), ids(devices));
+            assert_eq!(replaced.removed, Vec::from_iter(ids(removed)));
+        };
+        let raise = |store: &mut VaultStore, named: &Identity| {
+            let stored = sealed_at(store, named, 0);
+            store.raise_sign_in_replaced(&stored).unwrap();
+        };
+        raise(&mut store, &first);
+        told(&store, &[&second], &[]);
+        raise(&mut store, &second);
+        told(&store, &[&first, &second], &[]);
+        raise(&mut store, &phone);
+        told(&store, &[&first, &second], &[]);
+        let rotated = joined(&mut store, Via::PasswordCredential, Some(&phone));
+        replace(&mut store, &phone, &rotated);
+        told(&store, &[&first, &second], &[]);
+        revoke(&mut store, rotated.device);
+        told(&store, &[&first, &second], &[&phone]);
+        revoke(&mut store, second.device);
+        told(&store, &[&first], &[&phone]);
+    }
+
+    #[test]
     fn both_notices_are_kept_apart_until_each_is_dismissed() {
         let fixture = crate::store::tests::fixture();
         let mut store = created(&fixture);
@@ -548,6 +649,7 @@ mod tests {
         let replaced = |devices: &[DeviceId]| {
             Some(SignInReplaced {
                 devices: devices.to_vec(),
+                removed: Vec::new(),
             })
         };
         assert_eq!(store.sign_in_replaced(), Ok(None));
@@ -557,10 +659,11 @@ mod tests {
         assert_eq!(slot(&store), Some(DEVICE.0.to_vec()));
 
         for (kept, named, left) in [
+            (None, genuine.device, Vec::new()),
             (behind(Some(DEVICE)), DEVICE, vec![genuine.device]),
             (behind(None), DEVICE, vec![genuine.device]),
             (None, DEVICE, vec![genuine.device]),
-            (None, genuine.device, Vec::new()),
+            (None, genuine.device, vec![genuine.device]),
         ] {
             store.set_sign_in_behind(kept).unwrap();
             let named = Identity {

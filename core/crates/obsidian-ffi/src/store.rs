@@ -518,6 +518,7 @@ impl ObsidianStore {
             let replaced = session.store.sign_in_replaced()?;
             Ok(replaced.map(|replaced| SignInReplaced {
                 devices: replaced.devices.iter().map(|id| hex(&id.0)).collect(),
+                removed: replaced.removed.iter().map(|id| hex(&id.0)).collect(),
             }))
         })
     }

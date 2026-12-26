@@ -62,6 +62,7 @@ pub struct SignInBehind {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SignInReplaced {
     pub devices: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

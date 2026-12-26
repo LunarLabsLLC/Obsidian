@@ -79,12 +79,16 @@ impl Place {
         })
     }
 
-    fn told_until_dismissed(&self, left: &str) {
+    fn told_until_dismissed(&self, left: &str, removed: &[&str]) {
         assert!(self.is_active(left));
+        assert!(!removed.iter().any(|device| self.is_active(device)));
         let again = self.restarted();
+        let owned = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
         let told = |devices: &[&str]| {
-            let devices = devices.iter().map(|id| (*id).to_owned()).collect();
-            Ok(Some(SignInReplaced { devices }))
+            Ok(Some(SignInReplaced {
+                devices: owned(devices),
+                removed: owned(removed),
+            }))
         };
         assert_eq!(again.store.sign_in_replaced(), told(&[left]));
         self.fresh_sign_in().unwrap();
@@ -132,7 +136,7 @@ fn a_replaced_copy_is_told(removing: bool) {
             place.change_keys().unwrap();
         }
         assert!(!place.is_active(&device));
-        place.told_until_dismissed(&device_of(&genuine));
+        place.told_until_dismissed(&device_of(&genuine), &[&device]);
     });
 }
 
@@ -161,7 +165,8 @@ fn an_identity_replaced_with_the_keys_is_told(names_the_phone: bool) {
         assert_eq!(left.len(), 1);
         assert_ne!(left[0], own);
         assert_ne!(left[0], device_of(&place.stored_identity()));
-        place.told_until_dismissed(&left[0]);
+        let removed: &[&str] = if names_the_phone { &[] } else { &[&own] };
+        place.told_until_dismissed(&left[0], removed);
     });
 }
 
@@ -173,6 +178,110 @@ fn a_key_change_tells_about_an_identity_replaced_with_the_keys() {
 #[test]
 fn a_key_change_tells_about_an_identity_that_names_this_device() {
     an_identity_replaced_with_the_keys_is_told(true);
+}
+
+fn an_identity_replaced_during_an_interrupted_change_is_told(removing: bool) {
+    for names_the_phone in [false, true] {
+        everywhere(|place| {
+            let (_, device) = place.paired();
+            let (stolen, _) = place.paired();
+            let cut = place.cut_off(EPOCHS);
+            if removing {
+                assert_eq!(
+                    place.remove_over(&place.phone, &device, cut).err(),
+                    Some(ObsidianError::SyncTransport)
+                );
+            } else {
+                assert_eq!(place.change_keys_over(cut), Err(SessionError::Unreachable));
+            }
+            assert_eq!(place.warning(), None);
+            let own = place.opened(&place.phone).device_id();
+            let own = place.rotates_and_names(&stolen, names_the_phone.then_some(own));
+            let phone = place.restarted();
+            let again = || match removing {
+                true => place.remove(&phone, &device).is_ok(),
+                false => place.change_keys().is_ok(),
+            };
+            assert_eq!(again(), !place.hosted);
+            if place.hosted {
+                assert!(again());
+            }
+            phone.store.lock();
+            assert_eq!(place.is_active(&device), !removing);
+            let own = HEXLOWER.encode(&own.0);
+            let left = place.warning().unwrap();
+            assert_eq!(left.len(), 1);
+            assert_ne!(left[0], own);
+            assert_ne!(left[0], device_of(&place.stored_identity()));
+            let removed: &[&str] = if names_the_phone { &[] } else { &[&own] };
+            place.told_until_dismissed(&left[0], removed);
+        });
+    }
+}
+
+#[test]
+fn a_resumed_removal_tells_about_an_identity_replaced_meanwhile() {
+    an_identity_replaced_during_an_interrupted_change_is_told(true);
+}
+
+#[test]
+fn a_resumed_key_change_tells_about_an_identity_replaced_meanwhile() {
+    an_identity_replaced_during_an_interrupted_change_is_told(false);
+}
+
+#[test]
+fn a_removal_resumed_after_an_honest_key_change_needs_no_other_confirmation() {
+    everywhere(|place| {
+        let (_, first) = place.paired();
+        let (_, second) = place.paired();
+        let (other, _) = place.paired();
+        let cut = place.cut_off(EPOCHS);
+        let lost = Some(ObsidianError::SyncTransport);
+        assert_eq!(place.remove_over(&place.phone, &first, cut).err(), lost);
+        place.remove(&other, &second).unwrap();
+        place.remove(&place.phone, &first).unwrap();
+        assert!(!place.is_active(&first));
+        assert_eq!(place.warning(), None);
+        place.fresh_sign_in().unwrap();
+    });
+}
+
+#[test]
+fn a_device_that_signed_in_changes_the_keys_without_a_warning() {
+    everywhere(|place| {
+        let signed_in = place.fresh_sign_in().unwrap();
+        for _ in 0..2 {
+            let (_, device) = place.paired();
+            place.remove(&signed_in, &device).unwrap();
+            assert!(!place.is_active(&device));
+            let (_, device) = place.paired();
+            place.remove(&place.phone, &device).unwrap();
+        }
+        place.fresh_sign_in().unwrap();
+    });
+}
+
+#[test]
+fn a_leftover_identity_cannot_point_at_a_device_that_signed_in() {
+    everywhere(|place| {
+        let (_, device) = place.paired();
+        let before = place.active();
+        let signed_in = place.fresh_sign_in().unwrap();
+        let after = place.active();
+        let [phone] = after.difference(&before).collect::<Vec<_>>()[..] else {
+            panic!("one device signed in");
+        };
+        let genuine = place.stored_identity();
+        place.takes_over_a_throwaway();
+        let own = HEXLOWER.decode(device.as_bytes()).unwrap();
+        place.store_identity(naming(&genuine, own.try_into().unwrap()));
+        place.change_keys().unwrap();
+        let genuine = device_of(&genuine);
+        assert!(place.is_active(phone));
+        assert_eq!(place.warning(), Some(vec![genuine.clone()]));
+        place.told_until_dismissed(&genuine, &[&device]);
+        signed_in.store.sync_now(place.wire.clone()).unwrap();
+    });
 }
 
 #[test]

@@ -3792,7 +3792,7 @@ fn replaced_sign_in_data(database_url: Option<String>) {
     );
     let revoked: serde_json::Value = serde_json::from_slice(&revoked.stdout).unwrap();
     assert_eq!(revoked["revoked"], stolen.as_str(), "{revoked}");
-    let named = serde_json::json!({"devices": [genuine]});
+    let named = serde_json::json!({"devices": [genuine], "removed": [stolen]});
     assert_eq!(revoked["sign_in_replaced"], named);
     assert_eq!(sync()["sign_in_replaced"], named);
     let listed = list();
@@ -3804,12 +3804,13 @@ fn replaced_sign_in_data(database_url: Option<String>) {
         .map(|device| device["device"].as_str().unwrap())
         .collect();
     assert_eq!(suspicious, [genuine.as_str()]);
-    let told = format!("Look first at {genuine}: ");
+    let told = format!("Look first at {genuine}. This is only a hint");
+    let gone = format!("That data named {stolen}, which is removed now");
     for command in [&["sync"][..], &["device", "list"]] {
         let mut args = vec!["--password-stdin"];
         args.extend(command);
         let text = shown(&a.run(&args, &input));
-        assert!(text.contains(&told), "{text}");
+        assert!(text.contains(&told) && text.contains(&gone), "{text}");
         assert!(
             text.contains("run `obsidian device revoke <DEVICE>` for every device you do not know"),
             "{text}"
