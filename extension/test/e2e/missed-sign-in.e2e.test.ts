@@ -253,7 +253,14 @@ for (const name of browsers) {
       const outer = await driver.open(at("save.example", `/frame?src=${encodeURIComponent(at("new.example", "/loose"))}`));
       const child = await outer.frame(`new.example:${server.port}/loose`);
       await child.waitForSelector("#p");
-      await child.click("#p");
+      const focused = await until(
+        async () => {
+          await child.click("#p");
+          return child.evaluate<string>("document.activeElement.id");
+        },
+        (id) => id === "p",
+      );
+      expect(focused).toBe("p");
       for (const key of "frame-pw-7") await outer.press(key);
       expect(await child.evaluate<string>("document.getElementById('p').value")).toBe("frame-pw-7");
       await child.click("#plain");
