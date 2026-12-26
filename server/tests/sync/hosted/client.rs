@@ -6,7 +6,7 @@ use obsidian_crypto::sha256;
 use obsidian_ffi::{
     AccountCreated, HostedAccount, HostedSignIn, ObsidianError, ObsidianStore, PasswordProfile,
     SecretBytes, SyncMethod, SyncRequest, SyncResponse, SyncTransport, SyncTransportError,
-    check_server,
+    built_in_server_url, check_server, format_recovery_kit_qr,
 };
 use obsidian_server::config::TwoStepMinimum;
 use obsidian_sync::hosted::{HOSTED_RETURN_URL, HOSTED_SERVER, HOSTED_TOKEN_URL};
@@ -234,6 +234,44 @@ impl Phone {
             .map(|result| assert_eq!(result.server_url, HOSTED_SERVER))
     }
 
+    fn sign_in(
+        &self,
+        sign_in: &Arc<HostedSignIn>,
+        secret_key: &SecretBytes,
+        password: SecretBytes,
+        wire: &Arc<ClientWire>,
+    ) -> Result<String, ObsidianError> {
+        self.store.sign_in_hosted(
+            sign_in.clone(),
+            again(secret_key),
+            password,
+            PasswordProfile::Constrained,
+            wire.clone(),
+        )
+    }
+
+    fn sign_in_local(
+        &self,
+        account: &AccountCreated,
+        secret_key: &SecretBytes,
+        password: SecretBytes,
+        wire: &Arc<ClientWire>,
+    ) -> Result<String, ObsidianError> {
+        self.store.sign_in_server(
+            PUBLIC_URL.to_owned(),
+            account.account_id.clone(),
+            again(secret_key),
+            password,
+            PasswordProfile::Constrained,
+            wire.clone(),
+        )
+    }
+
+    fn vault_ids(&self) -> Vec<String> {
+        let vaults = self.store.vaults().unwrap();
+        vaults.into_iter().map(|vault| vault.id).collect()
+    }
+
     fn registered(&self) -> bool {
         self.store.sync_status().unwrap().registered
     }
@@ -270,7 +308,7 @@ fn expire_tickets(hosted: &Hosted) {
 }
 
 #[test]
-fn a_new_person_creates_a_vault_and_is_known_afterwards() {
+fn a_new_person_creates_a_vault_and_opens_it_on_a_second_device() {
     let (_hosted, wire) = hosted_with(|_| {});
     let sub = person();
     let (sign_in, account) = entered(&wire, sub);
@@ -287,8 +325,69 @@ fn a_new_person_creates_a_vault_and_is_known_afterwards() {
         Err(ObsidianError::SignInOver)
     );
 
-    let (_, account) = entered(&wire, sub);
+    let (sign_in, account) = entered(&wire, sub);
     assert_eq!(account, existing(&created));
+    let second = Phone::new();
+    let wrong = second.sign_in(
+        &sign_in,
+        &created.secret_key,
+        b"not the master password".to_vec().into(),
+        &wire,
+    );
+    assert_eq!(wrong, Err(ObsidianError::WrongCredential));
+    assert!(!second.store.exists());
+    second
+        .sign_in(&sign_in, &created.secret_key, password(), &wire)
+        .unwrap();
+    assert_eq!(second.vault_ids(), phone.vault_ids());
+
+    let third = Phone::new();
+    assert_eq!(
+        third.sign_in(&sign_in, &created.secret_key, password(), &wire),
+        Err(ObsidianError::SignInOver)
+    );
+}
+
+#[test]
+fn a_kit_or_secret_key_of_another_account_is_refused_before_any_request() {
+    let (_hosted, wire) = hosted_with(|_| {});
+    let sub = person();
+    let (sign_in, _) = entered(&wire, sub);
+    let (phone, created) = Phone::with_vault();
+    phone.sign_up(&sign_in, &created, &wire).unwrap();
+    let (other_phone, other) = Phone::with_vault();
+
+    let (sign_in, _) = entered(&wire, sub);
+    wire.paths();
+    let second = Phone::new();
+    assert_eq!(
+        second.sign_in(&sign_in, &other.secret_key, password(), &wire),
+        Err(ObsidianError::SecretKeyMismatch)
+    );
+    assert_eq!(
+        other_phone.sign_up(&sign_in, &other, &wire),
+        Err(ObsidianError::HostedAccountMismatch)
+    );
+    let recovery_key = obsidian_crypto::RecoveryKey::generate().unwrap().encode();
+    let kit = |account: &AccountCreated| {
+        format_recovery_kit_qr(
+            account.account_id.clone(),
+            built_in_server_url(),
+            again(&account.secret_key),
+            recovery_key.as_bytes().to_vec().into(),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        sign_in.read_kit(kit(&other)).err(),
+        Some(ObsidianError::KitForAnotherAccount)
+    );
+    let read = sign_in.read_kit(kit(&created)).unwrap();
+    assert_eq!(wire.paths(), [""; 0]);
+
+    second
+        .sign_in(&sign_in, &read.secret_key, password(), &wire)
+        .unwrap();
 }
 
 #[test]
@@ -307,6 +406,42 @@ fn an_expired_ticket_keeps_the_new_vault_and_a_fresh_sign_in_finishes_it() {
     assert_eq!(account, HostedAccount::New);
     phone.sign_up(&sign_in, &created, &wire).unwrap();
     assert!(phone.registered());
+
+    let second = Phone::new();
+    let (sign_in, _) = entered(&wire, sub);
+    expire_tickets(&hosted);
+    assert_eq!(
+        second.sign_in(&sign_in, &created.secret_key, password(), &wire),
+        Err(ObsidianError::SignInExpired)
+    );
+    let (sign_in, _) = entered(&wire, sub);
+    second
+        .sign_in(&sign_in, &created.secret_key, password(), &wire)
+        .unwrap();
+}
+
+#[test]
+fn a_ticket_spent_by_a_lost_login_reply_is_not_accepted_again() {
+    let (_hosted, wire) = hosted_with(|_| {});
+    let sub = person();
+    let (sign_in, _) = entered(&wire, sub);
+    let (phone, created) = Phone::with_vault();
+    phone.sign_up(&sign_in, &created, &wire).unwrap();
+
+    let second = Phone::new();
+    let (sign_in, _) = entered(&wire, sub);
+    wire.lose_reply_once(LOGIN_FINISH);
+    for refused in [ObsidianError::SyncTransport, ObsidianError::SignInExpired] {
+        assert_eq!(
+            second.sign_in(&sign_in, &created.secret_key, password(), &wire),
+            Err(refused)
+        );
+        assert!(!second.store.exists());
+    }
+    let (sign_in, _) = entered(&wire, sub);
+    second
+        .sign_in(&sign_in, &created.secret_key, password(), &wire)
+        .unwrap();
 }
 
 #[test]
@@ -344,6 +479,11 @@ fn a_sign_up_interrupted_at_any_step_finishes_after_a_fresh_sign_in() {
         }
         phone.sign_up(&sign_in, &created, &wire).unwrap();
         assert!(phone.registered(), "{step}");
+        let second = Phone::new();
+        let (sign_in, _) = entered(&wire, sub);
+        second
+            .sign_in(&sign_in, &created.secret_key, password(), &wire)
+            .unwrap();
     }
 }
 
@@ -431,5 +571,51 @@ fn a_hosted_server_at_another_address_gets_no_credentials() {
         ),
         Err(ObsidianError::HostedServerRefused)
     );
-    assert_eq!(wire.paths(), [INFO; 2]);
+    assert_eq!(
+        Phone::new().sign_in_local(&created, &created.secret_key, password(), &wire),
+        Err(ObsidianError::HostedServerRefused)
+    );
+    assert_eq!(wire.paths(), [INFO; 3]);
+}
+
+#[test]
+fn a_self_hosted_account_logs_in_with_its_account_id_and_no_ticket() {
+    let h = Harness::sqlite();
+    let wire = ClientWire::new(&h, PUBLIC_URL, Issuer::new());
+    let checked = check_server(format!(" {PUBLIC_URL}/ "), wire.clone()).unwrap();
+    assert_eq!(
+        (checked.server_url.as_str(), checked.built_in),
+        (PUBLIC_URL, false)
+    );
+    let (phone, created) = Phone::with_vault();
+    phone
+        .store
+        .sign_up_server(
+            checked.server_url,
+            None,
+            again(&created.secret_key),
+            password(),
+            wire.clone(),
+        )
+        .unwrap();
+    let (_other_phone, other) = Phone::with_vault();
+    wire.paths();
+    let second = Phone::new();
+    assert_eq!(
+        second.sign_in_local(&created, &other.secret_key, password(), &wire),
+        Err(ObsidianError::SecretKeyMismatch)
+    );
+    assert_eq!(wire.paths(), [""; 0]);
+    let wrong = b"not the master password".to_vec().into();
+    assert_eq!(
+        second.sign_in_local(&created, &created.secret_key, wrong, &wire),
+        Err(ObsidianError::WrongCredential)
+    );
+    assert_eq!(
+        second.sign_in_local(&created, &created.secret_key, password(), &wire),
+        Ok(PUBLIC_URL.to_owned())
+    );
+    assert_eq!(second.vault_ids(), phone.vault_ids());
+    assert_eq!(wire.ticketed(), [""; 0]);
+    assert!(second.store.exists());
 }

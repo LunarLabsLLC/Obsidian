@@ -529,20 +529,21 @@ pub(super) fn sign_up(
     })
 }
 
-pub(super) fn sign_in_server(
+#[allow(clippy::too_many_arguments)]
+pub(super) fn sign_in(
     obsidian: &ObsidianStore,
     server_url: String,
-    account_id: String,
+    account: AccountId,
     secret_key: SecretBytes,
     password: SecretBytes,
     profile: PasswordProfile,
     transport: Arc<dyn SyncTransport>,
+    hosted_ticket: Option<&Ticket>,
 ) -> Result<String, ObsidianError> {
     let server = server_url.trim_end_matches('/').to_owned();
     validate_server_url(&server)?;
-    let account = AccountId::parse(&account_id).ok_or(ObsidianError::InvalidInput)?;
     let secret_key = SecretKey::parse(secret_key.text()?.trim(), account)
-        .map_err(|_| ObsidianError::WrongCredential)?;
+        .map_err(|_| ObsidianError::SecretKeyMismatch)?;
     let password_text = password.text()?;
 
     obsidian.open_with(true, |ticket| {
@@ -550,13 +551,16 @@ pub(super) fn sign_in_server(
             return Err(VaultError::AlreadyExists.into());
         }
         let mut wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
+        if hosted_ticket.is_none() {
+            fetch_server_info(&server, |request| wire.send_raw(request))?;
+        }
         let login = login_opaque(
             &mut wire,
             &server,
             account,
             &secret_key,
             password_text,
-            None,
+            hosted_ticket,
         )?;
         let root_key = login.root_key()?;
         let identity = login
@@ -1078,7 +1082,7 @@ mod tests {
                 PasswordProfile::Constrained,
                 transport,
             ),
-            Err(ObsidianError::WrongCredential)
+            Err(ObsidianError::SecretKeyMismatch)
         );
     }
 }

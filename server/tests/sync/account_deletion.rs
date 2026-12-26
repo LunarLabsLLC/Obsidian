@@ -360,6 +360,9 @@ fn ffi_auth_stops_after_lock_before_a_successful_reply_is_delivered(h: Harness) 
     let transport = ffi_transport(&h, {
         let peer = peer.clone();
         move |method, path, response| {
+            if path == "/v1/info" {
+                return;
+            }
             assert_eq!(method, HttpMethod::Post);
             assert_eq!(path, "/v1/auth/opaque/login/start");
             assert_eq!(response.status, 200);
