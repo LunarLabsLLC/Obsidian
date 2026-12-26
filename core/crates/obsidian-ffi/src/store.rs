@@ -11,8 +11,8 @@ pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
 pub use pairing::{PairedAccount, PairingOffer, PairingScan, pairing_accept, pairing_offer};
 pub use security::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
-    BreachRunView, SecurityCheck, SecurityEntryView, SecurityFindingView, SecurityReportView,
-    SecurityReportWithBreachView,
+    BreachRunView, FlaggedItemView, SecurityCheck, SecurityEntryView, SecurityFindingView,
+    SecurityReportView, SecurityReportWithBreachView,
 };
 pub use sync::{
     CheckedServer, SyncBreachSource, SyncMethod, SyncNowOutcome, SyncRequest, SyncResponse,

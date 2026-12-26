@@ -55,6 +55,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -462,9 +463,10 @@ private fun CodeTimer(period: UInt) {
     val seconds = (left + 999) / 1_000
     val track = colors.borderDefault
     val ink = colors.textPrimary
+    val digits = rememberTextMeasurer().measure("00", text.timer).size.width
     Box(
         modifier = Modifier
-            .size(Space.xlarge)
+            .size(maxOf(Space.xlarge, with(LocalDensity.current) { digits.toDp() } + Space.snug))
             .clearAndSetSemantics { contentDescription = "New code in $seconds seconds" }
             .drawBehind {
                 val stroke = 2.67.dp.toPx()

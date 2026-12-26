@@ -6,6 +6,7 @@ import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.DeviceKeyException
+import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
@@ -433,6 +434,62 @@ class VaultViewModelTest {
         assertTrue(model.ui.value.securityOpen)
         assertNull(model.ui.value.detail)
         assertEquals(vault.report, model.ui.value.report)
+    }
+
+    @Test
+    fun theListLabelsFollowTheVaultWithoutASecurityCheck() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        vault.flagged = listOf(FlaggedItemView("v", "shop", SecurityCheck.REUSED))
+        val model = unlocked(vault)
+        advanceUntilIdle()
+        assertEquals(mapOf(("v" to "shop") to SecurityCheck.REUSED), model.ui.value.findings)
+
+        vault.flagged = listOf(FlaggedItemView("v", "shop", SecurityCheck.BREACHED))
+        model.openSecurity()
+        advanceUntilIdle()
+        model.closeSecurity()
+        assertEquals(mapOf(("v" to "shop") to SecurityCheck.BREACHED), model.ui.value.findings)
+
+        vault.flagged = emptyList()
+        model.newLogin()
+        model.draft { it.copy(title = "Shop", password = "replacement") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.findings.isEmpty())
+
+        vault.flagged = listOf(FlaggedItemView("v", "shop", SecurityCheck.REUSED))
+        model.openSecurity()
+        advanceUntilIdle()
+        assertEquals(1, model.ui.value.findings.size)
+        model.lock()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.findings.isEmpty())
+    }
+
+    @Test
+    fun aNewerLabelRequestReplacesTheOnesStillWaiting() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Shop", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val item = model.ui.value.items.single()
+        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
+        vault.report = SecurityReportView(1u, listOf(SecurityEntryView(
+            item.vaultId, "Personal", item.itemId, item.title, "", null, true, listOf(weak), emptyList(),
+        )))
+        model.openSecurity()
+        advanceUntilIdle()
+        model.openFinding(model.ui.value.report!!.entries.single())
+        advanceUntilIdle()
+        val before = vault.flaggedReads
+        vault.flagged = listOf(FlaggedItemView(item.vaultId, item.itemId, SecurityCheck.REUSED))
+        repeat(3) { model.toggleFinding(weak) }
+        advanceUntilIdle()
+        assertEquals(3, vault.findingChanges.size)
+        assertEquals(1, vault.flaggedReads - before)
+        assertEquals(mapOf((item.vaultId to item.itemId) to SecurityCheck.REUSED), model.ui.value.findings)
     }
 
     @Test

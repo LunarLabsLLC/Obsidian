@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,7 +14,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -28,7 +26,6 @@ import gg.scala.obsidian.android.changedAt
 import gg.scala.obsidian.android.ui.component.Divider
 import gg.scala.obsidian.android.ui.component.EmptyState
 import gg.scala.obsidian.android.ui.component.FieldRow
-import gg.scala.obsidian.android.ui.component.Glyph
 import gg.scala.obsidian.android.ui.component.GlyphButton
 import gg.scala.obsidian.android.ui.component.GroupHead
 import gg.scala.obsidian.android.ui.component.Heading
@@ -36,6 +33,7 @@ import gg.scala.obsidian.android.ui.component.ItemRow
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.QuietButton
+import gg.scala.obsidian.android.ui.component.RowStatus
 import gg.scala.obsidian.android.ui.component.SecondaryButton
 import gg.scala.obsidian.android.ui.component.TopBar
 import gg.scala.obsidian.android.ui.theme.Space
@@ -111,14 +109,13 @@ internal fun SecurityCheckScreen(
                     onClick = { onOpen(entry) },
                 ) {
                     val tint = if (dismissed) colors.textSecondary else colors.statusWarningFg
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(Space.tiny),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!dismissed) Glyph(R.drawable.ic_status_warning, null, size = Space.medium, tint = tint)
-                        val shown = entry.findings.filter { it.dismissed == dismissed }
-                        Label(shown.joinToString(" · ") { it.label() }, style = text.label, color = tint)
-                    }
+                    RowStatus(
+                        value = entry.findings.filter { it.dismissed == dismissed }.joinToString(" · ") { it.label() },
+                        icon = R.drawable.ic_status_warning.takeUnless { dismissed },
+                        tint = tint,
+                        size = Space.medium,
+                        style = text.label,
+                    )
                 }
             }
         }

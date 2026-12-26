@@ -1,6 +1,5 @@
 package gg.scala.obsidian.android.ui.component
 
-import gg.scala.obsidian.android.CLIPBOARD_NOTE
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -25,14 +24,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import gg.scala.obsidian.android.CLIPBOARD_NOTE
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -41,6 +44,7 @@ import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
 private val ROW_COPY_INSET = 13.dp
+private val STATUS_GLYPH = 14.dp
 private const val TOAST_WIDTH = 0.9f
 
 @Composable
@@ -180,6 +184,21 @@ fun ItemRow(
 }
 
 @Composable
+fun RowStatus(
+    value: String,
+    @DrawableRes icon: Int?,
+    tint: Color,
+    size: Dp = STATUS_GLYPH,
+    style: TextStyle = text.bodySmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
+) = Row(
+    horizontalArrangement = Arrangement.spacedBy(Space.tiny),
+    verticalAlignment = Alignment.CenterVertically,
+) {
+    if (icon != null) Glyph(icon, null, size = size, tint = tint)
+    Label(value, style = style, color = tint)
+}
+
+@Composable
 fun FieldRow(
     label: String,
     modifier: Modifier = Modifier,
@@ -213,26 +232,36 @@ fun NavRow(
     @DrawableRes icon: Int,
     label: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
     divided: Boolean = false,
     selected: Boolean? = null,
+    detail: String? = null,
+    enabled: Boolean = true,
 ) = Box {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .heightIn(min = Sizes.bar)
             .then(
                 if (selected == null) {
-                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 } else {
                     Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
                 },
             )
-            .padding(horizontal = Space.tiny),
+            .padding(start = Space.tiny, end = if (detail == null) Space.tiny else Space.none)
+            .padding(vertical = if (detail == null) Space.none else Space.snug),
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(icon, null, size = Sizes.iconNav, tint = colors.textSecondary)
-        Label(label, Modifier.weight(1f), style = text.navRow)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
+            Label(label, style = text.navRow, color = if (enabled) colors.textPrimary else colors.textDisabled)
+            if (detail != null) Label(detail, style = text.support, color = colors.textSecondary)
+        }
+        if (detail != null) {
+            Glyph(R.drawable.ic_chevron_right, null, size = Sizes.iconNav, tint = colors.textSecondary)
+        }
         if (selected == true) Glyph(R.drawable.ic_action_confirm, null, tint = colors.textSecondary)
     }
     if (divided) Divider()

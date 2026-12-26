@@ -88,6 +88,8 @@ class VaultViewModel(
     private var restoreHeldUntil: Long? = null
     private var restoreExpiry: Job? = null
     private val restoreLane = worker.limitedParallelism(1)
+    private var findingsJob: Job? = null
+    private val findingsLane = worker.limitedParallelism(1)
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
 
     fun start() = work {
@@ -1047,6 +1049,7 @@ class VaultViewModel(
             }
             throw failure
         }
+        refreshFindings()
         val plan = offered?.takeIf { it.passwords == result.report.checked }
         val coverage = result.breach?.takeIf {
             plan != null && plan.available && plan.consent == BreachConsentState.ON &&
@@ -1073,6 +1076,18 @@ class VaultViewModel(
                     },
                 )
             }
+        }
+    }
+
+    private fun Work.refreshFindings() = synchronized(gate) {
+        findingsJob?.cancel()
+        findingsJob = viewModelScope.launch(findingsLane) {
+            val flagged = try {
+                readAfterBusy({ true }, session::flaggedItems) ?: return@launch
+            } catch (_: ObsidianException) {
+                emptyList()
+            }
+            update { it.copy(findings = flagged.associate { item -> (item.vaultId to item.itemId) to item.check }) }
         }
     }
 
@@ -1524,6 +1539,7 @@ class VaultViewModel(
             )
         }
         if (shown) {
+            refreshFindings()
             requestSync(perform = session::syncNow)
         }
     }
@@ -1692,6 +1708,7 @@ class VaultViewModel(
                 Triple(++itemsRequest, current.selectedVaultId, current.query)
             }
             refreshItems(request, vaultId, query)
+            refreshFindings()
         }
 
         suspend fun refreshItems(request: Long, vaultId: String?, query: String, deferBusy: Boolean = false) {
