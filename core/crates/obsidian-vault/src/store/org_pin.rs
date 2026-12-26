@@ -224,7 +224,7 @@ impl WireHead {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use obsidian_account::AccountId;
     use obsidian_keys::{
