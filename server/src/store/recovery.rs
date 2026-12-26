@@ -1,3 +1,4 @@
+use obsidian_sync::recovery::MAX_RECOVERY_CLAIMS;
 use sqlx::{Any, Executor};
 
 use super::sync::{SyncAccountId, int};
@@ -35,6 +36,24 @@ pub async fn open_claims<'e>(
          WHERE account_id = $1 AND state <> 'cancelled' ORDER BY started_at",
     )
     .bind(account.to_vec())
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().filter_map(claim).collect())
+}
+
+pub async fn released_since<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+    since: u64,
+) -> Result<Vec<StoredClaim>, sqlx::Error> {
+    let rows: Vec<ClaimRow> = sqlx::query_as(
+        "SELECT id, recovery_id, started_at, ready_at, released_at, state FROM recovery_claims \
+         WHERE account_id = $1 AND state = 'released' AND released_at >= $2 \
+         ORDER BY released_at DESC LIMIT $3",
+    )
+    .bind(account.to_vec())
+    .bind(int(since))
+    .bind(MAX_RECOVERY_CLAIMS as i64)
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().filter_map(claim).collect())
