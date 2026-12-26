@@ -14,8 +14,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  SHIPYARD_EVENT: ${{ github.run_attempt == 2 && 'schedule' || github.event_name }}
-  SHIPYARD_GIT_REF: ${{ github.run_attempt == 2 && 'refs/heads/main' || github.ref }}
+  SHIPYARD_EVENT: ${{ github.event_name }}
+  SHIPYARD_GIT_REF: ${{ github.ref }}
   SHIPYARD_GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
   SHIPYARD_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
   SHIPYARD_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -169,6 +169,12 @@ jobs:
     if: needs.android.outputs.built
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    env:
+      OBSIDIAN_TEST_SHARD: ${{ matrix.shard }}
     steps:
       - *checkout
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
