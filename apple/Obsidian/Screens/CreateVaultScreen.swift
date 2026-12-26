@@ -83,7 +83,7 @@ struct CreateVaultScreen: View {
         }
         .safeAreaInset(edge: .top, alignment: .leading) {
             Button {
-                model.phase = .welcome
+                model.leaveSignIn()
             } label: {
                 Icon(.chevronLeft)
             }

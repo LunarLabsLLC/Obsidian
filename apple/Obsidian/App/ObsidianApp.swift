@@ -24,7 +24,12 @@ struct ObsidianApp: App {
         }
         #endif
         let session = try! VaultSession(directory: directory, service: service)
-        _model = StateObject(wrappedValue: AppModel(session: session))
+        let model = AppModel(session: session)
+        #if DEBUG && os(iOS)
+        SignInStage.requested?.link(directory)
+        SignInStage.requested?.show(in: model)
+        #endif
+        _model = StateObject(wrappedValue: model)
     }
 
     var body: some Scene {
@@ -153,6 +158,8 @@ struct RootView: View {
         switch model.phase {
         case .welcome:
             WelcomeScreen()
+        case .browser, .signIn, .instance:
+            signIn
         case .creating:
             CreateVaultScreen()
         case .recoveryKey(let key):
@@ -165,5 +172,18 @@ struct RootView: View {
         case .open:
             VaultScreen()
         }
+    }
+
+    @ViewBuilder
+    private var signIn: some View {
+        #if os(iOS)
+        switch model.phase {
+        case .browser: BrowserScreen()
+        case .signIn: SignInScreen()
+        default: InstanceScreen()
+        }
+        #else
+        EmptyView()
+        #endif
     }
 }

@@ -77,6 +77,9 @@ final class MacTourTests: XCTestCase {
         try await shot("07-settings", of: window, into: folder)
         model.lock()
         try await shot("08-unlock", of: window, into: folder)
+        try Data(builtInServerUrl().utf8).write(to: directory.appendingPathComponent("server"))
+        model.lock()
+        try await shot("09-unlock-moonstead", of: window, into: folder)
     }
 
     private func element(_ identifier: String, in parent: NSAccessibilityProtocol) -> NSAccessibilityProtocol? {

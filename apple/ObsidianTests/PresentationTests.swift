@@ -107,6 +107,8 @@ final class PresentationTests: XCTestCase {
         XCTAssertFalse(PrivacyCoverRule.covers(phase: .open, scene: .active))
         XCTAssertTrue(PrivacyCoverRule.covers(phase: .open, scene: .inactive))
         XCTAssertTrue(PrivacyCoverRule.covers(phase: .recoveryKey("key"), scene: .inactive))
+        XCTAssertTrue(PrivacyCoverRule.covers(phase: .signIn, scene: .inactive))
+        XCTAssertFalse(PrivacyCoverRule.covers(phase: .browser, scene: .inactive))
         XCTAssertFalse(PrivacyCoverRule.covers(phase: .locked, scene: .inactive))
         XCTAssertTrue(PrivacyCoverRule.covers(phase: .locked, enteringKey: true, scene: .inactive))
         XCTAssertFalse(PrivacyCoverRule.covers(phase: .newPassword, scene: .inactive))

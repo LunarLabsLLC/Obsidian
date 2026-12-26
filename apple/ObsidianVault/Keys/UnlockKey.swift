@@ -112,6 +112,10 @@ public struct UnlockKeyStore {
     }
 
     private func baseQuery() -> [String: Any] {
+        Self.item(service: service, account: account)
+    }
+
+    static func item(service: String, account: String) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
