@@ -28,8 +28,9 @@ use obsidian_server::audit::verify_chain;
 use obsidian_server::auth::proof::{ProofRejected, accept_once, replay_quotas};
 use obsidian_server::state::{
     LOGIN_ATTEMPTS_PER_MINUTE, LOGIN_STARTS_PER_SOURCE_PER_MINUTE, PENDING_CAPACITY,
-    PENDING_ENROLMENTS_PER_ACCOUNT, PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS,
-    PENDING_SIGNUPS_PER_NETWORK, REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
+    PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT, PENDING_ENROLMENTS_PER_ACCOUNT,
+    PENDING_LOGINS_PER_ADDRESS, PENDING_SIGNUPS_PER_ADDRESS, PENDING_SIGNUPS_PER_NETWORK,
+    REPLAYS_PER_DEVICE, SIGNUPS_PER_MINUTE,
 };
 use obsidian_server::store::pending::delete_expired_proofs;
 use obsidian_sync::{HttpMethod, PROOF_CLOCK_WINDOW_SECS, RequestProof};
@@ -1084,6 +1085,24 @@ async fn a_full_credential_change_table_evicts_the_heaviest_source_and_then_refu
     let refused = begin_credential_change(&server, &first, CLIENT_IP, HEAVY).await;
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(refused.error(), "rate-limited");
+}
+
+#[tokio::test]
+async fn one_account_cannot_fill_credential_changes() {
+    let server = sqlite_server().await;
+    let noisy = sign_up(&server, CLIENT_IP).await;
+    let quiet = sign_up(&server, "198.51.100.8").await;
+    for n in 0..PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT {
+        let ip = format!("203.0.113.{}", n + 1);
+        let reply = begin_credential_change(&server, &noisy, &ip, &ip).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    let over = begin_credential_change(&server, &noisy, "203.0.113.200", "203.0.113.200").await;
+    assert_eq!(over.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.error(), "rate-limited");
+
+    let other = begin_credential_change(&server, &quiet, "198.51.100.9", "198.51.100.9").await;
+    assert_eq!(other.status, StatusCode::OK);
 }
 
 async fn enrolled_device(server: &TestServer) -> (Account, SigningKey, [u8; 16]) {

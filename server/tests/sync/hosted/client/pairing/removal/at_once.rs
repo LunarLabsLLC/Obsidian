@@ -496,3 +496,20 @@ fn a_strict_proxy_in_front_of_a_new_server_never_blocks_a_removal() {
 fn a_strict_proxy_in_front_of_an_older_server_never_blocks_a_removal() {
     a_proxy_answering_unknown_paths_gets_the_old_order(true);
 }
+
+#[test]
+fn a_third_try_after_two_lost_requests_needs_no_wait() {
+    on(false, |place| {
+        let (_, device) = place.paired();
+        for _ in 0..2 {
+            let lost = place.stopped_at(KEYS_AT_ONCE, false);
+            assert_eq!(
+                place.remove_over(&place.phone, &device, lost).err(),
+                Some(ObsidianError::SyncTransport)
+            );
+        }
+        place.remove(&place.phone, &device).unwrap();
+        assert!(!place.is_active(&device));
+        place.fresh_sign_in().unwrap();
+    });
+}
