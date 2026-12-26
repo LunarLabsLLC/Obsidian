@@ -45,14 +45,14 @@ const OP_BLOCKERS: &str = "/operator/v1/identity/blockers";
 const OP_PEER: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 42001);
 
-struct OperatorClient {
-    credential_id: [u8; 16],
-    key: SigningKey,
+pub(super) struct OperatorClient {
+    pub(super) credential_id: [u8; 16],
+    pub(super) key: SigningKey,
     url: String,
 }
 
 impl OperatorClient {
-    fn create(hosted: &Hosted, name: &str, scope: OperatorScope) -> Self {
+    pub(super) fn create(hosted: &Hosted, name: &str, scope: OperatorScope) -> Self {
         let key = SigningKey::generate().unwrap();
         let credential_id = hosted
             .h
@@ -66,7 +66,7 @@ impl OperatorClient {
         }
     }
 
-    fn proof(&self, method: HttpMethod, path: &str, body: &[u8], iat: u64) -> String {
+    pub(super) fn proof(&self, method: HttpMethod, path: &str, body: &[u8], iat: u64) -> String {
         RequestProof::sign_operator(
             &self.key,
             method,
@@ -81,15 +81,19 @@ impl OperatorClient {
     }
 }
 
-struct HostedOperator {
-    hosted: Hosted,
-    app: Router,
-    second_app: Router,
+pub(super) struct HostedOperator {
+    pub(super) hosted: Hosted,
+    pub(super) app: Router,
+    pub(super) second_app: Router,
 }
 
 impl HostedOperator {
-    fn open(url: impl FnOnce(&Path) -> Option<String>) -> Option<Self> {
+    fn open(
+        url: impl FnOnce(&Path) -> Option<String>,
+        change: impl FnOnce(&mut Config),
+    ) -> Option<Self> {
         let hosted = Hosted::open(url, |config| {
+            change(config);
             config.operator_api = Some(OperatorApiConfig {
                 listen: "127.0.0.1:0".parse().unwrap(),
                 url: OPERATOR_URL.to_owned(),
@@ -105,16 +109,7 @@ impl HostedOperator {
         })
     }
 
-    fn sqlite() -> Self {
-        Self::open(|dir| Some(sqlite_url(dir))).unwrap()
-    }
-
-    fn postgres() -> Option<Self> {
-        let url = Runtime::new().unwrap().block_on(postgres_url())?;
-        Self::open(|_| Some(url))
-    }
-
-    fn send_on(
+    pub(super) fn send_on(
         &self,
         app: &Router,
         method: Method,
@@ -145,7 +140,7 @@ impl HostedOperator {
         (status, body)
     }
 
-    fn post_cbor(
+    pub(super) fn post_cbor(
         &self,
         client: &OperatorClient,
         path: &str,
@@ -154,7 +149,7 @@ impl HostedOperator {
         self.post_cbor_on(&self.app, client, path, body)
     }
 
-    fn post_cbor_on(
+    pub(super) fn post_cbor_on(
         &self,
         app: &Router,
         client: &OperatorClient,
@@ -175,7 +170,7 @@ impl HostedOperator {
         )
     }
 
-    fn get(&self, client: &OperatorClient, path: &str) -> (u16, Vec<u8>) {
+    pub(super) fn get(&self, client: &OperatorClient, path: &str) -> (u16, Vec<u8>) {
         let proof = client.proof(HttpMethod::Get, path, &[], now_secs());
         self.send_on(
             &self.app,
@@ -188,13 +183,17 @@ impl HostedOperator {
 }
 
 fn on_both_operator(check: impl Fn(&HostedOperator)) {
-    check(&HostedOperator::sqlite());
-    if let Some(hosted) = HostedOperator::postgres() {
-        check(&hosted);
+    on_both_operator_with(|_| {}, check);
+}
+
+pub(super) fn on_both_operator_with(change: fn(&mut Config), check: impl Fn(&HostedOperator)) {
+    check(&HostedOperator::open(|dir| Some(sqlite_url(dir)), change).unwrap());
+    if let Some(url) = Runtime::new().unwrap().block_on(postgres_url()) {
+        check(&HostedOperator::open(|_| Some(url), change).unwrap());
     }
 }
 
-fn decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> T {
+pub(super) fn decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> T {
     decode_canonical(bytes, 1 << 16).unwrap()
 }
 
@@ -956,14 +955,14 @@ fn operator_api_refuses_bad_proofs_replays_wrong_scopes_and_public_port() {
         hosted
             .h
             .rt
-            .block_on(keys::revoke(hosted.db(), read_only.credential_id))
+            .block_on(keys::revoke(hosted.db(), read_only.credential_id, false))
             .unwrap();
         assert_eq!(env.get(&read_only, OP_DELETIONS).0, 401);
         hosted.h.rt.block_on(verify_chain(hosted.db())).unwrap();
     });
 }
 
-fn run_operator_key(db_url: &str, args: &[&str]) -> Output {
+pub(super) fn run_operator_key(db_url: &str, args: &[&str]) -> Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_obsidian-server"))
         .env_clear()
         .env("OBSIDIAN_DATABASE_URL", db_url)
