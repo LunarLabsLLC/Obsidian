@@ -355,6 +355,13 @@ final class ObsidianUITests: XCTestCase {
         let website = app.textFields["Website"].firstMatch
         XCTAssertTrue(website.waitForExistence(timeout: 10))
         XCTAssertEqual(app.secureTextFields["Password"].firstMatch.value as? String, "Saved")
+        tap("Show password")
+        let shown = app.textFields["Password"].firstMatch
+        XCTAssertTrue(shown.waitForExistence(timeout: 10), "the saved password was not shown")
+        XCTAssertEqual(shown.value as? String, "another long password")
+        tap("Hide password")
+        XCTAssertTrue(app.secureTextFields["Password"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.secureTextFields["Password"].firstMatch.value as? String, "Saved")
         website.tap()
         website.typeText("/sign-in")
         tap("save-login")

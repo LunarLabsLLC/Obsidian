@@ -133,7 +133,11 @@ fun EditLoginScreen(
     onGenerate: () -> Unit = {},
     restorePasswordFocus: Boolean = false,
     onPasswordFocusRestored: () -> Unit = {},
+    shownPassword: String? = null,
+    revealStartedAtNanos: Long? = null,
+    onRevealSaved: () -> Unit = {},
 ) {
+    val revealed = shownPassword != null || (draft.revealPassword && !draft.keepPassword)
     val passwordFocus = remember { FocusRequester() }
     val titleFocus = remember { FocusRequester() }
     val titleRow = remember { BringIntoViewRequester() }
@@ -205,13 +209,13 @@ fun EditLoginScreen(
             keyboard = KeyboardType.Email,
         )
         LineInput(
-            value = draft.passwordField,
-            onValue = { value -> onChange { it.withPassword(value) } },
+            value = shownPassword ?: draft.passwordField,
+            onValue = { value -> onChange { it.withPassword(value, shownPassword) } },
             label = "Password",
             focus = passwordFocus,
             readOnly = busy,
             secret = true,
-            revealed = draft.revealPassword,
+            revealed = revealed,
             saved = draft.keepPassword,
             hint = "Saving removes the saved password.".takeIf { draft.removesPassword },
         ) {
@@ -222,11 +226,18 @@ fun EditLoginScreen(
                 enabled = !busy,
             )
             RevealToggle(
-                revealed = draft.revealPassword,
+                revealed = revealed,
                 noun = "password",
-                onToggle = { onChange { it.copy(revealPassword = !it.revealPassword) } },
+                onToggle = {
+                    if (draft.keepPassword) {
+                        onRevealSaved()
+                    } else {
+                        onChange { it.copy(revealPassword = !it.revealPassword) }
+                    }
+                },
                 revealIcon = R.drawable.ic_action_reveal,
                 concealIcon = R.drawable.ic_action_conceal,
+                modifier = revealStartedAtNanos?.let { revealRing(it) } ?: Modifier,
             )
         }
         LineInput(
