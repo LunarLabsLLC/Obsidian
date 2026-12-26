@@ -6,6 +6,7 @@ mod client;
 pub mod deletion;
 pub mod emergency;
 mod error;
+pub mod hosted;
 pub mod link;
 mod linked;
 pub mod membership;

@@ -74,6 +74,41 @@ class HttpSyncTransportTest {
     }
 
     @Test
+    fun ticketAndJsonRequestsUseTheirOwnHeaders() {
+        val observedTicket = AtomicReference<String>()
+        val observedContentType = AtomicReference<String>()
+        val observedAccept = AtomicReference<String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/token") { exchange ->
+            observedTicket.set(exchange.requestHeaders.getFirst(HttpSyncTransport.TICKET_HEADER))
+            observedContentType.set(exchange.requestHeaders.getFirst("Content-Type"))
+            observedAccept.set(exchange.requestHeaders.getFirst("Accept"))
+            exchange.sendResponseHeaders(204, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val transport = HttpSyncTransport(allowLoopbackHttp = true)
+            val request = SyncRequest(
+                method = SyncMethod.POST,
+                url = "http://127.0.0.1:${server.address.port}/token",
+                body = byteArrayOf(1),
+                proof = null,
+                mailboxReadSecret = null,
+            )
+            transport.send(request.copy(json = true))
+            assertEquals(HttpSyncTransport.JSON_MEDIA_TYPE, observedContentType.get())
+            assertEquals(HttpSyncTransport.JSON_MEDIA_TYPE, observedAccept.get())
+            assertEquals(null, observedTicket.get())
+            transport.send(request.copy(ticket = byteArrayOf(-1, -2, -3, -4)))
+            assertEquals(HttpSyncTransport.CBOR_MEDIA_TYPE, observedContentType.get())
+            assertEquals("__79_A", observedTicket.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun redirectsAreRefusedWithoutFollowingTarget() {
         val targetReached = AtomicBoolean(false)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
