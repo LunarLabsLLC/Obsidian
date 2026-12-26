@@ -28,7 +28,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sync::sync_status_of;
 
 use data_encoding::HEXLOWER;
-use obsidian_account::SecretKey;
+use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_vault::{
     AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
@@ -200,8 +200,15 @@ impl ObsidianStore {
         profile: PasswordProfile,
         transport: Arc<dyn SyncTransport>,
     ) -> Result<String, ObsidianError> {
-        auth::sign_in_server(
-            self, server_url, account_id, secret_key, password, profile, transport,
+        auth::sign_in(
+            self,
+            server_url,
+            AccountId::parse(&account_id).ok_or(ObsidianError::InvalidInput)?,
+            secret_key,
+            password,
+            profile,
+            transport,
+            None,
         )
     }
 

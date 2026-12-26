@@ -9,6 +9,7 @@ use zeroize::{Zeroize, Zeroizing};
 use super::auth;
 use super::sync::{SyncMethod, SyncRequest, SyncResponse, SyncTransport};
 use super::*;
+use crate::{RecoveryKitView, parse_recovery_kit_qr};
 
 const HOSTED_SIGN_IN_PATH: &str = "/v1/auth/hosted";
 const MAX_HOSTED_SIGN_IN_LEN: usize = 1024;
@@ -96,6 +97,15 @@ impl HostedSignIn {
                 Err(error)
             }
         }
+    }
+
+    pub fn read_kit(&self, payload: SecretBytes) -> Result<RecoveryKitView, ObsidianError> {
+        let account = self.entry()?.account.ok_or(ObsidianError::NotAllowed)?;
+        let kit = parse_recovery_kit_qr(payload)?;
+        if kit.account_id != hex(&account.0) {
+            return Err(ObsidianError::KitForAnotherAccount);
+        }
+        Ok(kit)
     }
 
     pub fn cancel(&self) {
@@ -241,6 +251,29 @@ impl ObsidianStore {
         )?;
         sign_in.cancel();
         Ok(result)
+    }
+
+    pub fn sign_in_hosted(
+        &self,
+        sign_in: Arc<HostedSignIn>,
+        secret_key: SecretBytes,
+        password: SecretBytes,
+        profile: PasswordProfile,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<String, ObsidianError> {
+        let Entry { account, ticket } = sign_in.entry()?;
+        let server = auth::sign_in(
+            self,
+            HOSTED_SERVER.to_owned(),
+            account.ok_or(ObsidianError::NotAllowed)?,
+            secret_key,
+            password,
+            profile,
+            transport,
+            Some(&ticket),
+        )?;
+        sign_in.cancel();
+        Ok(server)
     }
 }
 

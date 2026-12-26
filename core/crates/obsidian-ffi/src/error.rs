@@ -150,6 +150,10 @@ pub enum ObsidianError {
     HostedAccountExists,
     #[error("this sign-in does not belong to the vault on this device")]
     HostedAccountMismatch,
+    #[error("the Secret Key is mistyped or belongs to another account")]
+    SecretKeyMismatch,
+    #[error("this recovery kit belongs to another account")]
+    KitForAnotherAccount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
