@@ -545,6 +545,9 @@ section:has(> .fields) + .popup__option {
   font-size: 14px;
   line-height: 1.5;
 }
+.popup:has(.toast) .popup__option p {
+  translate: 0 -6px;
+}
 .generator__field {
   display: flex;
   align-items: center;

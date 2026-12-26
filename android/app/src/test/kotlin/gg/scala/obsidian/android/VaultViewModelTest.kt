@@ -181,6 +181,102 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aSavedPasswordShowsAFixedNumberOfDotsAndIsKeptUntilItIsChanged() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        for (password in listOf("x", "a much longer saved password")) {
+            val item = addLogin(model, password)
+            model.editDetail()
+            val opened = model.ui.value.draft!!
+            assertEquals(SAVED_PASSWORD, opened.passwordField)
+            assertEquals("", opened.password)
+            assertFalse(opened.removesPassword)
+
+            model.draft { it.withPassword(it.passwordField).copy(revealPassword = true) }
+            assertFalse(model.ui.value.draftDirty)
+            model.draft { it.copy(username = "mara") }
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals("Changes saved", model.ui.value.notice)
+            assertEquals(password, vault.savedPassword(item))
+        }
+    }
+
+    @Test
+    fun typingReplacesTheSavedPasswordAndTheDotsAreNeverSaved() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        for ((fields, expected) in listOf(
+            listOf(SAVED_PASSWORD + "n", SAVED_PASSWORD + "new") to "new",
+            listOf("n" + SAVED_PASSWORD, "new") to "new",
+            listOf(SAVED_PASSWORD.drop(4) + "•new•" + SAVED_PASSWORD.take(4)) to "•new•",
+        )) {
+            val item = addLogin(model, "first")
+            model.editDetail()
+            fields.forEach { typed -> model.draft { it.withPassword(typed) } }
+            assertEquals(expected, model.ui.value.draft!!.passwordField)
+            assertTrue(model.ui.value.draftDirty)
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals(expected, vault.savedPassword(item))
+        }
+    }
+
+    @Test
+    fun clearingTheSavedPasswordRemovesItAndCancellingKeepsIt() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        val clear = {
+            model.editDetail()
+            model.draft { it.withPassword(SAVED_PASSWORD.dropLast(1)) }
+            assertEquals("", model.ui.value.draft!!.passwordField)
+            assertTrue(model.ui.value.draft!!.removesPassword)
+            assertTrue(model.ui.value.draftDirty)
+        }
+
+        clear()
+        model.cancelDraft()
+        assertEquals("first", vault.savedPassword(item))
+
+        clear()
+        model.saveDraft()
+        advanceUntilIdle()
+        assertNull(vault.savedPassword(item))
+
+        model.editDetail()
+        val empty = model.ui.value.draft!!
+        assertEquals("", empty.passwordField)
+        assertFalse(empty.removesPassword)
+        model.draft { it.withPassword("second") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals("second", vault.savedPassword(item))
+    }
+
+    @Test
+    fun theGeneratorLeavesTheSavedPasswordAloneUntilItsPasswordIsUsed() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+        model.openGenerator()
+        advanceUntilIdle()
+        model.closeGenerator()
+        assertEquals(SAVED_PASSWORD, model.ui.value.draft!!.passwordField)
+        assertFalse(model.ui.value.draftDirty)
+
+        model.openGenerator()
+        advanceUntilIdle()
+        model.useGenerated()
+        val generated = model.ui.value.draft!!.passwordField
+        assertTrue(generated.isNotEmpty() && generated != SAVED_PASSWORD)
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(generated, vault.savedPassword(item))
+    }
+
+    @Test
     fun anEmptyCatalogVaultCanBeSelectedAndUsedForNewLogins() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val work = VaultView("work", "Work", false)
@@ -2314,6 +2410,14 @@ class VaultViewModelTest {
     }
 
     private fun maintenance(banner: String?) = SyncNowOutcome.Maintenance(banner)
+
+    private fun TestScope.addLogin(model: VaultViewModel, password: String): String {
+        model.newLogin()
+        model.draft { it.copy(title = "Example Mail", password = password) }
+        model.saveDraft()
+        advanceUntilIdle()
+        return model.ui.value.detail!!.summary.itemId
+    }
 
     private fun TestScope.unlocked(vault: FakeVault): VaultViewModel {
         val model = model(vault)
