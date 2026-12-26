@@ -1,4 +1,5 @@
 pub mod org;
+pub mod org_forget;
 pub mod org_owner;
 pub mod org_recovery;
 pub mod org_restart;

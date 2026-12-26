@@ -113,13 +113,15 @@ pub(super) fn not_owned(org: &str) -> CliError {
 }
 
 pub(super) fn parse_policy(policy: &str) -> Result<[u8; 32], CliError> {
+    parse_hash(policy, "policy")
+}
+
+pub(super) fn parse_hash(hash: &str, what: &str) -> Result<[u8; 32], CliError> {
     HEXLOWER
-        .decode(policy.as_bytes())
+        .decode(hash.as_bytes())
         .ok()
         .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| {
-            CliError::Invalid("expected a 64-digit lowercase hex policy hash".to_owned())
-        })
+        .ok_or_else(|| CliError::Invalid(format!("expected a 64-digit lowercase hex {what} hash")))
 }
 
 fn load_recovery_key(file: &Path, org: Option<OrgId>) -> Result<OrgRecoveryPublic, CliError> {
@@ -200,9 +202,13 @@ fn run(
             Err(why) => {
                 report.unfinished = true;
                 all_checked &= why == OrgError::Trust(OrgTrustError::OwnerKeyMissing);
+                let again = match why {
+                    OrgError::Trust(OrgTrustError::OwnerForgotten(_)) => String::new(),
+                    _ => format!(". Run `obsidian server org hand-over {id}` to try again"),
+                };
                 let why = org_error(why, &id).to_string();
                 report.text.push_str(&format!(
-                    "Organization {id} is NOT handed over to your new keys: {why}. Run `obsidian server org hand-over {id}` to try again\n"
+                    "Organization {id} is NOT handed over to your new keys: {why}{again}\n"
                 ));
                 json!({"org": id, "state": "failed", "error": why})
             }
