@@ -14,15 +14,15 @@ use obsidian_keys::{
 use obsidian_sync::org::{OrgGroupCreateRequest, OrgGroupId};
 use obsidian_sync::org_recovery::{OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord};
 
-struct Member {
-    account: AccountId,
-    dev: Device,
+pub(super) struct Member {
+    pub(super) account: AccountId,
+    pub(super) dev: Device,
     keys: IdentityKeys,
     id: VerifiedIdentity,
 }
 
 impl Member {
-    fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
+    pub(super) fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
         let owner = h.owner();
         let dev = first_device(h, session, &owner);
         let keys = dev.store.identity_keys().unwrap();
@@ -36,7 +36,11 @@ impl Member {
         }
     }
 
-    fn enrolment(&self, ork: &OrgRecoveryKey, policy: &OrgPolicy) -> OrgRecoveryEnrolment {
+    pub(super) fn enrolment(
+        &self,
+        ork: &OrgRecoveryKey,
+        policy: &OrgPolicy,
+    ) -> OrgRecoveryEnrolment {
         self.enrolment_as(OrgRecoveryEnrolmentId::generate().unwrap(), ork, policy)
     }
 
@@ -156,7 +160,7 @@ fn key_path(org: OrgId) -> String {
     format!("/v1/orgs/{}/recovery/key", hex(&org.0))
 }
 
-fn put_key(
+pub(super) fn put_key(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     org: OrgId,
@@ -167,7 +171,11 @@ fn put_key(
         .unwrap()
 }
 
-fn get_key(session: &mut Session<Wire<'_>>, device: &Device, org: OrgId) -> HttpResponse {
+pub(super) fn get_key(
+    session: &mut Session<Wire<'_>>,
+    device: &Device,
+    org: OrgId,
+) -> HttpResponse {
     session
         .send(signed(device, HttpMethod::Get, &key_path(org), Vec::new()))
         .unwrap()
@@ -189,7 +197,7 @@ fn enrol_at(
         .unwrap()
 }
 
-fn enrol(
+pub(super) fn enrol(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     enrolment: &OrgRecoveryEnrolment,
@@ -224,7 +232,7 @@ fn revoke(
     )
 }
 
-fn list(session: &mut Session<Wire<'_>>, device: &Device, org: OrgId) -> HttpResponse {
+pub(super) fn list(session: &mut Session<Wire<'_>>, device: &Device, org: OrgId) -> HttpResponse {
     session
         .send(signed(
             device,
@@ -272,7 +280,7 @@ fn overview(response: &HttpResponse) -> Vec<Overview> {
     rows
 }
 
-fn superseded(response: &HttpResponse) -> Vec<([u8; 16], bool)> {
+pub(super) fn superseded(response: &HttpResponse) -> Vec<([u8; 16], bool)> {
     let mut rows: Vec<_> = records(response)
         .into_iter()
         .map(|record| (record.id.into_array(), record.superseded))
@@ -1130,17 +1138,21 @@ fn a_recovery_key_needs_the_owners_signature_and_a_higher_version() {
         );
         assert_eq!(refusal(&get_key(&mut session, &org.device, org.id)).0, 404);
 
-        assert_eq!(org.publish(&mut session, org.ork.public(), 2).status, 204);
-        for (key, seq) in [(&next, 1), (&next, 2), (&org.ork, 1)] {
+        assert_eq!(
+            refusal(&org.publish(&mut session, org.ork.public(), 2)).0,
+            409
+        );
+        assert_eq!(org.publish(&mut session, org.ork.public(), 1).status, 204);
+        for (key, seq) in [(&next, 1), (&next, 3), (&org.ork, 3), (&next, u64::MAX)] {
             assert_eq!(
                 refusal(&org.publish(&mut session, key.public(), seq)).0,
                 409
             );
         }
-        assert_eq!(org.publish(&mut session, org.ork.public(), 2).status, 204);
-        assert_eq!(org.publish(&mut session, next.public(), 3).status, 204);
+        assert_eq!(org.publish(&mut session, org.ork.public(), 1).status, 204);
+        assert_eq!(org.publish(&mut session, next.public(), 2).status, 204);
         assert_eq!(
-            refusal(&org.publish(&mut session, org.ork.public(), 2)).0,
+            refusal(&org.publish(&mut session, org.ork.public(), 1)).0,
             409
         );
         let page = audit_page(&audit(&mut session, &org.device, org.id, None));

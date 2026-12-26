@@ -1,4 +1,5 @@
 pub mod org;
+pub mod org_owner;
 pub mod org_recovery;
 
 use obsidian_account::SecretKey;

@@ -17,6 +17,7 @@ use obsidian_vault::{
 use serde_json::json;
 
 use super::init::{kit, read_secret_key};
+use super::server::org_owner::{Report, after_rotation};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
@@ -224,13 +225,25 @@ const OLD_BACKUPS: &str = "Backups made before this revocation still open only w
 
 const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
-pub fn rotate_keys(
+pub struct Replaced {
+    store: VaultStore,
+    revoked: Option<DeviceId>,
+    linked: bool,
+    orgs: Report,
+}
+
+impl Replaced {
+    pub fn into_orgs(self) -> Report {
+        self.orgs
+    }
+}
+
+pub fn replace_keys(
     paths: &Paths,
     password: &str,
     recovery: Option<&str>,
     revoke: Option<&str>,
-    json: bool,
-) -> Result<Reply, CliError> {
+) -> Result<Replaced, CliError> {
     let secret_key = read_secret_key(paths)?;
     let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let entered = recovery
@@ -261,18 +274,40 @@ pub fn rotate_keys(
             "this is the device you are using; revoke it from another device".to_owned(),
         ));
     }
-    if linked {
-        rotate_on_server(&mut store, account, credential, rotation, revoke)?;
+    let orgs = if linked {
+        rotate_on_server(&mut store, account, credential, rotation, revoke)?
     } else if revoke.is_some() {
         return Err(CliError::NotLinked);
     } else {
         store.rotate_keys(rotation)?;
-    }
+        Report::default()
+    };
+    Ok(Replaced {
+        store,
+        revoked: revoke,
+        linked,
+        orgs,
+    })
+}
+
+pub fn rotate_keys(
+    paths: &Paths,
+    password: &str,
+    recovery: Option<&str>,
+    revoke: Option<&str>,
+    json: bool,
+) -> Result<Reply, CliError> {
+    let Replaced {
+        mut store,
+        revoked: revoke,
+        linked,
+        orgs,
+    } = replace_keys(paths, password, recovery, revoke)?;
     let epoch = store.epoch();
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
-        let note = resealed.note(false);
-        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json()});
+        let note = format!("{}{}", resealed.note(false), orgs.text);
+        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.json()});
         if !super::init::on_terminal(json) {
             return Err(CliError::Undelivered(
                 format!(
@@ -306,7 +341,8 @@ pub fn rotate_keys(
             "Replaced the account keys.\n".to_owned()
         },
         json!({"rotated": true, "epoch": epoch, "synced": linked}),
-    ))
+    )
+    .with_orgs(&orgs))
 }
 
 fn rotate_on_server(
@@ -315,7 +351,7 @@ fn rotate_on_server(
     credential: AccountCredential<'_>,
     rotation: Rotation<'_>,
     revoke: Option<DeviceId>,
-) -> Result<(), CliError> {
+) -> Result<Report, CliError> {
     let (mut client, http) = super::server::linked(store)?;
     let login = auth::login(&http, account, credential.secret_key, credential.password)?;
     let on_server = login.root_key()?.user_key_id();
@@ -347,7 +383,7 @@ fn rotate_on_server(
             credential.password,
         )?;
     }
-    Ok(())
+    Ok(after_rotation(store))
 }
 
 pub fn recovery_kit(
@@ -432,11 +468,12 @@ pub fn replace_recovery_key(
         device_key: None,
         password: Some(RotationPassword::Account(credential)),
     };
-    if store.linked_server().is_some() {
-        rotate_on_server(&mut store, account, credential, rotation, None)?;
+    let orgs = if store.linked_server().is_some() {
+        rotate_on_server(&mut store, account, credential, rotation, None)?
     } else {
         store.rotate_keys(rotation)?;
-    }
+        Report::default()
+    };
     kit(
         "Replaced the Recovery Key on every device; the old one no longer opens this account",
         account,
@@ -445,6 +482,8 @@ pub fn replace_recovery_key(
         kit_file,
         Some("obsidian account replace-recovery-key"),
     )
+    .map(|reply| reply.with_orgs(&orgs))
+    .map_err(|why| orgs.with_failure(why))
 }
 
 const CONFIRM_DELETION: &str = "delete my account";

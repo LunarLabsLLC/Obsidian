@@ -1043,6 +1043,12 @@ impl Registry {
             .filter_map(|(_, uek, ask)| self.identity_of(uek, ask))
     }
 
+    pub(crate) fn identity_history(&self) -> Vec<Fingerprint> {
+        self.published_identities()
+            .map(|identity| identity.fingerprint())
+            .collect()
+    }
+
     pub(crate) fn successor(
         &self,
         pinned: Fingerprint,

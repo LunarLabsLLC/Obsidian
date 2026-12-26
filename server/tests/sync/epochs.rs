@@ -2,7 +2,7 @@ use super::*;
 use obsidian_sync::EpochRotation;
 use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
 
-fn rotation() -> Rotation<'static> {
+pub fn rotation() -> Rotation<'static> {
     Rotation {
         recovery: RotationRecovery::None,
         device_key: None,
@@ -22,7 +22,7 @@ pub fn rotate_keys(session: &mut Session<Wire<'_>>, device: &mut Device) {
         .unwrap();
 }
 
-fn reopen(device: &mut Device) {
+pub fn reopen(device: &mut Device) {
     let path = device._dir.0.join("vault.sqlite");
     device.store = VaultStore::unlock(&path, Unlock::Account(credential())).unwrap();
     device.client = Client::open(&device.store).unwrap();

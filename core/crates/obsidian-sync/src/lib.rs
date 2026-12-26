@@ -11,6 +11,7 @@ pub mod link;
 mod linked;
 pub mod membership;
 pub mod org;
+pub mod org_owner;
 pub mod org_recovery;
 pub mod pairing;
 mod pairing_flow;

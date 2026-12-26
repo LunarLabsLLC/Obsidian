@@ -2617,6 +2617,7 @@ impl Relay {
                     _ => panic!("unexpected vault route {vault_route}"),
                 }
             }
+            (false, "/v1/orgs") => relay_response(200, vec![0xa0]),
             (false, "/v1/service-accounts/writes") => relay_response(404, Vec::new()),
             _ => panic!("unexpected route {route}"),
         }

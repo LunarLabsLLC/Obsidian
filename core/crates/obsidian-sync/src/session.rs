@@ -843,6 +843,7 @@ impl<T: Transport> Session<T> {
                 return Ok(());
             }
             self.sync_for_write(client, store)?;
+            self.pin_owned_orgs(client, store)?;
             let prepared =
                 EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
             let response = self.send(HttpRequest::from_client(prepared.request()))?;
