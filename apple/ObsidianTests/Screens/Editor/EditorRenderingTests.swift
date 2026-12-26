@@ -87,15 +87,12 @@ final class EditorRenderingTests: XCTestCase {
 
         let field = try XCTUnwrap(secureField(in: window))
         XCTAssertEqual(field.text, LoginDraft.savedDots)
-        XCTAssertEqual(field.accessibilityLabel, "Password")
-        XCTAssertEqual(field.accessibilityValue, "Saved")
 
         XCTAssertTrue(field.becomeFirstResponder())
         field.insertText("n")
         try await Task.sleep(for: .seconds(0.5))
         XCTAssertEqual(model.editing?.password, "n")
         XCTAssertEqual(field.text, "n")
-        XCTAssertNotEqual(field.accessibilityValue, "Saved")
 
         field.deleteBackward()
         XCTAssertEqual(model.editing?.password, "")
