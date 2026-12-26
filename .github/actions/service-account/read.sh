@@ -10,12 +10,15 @@ fail() {
 credential=$OBSIDIAN_CREDENTIAL
 password=$OBSIDIAN_PASSWORD
 unset OBSIDIAN_CREDENTIAL OBSIDIAN_PASSWORD
+OBSIDIAN_VERSION=${OBSIDIAN_VERSION:-1.1.0}
 
 [ "$(uname -sm)" = "Linux x86_64" ] || fail "the released CLI runs on Linux x86_64 only"
 [[ -n $credential && -n $password ]] || fail "credential and password must not be empty"
 [[ $OBSIDIAN_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "version must look like 1.1.0"
+[[ $# -gt 0 || -n ${GITHUB_ENV:-} ]] || fail "give the command to run with the values"
+command -v cosign >/dev/null || fail "cosign must be installed"
 
-work=$(mktemp -d "$RUNNER_TEMP/obsidian.XXXXXX")
+work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/obsidian.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/bin" "$work/data"
 
@@ -37,6 +40,7 @@ printf '%s' "$credential" | base64 -d | tar -xzf - -C "$work/data" obsidian/vaul
   fail "credential is not a base64 gzip tar of obsidian/vault.sqlite and obsidian/secret-key"
 
 exports=
+assignments=()
 while read -r line; do
   [ -n "$line" ] || continue
   name=${line%%=*}
@@ -51,6 +55,8 @@ while read -r line; do
       printf x
   ) || fail "could not read $name"
   value=${value%x}
+  assignments+=("$name=$value")
+  [ $# -eq 0 ] || continue
   while IFS= read -r part; do
     part=${part//'%'/%25}
     part=${part//$'\r'/%0D}
@@ -59,5 +65,10 @@ while read -r line; do
   delimiter=obsidian_$(</proc/sys/kernel/random/uuid)
   exports+="$name<<$delimiter"$'\n'"$value"$'\n'"$delimiter"$'\n'
 done < <(printf '%s\n' "$OBSIDIAN_SECRETS")
-[ -n "$exports" ] || fail "secrets is empty"
+[ ${#assignments[@]} -gt 0 ] || fail "secrets is empty"
+if [ $# -gt 0 ]; then
+  rm -rf "$work"
+  export "${assignments[@]}"
+  exec "$@"
+fi
 printf '%s' "$exports" >>"$GITHUB_ENV"

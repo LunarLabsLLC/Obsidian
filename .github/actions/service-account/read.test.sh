@@ -18,13 +18,14 @@ SH
 chmod +x "$scratch/shim/curl"
 
 export PATH="$scratch/shim:$PATH" RUNNER_TEMP="$scratch/temp" GITHUB_ENV="$scratch/env"
+command=()
 read_secrets() {
   : >"$GITHUB_ENV"
   env OBSIDIAN_CREDENTIAL="$(cat "$fixture/credential")" OBSIDIAN_PASSWORD="$(cat "$fixture/password")" \
     OBSIDIAN_GRANT="$(cat "$fixture/grant")" OBSIDIAN_ISSUER_IDENTITY="$fixture/issuer.identity" \
     OBSIDIAN_ISSUER_FINGERPRINT="$(cat "$fixture/issuer.fingerprint")" OBSIDIAN_VERSION=1.1.0 \
     OBSIDIAN_SECRETS=$'\n  DEPLOY_TOKEN=obsidian://CI/Deploy/password\n  SIGNING_KEY=obsidian://CI/Signing/key\n' \
-    "$@" "$here/read.sh" >"$scratch/out" 2>&1
+    "$@" "$here/read.sh" ${command[@]+"${command[@]}"} >"$scratch/out" 2>&1
 }
 fail() {
   printf 'FAIL %s\n' "$1" >&2
@@ -67,6 +68,30 @@ grep -hv '^$' "$fixture/expected-token" "$fixture/expected-key" >"$scratch/value
 ! grep -qFf "$scratch/values" "$scratch/visible" || fail "a value was printed outside a mask"
 sed -n 's/^::add-mask:://p' "$scratch/out" | sed 's/%25/%/g' | cmp - "$scratch/values" || fail "a line was not masked"
 printf 'read     two values, exact, masked, off every sampled command line\n'
+
+cat >"$scratch/command" <<'SH'
+#!/usr/bin/env bash
+printf %s "$DEPLOY_TOKEN" >"$1/token"
+printf %s "$SIGNING_KEY" >"$1/key"
+[ -z "${OBSIDIAN_CREDENTIAL:-}${OBSIDIAN_PASSWORD:-}" ] || exit 1
+[ -z "$(ls -A "$TMPDIR")" ] || exit 1
+exit 7
+SH
+chmod +x "$scratch/command"
+command=("$scratch/command" "$scratch")
+status=0
+read_secrets GITHUB_ENV= RUNNER_TEMP= TMPDIR="$RUNNER_TEMP" || status=$?
+[ "$status" = 7 ] || fail "a command run with the values"
+cmp "$scratch/token" "$fixture/expected-token" || fail "the token changed on the way to the command"
+cmp "$scratch/key" "$fixture/expected-key" || fail "the key changed on the way to the command"
+! grep -qFf "$scratch/values" "$scratch/out" || fail "a value was printed before the command"
+printf 'ran      a command with two values, exact, unprinted, its exit code kept\n'
+rm "$scratch/token"
+refuses "a command with a missing value" "could not read SECOND" \
+  OBSIDIAN_SECRETS=$'FIRST=obsidian://CI/Deploy/password\nSECOND=obsidian://Personal/Private/password'
+[ ! -e "$scratch/token" ] || fail "the command ran without every value"
+command=()
+refuses "neither a command nor an environment file" "give the command" GITHUB_ENV=
 
 refuses "a changed archive" "the release checksum does not match" TAMPER=obsidian-linux-x86_64.tar.gz
 refuses "changed checksums" "the release signature does not verify" TAMPER=SHA256SUMS
