@@ -1,3 +1,4 @@
+mod account_keys;
 pub mod api;
 pub mod attachment;
 pub mod auth;
@@ -22,6 +23,7 @@ pub mod session;
 mod sign_in;
 pub mod url;
 
+pub use account_keys::{AccountLogin, HostedTicket, KeyChange};
 pub use api::{
     AccountCreateRequest, AccountCreateResponse, AccountIdentity, BreachSource, CommitWriteRequest,
     CommitWriteResponse, CommitsReadResponse, DEFAULT_STORAGE_QUOTA_BYTES, EpochBlobResponse,

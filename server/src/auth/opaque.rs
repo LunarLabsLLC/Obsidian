@@ -484,6 +484,7 @@ pub async fn credential_change_finish(
     {
         return Err(ApiError::Unauthorized);
     }
+    pending::end_sessions(&mut *ledger.tx, change.account).await?;
     ledger
         .append(Event::CredentialChanged, Some(change.account), None)
         .await?;

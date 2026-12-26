@@ -3,6 +3,7 @@ mod hosted;
 mod items;
 mod pairing;
 mod releases;
+mod removal;
 mod security;
 mod sync;
 
@@ -31,6 +32,7 @@ use sync::sync_status_of;
 use data_encoding::HEXLOWER;
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
+use obsidian_sync::KeyChange;
 use obsidian_vault::{
     AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
     RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
@@ -485,6 +487,15 @@ impl ObsidianStore {
         self.with(|session| Ok(session.store.revocation_unfinished()?))
     }
 
+    pub fn unfinished_device_removal(&self) -> Result<Option<String>, ObsidianError> {
+        self.with(|session| {
+            Ok(session
+                .store
+                .unfinished_revocation()?
+                .map(|device| hex(&device.0)))
+        })
+    }
+
     pub fn master_password_needs_reentry(&self) -> Result<bool, ObsidianError> {
         self.with(|session| Ok(session.store.master_password_needs_reentry()))
     }
@@ -493,6 +504,7 @@ impl ObsidianStore {
         self.with(|session| Ok(session.store.sync_ready()?))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn revoke_device(
         &self,
         device_id: String,
@@ -501,6 +513,7 @@ impl ObsidianStore {
         password: Option<SecretBytes>,
         recovery_key: Option<SecretBytes>,
         transport: Option<Arc<dyn SyncTransport>>,
+        sign_in: Option<Arc<HostedSignIn>>,
     ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         let device = id(&device_id).map(obsidian_vault::DeviceId)?;
         self.with_released_write(|session| {
@@ -511,6 +524,10 @@ impl ObsidianStore {
                 .as_ref()
                 .map(|platform| platform as &dyn DeviceWrappingKey);
             let linked = session.store.syncs_registry()?;
+            let account = VaultStore::account_id(&self.path)?.filter(|_| linked);
+            if account.is_some() && !matches!(credential, Credential::Account { .. }) {
+                return Err(ObsidianError::MasterPasswordRequired);
+            }
             let revoked = with_credential(&self.path, credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
@@ -527,6 +544,20 @@ impl ObsidianStore {
                         .as_ref()
                         .map(|password| RotationPassword::Current(password.bytes())),
                 };
+                if let (Some(account), Unlock::Account(credential)) = (account, &unlock) {
+                    return self.remove_from_account(
+                        &mut session.store,
+                        transport.as_deref().ok_or(ObsidianError::SyncRequired)?,
+                        (account, sign_in.as_deref()),
+                        KeyChange {
+                            credential: *credential,
+                            recovery: rotation.recovery,
+                            device_key,
+                            revoke: Some(device),
+                            ticket: None,
+                        },
+                    );
+                }
                 match (linked, transport.as_deref()) {
                     (false, _) => Ok(session.store.revoke_device(device, unlock, rotation)?),
                     (true, None) => Err(ObsidianError::SyncRequired),

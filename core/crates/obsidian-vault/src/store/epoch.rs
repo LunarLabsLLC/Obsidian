@@ -729,6 +729,16 @@ impl VaultStore {
         Ok(self.open_linked_epoch()?.map(|opened| opened.pending))
     }
 
+    pub fn next_account_root_key(
+        &self,
+        credential: AccountCredential<'_>,
+    ) -> Result<(SymmetricKey, u64), VaultError> {
+        let current = self.account_root_key(credential)?;
+        Ok(self
+            .open_linked_epoch()?
+            .map_or(current, |next| (next.user_key, next.pending.epoch)))
+    }
+
     pub fn discard_linked_epoch(&mut self) -> Result<(), VaultError> {
         if db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_none() {
             return Ok(());

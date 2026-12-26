@@ -197,7 +197,7 @@ pub async fn store_enrolment_in<'e>(
     enrolment: &PendingEnrolment,
 ) -> Result<(), ApiError> {
     let (grant, linked) = match enrolment.grant {
-        SessionGrant::Password => (Vec::new(), None),
+        SessionGrant::Password => (Vec::new(), Some(enrolment.account)),
         SessionGrant::Recovery(claim) => (claim.to_vec(), None),
         SessionGrant::Hosted {
             ticket,

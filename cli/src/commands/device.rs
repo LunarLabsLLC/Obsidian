@@ -1,9 +1,7 @@
 use std::time::Duration;
 
-use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, Transport};
-use obsidian_sync::{
-    PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError, SyncErrorCode,
-};
+use obsidian_sync::session::{Session, SessionError};
+use obsidian_sync::{PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError};
 use obsidian_vault::{AccountCredential, DeviceId, Unlock, VaultStore};
 use serde_json::json;
 
@@ -11,7 +9,7 @@ use super::init::read_secret_key;
 use super::server::{expect_ok, install, linked, now_ms};
 use super::{Reply, hex};
 use crate::error::CliError;
-use crate::net::http::{Http, refused};
+use crate::net::http::{self, Http, Wire, over};
 use crate::paths::Paths;
 use crate::secret::prompt;
 
@@ -73,37 +71,8 @@ pub fn resolve(store: &VaultStore, wanted: &str) -> Result<DeviceId, CliError> {
     }
 }
 
-struct Wire<'a> {
-    http: &'a Http,
-    failure: Option<CliError>,
-}
-
-impl Transport for Wire<'_> {
-    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
-        self.http.exchange(request).map_err(|error| {
-            self.failure = Some(error);
-            SessionError::Unreachable
-        })
-    }
-}
-
-fn over(http: &Http) -> Session<Wire<'_>> {
-    Session::new(Wire {
-        http,
-        failure: None,
-    })
-}
-
 fn failed(session: &mut Session<Wire<'_>>, error: SessionError) -> CliError {
     match error {
-        SessionError::Unreachable => session
-            .transport
-            .failure
-            .take()
-            .unwrap_or_else(|| error.into()),
-        SessionError::Refused { status, code } => {
-            refused(status, code.as_ref().map_or("", SyncErrorCode::as_str))
-        }
         SessionError::Sync(SyncError::UnsupportedVersion) => CliError::Server(
             "this server does not support pairing commit-reveal; update it before pairing devices"
                 .to_owned(),
@@ -120,7 +89,7 @@ fn failed(session: &mut Session<Wire<'_>>, error: SessionError) -> CliError {
                 .to_owned(),
         ),
         SessionError::Sync(error @ SyncError::NoSecretKey) => CliError::Invalid(error.to_string()),
-        error => error.into(),
+        error => http::failed(session, error),
     }
 }
 

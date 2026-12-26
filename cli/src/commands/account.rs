@@ -1,6 +1,5 @@
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::RecoveryKey;
-use obsidian_sync::Client;
 use obsidian_sync::auth::{
     AccountDeletionAction, AccountDeletionOperation, AccountDeletionState, DELETION_BLOCKED,
     DELETION_EXPIRED, DELETION_SUPERSEDED, account_deletion_request,
@@ -9,10 +8,11 @@ use obsidian_sync::auth::{
     execute_schedule_account_deletion_operation_request, issue_account_deletion_operation_request,
     lookup_account_deletion_operation_request, schedule_account_deletion_request,
 };
-use obsidian_sync::session::{HttpRequest, Session, stamp};
+use obsidian_sync::session::{HttpRequest, Session, SessionError, stamp};
+use obsidian_sync::{Client, KeyChange, SyncError};
 use obsidian_vault::{
     AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
-    VaultStore, sign_in_identity_device,
+    VaultStore,
 };
 use serde_json::json;
 
@@ -25,7 +25,7 @@ use crate::net::deletion::{
     PendingOperation, PendingStore, action_name, classify_execute, classify_issue,
     classify_legacy_cancel, classify_legacy_schedule, classify_lookup, is_account_gone,
 };
-use crate::net::http::{Http, outdated};
+use crate::net::http::{Http, failed, outdated, over};
 use crate::paths::{Paths, create_private, private_dir};
 use crate::secret::prompt;
 
@@ -49,11 +49,9 @@ fn change_on_server(
             let (root_key, epoch) = store.account_root_key(current)?;
             auth::change_credential(
                 &http,
-                &login,
-                epoch,
-                &root_key,
-                new.secret_key,
-                new.password,
+                (account, login.login, &login.session_key),
+                (&root_key, epoch),
+                new,
             )
         }
         Err(CliError::WrongCredentials) => {
@@ -232,7 +230,7 @@ pub fn rotate_keys(
     json: bool,
 ) -> Result<Reply, CliError> {
     let secret_key = read_secret_key(paths)?;
-    let account = VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
+    VaultStore::account_id(&paths.store())?.ok_or(CliError::NotInitialised)?;
     let entered = recovery
         .map(|typed| {
             RecoveryKey::parse(typed.trim())
@@ -262,7 +260,7 @@ pub fn rotate_keys(
         ));
     }
     if linked {
-        rotate_on_server(&mut store, account, credential, rotation, revoke)?;
+        rotate_on_server(&mut store, credential, rotation.recovery, revoke)?;
     } else if revoke.is_some() {
         return Err(CliError::NotLinked);
     } else {
@@ -311,43 +309,31 @@ pub fn rotate_keys(
 
 fn rotate_on_server(
     store: &mut VaultStore,
-    account: AccountId,
     credential: AccountCredential<'_>,
-    rotation: Rotation<'_>,
+    recovery: RotationRecovery<'_>,
     revoke: Option<DeviceId>,
 ) -> Result<(), CliError> {
     let (mut client, http) = super::server::linked(store)?;
-    let login = auth::login(&http, account, credential.secret_key, credential.password)?;
-    let on_server = login.root_key()?.user_key_id();
-    let sign_in = login
-        .finished
-        .identity
-        .as_ref()
-        .map(|identity| sign_in_identity_device(identity))
-        .transpose()?
-        .map(|(_, device)| device);
-    if revoke.is_some() && revoke == sign_in {
-        return Err(CliError::Invalid(
-            "that is the server sign-in identity; it is replaced at every key rotation".to_owned(),
-        ));
-    }
-    if store.pending_linked_epoch()?.is_some()
-        || store.account_root_key(credential)?.0.user_key_id() == on_server
-    {
-        Session::new(&http).rotate_keys(&mut client, store, rotation, sign_in, revoke)?;
-    }
-    let (root_key, epoch) = store.account_root_key(credential)?;
-    if root_key.user_key_id() != on_server {
-        auth::change_credential(
-            &http,
-            &login,
-            epoch,
-            &root_key,
-            credential.secret_key,
-            credential.password,
-        )?;
-    }
-    Ok(())
+    let mut session = over(&http);
+    let change = KeyChange {
+        credential,
+        recovery,
+        device_key: None,
+        revoke,
+        ticket: None,
+    };
+    session
+        .change_account_keys(&mut client, store, &change)
+        .map_err(|error| match error {
+            SessionError::Sync(SyncError::NotRemovable) => CliError::Invalid(
+                "that is the server sign-in identity; it is replaced at every key rotation"
+                    .to_owned(),
+            ),
+            SessionError::Sync(SyncError::AlreadyRemoved) => {
+                CliError::Invalid("that device was already removed from this account".to_owned())
+            }
+            error => failed(&mut session, error),
+        })
 }
 
 pub fn recovery_kit(
@@ -433,7 +419,7 @@ pub fn replace_recovery_key(
         password: Some(RotationPassword::Account(credential)),
     };
     if store.linked_server().is_some() {
-        rotate_on_server(&mut store, account, credential, rotation, None)?;
+        rotate_on_server(&mut store, credential, rotation.recovery, None)?;
     } else {
         store.rotate_keys(rotation)?;
     }

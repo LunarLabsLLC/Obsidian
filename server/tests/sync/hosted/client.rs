@@ -24,7 +24,7 @@ const LOGIN_START: &str = "/v1/auth/opaque/login/start";
 const LOGIN_FINISH: &str = "/v1/auth/opaque/login/finish";
 const ACCOUNTS: &str = "/v1/accounts";
 
-type Grant = ([u8; 32], [u8; 16]);
+type Grant = ([u8; 32], [u8; 16], &'static str);
 type AfterReply = Box<dyn FnMut(&str) -> bool + Send>;
 
 struct ClientWire {
@@ -54,13 +54,17 @@ impl ClientWire {
 
     fn approve(&self, browser_url: &str, sub: [u8; 16]) -> SecretBytes {
         let back = "https%3A%2F%2Fportal.lunarlabs.dev%2Fconnect%2Fobsidian%2Fdone";
-        let challenge = browser_url
-            .strip_prefix("https://portal.lunarlabs.dev/connect/obsidian?act=enter&challenge=")
+        let asked = browser_url
+            .strip_prefix("https://portal.lunarlabs.dev/connect/obsidian?act=")
             .and_then(|rest| rest.strip_suffix(&format!("&return={back}")))
+            .unwrap();
+        let (act, challenge) = ["enter", "confirm"]
+            .iter()
+            .find_map(|act| Some((*act, asked.strip_prefix(act)?.strip_prefix("&challenge=")?)))
             .unwrap();
         let challenge = BASE64URL_NOPAD.decode(challenge.as_bytes()).unwrap();
         let code = BASE64URL_NOPAD.encode(&obsidian_crypto::random_bytes::<32>().unwrap());
-        let grant = (challenge.try_into().unwrap(), sub);
+        let grant = (challenge.try_into().unwrap(), sub, act);
         self.grants.lock().unwrap().insert(code.clone(), grant);
         format!("{HOSTED_RETURN_URL}?code={code}")
             .into_bytes()
@@ -77,8 +81,8 @@ impl ClientWire {
             .remove(body["code"].as_str().unwrap());
         let verifier = body["verifier"].as_str().unwrap();
         let (status, body) = match grant {
-            Some((challenge, sub)) if sha256(verifier.as_bytes()) == challenge => {
-                let mut claims = self.issuer.claims(sub, "enter");
+            Some((challenge, sub, act)) if sha256(verifier.as_bytes()) == challenge => {
+                let mut claims = self.issuer.claims(sub, act);
                 claims.aud = HOSTED_SERVER.to_owned();
                 claims.mfa = self.mfa;
                 let token = self.issuer.sign(&claims);
@@ -225,7 +229,7 @@ impl Phone {
         let phone = Self::new();
         let created = phone
             .store
-            .create_account(password(), PasswordProfile::Constrained)
+            .create_account(password(), PasswordProfile::Standard)
             .unwrap();
         phone.store.finish_new_recovery_key(true).unwrap();
         (phone, created)
@@ -258,7 +262,7 @@ impl Phone {
             sign_in.clone(),
             again(secret_key),
             password,
-            PasswordProfile::Constrained,
+            PasswordProfile::Standard,
             wire.clone(),
         )
     }
@@ -275,7 +279,7 @@ impl Phone {
             account.account_id.clone(),
             again(secret_key),
             password,
-            PasswordProfile::Constrained,
+            PasswordProfile::Standard,
             wire.clone(),
         )
     }

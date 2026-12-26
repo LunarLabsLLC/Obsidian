@@ -51,6 +51,19 @@ pub async fn take<'e>(
     .await
 }
 
+pub async fn end_sessions<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: AccountId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM pending_auth WHERE account_id = $1 AND kind IN ($2, $3)")
+        .bind(account.0.to_vec())
+        .bind(ENROLMENT.to_owned())
+        .bind(CREDENTIAL_CHANGE.to_owned())
+        .execute(db)
+        .await
+        .map(drop)
+}
+
 pub async fn delete_expired(db: &AnyPool, now: u64) -> Result<u64, sqlx::Error> {
     let removed = sqlx::query("DELETE FROM pending_auth WHERE expires_at <= $1")
         .bind(int(now))

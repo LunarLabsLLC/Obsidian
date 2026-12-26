@@ -108,6 +108,15 @@ impl VaultStore {
             .transpose()
     }
 
+    pub fn unfinished_revocation(&self) -> Result<Option<DeviceId>, VaultError> {
+        Ok(self.reseal_intent()?.and_then(|intent| {
+            intent
+                .devices
+                .into_iter()
+                .find(|device| self.registry.active(*device).is_some())
+        }))
+    }
+
     fn listed_intent(&self) -> Result<ResealIntent, VaultError> {
         self.reseal_intent()?.ok_or(VaultError::NotFound)
     }

@@ -1,5 +1,6 @@
 use obsidian_account::AccountId;
-use obsidian_sync::auth::{HOSTED_TICKET_LEN, HostedSignInRequest, HostedSignInResponse};
+use obsidian_sync::HostedTicket;
+use obsidian_sync::auth::{HostedSignInRequest, HostedSignInResponse};
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::hosted::{
     HOSTED_SERVER, HOSTED_TOKEN_URL, Handoff, HandoffError, accept_hosted_token,
@@ -14,7 +15,7 @@ use crate::{RecoveryKitView, parse_recovery_kit_qr};
 const HOSTED_SIGN_IN_PATH: &str = "/v1/auth/hosted";
 const MAX_HOSTED_SIGN_IN_LEN: usize = 1024;
 
-pub(super) type Ticket = Zeroizing<[u8; HOSTED_TICKET_LEN]>;
+pub(super) type Ticket = Zeroizing<HostedTicket>;
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum HostedAccount {
@@ -37,6 +38,7 @@ enum Stage {
 
 #[derive(uniffi::Object)]
 pub struct HostedSignIn {
+    confirms: bool,
     stage: Mutex<Stage>,
 }
 
@@ -49,9 +51,12 @@ pub fn built_in_server_url() -> String {
 impl HostedSignIn {
     #[uniffi::constructor]
     pub fn new() -> Result<Arc<Self>, ObsidianError> {
-        Ok(Arc::new(Self {
-            stage: Mutex::new(Stage::Waiting(Handoff::start()?)),
-        }))
+        Ok(Self::waiting(false, Handoff::start()?))
+    }
+
+    #[uniffi::constructor]
+    pub fn for_confirmation() -> Result<Arc<Self>, ObsidianError> {
+        Ok(Self::waiting(true, Handoff::confirm()?))
     }
 
     pub fn browser_url(&self) -> Result<String, ObsidianError> {
@@ -114,17 +119,36 @@ impl HostedSignIn {
 }
 
 impl HostedSignIn {
+    fn waiting(confirms: bool, handoff: Handoff) -> Arc<Self> {
+        Arc::new(Self {
+            confirms,
+            stage: Mutex::new(Stage::Waiting(handoff)),
+        })
+    }
+
     fn stage(&self) -> MutexGuard<'_, Stage> {
         self.stage
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    pub(super) fn entry(&self) -> Result<Entry, ObsidianError> {
+    fn ready(&self, confirms: bool) -> Result<Entry, ObsidianError> {
         match &*self.stage() {
-            Stage::Ready(entry) => Ok(entry.clone()),
+            Stage::Ready(entry) if self.confirms == confirms => Ok(entry.clone()),
             _ => Err(ObsidianError::SignInOver),
         }
+    }
+
+    pub(super) fn entry(&self) -> Result<Entry, ObsidianError> {
+        self.ready(false)
+    }
+
+    pub(super) fn confirmed(&self, account: AccountId) -> Result<Ticket, ObsidianError> {
+        let entry = self.ready(true)?;
+        if entry.account != Some(account) {
+            return Err(ObsidianError::HostedAccountMismatch);
+        }
+        Ok(entry.ticket)
     }
 
     pub(super) fn registered(&self, account: AccountId, ticket: Ticket) {

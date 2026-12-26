@@ -160,6 +160,10 @@ pub enum ObsidianError {
     SecretKeyMismatch,
     #[error("this recovery kit belongs to another account")]
     KitForAnotherAccount,
+    #[error("this action needs the master password and the Secret Key")]
+    MasterPasswordRequired,
+    #[error("the device was already removed from the account")]
+    DeviceAlreadyRemoved,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -341,6 +345,10 @@ impl From<SessionError> for ObsidianError {
                 status: 403,
                 code: Some(SyncErrorCode::AccountBlocked),
             } => Self::AccountBlocked,
+            SessionError::Refused {
+                status: 401,
+                code: Some(SyncErrorCode::Other(code)),
+            } if code == "ticket-invalid" => Self::SignInExpired,
             SessionError::Refused { status, .. } => Self::SyncHttp { status },
             SessionError::Unreachable => Self::SyncTransport,
         }
@@ -373,6 +381,8 @@ impl From<SyncError> for ObsidianError {
             SyncError::PairingUnconfirmed => Self::PairingUnconfirmed,
             SyncError::OtherServer => Self::PairingOtherServer,
             SyncError::NoSecretKey => Self::InvalidData,
+            SyncError::NotRemovable => Self::NotAllowed,
+            SyncError::AlreadyRemoved => Self::DeviceAlreadyRemoved,
             SyncError::Tampered
             | SyncError::MissingVault
             | SyncError::Vault(
