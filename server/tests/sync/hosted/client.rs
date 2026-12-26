@@ -53,7 +53,7 @@ impl ClientWire {
     fn approve(&self, browser_url: &str, sub: [u8; 16]) -> SecretBytes {
         let back = "https%3A%2F%2Fportal.lunarlabs.dev%2Fconnect%2Fobsidian%2Fdone";
         let challenge = browser_url
-            .strip_prefix("https://portal.scala.gg/connect/obsidian?act=enter&challenge=")
+            .strip_prefix("https://portal.lunarlabs.dev/connect/obsidian?act=enter&challenge=")
             .and_then(|rest| rest.strip_suffix(&format!("&return={back}")))
             .unwrap();
         let challenge = BASE64URL_NOPAD.decode(challenge.as_bytes()).unwrap();

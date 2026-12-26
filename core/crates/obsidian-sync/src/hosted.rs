@@ -9,8 +9,8 @@ use crate::{AccountIdentity, ServerInfo};
 
 pub const HOSTED_SERVER: &str = "https://vault.lunarlabs.dev";
 pub const HOSTED_RETURN_URL: &str = "https://portal.lunarlabs.dev/connect/obsidian/done";
-pub const HOSTED_TOKEN_URL: &str = "https://gateway.scala.gg/v1/connect/obsidian/token";
-const HOSTED_BROWSER_URL: &str = "https://portal.scala.gg/connect/obsidian";
+pub const HOSTED_TOKEN_URL: &str = "https://gateway.lunarlabs.dev/v1/connect/obsidian/token";
+const HOSTED_BROWSER_URL: &str = "https://portal.lunarlabs.dev/connect/obsidian";
 
 const MAX_CODE_LEN: usize = 256;
 const MAX_ERROR_LEN: usize = 64;
@@ -139,7 +139,7 @@ mod tests {
         assert_eq!(
             handoff.browser_url(),
             format!(
-                "https://portal.scala.gg/connect/obsidian?act=enter&challenge={challenge}\
+                "https://portal.lunarlabs.dev/connect/obsidian?act=enter&challenge={challenge}\
                  &return=https%3A%2F%2Fportal.lunarlabs.dev%2Fconnect%2Fobsidian%2Fdone"
             )
         );
