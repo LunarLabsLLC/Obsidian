@@ -15,6 +15,19 @@ use crate::instance;
 use crate::serve::slow_body::refuse_slow_bodies;
 
 pub fn router(state: AppState) -> Router {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("OBSIDIAN_DEBUG_OLDER_ROUTES").is_some() {
+        return older_router(state);
+    }
+    with_routes(state, true)
+}
+
+#[cfg(debug_assertions)]
+pub fn older_router(state: AppState) -> Router {
+    with_routes(state, false)
+}
+
+fn with_routes(state: AppState, key_changes: bool) -> Router {
     let signed = Router::new()
         .route("/v1/devices", get(device::list))
         .route("/v1/entitlements", get(crate::entitlement::read))
@@ -48,7 +61,7 @@ pub fn router(state: AppState) -> Router {
         .merge(writes)
         .merge(signed)
         .merge(crate::admin::routes(&state))
-        .merge(crate::sync::routes(&state))
+        .merge(crate::sync::routes(&state, key_changes))
         .fallback(error::not_found);
     let router = if state.hosted.is_some() {
         router.route("/v1/auth/hosted", post(hosted::sign_in))

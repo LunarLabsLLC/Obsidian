@@ -301,7 +301,7 @@ fn an_interrupted_removal_is_finished_before_the_handover_is_checked() {
     everywhere(|place| {
         let org = place.organization();
         let (_, device) = place.paired();
-        place.wire.lose_reply_once(EPOCHS);
+        place.wire.lose_reply_once(KEYS_AT_ONCE);
         assert_eq!(
             place.remove(&place.phone, &device).err(),
             Some(ObsidianError::SyncTransport)
