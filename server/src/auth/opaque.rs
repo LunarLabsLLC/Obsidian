@@ -5,10 +5,13 @@ use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
 use obsidian_account::{AccountId, CredentialChange, OpaqueServer, RootKeySlot, SlotKind};
 use obsidian_crypto::{Argon2Profile, random_bytes};
 use obsidian_sync::auth::normalize_email;
-use obsidian_sync::cbor::decode_canonical;
+use obsidian_sync::cbor::{decode_canonical, encode};
+use obsidian_vault::DeviceId;
+use obsidian_vault::relay::RelayRegistry;
 use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::AppState;
@@ -18,8 +21,8 @@ use crate::api::error::ApiError;
 use crate::api::wire::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
     LoginFinishRequest, LoginFinishResponse, LoginStartRequest, LoginStartResponse,
-    RegisterFinishRequest, RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse,
-    SignInIdentityRequest,
+    PasswordCheckRequest, PasswordCheckResponse, RegisterFinishRequest, RegisterFinishResponse,
+    RegisterStartRequest, RegisterStartResponse, SignInIdentityRequest,
 };
 use crate::audit::Event;
 use crate::auth::hosted;
@@ -33,15 +36,16 @@ use crate::config::SignupMode;
 use crate::state::{
     PENDING_CREDENTIAL_CHANGES_PER_ACCOUNT, PENDING_ENROLMENTS_PER_ACCOUNT,
     PENDING_LOGINS_PER_ADDRESS, PENDING_LOGINS_PER_NETWORK, PENDING_SIGNUPS_PER_ADDRESS,
-    PENDING_SIGNUPS_PER_NETWORK, PendingEnrolment, PendingLogin, SessionGrant, SessionUse,
+    PENDING_SIGNUPS_PER_NETWORK, PendingEnrolment, PendingLogin, SessionGrant, SessionUse, now_ms,
     timestamp,
 };
 use crate::store::accounts::{self, NewAccount};
 use crate::store::hosted::TicketHash;
-use crate::store::pending;
+use crate::store::{pending, sync};
 use crate::sync::error::SyncFailure;
 use crate::sync::proof::SyncPrincipal;
 
+const MAX_PASSWORD_CHECK_LEN: usize = 1024;
 const MAX_SIGN_IN_IDENTITY_LEN: usize = 1024;
 const MAX_SIGN_IN_RECOVERY_LEN: usize = 4096;
 const DECOY_CONSTRAINED_BELOW: u8 = 32;
@@ -193,6 +197,80 @@ pub async fn register_finish(
     ))
 }
 
+async fn limit_logins(state: &AppState, account: AccountId, ip: IpAddr) -> Result<(), ApiError> {
+    if state
+        .login_source_limiter
+        .allow_for(state, source_key(ip))
+        .await?
+        && state
+            .login_limiter
+            .allow_for(state, limiter_key(b"login", &account.0, ip))
+            .await?
+    {
+        return Ok(());
+    }
+    Err(ApiError::RateLimited)
+}
+
+async fn is_pairing(state: &AppState, principal: &SyncPrincipal) -> Result<bool, SyncFailure> {
+    let SyncPrincipal {
+        account, device, ..
+    } = *principal;
+    let Some(sender) = sync::read_pairing_sender(&state.db, account, device, now_ms()).await?
+    else {
+        return Ok(false);
+    };
+    let entries = sync::registry_entries(&state.db, account, None, usize::MAX).await?;
+    let approver = RelayRegistry::paired_by(&entries, DeviceId(device))
+        .map_err(|_| SyncFailure::internal())?;
+    Ok(approver.is_some_and(|approver| sender == approver.0))
+}
+
+pub async fn check_password(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if state.hosted.is_none() {
+        return Err(SyncFailure::not_found());
+    }
+    let account = principal.owner;
+    limit_logins(&state, account, ip).await?;
+    let pairing = is_pairing(&state, &principal).await?;
+    let event = if pairing {
+        Event::PairingPasswordChecked
+    } else {
+        Event::PairingPasswordRefused
+    };
+    let mut ledger = state.ledger().await?;
+    ledger
+        .append(event, Some(account), Some(principal.device))
+        .await?;
+    ledger.commit().await?;
+    if !pairing {
+        return Err(SyncFailure::not_found());
+    }
+    crate::sync::receipt::require_cbor(&headers)?;
+    let request: PasswordCheckRequest =
+        decode_canonical(&body, MAX_PASSWORD_CHECK_LEN).map_err(|_| SyncFailure::invalid())?;
+    let (record, profile) = accounts::login_record(&state.db, account)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    let (_, response) = state
+        .opaque
+        .start_login(account, Some(&record), &request.request)
+        .map_err(|_| SyncFailure::invalid())?;
+    Ok(crate::sync::receipt::cbor(
+        StatusCode::OK,
+        encode(&PasswordCheckResponse {
+            profile,
+            response: ByteBuf::from(response),
+        }),
+    ))
+}
+
 pub async fn login_start(
     State(state): State<AppState>,
     ClientIp(ip): ClientIp,
@@ -201,17 +279,7 @@ pub async fn login_start(
 ) -> Result<Cbor<LoginStartResponse>, ApiError> {
     record_abandoned_logins(&state, Instant::now());
     let account = AccountId(body.account.into_array());
-    if !state
-        .login_source_limiter
-        .allow_for(&state, source_key(ip))
-        .await?
-        || !state
-            .login_limiter
-            .allow_for(&state, limiter_key(b"login", &account.0, ip))
-            .await?
-    {
-        return Err(ApiError::RateLimited);
-    }
+    limit_logins(&state, account, ip).await?;
     let ticket = match state.hosted {
         Some(_) => {
             let ticket = hosted::presented_ticket(&headers)?;

@@ -1,10 +1,9 @@
 use std::time::Duration;
 
-use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
-use obsidian_account::{AccountId, SecretKey};
-use obsidian_sync::HttpMethod;
-use obsidian_sync::session::{HttpRequest, Session, stamp};
-use obsidian_sync::{PairingOffer, PairingQr, PairingScan, ServerInfo, SyncError};
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, Transport};
+use obsidian_sync::{
+    PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError, SyncErrorCode,
+};
 use obsidian_vault::{AccountCredential, DeviceId, Unlock, VaultStore};
 use serde_json::json;
 
@@ -12,8 +11,7 @@ use super::init::read_secret_key;
 use super::server::{expect_ok, install, linked, now_ms};
 use super::{Reply, hex};
 use crate::error::CliError;
-use crate::net::auth;
-use crate::net::http::{Http, refusal};
+use crate::net::http::{Http, refused};
 use crate::paths::Paths;
 use crate::secret::prompt;
 
@@ -75,72 +73,103 @@ pub fn resolve(store: &VaultStore, wanted: &str) -> Result<DeviceId, CliError> {
     }
 }
 
+struct Wire<'a> {
+    http: &'a Http,
+    failure: Option<CliError>,
+}
+
+impl Transport for Wire<'_> {
+    fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
+        self.http.exchange(request).map_err(|error| {
+            self.failure = Some(error);
+            SessionError::Unreachable
+        })
+    }
+}
+
+fn over(http: &Http) -> Session<Wire<'_>> {
+    Session::new(Wire {
+        http,
+        failure: None,
+    })
+}
+
+fn failed(session: &mut Session<Wire<'_>>, error: SessionError) -> CliError {
+    match error {
+        SessionError::Unreachable => session
+            .transport
+            .failure
+            .take()
+            .unwrap_or_else(|| error.into()),
+        SessionError::Refused { status, code } => {
+            refused(status, code.as_ref().map_or("", SyncErrorCode::as_str))
+        }
+        SessionError::Sync(SyncError::UnsupportedVersion) => CliError::Server(
+            "this server does not support pairing commit-reveal; update it before pairing devices"
+                .to_owned(),
+        ),
+        SessionError::Sync(SyncError::Expired) => CliError::Invalid(
+            "the pairing request expired; run `obsidian device add` again".to_owned(),
+        ),
+        SessionError::Sync(SyncError::PairingOver) => CliError::Invalid(
+            "another device already answered this pairing request; run `obsidian device add` again"
+                .to_owned(),
+        ),
+        SessionError::Sync(SyncError::PairingUnconfirmed) => CliError::Invalid(
+            "the new device may already have finished pairing; check `obsidian device list`"
+                .to_owned(),
+        ),
+        SessionError::Sync(error @ SyncError::NoSecretKey) => CliError::Invalid(error.to_string()),
+        error => error.into(),
+    }
+}
+
+fn poll<T>(
+    session: &mut Session<Wire<'_>>,
+    mut step: impl FnMut(&mut Session<Wire<'_>>) -> Result<Option<T>, SessionError>,
+) -> Result<T, SessionError> {
+    loop {
+        if let Some(value) = step(session)? {
+            return Ok(value);
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
 pub fn add(paths: &Paths, url: &str, password: &str) -> Result<Reply, CliError> {
     if paths.store().exists() || paths.secret_key().exists() {
         return Err(CliError::AlreadyInitialised);
     }
     let http = Http::new(url)?;
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
-    let mut offer = PairingOffer::new(http.server.clone(), now_ms(), &info).map_err(unsupported)?;
+    let mut session = over(&http);
+    let mut join = PairingJoin::new(http.server.clone(), &info, now_ms())
+        .map_err(|error| failed(&mut session, error.into()))?;
     eprintln!(
         "On a device that is already signed in, run:\n\n  obsidian device approve {}\n\nWaiting for that device...",
-        BASE64URL_NOPAD.encode(&offer.qr().to_cbor()?)
+        join.request()
     );
-    let challenge = loop {
-        let read = offer.challenge_read(now_ms()).map_err(expired)?;
-        let response = http.exchange(bearer(HttpMethod::Get, read, Vec::new()))?;
-        match response.status {
-            200 => break response.body,
-            404 => std::thread::sleep(POLL),
-            _ => return Err(refusal(&response)),
-        }
-    };
-    let code = {
-        let (target, body, code) = offer.reveal(&challenge, now_ms()).map_err(expired)?;
-        let response = http.exchange(bearer(HttpMethod::Post, target, body))?;
-        if response.status == 409 {
-            return Err(CliError::Invalid(
-                "another device already answered this pairing request; run `obsidian device add` again".to_owned(),
-            ));
-        }
-        if response.status != 204 {
-            return Err(refusal(&response));
-        }
-        offer.accept_reveal(response.status, code)?;
-        code
-    };
+    let code = poll(&mut session, |session| join.code(session, now_ms))
+        .map_err(|error| failed(&mut session, error))?;
     eprintln!(
         "Verification code: {}\n\nApprove the device only if it shows this code. Waiting for approval...",
         code.formatted()
     );
-    let body = loop {
-        let read = offer.read(code, now_ms()).map_err(expired)?;
-        let response = http.exchange(HttpRequest {
-            method: HttpMethod::Get,
-            url: read.url,
-            headers: vec![(
-                "authorization",
-                format!("Bearer {}", BASE64URL_NOPAD.encode(read.secret)),
-            )],
-            body: Vec::new(),
-        })?;
-        match response.status {
-            200 => break response.body,
-            404 => std::thread::sleep(POLL),
-            _ => return Err(refusal(&response)),
-        }
-    };
-    let pending = offer.accept(code, &body, now_ms()).map_err(expired)?;
-    let account = AccountId(pending.account().0);
-    let secret_key = pending
-        .secret_key()
-        .map(|bytes| SecretKey::from_bytes(*bytes))
-        .ok_or_else(|| {
-            CliError::Invalid("the approving device sent no Secret Key; update it".to_owned())
-        })?;
-    auth::login(&http, account, &secret_key, password)?;
-    let verified = Session::new(&http).join(pending, now_ms())?;
-    let store = install(paths, verified, &secret_key, account, password)?;
+    poll(&mut session, |session| {
+        join.account(session, password, now_ms)
+    })
+    .map_err(|error| failed(&mut session, error))?;
+    let paired = join
+        .finish(&mut session, now_ms)
+        .map_err(|error| failed(&mut session, error))?;
+    let account = paired.account;
+    let store = install(
+        paths,
+        paired.pairing,
+        &paired.secret_key,
+        account,
+        &paired.password,
+    )?;
     Ok(Reply::new(
         format!(
             "This device is approved and signed in to {} as device {}.\n",
@@ -150,37 +179,6 @@ pub fn add(paths: &Paths, url: &str, password: &str) -> Result<Reply, CliError> 
         json!({"account": hex(account.0), "server": http.server, "device": hex(store.device_id().0)}),
     )
     .with_secret_key_storage(paths.secret_keys().location(), &paths.secret_key()))
-}
-
-fn bearer(method: HttpMethod, read: obsidian_sync::PairingRead<'_>, body: Vec<u8>) -> HttpRequest {
-    HttpRequest {
-        method,
-        url: read.url,
-        headers: vec![(
-            "authorization",
-            format!("Bearer {}", BASE64URL_NOPAD.encode(read.secret)),
-        )],
-        body,
-    }
-}
-
-fn unsupported(error: SyncError) -> CliError {
-    match error {
-        SyncError::UnsupportedVersion => CliError::Server(
-            "this server does not support pairing commit-reveal; update it before pairing devices"
-                .to_owned(),
-        ),
-        error => error.into(),
-    }
-}
-
-fn expired(error: SyncError) -> CliError {
-    match error {
-        SyncError::Expired => CliError::Invalid(
-            "the pairing request expired; run `obsidian device add` again".to_owned(),
-        ),
-        error => error.into(),
-    }
 }
 
 pub fn approve(
@@ -197,100 +195,75 @@ pub fn approve(
     };
     let mut store = VaultStore::unlock(&paths.store(), Unlock::Account(credential))?;
     let (mut client, http) = linked(&store)?;
-    let mut session = Session::new(&http);
-    session.sync(&mut client, &mut store)?;
-    let qr = BASE64URL_NOPAD
-        .decode(request.trim().as_bytes())
+    let device = PairingQr::from_request(request)
+        .map(|qr| DeviceId(*qr.pairing_id()))
         .map_err(|_| CliError::Invalid("that is not a pairing request".to_owned()))?;
-    let now = now_ms();
-    let pairing = PairingQr::from_cbor(&qr)?;
-    let added = HEXLOWER.encode(pairing.pairing_id());
-    let resuming = store
-        .devices()
-        .iter()
-        .any(|listed| listed.device == DeviceId(*pairing.pairing_id()) && listed.revoked.is_none());
-    let lapsed = |error| match error {
-        SyncError::Expired if resuming => CliError::Invalid(format!(
-            "the pairing request expired; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
-        )),
-        error => expired(error),
+    let added = hex(device.0);
+    let mut session = over(&http);
+    let lapsed = |session: &mut Session<Wire<'_>>, store: &VaultStore, error| match error {
+        SessionError::Sync(SyncError::Expired) if store.active_devices().contains(&device) => {
+            CliError::Invalid(format!(
+                "the pairing request expired; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
+            ))
+        }
+        error => failed(session, error),
     };
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
-    let mut scan = PairingScan::new(&client, &qr, now, &info)
-        .map_err(|error| match error {
-            SyncError::UnsupportedVersion => unsupported(error),
-            error => lapsed(error),
-        })?
-        .with_secret_key(secret_key.to_bytes());
-    let mailbox = if resuming {
-        scan.resume(
-            &client,
-            &store,
-            Unlock::Account(credential),
-            None,
-            now,
-            stamp()?,
-        )
-        .map_err(lapsed)?
-    } else {
-        let challenge = scan.challenge(&client, &store, stamp()?).map_err(lapsed)?;
-        let created = expect_ok(session.send(HttpRequest::from_client(&challenge))?)?;
-        scan.accept_challenge(&created, now_ms()).map_err(lapsed)?;
-        loop {
-            let read = scan
-                .reveal_read(&client, &store, now_ms(), stamp()?)
-                .map_err(lapsed)?;
-            let response = session.send(HttpRequest::from_client(&read))?;
-            match response.status {
-                200 => {
-                    scan.accept_reveal(&response.body, now_ms())
-                        .map_err(lapsed)?;
-                    break;
-                }
-                404 => std::thread::sleep(POLL),
-                _ => return Err(refusal(&response)),
-            }
-        }
-        let code = scan.code()?;
-        let digits = |text: &str| -> String { text.chars().filter(char::is_ascii_digit).collect() };
-        let typed = match typed_code {
+    let mut approval = PairingApproval::start(
+        &mut session,
+        &mut client,
+        &mut store,
+        request,
+        &info,
+        &secret_key,
+        now_ms,
+    )
+    .map_err(|error| lapsed(&mut session, &store, error))?;
+    let typed = if approval.needs_code() {
+        poll(&mut session, |session| {
+            Ok(approval
+                .ready(session, &client, &store, now_ms)?
+                .then_some(()))
+        })
+        .map_err(|error| lapsed(&mut session, &store, error))?;
+        Some(match typed_code {
             Some(typed) => typed.to_owned(),
             None => {
                 eprintln!("Device {added} is waiting for approval.");
-                let prompt = "Type the verification code it shows: ";
                 if code_from_stdin {
                     prompt::stdin_line()?.to_string()
                 } else {
-                    prompt::visible(prompt)?.to_string()
+                    prompt::visible("Type the verification code it shows: ")?.to_string()
                 }
             }
-        };
-        if digits(&typed) != digits(&code.formatted()) {
-            return Err(CliError::Invalid(format!(
-                "this request has code {}, not {typed}; do not approve a device you cannot see",
-                code.formatted()
-            )));
-        }
-        let append = scan
-            .confirm(
-                &client,
-                &store,
-                Unlock::Account(credential),
-                code,
-                now,
-                stamp()?,
-            )
-            .map_err(lapsed)?;
-        let appended = expect_ok(session.send(HttpRequest::from_client(append.request()))?)?;
-        let mailbox = append.accept(&mut client, &mut store, &appended, now, stamp()?)?;
-        #[cfg(debug_assertions)]
-        if std::env::var_os("OBSIDIAN_TEST_STOP_AFTER_APPEND").is_some() {
-            return Err(CliError::Invalid("stopped for the test".to_owned()));
-        }
-        mailbox
+        })
+    } else {
+        None
     };
-    let created = expect_ok(session.send(HttpRequest::from_client(mailbox.request(now)?))?)?;
-    mailbox.accept(&created, now_ms())?;
+    approval
+        .approve(
+            &mut session,
+            &mut client,
+            &mut store,
+            typed.as_deref(),
+            Unlock::Account(credential),
+            now_ms,
+        )
+        .map_err(|error| match (error, approval.code()) {
+            (SessionError::Sync(SyncError::WrongCode), Ok(code)) => CliError::Invalid(format!(
+                "this request has code {}, not {}; do not approve a device you cannot see",
+                code.formatted(),
+                typed.as_deref().unwrap_or_default()
+            )),
+            (error, _) => lapsed(&mut session, &store, error),
+        })?;
+    #[cfg(debug_assertions)]
+    if approval.needs_code() && std::env::var_os("OBSIDIAN_TEST_STOP_AFTER_APPEND").is_some() {
+        return Err(CliError::Invalid("stopped for the test".to_owned()));
+    }
+    approval
+        .publish(&mut session, &client, &store, now_ms)
+        .map_err(|error| lapsed(&mut session, &store, error))?;
     Ok(Reply::new(
         format!("Approved device {added}. It finishes signing in on its own.\n"),
         json!({"approved": added}),

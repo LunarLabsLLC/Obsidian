@@ -976,6 +976,24 @@ pub async fn mailbox<'e>(
     ))
 }
 
+pub async fn read_pairing_sender<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+    paired: [u8; 16],
+    at: u64,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT device_id FROM sync_mailboxes \
+         WHERE id = $1 AND kind = 'pairing' AND account_id = $2 \
+           AND consumed_at IS NOT NULL AND expires_at > $3",
+    )
+    .bind(paired.to_vec())
+    .bind(account.to_vec())
+    .bind(int(at))
+    .fetch_optional(db)
+    .await
+}
+
 pub async fn post_pairing_reveal<'e>(
     db: impl Executor<'e, Database = Any>,
     id: [u8; 16],

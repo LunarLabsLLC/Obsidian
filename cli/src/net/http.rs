@@ -154,10 +154,13 @@ pub fn outdated(response: &HttpResponse) -> bool {
 }
 
 pub fn refusal(response: &HttpResponse) -> CliError {
-    let code = refusal_code(response);
-    let why = match code.as_str() {
+    refused(response.status, &refusal_code(response))
+}
+
+pub fn refused(status: u16, code: &str) -> CliError {
+    let why = match code {
         "unauthorized" => return CliError::WrongCredentials,
-        "account-blocked" if response.status == 403 => return CliError::AccountBlocked,
+        "account-blocked" if status == 403 => return CliError::AccountBlocked,
         "conflict" => "the request conflicts with what the server already has",
         "signup-closed" => "it does not accept new accounts",
         "rate-limited" => "too many attempts; wait a minute and try again",
@@ -173,15 +176,9 @@ pub fn refusal(response: &HttpResponse) -> CliError {
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
         if printable {
-            CliError::Server(format!(
-                "the server refused the request ({} {code})",
-                response.status
-            ))
+            CliError::Server(format!("the server refused the request ({status} {code})"))
         } else {
-            CliError::Server(format!(
-                "the server refused the request ({})",
-                response.status
-            ))
+            CliError::Server(format!("the server refused the request ({status})"))
         }
     } else {
         CliError::Server(format!("the server refused: {why}"))

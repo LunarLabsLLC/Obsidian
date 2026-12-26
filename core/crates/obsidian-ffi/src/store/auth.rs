@@ -11,7 +11,7 @@ use obsidian_sync::auth::{
 };
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_sync::session::{
-    HttpRequest, HttpResponse, PROOF_HEADER, Session as SyncSession, SessionError, Transport,
+    HttpRequest, HttpResponse, Session as SyncSession, SessionError, Transport,
 };
 use obsidian_sync::{
     Client, MAX_COMMIT_REQUEST_LEN, RegistryResponse, RequestProof, SignIn, SignInSetup,
@@ -22,10 +22,10 @@ use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::hosted::{Entry, HostedSignIn, Ticket};
-use super::sync::{fetch_server_info, now_ms, sync_method};
+use super::sync::{fetch_server_info, now_ms};
 use super::*;
 
-const PROFILE: Argon2Profile = Argon2Profile::Standard;
+pub(super) const PROFILE: Argon2Profile = Argon2Profile::Standard;
 const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
 const MAX_ERROR_LEN: usize = 1024;
 
@@ -124,21 +124,7 @@ impl<'a> PlainWire<'a> {
 
 impl Transport for PlainWire<'_> {
     fn send(&mut self, request: HttpRequest) -> Result<HttpResponse, SessionError> {
-        let proof = request
-            .headers
-            .iter()
-            .find(|(name, _)| *name == PROOF_HEADER)
-            .map(|(_, value)| value.clone());
-        let request = SyncRequest {
-            method: sync_method(request.method),
-            url: request.url,
-            body: request.body,
-            proof,
-            mailbox_read_secret: None,
-            ticket: None,
-            json: false,
-        };
-        match self.send_raw(request) {
+        match self.send_raw(request.into()) {
             Ok(response) => Ok(HttpResponse {
                 status: response.status,
                 body: response.body,
