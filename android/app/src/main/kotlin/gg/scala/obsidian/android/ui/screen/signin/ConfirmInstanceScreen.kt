@@ -12,6 +12,7 @@ import gg.scala.obsidian.android.ui.component.FieldRow
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.QuietButton
+import gg.scala.obsidian.android.ui.screen.wideWindow
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.text
 
@@ -20,6 +21,7 @@ fun ConfirmInstanceScreen(server: SelfHosted, current: String, actions: SignInAc
     title = "Use this instance?",
     back = "Back",
     onBack = actions.backToAddress,
+    actionInFlow = wideWindow() || largeText(),
     action = {
         Column {
             PrimaryButton(

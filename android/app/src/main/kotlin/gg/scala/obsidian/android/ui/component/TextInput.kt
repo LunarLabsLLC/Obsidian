@@ -95,7 +95,11 @@ fun TextInput(
     leading: @Composable (() -> Unit)? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
-    val style: TextStyle = if (secret) text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp) else text.bodyLarge
+    val style: TextStyle = when {
+        secret && revealed -> text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp)
+        secret -> text.hiddenValue
+        else -> text.bodyLarge
+    }
     val message = error
     var focused by remember { mutableStateOf(false) }
     val ring = colors.borderFocus

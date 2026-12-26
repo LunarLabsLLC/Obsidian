@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
@@ -41,8 +42,9 @@ import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.android.ui.theme.text
 
-private val TOP_INSET = 100.dp
+private val TOP_INSET = 112.dp
 private val TOP_INSET_SHORT = 84.dp
+private val BOTTOM_INSET = 45.dp
 private val SHORT = 820.dp
 private val SHORTER = 720.dp
 private val SHORTER_PADLOCK = 108.dp
@@ -62,6 +64,7 @@ private fun Stage(line: String, actions: @Composable ColumnScope.() -> Unit) =
             short -> TOP_INSET_SHORT
             else -> TOP_INSET
         } - WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val bottom = BOTTOM_INSET - WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -71,7 +74,7 @@ private fun Stage(line: String, actions: @Composable ColumnScope.() -> Unit) =
                     start = Space.large,
                     end = Space.large,
                     top = top.coerceAtLeast(Space.none),
-                    bottom = Space.large,
+                    bottom = bottom.coerceAtLeast(Space.tiny),
                 ),
             verticalArrangement = Arrangement.SpaceBetween,
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -85,15 +88,7 @@ private fun Stage(line: String, actions: @Composable ColumnScope.() -> Unit) =
                         else -> Sizes.stagePadlock
                     },
                 )
-                Spacer(
-                    Modifier.height(
-                        when {
-                            wide -> Space.roomy
-                            short -> Space.medium
-                            else -> Space.large
-                        },
-                    ),
-                )
+                Spacer(Modifier.height(if (wide) Space.roomy else Space.snug))
                 Wordmark(if (wide) Sizes.unlockWordmark else Sizes.wordmark)
                 Spacer(Modifier.height(Space.medium))
                 Label(

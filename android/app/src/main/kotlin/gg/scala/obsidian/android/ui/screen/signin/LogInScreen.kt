@@ -115,7 +115,7 @@ private fun ColumnScope.Entry(
     onSubmit: (() -> Unit)? = null,
 ) {
     val error = state.error.takeIf { state.errorField == field }
-    FormField(label = label, modifier = Modifier.padding(top = Space.medium), error = error, showLabel = false) { name ->
+    FormField(label = label, modifier = Modifier.padding(top = Space.medium), error = error, showLabel = largeText()) { name ->
         TextInput(
             value = value,
             onValue = onValue,

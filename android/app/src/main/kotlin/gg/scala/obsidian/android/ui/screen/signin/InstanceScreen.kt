@@ -61,7 +61,7 @@ fun InstanceScreen(state: VaultUiState, actions: SignInActions) {
                 modifier = Modifier.padding(top = Space.small),
                 error = error,
                 hint = ADDRESS_HINT.takeIf { error == null },
-                showLabel = false,
+                showLabel = largeText(),
             ) { name ->
                 TextInput(
                     value = signIn.address,

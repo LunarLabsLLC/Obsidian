@@ -12,6 +12,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
@@ -38,6 +39,7 @@ internal fun SignInPage(
     onBack: () -> Unit,
     subtitle: String? = null,
     actionGap: Dp = Space.large,
+    actionInFlow: Boolean = wideWindow(),
     action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) = Column(Modifier.fillMaxSize().semantics { paneTitle = title }) {
@@ -61,15 +63,18 @@ internal fun SignInPage(
             Label(subtitle, Modifier.padding(top = Space.passage), text.fieldLabel, colors.textSecondary)
         }
         content()
-        if (wide && action != null) {
+        if (actionInFlow && action != null) {
             Spacer(Modifier.height(actionGap))
             action()
         }
     }
-    if (!wide && action != null) {
+    if (!actionInFlow && action != null) {
         ActionBar(Modifier.align(Alignment.CenterHorizontally)) { action() }
     }
 }
+
+@Composable
+internal fun largeText(): Boolean = LocalDensity.current.fontScale >= 1.3f
 
 @Composable
 internal fun Passage(value: String, modifier: Modifier = Modifier) = Label(

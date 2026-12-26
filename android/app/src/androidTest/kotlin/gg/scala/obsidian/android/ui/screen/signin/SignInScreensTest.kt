@@ -102,6 +102,31 @@ class SignInScreensTest {
     }
 
     @Test
+    fun largeTextShowsALabelAboveEveryField() {
+        state = FILLED.copy(signIn = FILLED.signIn.copy(server = "https://vault.example.com"))
+        show(fontScale = 2f)
+        for (label in listOf("Account ID", "Secret Key", "Master password")) {
+            compose.onNode(hasText(label) and !hasSetTextAction()).performScrollTo().assertIsDisplayed()
+        }
+        state = VaultUiState(route = Route.INSTANCE, signIn = SignInState(selfHosted = true))
+        compose.onNode(hasText("Instance URL") and !hasSetTextAction()).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun theWholeWarningAndBothActionsAreReachedByScrollingAtDoubleTextSize() {
+        state = CONFIRM
+        show(fontScale = 2f)
+        val warning = compose.onNodeWithText("They can see your Account ID", substring = true)
+        val use = compose.onNode(hasText("Use vault.example.com") and hasClickAction())
+        use.performScrollTo().assertIsDisplayed()
+        val bottom = warning.fetchSemanticsNode().boundsInRoot.bottom
+        val gap = use.fetchSemanticsNode().run { (boundsInRoot.top - bottom) / layoutInfo.density.density }
+        assertTrue("the last line ends at $bottom", bottom > 0)
+        assertTrue("the action starts $gap dp below the warning", gap >= 16f)
+        compose.onNode(hasText("Keep Moonstead") and hasClickAction()).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun theHostedWelcomeHasOneKeyAndTheSelfHostedOneNeverSaysMoonstead() {
         show()
         press("Continue with Moonstead")
@@ -145,6 +170,7 @@ class SignInScreensTest {
         compose.onNodeWithContentDescription("Master password").performTextInput("typed")
         press("Show Secret Key")
         state = FILLED
+        compose.onNode(hasText("Secret Key") and !hasSetTextAction()).assertDoesNotExist()
         press("Open vault")
         press("Scan your recovery kit")
 
