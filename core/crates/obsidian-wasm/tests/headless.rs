@@ -41,6 +41,9 @@ export function exercisePasskey(vault, storage, password) {
     };
     const register = (changes = {}) => JSON.parse(vault.registerPasskey(personal, encode({ ...create, ...changes })));
     assert.throws(() => register({ origin: 'https://other.example.com' }), /this origin cannot use/);
+    const parent = { rpId: 'example.com', username: 'parent', userHandle: 'cGFyZW50' };
+    assert.throws(() => register(parent), /this origin cannot use/);
+    assert.throws(() => register({ ...parent, rpId: 'com', registrableDomain: 'example.com' }), /this origin cannot use/);
     assert.throws(() => register({ challenge: '' }), /request is invalid/);
     assert.throws(() => register({ challenge: '+' }), /request is invalid/);
     assert.throws(() => register({ verificationRequired: true }), /requires user verification/);
@@ -55,6 +58,8 @@ export function exercisePasskey(vault, storage, password) {
     });
     assert.throws(() => register({ exclude: [registration.credentialId] }), /already exists/);
 
+    const shared = register({ ...parent, registrableDomain: 'example.com' });
+    assert.equal(JSON.parse(shared.clientDataJSON).origin, create.origin);
     const other = register({ username: 'other', userHandle: 'b3RoZXI' });
     const get = {
         rpId: create.rpId, origin: create.origin, challenge: 'Z2V0', credentialId: registration.credentialId,

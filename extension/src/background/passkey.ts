@@ -409,6 +409,7 @@ export async function approve(id: string, decision?: ApprovalDecision, expectedB
       const registration = await vault.registerPasskey(targetVault, {
         rpId: entry.resolvedOrigin.rpId,
         origin: entry.resolvedOrigin.origin,
+        registrableDomain: entry.resolvedOrigin.registrableDomain,
         challenge: request.challenge,
         userHandle: request.userHandle,
         username: request.username,
@@ -417,6 +418,7 @@ export async function approve(id: string, decision?: ApprovalDecision, expectedB
         verificationRequired: request.verificationRequired,
       });
       if (entry.cancelled !== null) {
+        await vault.trash(targetVault, registration.itemId).catch(() => undefined);
         return { ok: false, error: "cancelled" };
       }
       if (!vault.isUnlocked() || vault.lockEpoch() !== entry.binding.vaultEpoch) {
@@ -462,6 +464,7 @@ export async function approve(id: string, decision?: ApprovalDecision, expectedB
     const assertion = await vault.assertPasskey(chosen.vault, chosen.id, {
       rpId: entry.resolvedOrigin.rpId,
       origin: entry.resolvedOrigin.origin,
+      registrableDomain: entry.resolvedOrigin.registrableDomain,
       challenge: request.challenge,
       credentialId: chosen.credentialId,
       verificationRequired: request.verificationRequired,

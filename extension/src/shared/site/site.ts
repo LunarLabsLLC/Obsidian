@@ -83,9 +83,8 @@ export function fillsOn(itemUrl: string, exactHost: boolean, pageUrl: string): b
   const page = parseSiteUrl(pageUrl);
   if (!item || !page) return false;
   if (item.scheme === "https:" && page.scheme !== "https:") return false;
-  if (exactHost || isIpAddress(item.host) || isIpAddress(page.host)) return item.host === page.host && item.port === page.port;
   const itemSite = registrableDomain(item.host);
   const pageSite = registrableDomain(page.host);
-  if (!itemSite || !pageSite) return item.host === page.host;
+  if (exactHost || !itemSite || !pageSite) return item.host === page.host && item.port === page.port;
   return itemSite === pageSite;
 }
