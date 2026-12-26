@@ -3,11 +3,14 @@ use obsidian_keys::{Fingerprint, PolicyRules};
 use obsidian_sync::org::OrgId;
 use obsidian_sync::org_owner::{OrgError, RestartOwner, RestartPreview};
 use obsidian_sync::session::Session;
-use obsidian_vault::{OrgTrustError, OrgView, OwnerHandover, RestartedOwner, VaultStore};
+use obsidian_vault::{
+    OrgRecoveryKeyTrust, OrgTrustError, OrgView, OwnerHandover, RestartedOwner, VaultStore,
+};
 use serde_json::{Value, json};
 
 use super::linked;
 use super::org::parse_org;
+use super::org_forget::shown_version;
 use super::org_owner::{not_owned, parse_policy, rules_shown, shown};
 use super::org_recovery::{org_error, own_identity, unknown_org};
 use crate::commands::service_account::parse_fingerprint;
@@ -65,13 +68,24 @@ pub fn restart_owner(
         }
         RestartOwner::Confirm(preview) => {
             let mine = own_identity(store, &client)?.fingerprint();
-            Err(unconfirmed_restart(org, &preview, &mine))
+            let known = store.saved_org(org)?.filter(|saved| saved.forgotten);
+            Err(unconfirmed_restart(
+                org,
+                &preview,
+                &mine,
+                known.map(|saved| saved.policy),
+            ))
         }
         RestartOwner::Done { view, ended_key } => Ok(restarted(org, &view, ended_key)),
     }
 }
 
-fn unconfirmed_restart(org: OrgId, preview: &RestartPreview, mine: &Fingerprint) -> CliError {
+fn unconfirmed_restart(
+    org: OrgId,
+    preview: &RestartPreview,
+    mine: &Fingerprint,
+    known_policy: Option<u64>,
+) -> CliError {
     let id = hex(org.0);
     let replaced = preview.roster.owner().fingerprint();
     let hash = HEXLOWER.encode(&preview.policy.hash());
@@ -85,6 +99,11 @@ fn unconfirmed_restart(org: OrgId, preview: &RestartPreview, mine: &Fingerprint)
         text.push_str("The owner's keys above were never keys of your account, so somebody else may have taken the organization over, or the server shows a false one\n");
     }
     text.push_str(&policy_shown(preview.policy.seq(), preview.policy.rules()));
+    if let Some(known) = known_policy {
+        text.push_str(&format!(
+            "  policy version             {known}, this device knew before you forgot the organization\n"
+        ));
+    }
     if let Some(key) = &preview.recovery_key {
         text.push_str(&format!("  recovery key               {}\n", shown(key)));
     }
@@ -99,6 +118,7 @@ fn unconfirmed_restart(org: OrgId, preview: &RestartPreview, mine: &Fingerprint)
             "owner_fingerprint": shown(&replaced),
             "owner_known": preview.known_key,
             "new_owner_fingerprint": shown(mine),
+            "known_policy_version": known_policy,
             "policy": policy_json(preview.policy.seq(), &hash, preview.policy.rules()),
             "recovery_key": preview.recovery_key.as_ref().map(shown),
         }),
@@ -205,11 +225,23 @@ fn confirmed(org: OrgId, view: &OrgView) -> Reply {
     if replaced.is_some() && view.owner_compared {
         text.push_str("Your earlier recovery enrolments in this organization have ended\n");
     }
+    let key_version = match &view.recovery_key {
+        OrgRecoveryKeyTrust::Verified { seq, .. } => Some(*seq),
+        OrgRecoveryKeyTrust::NotVerified(_) | OrgRecoveryKeyTrust::Missing => None,
+    };
+    if view.first_seen {
+        text.push_str(&format!(
+            "  recovery key               {}\nCompare these versions with the owner: this device cannot tell whether the server left out a newer one\n",
+            shown_version(key_version),
+        ));
+    }
     let hash = HEXLOWER.encode(&view.policy.hash());
     Reply::new(
         text,
         json!({
             "org": id,
+            "first_check": view.first_seen,
+            "recovery_key_version": key_version,
             "state": if view.owner_compared { "confirmed" } else { "not-compared" },
             "owner_fingerprint": fingerprint,
             "owner_replaced_fingerprint": replaced,
@@ -257,14 +289,14 @@ pub(super) fn unconfirmed_policy(
     )
 }
 
-fn policy_shown(version: u64, rules: PolicyRules) -> String {
+pub(super) fn policy_shown(version: u64, rules: PolicyRules) -> String {
     format!(
         "  policy version             {version}\n{}",
         rules_shown(rules)
     )
 }
 
-fn policy_json(version: u64, hash: &str, rules: PolicyRules) -> Value {
+pub(super) fn policy_json(version: u64, hash: &str, rules: PolicyRules) -> Value {
     json!({
         "version": version,
         "hash": hash,

@@ -15,6 +15,7 @@ use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView, VaultStore};
 use serde_json::json;
 
 use super::org::parse_org;
+use super::org_forget::forgotten_owner;
 use super::org_restart::{unconfirmed_owner, unconfirmed_policy};
 use super::{expect_ok, linked};
 use crate::args::OrgRecoveryCommand;
@@ -408,6 +409,7 @@ pub(super) fn org_error(error: OrgError, org: &str) -> CliError {
             "organization {org} belongs to your account, but this device does not have the keys that own it. Run `obsidian sync` and try again. If you replaced your account keys on another device, run `obsidian server org hand-over {org}` there. If none of your devices has the old keys any more, `obsidian server org restart-owner {org}` shows how to go on. If you never replaced your keys, somebody else may have taken the organization over"
         )),
         OrgTrustError::OwnerRestarted(restarted) => unconfirmed_owner(org, &restarted),
+        OrgTrustError::OwnerForgotten(forgotten) => forgotten_owner(org, &forgotten),
         OrgTrustError::PolicyNotConfirmed { policy, rules } => {
             unconfirmed_policy(org, policy, rules)
         }

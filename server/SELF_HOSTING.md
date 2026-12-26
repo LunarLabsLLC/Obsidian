@@ -255,6 +255,19 @@ Devices that did not sync after the backup go on as before. A device that did sy
 
 Files you attached after the backup are not in the export, so attach them again. Keep the old folder until you have checked the result.
 
+#### Organizations after a restore
+
+A device remembers the owner, the policy version and the recovery key of an organization it has checked, and refuses anything older. After a restore this can stop the device of an owner who gave the organization new keys after the backup, and the devices of members who saw that change. The same happens to a device that a hostile server once showed something false.
+
+A refusal is also what an attack looks like. First make sure that the restore, or something else you know of, explains it. Then, on each device that refuses the organization:
+
+1. `obsidian server org forget <ORG_HEX>` changes nothing and shows what the device has saved. Compare the owner's fingerprint and the policy version with the owner, in person or by call.
+2. Run it again with `--state` and the hash it showed. From now on the device accepts nothing from this organization until its owner is confirmed. The other data in the vault stays.
+3. As the owner, run `obsidian server org restart-owner <ORG_HEX>` if the server lists keys you no longer have. Tell every member your new fingerprint in person or by call.
+4. As a member, run `obsidian server org confirm-owner <ORG_HEX>`. Compare the policy version with the owner, then run it again with `--policy` and the hash of the rules, and `--owner-fingerprint` with the newest fingerprint the owner told you. An older one is refused.
+
+Members whose devices do not refuse the organization skip steps 1 and 2.
+
 Database migrations only move forward. Take a backup before every update; going back to an older version means restoring the backup taken before the update.
 
 ## Export the instance audit ledger

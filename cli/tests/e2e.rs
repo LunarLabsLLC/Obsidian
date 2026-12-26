@@ -2065,6 +2065,32 @@ fn an_owner_who_replaces_their_keys_keeps_the_organization_on_postgres() {
     on_postgres(org_owner_handover);
 }
 
+fn org_json(home: &Home, org: &str, command: &[&str], extra: &[&str]) -> (bool, serde_json::Value) {
+    let command = [&["--json", "--password-stdin", "server", "org"], command].concat();
+    let command = [&command[..], &[org], extra].concat();
+    let output = home.run(&command, &format!("{PASSWORD}\n"));
+    let reply = serde_json::from_slice(&output.stdout).unwrap();
+    (output.status.success(), reply)
+}
+
+fn org_refused(
+    home: &Home,
+    org: &str,
+    command: &[&str],
+    extra: &[&str],
+    reasons: &[&str],
+) -> String {
+    let command = [&["--password-stdin", "server", "org"], command].concat();
+    let command = [&command[..], &[org], extra].concat();
+    let output = home.run(&command, &format!("{PASSWORD}\n"));
+    assert!(!output.status.success(), "{extra:?}");
+    let shown = String::from_utf8_lossy(&output.stderr).into_owned();
+    for reason in reasons {
+        assert!(shown.contains(reason), "{reason}: {shown}");
+    }
+    shown
+}
+
 fn org_owner_restart(server: &Server) {
     let [owner, member] = std::array::from_fn(|_| Home::new());
     let kit = owner.init();
@@ -2076,20 +2102,9 @@ fn org_owner_restart(server: &Server) {
     let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
     let (org, first) = (hex(&id.0), hex(&entry.fingerprint().0));
     let input = format!("{PASSWORD}\n");
-    let run = |home: &Home, command: &[&str], extra: &[&str]| {
-        let command = [&["--json", "--password-stdin", "server", "org"], command].concat();
-        let output = home.run(&[&command[..], &[&org], extra].concat(), &input);
-        let reply = serde_json::from_slice(&output.stdout).unwrap();
-        (output.status.success(), reply)
-    };
+    let run = |home: &Home, command: &[&str], extra: &[&str]| org_json(home, &org, command, extra);
     let refused = |home: &Home, command: &[&str], extra: &[&str], reasons: &[&str]| {
-        let command = [&["--password-stdin", "server", "org"], command].concat();
-        let output = home.run(&[&command[..], &[&org], extra].concat(), &input);
-        assert!(!output.status.success(), "{extra:?}");
-        let shown = String::from_utf8_lossy(&output.stderr);
-        for reason in reasons {
-            assert!(shown.contains(reason), "{reason}: {shown}");
-        }
+        org_refused(home, &org, command, extra, reasons);
     };
     let state = |(ok, reply): &(bool, serde_json::Value), state: &str| {
         let succeeds = ["current", "restarted", "confirmed"].contains(&state);
@@ -2233,6 +2248,184 @@ fn org_owner_restart(server: &Server) {
     let newest = followed["owner_fingerprint"].as_str().unwrap();
     let typed = ["--owner-fingerprint", newest];
     state(&run(&member, &confirm, &typed), "confirmed");
+}
+
+fn org_forget(server: &Server) {
+    use obsidian_keys::{OrgPolicy, OrgRoster, PolicyRules};
+    let [owner, member] = std::array::from_fn(|_| Home::new());
+    let kit = owner.init();
+    member.init();
+    for home in [&owner, &member] {
+        home.with_password(&["server", "signup", &server.url], "");
+    }
+    let (id, entry) = staffed_org(server, &owner, &member);
+    let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
+    let (org, first) = (hex(&id.0), hex(&entry.fingerprint().0));
+    let state = |(ok, reply): &(bool, serde_json::Value), state: &str| {
+        let succeeds = ["forgotten", "restarted", "confirmed"].contains(&state);
+        assert_eq!(
+            (*ok, reply["state"].as_str()),
+            (succeeds, Some(state)),
+            "{reply}"
+        );
+    };
+    let status = ["recovery", "status"];
+    let nothing = org_refused(&member, &org, &["forget"], &[], &["saved nothing"]);
+    assert!(nothing.contains(&org), "{nothing}");
+    let (known, _) = org_json(&member, &org, &status, &["--owner-fingerprint", &first]);
+    assert!(known);
+
+    let (_, store, _, _) = linked_client(server, &owner);
+    let keys = store.identity_keys().unwrap();
+    drop(store);
+    let rules = |two_step| PolicyRules {
+        mfa_required: two_step,
+        external_sharing: false,
+    };
+    let signer = (&keys, &entry);
+    let real = OrgPolicy::sign(id, 1, rules(true), signer).unwrap();
+    let forged = OrgPolicy::sign_update(id, u64::MAX, [7; 32], rules(false), signer).unwrap();
+    let set_policy = "UPDATE organizations SET policy = $1, policy_seq = 1 WHERE id = $2";
+    overwrite(server, set_policy, &[&forged.to_cbor(), &id.0]);
+    assert!(org_json(&member, &org, &status, &[]).0);
+    overwrite(server, set_policy, &[&real.to_cbor(), &id.0]);
+    for command in [&status[..], &["confirm-owner"]] {
+        let stuck = org_refused(&member, &org, command, &[], &["is older than"]);
+        assert!(!stuck.contains("org forget"), "{stuck}");
+    }
+
+    let shown = org_json(&member, &org, &["forget"], &[]);
+    state(&shown, "confirm");
+    let shown = shown.1;
+    assert_eq!(shown["owner_fingerprint"], first.as_str());
+    assert_eq!(shown["owner_compared"], true);
+    assert_eq!(shown["policy_version"], u64::MAX);
+    assert_eq!(shown["recovery_key_version"], serde_json::Value::Null);
+    let saved = shown["saved_state"].as_str().unwrap();
+    let command = format!("org forget {org} --state {saved}");
+    let explained = [
+        first.as_str(),
+        "18446744073709551615",
+        "What you give up",
+        "nothing was changed yet",
+        &command,
+    ];
+    org_refused(&member, &org, &["forget"], &[], &explained);
+    let other = ["--state", first.as_str()];
+    org_refused(
+        &member,
+        &org,
+        &["forget"],
+        &other,
+        &["nothing was forgotten", &command],
+    );
+    org_refused(
+        &member,
+        &org,
+        &["forget"],
+        &["--state", "abc"],
+        &["expected a 64-digit lowercase hex saved state hash"],
+    );
+    org_refused(&member, &org, &status, &[], &["is older than"]);
+    for _ in 0..2 {
+        let done = org_json(&member, &org, &["forget"], &["--state", saved]);
+        state(&done, "forgotten");
+        assert_eq!(done.1["known_policy_version"], u64::MAX);
+    }
+
+    for command in [&status[..], &["confirm-owner"]] {
+        let asked = org_json(&member, &org, command, &[]);
+        state(&asked, "owner-forgotten");
+        assert_eq!(asked.1["own_fingerprint"], serde_json::Value::Null);
+        assert_eq!(asked.1["policy"]["version"], 1);
+        assert_eq!(asked.1["policy"]["two_step_required"], true);
+        assert_eq!(asked.1["known_policy_version"], u64::MAX);
+        assert!(!asked.1.to_string().contains(&first), "{}", asked.1);
+        let reasons = ["18446744073709551615", "--owner-fingerprint <HEX>"];
+        let text = org_refused(&member, &org, command, &[], &reasons);
+        assert!(!text.contains(&first), "{text}");
+    }
+    let hash = hex(&real.hash());
+    let stranger = "00".repeat(32);
+    let typed = |fingerprint: &str, policy: &str| {
+        let typed = ["--owner-fingerprint", fingerprint, "--policy", policy];
+        org_json(&member, &org, &["confirm-owner"], &typed)
+    };
+    assert!(!typed(&stranger, &hash).0);
+    state(&typed(&first, &stranger), "owner-forgotten");
+    let given = ["--owner-fingerprint", first.as_str()];
+    state(&org_json(&member, &org, &status, &given), "owner-forgotten");
+    let confirmed = typed(&first, &hash);
+    state(&confirmed, "confirmed");
+    assert_eq!(confirmed.1["first_check"], true);
+    assert!(org_json(&member, &org, &status, &[]).0);
+
+    let recovery_key = kit["recovery_key"].as_str().unwrap();
+    let rotated = &rotate_keys(&owner, recovery_key)["organizations"][0];
+    assert_eq!(rotated["state"], "confirm");
+    let hand_over = ["hand-over", &org, "--policy", &hash];
+    let hand_over = [&["--password-stdin", "server", "org"], &hand_over[..]].concat();
+    let done = owner.json(&hand_over, &format!("{PASSWORD}\n"));
+    assert_eq!(done["organizations"][0]["state"], "handed-over");
+    assert!(org_json(&member, &org, &status, &[]).0);
+    let followed = org_json(&member, &org, &["forget"], &[]).1;
+    assert_eq!(followed["owner_compared"], false);
+    let reasons = ["NOT compared with the owner"];
+    org_refused(&member, &org, &["forget"], &[], &reasons);
+    let roster = OrgRoster::create(id, "Acme", signer).unwrap();
+    let set_roster = "UPDATE organizations SET roster = $1 WHERE id = $2";
+    overwrite(server, set_roster, &[&roster.to_cbor(), &id.0]);
+    overwrite(server, set_policy, &[&real.to_cbor(), &id.0]);
+    let stuck = org_refused(
+        &owner,
+        &org,
+        &["restart-owner"],
+        &[],
+        &["leaves out a key change"],
+    );
+    assert!(!stuck.contains("org forget"), "{stuck}");
+    let shown = org_json(&owner, &org, &["forget"], &[]).1;
+    let saved = shown["saved_state"].as_str().unwrap();
+    state(
+        &org_json(&owner, &org, &["forget"], &["--state", saved]),
+        "forgotten",
+    );
+    let preview = org_json(&owner, &org, &["restart-owner"], &[]);
+    state(&preview, "confirm");
+    assert_eq!(preview.1["owner_known"], true);
+    assert_eq!(preview.1["known_policy_version"], 2);
+    org_refused(
+        &owner,
+        &org,
+        &["restart-owner"],
+        &[],
+        &["2, this device knew before you forgot"],
+    );
+    let restarted = org_json(&owner, &org, &["restart-owner"], &["--policy", &hash]);
+    state(&restarted, "restarted");
+    let new = restarted.1["owner_fingerprint"].as_str().unwrap();
+    assert_eq!(new, shown["owner_fingerprint"]);
+
+    let shown = org_json(&owner, &org, &["forget"], &[]).1;
+    let saved = shown["saved_state"].as_str().unwrap();
+    org_json(&owner, &org, &["forget"], &["--state", saved]);
+    let asked = org_json(&owner, &org, &status, &[]);
+    state(&asked, "owner-forgotten");
+    assert_eq!(asked.1["own_fingerprint"], new);
+    let hash = asked.1["policy"]["hash"].as_str().unwrap();
+    let typed = ["--owner-fingerprint", new, "--policy", hash];
+    let confirmed = org_json(&owner, &org, &["confirm-owner"], &typed);
+    state(&confirmed, "confirmed");
+}
+
+#[test]
+fn a_device_forgets_one_organization_and_confirms_it_again_on_sqlite() {
+    org_forget(&Server::start(None));
+}
+
+#[test]
+fn a_device_forgets_one_organization_and_confirms_it_again_on_postgres() {
+    on_postgres(org_forget);
 }
 
 #[test]
