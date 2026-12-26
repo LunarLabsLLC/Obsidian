@@ -30,6 +30,7 @@ import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
+import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncStatus
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1047,6 +1048,7 @@ class VaultViewModel(
             }
             throw failure
         }
+        update { it.copy(findings = result.byItem()) }
         val plan = offered?.takeIf { it.passwords == result.report.checked }
         val coverage = result.breach?.takeIf {
             plan != null && plan.available && plan.consent == BreachConsentState.ON &&
@@ -1075,6 +1077,31 @@ class VaultViewModel(
             }
         }
     }
+
+    private fun Work.refreshFindings() {
+        viewModelScope.launch(worker) {
+            synchronized(reportGate) {
+                if (!isCurrent()) return@launch
+                val result = try {
+                    session.securityReportWithBreachCoverage()
+                } catch (_: ObsidianException) {
+                    null
+                }
+                update { it.copy(findings = result?.byItem().orEmpty()) }
+            }
+        }
+    }
+
+    private fun SecurityReportWithBreachView.byItem(): Map<Pair<String, String>, SecurityCheck> =
+        report.entries.mapNotNull { entry ->
+            val checks = entry.findings.filterNot { it.dismissed }.map { it.check }
+            val shown = when {
+                breach != null && SecurityCheck.BREACHED in checks -> SecurityCheck.BREACHED
+                SecurityCheck.REUSED in checks -> SecurityCheck.REUSED
+                else -> return@mapNotNull null
+            }
+            (entry.vaultId to entry.itemId) to shown
+        }.toMap()
 
     private fun priority(entry: SecurityEntryView): Int {
         val active = entry.findings.filterNot { it.dismissed }
@@ -1524,6 +1551,7 @@ class VaultViewModel(
             )
         }
         if (shown) {
+            refreshFindings()
             requestSync(perform = session::syncNow)
         }
     }
@@ -1692,6 +1720,7 @@ class VaultViewModel(
                 Triple(++itemsRequest, current.selectedVaultId, current.query)
             }
             refreshItems(request, vaultId, query)
+            refreshFindings()
         }
 
         suspend fun refreshItems(request: Long, vaultId: String?, query: String, deferBusy: Boolean = false) {

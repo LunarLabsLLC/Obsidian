@@ -436,6 +436,44 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun theListLabelsActiveReusedAndBreachedPasswordsWithoutASecurityCheck() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val reused = SecurityFindingView(SecurityCheck.REUSED, null, false)
+        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
+        val breached = SecurityFindingView(SecurityCheck.BREACHED, null, false)
+        fun entry(id: String, vararg findings: SecurityFindingView) =
+            SecurityEntryView("v", "Personal", id, id, "", null, true, findings.toList(), emptyList())
+        vault.report = SecurityReportView(5u, listOf(
+            entry("both", breached, reused, weak),
+            entry("breached", breached),
+            entry("dismissed", reused.copy(dismissed = true)),
+            entry("weak", weak),
+        ))
+        val model = unlocked(vault)
+        advanceUntilIdle()
+        assertEquals(mapOf(("v" to "both") to SecurityCheck.REUSED), model.ui.value.findings)
+
+        vault.coverage = BreachCoverageView("https://api.pwnedpasswords.com", 0u, 123uL, false)
+        model.openSecurity()
+        advanceUntilIdle()
+        model.closeSecurity()
+        assertEquals(
+            mapOf(("v" to "both") to SecurityCheck.BREACHED, ("v" to "breached") to SecurityCheck.BREACHED),
+            model.ui.value.findings,
+        )
+
+        vault.report = SecurityReportView(5u, emptyList())
+        model.newLogin()
+        model.draft { it.copy(title = "Shop", password = "replacement") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.findings.isEmpty())
+        model.lock()
+        advanceUntilIdle()
+        assertTrue(model.ui.value.findings.isEmpty())
+    }
+
+    @Test
     fun manualChecksRevalidateTheDisplayedPlanAndOnlyShowMatchingCachedHits() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val model = unlocked(vault)

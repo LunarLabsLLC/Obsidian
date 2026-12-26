@@ -1,18 +1,16 @@
 package gg.scala.obsidian.android.ui.screen
 
+import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import gg.scala.obsidian.android.R
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -31,7 +29,6 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import gg.scala.obsidian.android.Route
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -41,6 +38,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RESTORE_LINKED
+import gg.scala.obsidian.android.ui.component.Divider
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
 import gg.scala.obsidian.android.ui.component.NavRow
@@ -84,6 +82,30 @@ fun SettingsScreen(
     ) {
         NavRow(R.drawable.ic_theme_system, "Appearance", { choosingAppearance = true })
         NavRow(R.drawable.ic_nav_security, "Security check", onSecurity, divided = true)
+        Divider()
+        DeviceUnlockSwitch(
+            state = state,
+            checked = state.protection != null,
+            onChange = { onChangeDeviceUnlock() },
+            enabled = state.screenLockReady || state.protection != null,
+            label = if (state.biometricStrong || !state.screenLockReady) "Biometric unlock" else deviceUnlockLabel(false),
+            icon = R.drawable.ic_state_biometric,
+        )
+        BackupRow(
+            icon = R.drawable.ic_nav_backup,
+            title = "Encrypted backup",
+            detail = BACKUP_SUMMARY,
+            returning = returnedFrom == Route.BACKUP,
+            onClick = onBackup,
+        )
+        BackupRow(
+            icon = R.drawable.ic_action_restore,
+            title = "Open an encrypted backup",
+            detail = if (state.restoreOffered == false) RESTORE_LINKED else RESTORE_SUMMARY,
+            returning = returnedFrom == Route.RESTORE,
+            onClick = onRestore,
+            enabled = state.restoreOffered == true,
+        )
         NavRow(R.drawable.ic_action_lock, "Lock vault", onLock, divided = true)
         if (state.syncLinked) {
             val entry = state.maintenanceEntry
@@ -119,35 +141,12 @@ fun SettingsScreen(
                 )
             }
         }
-        SectionHead("Unlock")
-        DeviceUnlockSwitch(
-            state = state,
-            checked = state.protection != null,
-            onChange = { onChangeDeviceUnlock() },
-            enabled = state.screenLockReady || state.protection != null,
-        )
         SectionHead("Clipboard")
         Label(
             value = "While Obsidian is running, it tries to clear text copied from the app after " +
                 "${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds.",
             style = text.bodySmall,
             color = colors.textSecondary,
-        )
-        SectionHead("Backup")
-        BackupRow(
-            title = "Encrypted backup",
-            detail = BACKUP_SUMMARY,
-            action = "Save",
-            returning = returnedFrom == Route.BACKUP,
-            onClick = onBackup,
-        )
-        BackupRow(
-            title = "Open an encrypted backup",
-            detail = if (state.restoreOffered == false) RESTORE_LINKED else RESTORE_SUMMARY,
-            action = "Open",
-            returning = returnedFrom == Route.RESTORE,
-            onClick = onRestore,
-            enabled = state.restoreOffered == true,
         )
     }
 }
@@ -202,33 +201,24 @@ private fun AppearanceScreen(onBack: () -> Unit) {
 
 @Composable
 private fun BackupRow(
+    @DrawableRes icon: Int,
     title: String,
     detail: String,
-    action: String,
     returning: Boolean,
     onClick: () -> Unit,
     enabled: Boolean = true,
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(returning, enabled) { if (returning && enabled) focus.requestFocus() }
-    Row(
+    NavRow(
+        icon = icon,
+        label = title,
+        onClick = onClick,
+        divided = true,
         modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = Sizes.touchTarget)
             .focusRequester(focus)
-            .focusProperties { if (returning && enabled) canFocus = true }
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(vertical = Space.small),
-        horizontalArrangement = Arrangement.spacedBy(Space.medium),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(Space.tiny),
-        ) {
-            Label(title, style = text.bodyLarge, color = if (enabled) colors.textPrimary else colors.textDisabled)
-            Label(detail, style = text.bodySmall, color = colors.textSecondary)
-        }
-        Label(action, style = text.quietAction, color = if (enabled) colors.textLink else colors.textDisabled)
-    }
+            .focusProperties { if (returning && enabled) canFocus = true },
+        detail = detail,
+        enabled = enabled,
+    )
 }
