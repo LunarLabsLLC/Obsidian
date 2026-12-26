@@ -1,15 +1,18 @@
 use super::held_requests::signed;
 use super::orgs::{
-    Identity, audit, audit_page, both, create, grant, put_policy, refusal, set_maintenance,
-    subjects,
+    Identity, add_group_member, audit, audit_page, both, create, create_group, grant, policy,
+    put_policy, refusal, remove_group_member, roster, set_maintenance, subjects,
 };
 use super::*;
 use obsidian_account::AccountId;
 use obsidian_keys::{
     DirectoryEntry, IdentityKeys, OrgCreation, OrgId, OrgPolicy, OrgRecoveryEnrolment,
-    OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryRevocation, Pin, PolicyRules,
-    VerifiedIdentity, org_policy_digest,
+    OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryKeyStatement, OrgRecoveryPublic,
+    OrgRecoveryRevocation, OrgRoster, Pin, PolicyRules, PublishedOrgRecoveryKey, VerifiedIdentity,
+    org_policy_digest,
 };
+use obsidian_sync::org::{OrgGroupCreateRequest, OrgGroupId};
+use obsidian_sync::org_recovery::{OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord};
 
 struct Member {
     account: AccountId,
@@ -65,32 +68,79 @@ struct Org {
     device: Device,
     creation: OrgCreation,
     ork: OrgRecoveryKey,
+    group: OrgGroupId,
 }
 
 impl Org {
     fn new(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
+        let org = Self::without_key(h, session);
+        assert_eq!(org.publish(session, org.ork.public(), 1).status, 204);
+        org
+    }
+
+    fn without_key(h: &Harness, session: &mut Session<Wire<'_>>) -> Self {
         let account = h.owner();
         let device = first_device(h, session, &account);
         let owner = Identity::of(account.account.id);
         let id = OrgId::generate().unwrap();
         let creation = owner.creation(id, "Acme");
         assert_eq!(create(session, &device, &creation).status, 201);
-        let ork = OrgRecoveryKey::generate(id).unwrap();
-        assert_eq!(
-            put_key(session, &device, id, ork.public().to_cbor()).status,
-            204
-        );
+        let group = OrgGroupId::generate().unwrap();
+        let request = OrgGroupCreateRequest::new(group, "Staff").unwrap();
+        assert_eq!(create_group(session, &device, id, &request).status, 201);
         Self {
             id,
             owner,
             device,
             creation,
-            ork,
+            ork: OrgRecoveryKey::generate(id).unwrap(),
+            group,
         }
     }
 
     fn policy(&self) -> &OrgPolicy {
         self.creation.policy()
+    }
+
+    fn member(&self, h: &Harness, session: &mut Session<Wire<'_>>) -> Member {
+        let member = Member::new(h, session);
+        let added = add_group_member(session, &self.device, self.id, self.group, member.account);
+        assert_eq!(added.status, 204);
+        member
+    }
+
+    fn remove(&self, session: &mut Session<Wire<'_>>, member: &Member) {
+        let removed =
+            remove_group_member(session, &self.device, self.id, self.group, member.account);
+        assert_eq!(removed.status, 204);
+    }
+
+    fn statement(&self, ork: &OrgRecoveryPublic, seq: u64) -> OrgRecoveryKeyStatement {
+        OrgRecoveryKeyStatement::sign(ork, seq, (&self.owner.keys, &self.owner.entry)).unwrap()
+    }
+
+    fn publish(
+        &self,
+        session: &mut Session<Wire<'_>>,
+        ork: &OrgRecoveryPublic,
+        seq: u64,
+    ) -> HttpResponse {
+        put_key(
+            session,
+            &self.device,
+            self.id,
+            self.statement(ork, seq).to_cbor(),
+        )
+    }
+
+    fn store_key(&self, h: &Harness, bytes: Vec<u8>) {
+        h.rt.block_on(
+            sqlx::query("UPDATE organizations SET recovery_key = $1 WHERE id = $2")
+                .bind(bytes)
+                .bind(self.id.0.to_vec())
+                .execute(&h.server.state.db),
+        )
+        .unwrap();
     }
 }
 
@@ -174,22 +224,6 @@ fn revoke(
     )
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Listed {
-    enrolments: Vec<Record>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Record {
-    enrolment: serde_bytes::ByteBuf,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    revocation: Option<serde_bytes::ByteBuf>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    superseded: bool,
-}
-
 fn list(session: &mut Session<Wire<'_>>, device: &Device, org: OrgId) -> HttpResponse {
     session
         .send(signed(
@@ -201,10 +235,11 @@ fn list(session: &mut Session<Wire<'_>>, device: &Device, org: OrgId) -> HttpRes
         .unwrap()
 }
 
-fn records(response: &HttpResponse) -> Vec<Record> {
+fn records(response: &HttpResponse) -> Vec<OrgRecoveryEnrolmentRecord> {
     assert_eq!(response.status, 200);
-    let list: Listed = obsidian_sync::cbor::decode_canonical(&response.body, 1 << 20).unwrap();
-    list.enrolments
+    OrgRecoveryEnrolmentList::from_cbor(&response.body)
+        .unwrap()
+        .enrolments
 }
 
 fn listed(response: &HttpResponse) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
@@ -212,22 +247,46 @@ fn listed(response: &HttpResponse) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
         .into_iter()
         .map(|record| {
             (
-                record.enrolment.into_vec(),
+                record.enrolment.unwrap().into_vec(),
                 record.revocation.map(serde_bytes::ByteBuf::into_vec),
             )
         })
         .collect()
 }
 
-fn superseded(response: &HttpResponse) -> Vec<(Vec<u8>, bool)> {
-    records(response)
+type Overview = (OrgRecoveryEnrolmentId, AccountId, Option<Vec<u8>>);
+
+fn overview(response: &HttpResponse) -> Vec<Overview> {
+    let mut rows: Vec<_> = records(response)
         .into_iter()
-        .map(|record| (record.enrolment.into_vec(), record.superseded))
-        .collect()
+        .map(|record| {
+            assert_eq!(record.enrolment, None);
+            (
+                OrgRecoveryEnrolmentId(record.id.into_array()),
+                AccountId(record.member.into_array()),
+                record.revocation.map(serde_bytes::ByteBuf::into_vec),
+            )
+        })
+        .collect();
+    rows.sort_by_key(|row| row.0.0);
+    rows
+}
+
+fn superseded(response: &HttpResponse) -> Vec<([u8; 16], bool)> {
+    let mut rows: Vec<_> = records(response)
+        .into_iter()
+        .map(|record| (record.id.into_array(), record.superseded))
+        .collect();
+    rows.sort();
+    rows
 }
 
 fn events(page: &super::orgs::AuditPage) -> Vec<&str> {
-    page.entries.iter().map(|e| e.event.as_str()).collect()
+    page.entries
+        .iter()
+        .map(|e| e.event.as_str())
+        .filter(|event| event.starts_with("org.recovery."))
+        .collect()
 }
 
 fn stored_enrolments(h: &Harness) -> i64 {
@@ -243,7 +302,7 @@ fn a_member_enrols_and_revokes_and_the_owner_sees_both() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
         let enrolment = member.enrolment(&org.ork, org.policy());
 
         let created = enrol(&mut session, &member.dev, &enrolment);
@@ -254,9 +313,15 @@ fn a_member_enrols_and_revokes_and_the_owner_sees_both() {
         assert_eq!(retried.body, enrolment.to_cbor());
         assert_eq!(stored_enrolments(h), 1);
 
-        let seen = listed(&list(&mut session, &org.device, org.id));
-        assert_eq!(seen, [(enrolment.to_cbor(), None)]);
-        OrgRecoveryEnrolment::from_cbor(&seen[0].0)
+        let seen = list(&mut session, &org.device, org.id);
+        assert_eq!(overview(&seen), [(enrolment.id(), member.account, None)]);
+        let sealed = enrolment.to_cbor();
+        for part in sealed.as_chunks::<32>().0 {
+            assert!(!seen.body.windows(32).any(|window| window == part));
+        }
+        let own = listed(&list(&mut session, &member.dev, org.id));
+        assert_eq!(own, [(enrolment.to_cbor(), None)]);
+        OrgRecoveryEnrolment::from_cbor(&own[0].0)
             .unwrap()
             .verify(
                 org.id,
@@ -265,17 +330,13 @@ fn a_member_enrols_and_revokes_and_the_owner_sees_both() {
                 &org_policy_digest(org.policy()),
             )
             .unwrap();
-        assert_eq!(
-            listed(&list(&mut session, &member.dev, org.id)),
-            [(enrolment.to_cbor(), None)]
-        );
 
         let revocation = member.revocation(&enrolment);
         assert_eq!(revoke(&mut session, &member.dev, &revocation).status, 204);
         assert_eq!(revoke(&mut session, &member.dev, &revocation).status, 204);
         assert_eq!(
-            listed(&list(&mut session, &org.device, org.id)),
-            [(enrolment.to_cbor(), Some(revocation.to_cbor()))]
+            overview(&list(&mut session, &org.device, org.id)),
+            [(enrolment.id(), member.account, Some(revocation.to_cbor()))]
         );
 
         let response = audit(&mut session, &org.device, org.id, None);
@@ -283,7 +344,6 @@ fn a_member_enrols_and_revokes_and_the_owner_sees_both() {
         assert_eq!(
             events(&page),
             [
-                "org.created",
                 "org.recovery.key.set",
                 "org.recovery.enrolled",
                 "org.recovery.revoked"
@@ -314,8 +374,8 @@ fn enrolment_is_refused_unless_it_is_the_callers_own_current_opt_in() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
-        let other = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
+        let other = org.member(h, &mut session);
         let enrolment = member.enrolment(&org.ork, org.policy());
 
         assert_eq!(
@@ -414,7 +474,7 @@ fn a_member_holds_a_bounded_number_of_active_enrolments() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
         let mut first = None;
         for _ in 0..4 {
             let enrolment = member.enrolment(&org.ork, org.policy());
@@ -437,8 +497,8 @@ fn only_the_member_revokes_with_a_signature_from_their_registered_identity() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
-        let other = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
+        let other = org.member(h, &mut session);
         let enrolment = member.enrolment(&org.ork, org.policy());
         assert_eq!(enrol(&mut session, &member.dev, &enrolment).status, 201);
         let second = member.enrolment(&org.ork, org.policy());
@@ -523,13 +583,12 @@ fn only_the_member_revokes_with_a_signature_from_their_registered_identity() {
             409
         );
 
-        let mut seen = listed(&list(&mut session, &org.device, org.id));
-        seen.sort();
+        let seen = overview(&list(&mut session, &org.device, org.id));
         let mut expected = vec![
-            (enrolment.to_cbor(), Some(revocation.to_cbor())),
-            (second.to_cbor(), None),
+            (enrolment.id(), member.account, Some(revocation.to_cbor())),
+            (second.id(), member.account, None),
         ];
-        expected.sort();
+        expected.sort_by_key(|row| row.0.0);
         assert_eq!(seen, expected);
         let page = audit_page(&audit(&mut session, &org.device, org.id, None));
         assert_eq!(subjects(&page, "org.recovery.revoked").len(), 1);
@@ -542,12 +601,14 @@ fn enrolments_are_visible_only_to_the_owner_and_the_enrolled_member() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
-        let other = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
+        let other = org.member(h, &mut session);
         let auditor = Member::new(h, &mut session);
 
-        assert!(listed(&list(&mut session, &org.device, org.id)).is_empty());
-        assert_eq!(refusal(&list(&mut session, &member.dev, org.id)).0, 404);
+        for device in [&org.device, &member.dev] {
+            assert!(records(&list(&mut session, device, org.id)).is_empty());
+        }
+        assert_eq!(refusal(&list(&mut session, &auditor.dev, org.id)).0, 404);
 
         let mine = member.enrolment(&org.ork, org.policy());
         assert_eq!(enrol(&mut session, &member.dev, &mine).status, 201);
@@ -562,7 +623,7 @@ fn enrolments_are_visible_only_to_the_owner_and_the_enrolled_member() {
             listed(&list(&mut session, &other.dev, org.id)),
             [(theirs.to_cbor(), None)]
         );
-        assert_eq!(listed(&list(&mut session, &org.device, org.id)).len(), 2);
+        assert_eq!(overview(&list(&mut session, &org.device, org.id)).len(), 2);
 
         assert_eq!(
             grant(
@@ -625,58 +686,42 @@ fn insert_unverified(h: &Harness, enrolment: &OrgRecoveryEnrolment) {
 fn the_owner_registers_the_org_recovery_key_and_only_the_owner_can() {
     both(|h| {
         let mut session = h.session();
-        let account = h.owner();
-        let device = first_device(h, &mut session, &account);
-        let owner = Identity::of(account.account.id);
-        let id = OrgId::generate().unwrap();
-        let creation = owner.creation(id, "Acme");
-        assert_eq!(create(&mut session, &device, &creation).status, 201);
-        let member = Member::new(h, &mut session);
-        let ork = OrgRecoveryKey::generate(id).unwrap();
-        let policy = creation.policy();
+        let org = Org::without_key(h, &mut session);
+        let member = org.member(h, &mut session);
+        let (id, device, ork, policy) = (org.id, &org.device, &org.ork, org.policy());
+        let signed_key = org.statement(ork.public(), 1).to_cbor();
 
-        assert_eq!(refusal(&get_key(&mut session, &device, id)).0, 404);
+        assert_eq!(refusal(&get_key(&mut session, device, id)).0, 404);
         assert_eq!(
             refusal(&enrol(
                 &mut session,
                 &member.dev,
-                &member.enrolment(&ork, policy)
+                &member.enrolment(ork, policy)
             ))
             .0,
             409
         );
 
         assert_eq!(
-            refusal(&put_key(
-                &mut session,
-                &member.dev,
-                id,
-                ork.public().to_cbor()
-            ))
-            .0,
+            refusal(&put_key(&mut session, &member.dev, id, signed_key.clone())).0,
             404
         );
         let elsewhere = OrgRecoveryKey::generate(OrgId::generate().unwrap()).unwrap();
+        let foreign_key = org.statement(elsewhere.public(), 1).to_cbor();
         assert_eq!(
-            refusal(&put_key(
-                &mut session,
-                &device,
-                id,
-                elsewhere.public().to_cbor()
-            ))
-            .0,
+            refusal(&put_key(&mut session, device, id, foreign_key.clone())).0,
             400
         );
         assert_eq!(
-            refusal(&put_key(&mut session, &device, id, b"not a key".to_vec())).0,
+            refusal(&put_key(&mut session, device, id, b"not a key".to_vec())).0,
             400
         );
         assert_eq!(
             refusal(&put_key(
                 &mut session,
-                &device,
+                device,
                 OrgId::generate().unwrap(),
-                elsewhere.public().to_cbor()
+                foreign_key.clone()
             ))
             .0,
             400
@@ -686,43 +731,39 @@ fn the_owner_registers_the_org_recovery_key_and_only_the_owner_can() {
                 method: HttpMethod::Put,
                 url: format!("{PUBLIC_URL}{}", key_path(id)),
                 headers: vec![("content-type", "application/cbor".to_owned())],
-                body: ork.public().to_cbor(),
+                body: signed_key.clone(),
             })
             .unwrap();
         assert_eq!(unsigned.status, 401);
         set_maintenance(h, 1);
         assert_eq!(
-            refusal(&put_key(&mut session, &device, id, ork.public().to_cbor())),
+            refusal(&put_key(&mut session, device, id, signed_key.clone())),
             (503, "maintenance".to_owned())
         );
         set_maintenance(h, 0);
-        assert_eq!(refusal(&get_key(&mut session, &device, id)).0, 404);
+        assert_eq!(refusal(&get_key(&mut session, device, id)).0, 404);
 
         assert_eq!(
-            put_key(&mut session, &device, id, ork.public().to_cbor()).status,
+            put_key(&mut session, device, id, signed_key.clone()).status,
             204
         );
         assert_eq!(
-            put_key(&mut session, &device, id, ork.public().to_cbor()).status,
+            put_key(&mut session, device, id, signed_key.clone()).status,
             204
         );
-        let read = get_key(&mut session, &device, id);
+        let read = get_key(&mut session, device, id);
         assert_eq!(read.status, 200);
-        assert_eq!(read.body, ork.public().to_cbor());
-        assert_eq!(refusal(&get_key(&mut session, &member.dev, id)).0, 404);
+        assert_eq!(read.body, signed_key);
+        assert_eq!(get_key(&mut session, &member.dev, id).body, signed_key);
 
         assert_eq!(
-            enrol(&mut session, &member.dev, &member.enrolment(&ork, policy)).status,
+            enrol(&mut session, &member.dev, &member.enrolment(ork, policy)).status,
             201
         );
-        let page = audit_page(&audit(&mut session, &device, id, None));
+        let page = audit_page(&audit(&mut session, device, id, None));
         assert_eq!(
             events(&page),
-            [
-                "org.created",
-                "org.recovery.key.set",
-                "org.recovery.enrolled"
-            ]
+            ["org.recovery.key.set", "org.recovery.enrolled"]
         );
         h.rt.block_on(verify_chain(&h.server.state.db)).unwrap();
     });
@@ -733,7 +774,7 @@ fn enrolment_must_verify_against_the_registered_recovery_key() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
 
         let enrolment = member.enrolment(&org.ork, org.policy());
         assert_eq!(
@@ -767,9 +808,17 @@ fn updating_the_policy_supersedes_only_that_orgs_active_enrolments() {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
         let other = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
         let old = member.enrolment(&org.ork, org.policy());
         let revoked = member.enrolment(&org.ork, org.policy());
+        let joined = add_group_member(
+            &mut session,
+            &other.device,
+            other.id,
+            other.group,
+            member.account,
+        );
+        assert_eq!(joined.status, 204);
         let unrelated = member.enrolment(&other.ork, other.policy());
         for entry in [&old, &revoked, &unrelated] {
             assert_eq!(enrol(&mut session, &member.dev, entry).status, 201);
@@ -789,10 +838,10 @@ fn updating_the_policy_supersedes_only_that_orgs_active_enrolments() {
         assert_eq!(put_policy(&mut session, &org.device, &next).status, 200);
         let rows = records(&list(&mut session, &member.dev, org.id));
         assert!(rows.iter().any(|row| {
-            row.enrolment.as_ref() == old.to_cbor() && row.superseded && row.revocation.is_none()
+            row.id.into_array() == old.id().0 && row.superseded && row.revocation.is_none()
         }));
         assert!(rows.iter().any(|row| {
-            row.enrolment.as_ref() == revoked.to_cbor()
+            row.id.into_array() == revoked.id().0
                 && !row.superseded
                 && row
                     .revocation
@@ -801,7 +850,7 @@ fn updating_the_policy_supersedes_only_that_orgs_active_enrolments() {
         }));
         assert_eq!(
             superseded(&list(&mut session, &other.device, other.id)),
-            [(unrelated.to_cbor(), false)]
+            [(unrelated.id().0, false)]
         );
         assert_eq!(refusal(&enrol(&mut session, &member.dev, &old)).0, 409);
         let replacement = member.enrolment(&org.ork, &next);
@@ -822,7 +871,7 @@ fn enrolments_left_active_by_an_older_server_cannot_replay_or_use_quota() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
         let old: Vec<_> = (0..4)
             .map(|_| member.enrolment(&org.ork, org.policy()))
             .collect();
@@ -870,7 +919,7 @@ fn rotating_the_recovery_key_supersedes_enrolments_sealed_to_the_old_one() {
     both(|h| {
         let mut session = h.session();
         let org = Org::new(h, &mut session);
-        let member = Member::new(h, &mut session);
+        let member = org.member(h, &mut session);
         let old = member.enrolment(&org.ork, org.policy());
         assert_eq!(enrol(&mut session, &member.dev, &old).status, 201);
         let revoked = member.enrolment(&org.ork, org.policy());
@@ -881,18 +930,14 @@ fn rotating_the_recovery_key_supersedes_enrolments_sealed_to_the_old_one() {
         );
 
         let next = OrgRecoveryKey::generate(org.id).unwrap();
+        assert_eq!(org.publish(&mut session, next.public(), 2).status, 204);
         assert_eq!(
-            put_key(&mut session, &org.device, org.id, next.public().to_cbor()).status,
-            204
-        );
-        assert_eq!(
-            get_key(&mut session, &org.device, org.id).body,
-            next.public().to_cbor()
+            get_key(&mut session, &member.dev, org.id).body,
+            org.statement(next.public(), 2).to_cbor()
         );
 
-        let mut seen = superseded(&list(&mut session, &org.device, org.id));
-        seen.sort();
-        let mut expected = vec![(old.to_cbor(), true), (revoked.to_cbor(), false)];
+        let seen = superseded(&list(&mut session, &org.device, org.id));
+        let mut expected = vec![(old.id().0, true), (revoked.id().0, false)];
         expected.sort();
         assert_eq!(seen, expected);
 
@@ -942,44 +987,197 @@ fn rotating_the_recovery_key_supersedes_enrolments_sealed_to_the_old_one() {
 fn first_registration_supersedes_stored_enrolments_that_do_not_verify() {
     both(|h| {
         let mut session = h.session();
-        let account = h.owner();
-        let device = first_device(h, &mut session, &account);
-        let owner = Identity::of(account.account.id);
-        let id = OrgId::generate().unwrap();
-        let creation = owner.creation(id, "Acme");
-        assert_eq!(create(&mut session, &device, &creation).status, 201);
-        let member = Member::new(h, &mut session);
-        let ork = OrgRecoveryKey::generate(id).unwrap();
-        let stray = OrgRecoveryKey::generate(id).unwrap();
-        let matching = member.enrolment(&ork, creation.policy());
-        let sealed_elsewhere = member.enrolment(&stray, creation.policy());
+        let org = Org::without_key(h, &mut session);
+        let member = org.member(h, &mut session);
+        let stray = OrgRecoveryKey::generate(org.id).unwrap();
+        let matching = member.enrolment(&org.ork, org.policy());
+        let sealed_elsewhere = member.enrolment(&stray, org.policy());
         insert_unverified(h, &matching);
         insert_unverified(h, &sealed_elsewhere);
 
-        assert_eq!(
-            put_key(&mut session, &device, id, ork.public().to_cbor()).status,
-            204
-        );
-        let mut seen = superseded(&list(&mut session, &device, id));
-        seen.sort();
-        let mut expected = vec![
-            (matching.to_cbor(), false),
-            (sealed_elsewhere.to_cbor(), true),
-        ];
+        assert_eq!(org.publish(&mut session, org.ork.public(), 1).status, 204);
+        let seen = superseded(&list(&mut session, &org.device, org.id));
+        let mut expected = vec![(matching.id().0, false), (sealed_elsewhere.id().0, true)];
         expected.sort();
         assert_eq!(seen, expected);
-        let page = audit_page(&audit(&mut session, &device, id, None));
+        let page = audit_page(&audit(&mut session, &org.device, org.id, None));
         assert_eq!(
             events(&page),
-            [
-                "org.created",
-                "org.recovery.key.set",
-                "org.recovery.superseded"
-            ]
+            ["org.recovery.key.set", "org.recovery.superseded"]
         );
-        for secret in [ork.public().to_cbor(), matching.to_cbor()] {
-            let body = audit(&mut session, &device, id, None).body;
+        for secret in [org.ork.public().to_cbor(), matching.to_cbor()] {
+            let body = audit(&mut session, &org.device, org.id, None).body;
             assert!(!body.windows(secret.len()).any(|window| window == secret));
         }
+    });
+}
+
+#[test]
+fn members_read_the_signed_key_roster_and_policy_until_they_are_removed() {
+    both(|h| {
+        let mut session = h.session();
+        let org = Org::new(h, &mut session);
+        let member = org.member(h, &mut session);
+        let outsider = Member::new(h, &mut session);
+        let missing = OrgId::generate().unwrap();
+
+        for device in [&org.device, &member.dev] {
+            let served = roster(&mut session, device, org.id);
+            assert_eq!(served.status, 200);
+            let verified = OrgRoster::from_cbor(&served.body)
+                .unwrap()
+                .verify_out_of_band(org.id, &org.owner.entry.fingerprint())
+                .unwrap();
+            let served = policy(&mut session, device, org.id);
+            assert_eq!(served.status, 200);
+            OrgPolicy::from_cbor(&served.body)
+                .unwrap()
+                .verify(&verified)
+                .unwrap();
+            let served = get_key(&mut session, device, org.id);
+            assert_eq!(served.status, 200);
+            let statement = OrgRecoveryKeyStatement::from_cbor(&served.body).unwrap();
+            assert_eq!(statement.verify(&verified).unwrap(), org.ork.public());
+        }
+
+        let enrolment = member.enrolment(&org.ork, org.policy());
+        assert_eq!(enrol(&mut session, &member.dev, &enrolment).status, 201);
+        org.remove(&mut session, &member);
+        for (device, id) in [
+            (&outsider.dev, org.id),
+            (&member.dev, org.id),
+            (&member.dev, missing),
+        ] {
+            for served in [
+                roster(&mut session, device, id),
+                policy(&mut session, device, id),
+                get_key(&mut session, device, id),
+            ] {
+                assert_eq!(refusal(&served), (404, "not-found".to_owned()));
+            }
+        }
+        assert_eq!(
+            listed(&list(&mut session, &member.dev, org.id)),
+            [(enrolment.to_cbor(), None)]
+        );
+        let revocation = member.revocation(&enrolment);
+        assert_eq!(revoke(&mut session, &member.dev, &revocation).status, 204);
+        assert_eq!(
+            listed(&list(&mut session, &member.dev, org.id)),
+            [(enrolment.to_cbor(), Some(revocation.to_cbor()))]
+        );
+        let page = audit_page(&audit(&mut session, &org.device, org.id, None));
+        assert_eq!(
+            subjects(&page, "org.recovery.revoked"),
+            [member.account.0.to_vec()]
+        );
+    });
+}
+
+#[test]
+fn only_a_current_member_enrols_and_a_removed_one_cannot_replay() {
+    both(|h| {
+        let mut session = h.session();
+        let org = Org::new(h, &mut session);
+        let member = org.member(h, &mut session);
+        let outsider = Member::new(h, &mut session);
+        let enrolment = member.enrolment(&org.ork, org.policy());
+        assert_eq!(enrol(&mut session, &member.dev, &enrolment).status, 201);
+
+        org.remove(&mut session, &member);
+        for (caller, body) in [
+            (&outsider, outsider.enrolment(&org.ork, org.policy())),
+            (&member, enrolment),
+            (&member, member.enrolment(&org.ork, org.policy())),
+        ] {
+            assert_eq!(
+                refusal(&enrol(&mut session, &caller.dev, &body)),
+                (404, "not-found".to_owned())
+            );
+        }
+        assert_eq!(stored_enrolments(h), 1);
+    });
+}
+
+#[test]
+fn a_recovery_key_needs_the_owners_signature_and_a_higher_version() {
+    both(|h| {
+        let mut session = h.session();
+        let org = Org::without_key(h, &mut session);
+        let next = OrgRecoveryKey::generate(org.id).unwrap();
+        let rogue = Identity::of(org.owner.entry.account());
+        let forged =
+            OrgRecoveryKeyStatement::sign(org.ork.public(), 1, (&rogue.keys, &rogue.entry))
+                .unwrap();
+        assert_eq!(
+            refusal(&put_key(
+                &mut session,
+                &org.device,
+                org.id,
+                org.ork.public().to_cbor()
+            ))
+            .0,
+            400
+        );
+        assert_eq!(
+            refusal(&put_key(
+                &mut session,
+                &org.device,
+                org.id,
+                forged.to_cbor()
+            )),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(refusal(&get_key(&mut session, &org.device, org.id)).0, 404);
+
+        assert_eq!(org.publish(&mut session, org.ork.public(), 2).status, 204);
+        for (key, seq) in [(&next, 1), (&next, 2), (&org.ork, 1)] {
+            assert_eq!(
+                refusal(&org.publish(&mut session, key.public(), seq)).0,
+                409
+            );
+        }
+        assert_eq!(org.publish(&mut session, org.ork.public(), 2).status, 204);
+        assert_eq!(org.publish(&mut session, next.public(), 3).status, 204);
+        assert_eq!(
+            refusal(&org.publish(&mut session, org.ork.public(), 2)).0,
+            409
+        );
+        let page = audit_page(&audit(&mut session, &org.device, org.id, None));
+        assert_eq!(
+            events(&page),
+            ["org.recovery.key.set", "org.recovery.key.rotated"]
+        );
+    });
+}
+
+#[test]
+fn a_key_registered_before_signing_admits_no_enrolment_until_the_owner_signs_it() {
+    both(|h| {
+        let mut session = h.session();
+        let org = Org::without_key(h, &mut session);
+        let member = org.member(h, &mut session);
+        org.store_key(h, org.ork.public().to_cbor());
+
+        let served = get_key(&mut session, &member.dev, org.id);
+        assert_eq!(served.status, 200);
+        assert_eq!(
+            PublishedOrgRecoveryKey::from_cbor(&served.body).unwrap(),
+            PublishedOrgRecoveryKey::Unsigned(org.ork.public().clone())
+        );
+        let enrolment = member.enrolment(&org.ork, org.policy());
+        assert_eq!(
+            refusal(&enrol(&mut session, &member.dev, &enrolment)).0,
+            409
+        );
+        assert_eq!(stored_enrolments(h), 0);
+
+        assert_eq!(org.publish(&mut session, org.ork.public(), 1).status, 204);
+        assert_eq!(enrol(&mut session, &member.dev, &enrolment).status, 201);
+        let page = audit_page(&audit(&mut session, &org.device, org.id, None));
+        assert_eq!(
+            events(&page),
+            ["org.recovery.key.set", "org.recovery.enrolled"]
+        );
     });
 }

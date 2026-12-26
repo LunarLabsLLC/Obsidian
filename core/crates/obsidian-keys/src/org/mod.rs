@@ -9,7 +9,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 use crate::cbor::{check_header, check_signature_algorithm, decode_canonical, encode, labelled};
 use crate::{
     DirectoryEntry, FINGERPRINT_LEN, FORMAT_VERSION, Fingerprint, IdentityKeys, IdentityPublic,
-    KeyError, Pin, Trust, VerifiedIdentity,
+    KeyError, OrgRecoveryKeyStatement, Pin, Trust, VerifiedIdentity,
 };
 
 pub const ORG_GENESIS_LABEL: &str = "obsidian/v1/org-genesis";
@@ -128,6 +128,19 @@ impl OrgRoster {
             pin,
             trust,
         })
+    }
+
+    pub fn verify_out_of_band(
+        &self,
+        org: OrgId,
+        owner: &Fingerprint,
+    ) -> Result<VerifiedRoster, KeyError> {
+        let (pin, _, _) = Pin::verified_out_of_band(&self.owner, owner)?;
+        self.verify(org, &pin)
+    }
+
+    pub fn admits_recovery_key(&self, statement: &OrgRecoveryKeyStatement) -> Result<(), KeyError> {
+        statement.check(self.genesis.org, self.owner.account(), self.owner.keys())
     }
 
     pub fn admits_policy(&self, policy: &OrgPolicy) -> Result<(), KeyError> {

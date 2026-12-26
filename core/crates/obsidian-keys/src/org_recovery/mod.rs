@@ -1,6 +1,7 @@
 mod approval;
 mod enrolment;
 mod key;
+mod statement;
 
 use obsidian_crypto::KEY_LEN;
 
@@ -17,6 +18,9 @@ pub use enrolment::{
 #[cfg(test)]
 pub(crate) use enrolment::{WireOrgRecoveryEnrolment, WireOrgRecoveryRevocation};
 pub use key::{OrgRecoveryKey, OrgRecoveryPublic, OrgRecoveryShare, SealedOrgVaultKey};
+#[cfg(test)]
+pub(crate) use statement::WireOrgRecoveryKeyStatement;
+pub use statement::{OrgRecoveryKeyStatement, PublishedOrgRecoveryKey};
 
 pub const MIN_ORG_RECOVERY_HOLD_SECS: u64 = 24 * 60 * 60;
 pub const DEFAULT_ORG_RECOVERY_HOLD_SECS: u64 = MIN_ORG_RECOVERY_HOLD_SECS;
@@ -24,6 +28,8 @@ pub const MAX_ORG_RECOVERY_HOLD_SECS: u64 = 365 * 24 * 60 * 60;
 pub const MAX_RECOVERY_ADMINS: usize = 64;
 
 pub const ORG_RECOVERY_KEY_KIND: &str = "org-recovery-key";
+pub const ORG_RECOVERY_KEY_STATEMENT_LABEL: &str = "obsidian/v1/org-recovery-key-statement";
+pub const ORG_RECOVERY_KEY_STATEMENT_KIND: &str = "org-recovery-key-statement";
 pub const ORG_RECOVERY_SHARE_LABEL: &str = "obsidian/v1/org-recovery-share";
 pub const ORG_RECOVERY_SHARE_KIND: &str = "org-recovery-share";
 pub const ORG_RECOVERY_VAULT_LABEL: &str = "obsidian/v1/org-recovery-vault";

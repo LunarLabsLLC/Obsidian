@@ -1943,6 +1943,52 @@ def check_keys_org_recovery():
     check_org_recovery_refusals(vectors, vectors["revocation_kind"], vectors["refused_revocations"], identities)
 
 
+def check_keys_org_recovery_key():
+    vectors = load_keys("org-recovery-key.json")
+    prefix = "keys org recovery key"
+    expect(f"{prefix}: label", vectors["label"], "obsidian/v1/org-recovery-key-statement")
+    expect(f"{prefix}: kind", vectors["kind"], "org-recovery-key-statement")
+    identities = vectors["identities"]
+    for name, keys in identities.items():
+        fingerprint = identity_fingerprint(keys)
+        expect(f"{prefix}: {name}: fingerprint", fingerprint, unhex(keys["fingerprint_hex"]))
+        expect(f"{prefix}: {name}: safety number", safety_number(fingerprint), keys["safety_number"])
+    owner = identities["owner"]
+    org = unhex(vectors["orgs"]["org"])
+    statements = vectors["statements"]
+    for name, stored in statements.items():
+        raw = unhex(stored["raw_hex"])
+        canonical(f"{prefix}: {name}: canonical", raw)
+        sig = decode(raw).get("sig", b"")
+        expect(f"{prefix}: {name}: signature length", len(sig), 64)
+        body = {"v": 1, "org": org, "seq": stored["seq"], "kind": vectors["kind"], "suite": stored["suite"],
+                "signer": unhex(owner["account_id_hex"]), "ork_pub": unhex(stored["ork_public_hex"]), "sig_alg": 1,
+                "signer_fp": unhex(owner["fingerprint_hex"])}
+        expect(f"{prefix}: {name}: body", encode(body), unhex(stored["body_hex"]))
+        expect(f"{prefix}: {name}: layout", encode({**body, "sig": sig}), raw)
+        expect(f"{prefix}: {name}: hash", sha256(raw), unhex(stored["hash_hex"]))
+    expect(f"{prefix}: rotation raises seq", statements["rotated"]["seq"] > statements["first"]["seq"] > 0, True)
+    unsigned = {"v": 1, "org": org, "kind": "org-recovery-key", "suite": statements["first"]["suite"],
+                "ork_pub": unhex(statements["first"]["ork_public_hex"])}
+    expect(f"{prefix}: unsigned key layout", encode(unsigned), unhex(vectors["unsigned_public_cbor_hex"]))
+    for case in vectors["refused"]:
+        label, raw = f"{prefix} refused: {case['name']}", unhex(case["raw_hex"])
+        if case["error"] == "non-canonical":
+            expect(f"{label}: non-canonical", is_canonical(raw), False)
+            continue
+        canonical(f"{label}: canonical", raw)
+        fields = decode(raw)
+        body = {key: value for key, value in fields.items() if key != "sig"}
+        expect(f"{label}: body", encode(body), unhex(case["body_hex"]))
+        signer = (fields["signer"], fields["signer_fp"])
+        named = signer == (unhex(owner["account_id_hex"]), unhex(owner["fingerprint_hex"]))
+        malformed = fields["kind"] != vectors["kind"] or fields["seq"] == 0 or "sig" not in fields
+        reasons = {"malformed": malformed, "unsupported-suite": fields["suite"] != 2,
+                   "wrong-organization": fields["org"] != org, "wrong-sender": not named}
+        expect(f"{label}: reason", [reason for reason, holds in reasons.items() if holds],
+               [] if case["error"] == "signature" else [case["error"]])
+
+
 def check_attachment_stream():
     vectors = load("attachment.json")
     label, chunk = vectors["label"], vectors["chunk_len"]
@@ -2049,6 +2095,7 @@ def main():
     check_keys_service_write()
     check_keys_emergency()
     check_keys_org_recovery()
+    check_keys_org_recovery_key()
     check_import_export()
     check_export_chunked()
     check_attachment_stream()

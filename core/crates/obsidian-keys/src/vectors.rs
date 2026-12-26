@@ -6,7 +6,9 @@ use serde_json::{Value, json};
 
 use crate::cbor::{TEST_SUITE, encode, labelled};
 use crate::emergency::{WireEmergencyGrant, WireSealedVault};
-use crate::org_recovery::{WireOrgRecoveryEnrolment, WireOrgRecoveryRevocation};
+use crate::org_recovery::{
+    WireOrgRecoveryEnrolment, WireOrgRecoveryKeyStatement, WireOrgRecoveryRevocation,
+};
 use crate::service_account::{WRITE_TITLE, WRITE_VERSION, WireServiceAccountGrant, WireVaultScope};
 use crate::{
     DEFAULT_WAITING_PERIOD_SECS, DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry,
@@ -14,12 +16,13 @@ use crate::{
     ITEM_RECORD_LABEL, IdentityKeys, IssuerHead, ItemKey, ItemRecord, KeyError,
     MAX_WAITING_PERIOD_SECS, MEMBERSHIP_LABEL, MIN_WAITING_PERIOD_SECS, MembershipChange,
     MembershipEntry, MembershipHead, MembershipLog, ORG_RECOVERY_ENROLMENT_KIND,
-    ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_REVOCATION_KIND,
-    ORG_RECOVERY_REVOCATION_LABEL, OrgId, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId,
-    OrgRecoveryKey, OrgRecoveryRevocation, Pin, RekeyJob, Role, SERVICE_ACCOUNT_LABEL,
-    SERVICE_WRITE_LABEL, SHARE_LABEL, ServiceAccount, ServiceAccountGrant, ServiceAccountSpec,
-    ServiceRole, ServiceScope, ServiceTokenId, ServiceWrite, ServiceWriteId, ShareGrant,
-    VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
+    ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_KEY_STATEMENT_KIND,
+    ORG_RECOVERY_KEY_STATEMENT_LABEL, ORG_RECOVERY_REVOCATION_KIND, ORG_RECOVERY_REVOCATION_LABEL,
+    OrgId, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryKeyStatement,
+    OrgRecoveryRevocation, OrgRoster, Pin, PublishedOrgRecoveryKey, RekeyJob, Role,
+    SERVICE_ACCOUNT_LABEL, SERVICE_WRITE_LABEL, SHARE_LABEL, ServiceAccount, ServiceAccountGrant,
+    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ServiceWrite, ServiceWriteId,
+    ShareGrant, VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
@@ -1303,7 +1306,152 @@ fn org_recovery() -> Value {
     org_recovery_from_enrolment(&enrolment)
 }
 
-fn build() -> [(&'static str, Value); 10] {
+fn sign_statement_wire(
+    label: &str,
+    mut wire: WireOrgRecoveryKeyStatement,
+    signer: &IdentityKeys,
+) -> (Vec<u8>, Vec<u8>) {
+    wire.sig = None;
+    let body = encode(&wire);
+    let sig = signer.signing().sign(&labelled(label, &body));
+    wire.sig = Some(ByteArray::new(sig.to_bytes()));
+    (body, encode(&wire))
+}
+
+fn unsigned_statement_body(mut wire: WireOrgRecoveryKeyStatement) -> Vec<u8> {
+    wire.sig = None;
+    encode(&wire)
+}
+
+fn org_recovery_key_statement() -> Value {
+    let (owner, other) = (identity(0x21), identity(0x41));
+    let owner_entry = DirectoryEntry::first(ALICE, &owner);
+    let other_entry = DirectoryEntry::first(CAROL, &other);
+    let ork = org_recovery_key(ORK_SEED);
+    let other_ork = org_recovery_key(OTHER_ORK_SEED);
+    let elsewhere =
+        OrgRecoveryKey::from_seed(OTHER_ORG, SymmetricKey::from_bytes(ORK_SEED)).unwrap();
+    let first = OrgRecoveryKeyStatement::sign(ork.public(), 1, (&owner, &owner_entry)).unwrap();
+    let rotated =
+        OrgRecoveryKeyStatement::sign(other_ork.public(), 2, (&owner, &owner_entry)).unwrap();
+    let stored = |statement: &OrgRecoveryKeyStatement, ork: &OrgRecoveryKey| {
+        json!({
+            "seq": statement.seq(),
+            "suite": ork.suite(),
+            "ork_public_hex": hex::encode(ork.public().to_bytes()),
+            "body_hex": hex::encode(encode(&statement.wire(false))),
+            "raw_hex": hex::encode(statement.to_cbor()),
+            "hash_hex": hex::encode(statement.hash()),
+        })
+    };
+    let refused = |name: &str, stage: &str, error: &str, signed: bool, body: Vec<u8>, raw| {
+        json!({
+            "name": name,
+            "stage": stage,
+            "error": error,
+            "signed": signed,
+            "body_hex": hex::encode(body),
+            "raw_hex": hex::encode::<Vec<u8>>(raw),
+        })
+    };
+    let resigned = |name: &str, error: &str, wire| {
+        let (body, raw) = sign_statement_wire(ORG_RECOVERY_KEY_STATEMENT_LABEL, wire, &owner);
+        refused(name, "decode", error, true, body, raw)
+    };
+    let unsigned = |name: &str, wire: WireOrgRecoveryKeyStatement| {
+        let raw = encode(&wire);
+        let body = unsigned_statement_body(wire);
+        refused(name, "verify", "signature", false, body, raw)
+    };
+    let foreign = |name: &str, error: &str, statement: &OrgRecoveryKeyStatement, signed: bool| {
+        let body = encode(&statement.wire(false));
+        refused(name, "verify", error, signed, body, statement.to_cbor())
+    };
+    let mut zero_seq = first.wire(true);
+    zero_seq.seq = 0;
+    let mut wrong_kind = first.wire(true);
+    wrong_kind.kind = ORG_RECOVERY_KEY_KIND.to_owned();
+    let mut unsupported = first.wire(true);
+    unsupported.suite = 1;
+    let mut tampered_sig = first.wire(true);
+    let mut sig = tampered_sig.sig.unwrap().into_array();
+    sig[0] ^= 1;
+    tampered_sig.sig = Some(ByteArray::new(sig));
+    let mut substituted = first.wire(true);
+    substituted.ork_pub = ByteArray::new(other_ork.public().to_bytes());
+    let mut raised = first.wire(true);
+    raised.seq += 1;
+    let (label_body, label_raw) =
+        sign_statement_wire(ORG_RECOVERY_ENROLMENT_LABEL, first.wire(true), &owner);
+    let by_other = OrgRecoveryKeyStatement::sign(ork.public(), 1, (&other, &other_entry)).unwrap();
+    let mut impostor = by_other.wire(true);
+    impostor.signer = ByteArray::new(ALICE.0);
+    impostor.signer_fp = ByteArray::new(owner_entry.fingerprint().0);
+    let (impostor_body, impostor_raw) =
+        sign_statement_wire(ORG_RECOVERY_KEY_STATEMENT_LABEL, impostor, &other);
+    let for_other_org =
+        OrgRecoveryKeyStatement::sign(elsewhere.public(), 1, (&owner, &owner_entry)).unwrap();
+    json!({
+        "description": "Org recovery key statement: the organization owner signs the org recovery key (ORK) and a version that only goes up. Canonical CBOR {v, org, seq, sig, kind, suite, signer, ork_pub, sig_alg, signer_fp} with v 1, kind org-recovery-key-statement, seq at least 1 and sig_alg 1. The body is the statement without sig, and sig is Ed25519 by the owner's ASK over label || body. signer and signer_fp name the owner of the verified roster. hash is SHA-256 of the whole statement; a client pins (seq, hash) and refuses a lower seq, another hash at the same seq, and an unsigned key once it has seen a signed one. unsigned_public_cbor_hex is the format stored before statements existed: it decodes, and it never counts as verified.",
+        "label": ORG_RECOVERY_KEY_STATEMENT_LABEL,
+        "kind": ORG_RECOVERY_KEY_STATEMENT_KIND,
+        "identities": {
+            "owner": identity_json(0x21, ALICE),
+            "other": identity_json(0x41, CAROL),
+        },
+        "orgs": {
+            "org": hex::encode(ORG.0),
+            "other": hex::encode(OTHER_ORG.0),
+        },
+        "statements": {
+            "first": stored(&first, &ork),
+            "rotated": stored(&rotated, &other_ork),
+        },
+        "unsigned_public_cbor_hex": hex::encode(ork.public().to_cbor()),
+        "refused": [
+            resigned("zero seq", "malformed", zero_seq),
+            resigned("wrong kind", "malformed", wrong_kind),
+            resigned("unsupported suite", "unsupported-suite", unsupported),
+            refused(
+                "missing signature",
+                "decode",
+                "malformed",
+                false,
+                encode(&first.wire(false)),
+                encode(&first.wire(false)),
+            ),
+            json!({
+                "name": "non-canonical cbor",
+                "stage": "decode",
+                "error": "non-canonical",
+                "raw_hex": hex::encode(non_canonical_map(&first.to_cbor())),
+            }),
+            unsigned("tampered signature", tampered_sig),
+            unsigned("substituted recovery key", substituted),
+            unsigned("raised seq without resign", raised),
+            refused(
+                "signed under another label",
+                "verify",
+                "signature",
+                false,
+                label_body,
+                label_raw,
+            ),
+            refused(
+                "signed by another account in the owner's name",
+                "verify",
+                "signature",
+                false,
+                impostor_body,
+                impostor_raw,
+            ),
+            foreign("signed by another account", "wrong-sender", &by_other, false),
+            foreign("other organization", "wrong-organization", &for_other_org, true),
+        ],
+    })
+}
+
+fn build() -> [(&'static str, Value); 11] {
     let alice = identity(0x21);
     let second = identity(0x23);
     let first = DirectoryEntry::first(ALICE, &alice);
@@ -1407,6 +1555,7 @@ fn build() -> [(&'static str, Value); 10] {
         ("service-write.json", service_write()),
         ("emergency.json", emergency()),
         ("org-recovery.json", org_recovery()),
+        ("org-recovery-key.json", org_recovery_key_statement()),
     ]
 }
 
@@ -2075,4 +2224,57 @@ fn the_shared_org_recovery_enrolment_opens_and_its_refusals_hold() {
             stage => panic!("unknown stage {stage}"),
         }
     }
+}
+
+#[test]
+fn the_shared_org_recovery_key_statements_verify_and_their_refusals_hold() {
+    let vectors = load("org-recovery-key.json");
+    let owner = identity(0x21);
+    let entry = DirectoryEntry::first(ALICE, &owner);
+    let roster = OrgRoster::create(ORG, "Acme", (&owner, &entry))
+        .unwrap()
+        .verify_out_of_band(ORG, &entry.fingerprint())
+        .unwrap();
+    for (name, seed) in [("first", ORK_SEED), ("rotated", OTHER_ORK_SEED)] {
+        let stored = &vectors["statements"][name];
+        let raw = bytes(&stored["raw_hex"]);
+        let PublishedOrgRecoveryKey::Signed(statement) =
+            PublishedOrgRecoveryKey::from_cbor(&raw).unwrap()
+        else {
+            panic!("{name} is not signed");
+        };
+        assert_eq!(statement.to_cbor(), raw);
+        assert_eq!(statement.seq(), stored["seq"].as_u64().unwrap());
+        assert_eq!(statement.hash().to_vec(), bytes(&stored["hash_hex"]));
+        assert_eq!(
+            statement.verify(&roster).unwrap(),
+            org_recovery_key(seed).public()
+        );
+    }
+    let unsigned = bytes(&vectors["unsigned_public_cbor_hex"]);
+    assert_eq!(
+        PublishedOrgRecoveryKey::from_cbor(&unsigned).unwrap(),
+        PublishedOrgRecoveryKey::Unsigned(org_recovery_key(ORK_SEED).public().clone())
+    );
+    assert!(OrgRecoveryKeyStatement::from_cbor(&unsigned).is_err());
+    let refused = vectors["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 12);
+    for case in refused {
+        let raw = bytes(&case["raw_hex"]);
+        let expected = Some(org_recovery_error(case["error"].as_str().unwrap()));
+        let decoded = OrgRecoveryKeyStatement::from_cbor(&raw);
+        if case["stage"] == "decode" {
+            assert_eq!(decoded.err(), expected, "{case}");
+            assert!(PublishedOrgRecoveryKey::from_cbor(&raw).is_err(), "{case}");
+            continue;
+        }
+        let decoded = decoded.unwrap();
+        assert_eq!(decoded.to_cbor(), raw, "{case}");
+        assert_eq!(decoded.verify(&roster).err(), expected, "{case}");
+    }
+    assert_eq!(
+        OrgRecoveryKeyStatement::sign(org_recovery_key(ORK_SEED).public(), 0, (&owner, &entry))
+            .err(),
+        Some(KeyError::Malformed)
+    );
 }

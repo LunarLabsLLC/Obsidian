@@ -107,6 +107,9 @@ pub(crate) enum Operation {
     StoreVaultGrants,
     ReadVaultGrant,
     ListOrgGroupVaultPending,
+    ReadOrgRecoveryKey,
+    ListOrgRecoveryEnrolments,
+    RevokeOrgRecoveryEnrolment,
 }
 
 pub struct ClientRequest {
@@ -655,6 +658,7 @@ impl Client {
             | Operation::RevokeEmergencyGrant
             | Operation::CreateServiceGrant
             | Operation::RevokeServiceGrant
+            | Operation::RevokeOrgRecoveryEnrolment
             | Operation::StoreServiceWrite
             | Operation::SettleServiceWrites
             | Operation::AppendMembership
