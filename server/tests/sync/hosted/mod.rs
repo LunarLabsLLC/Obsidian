@@ -1,5 +1,6 @@
 mod client;
 mod deletion;
+mod plans;
 mod recovery;
 mod registration;
 mod self_hosted;

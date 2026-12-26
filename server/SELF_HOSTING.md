@@ -524,11 +524,41 @@ Run these on the host with `OBSIDIAN_DATABASE_URL`:
   inspect plans and one account's resolved limits.
 
 Each change appends `plan.defined`, `plan.retired`, `plan.default.changed`,
-`plan.grant.created` or `plan.grant.revoked` to the audit ledger with no secret
-values. Signed-in devices read the same summary from `GET /v1/entitlements`.
+`plan.grant.created`, `plan.grant.changed` or `plan.grant.revoked` to the audit
+ledger with no secret values. Signed-in devices read the same summary from `GET /v1/entitlements`.
 When a paid attachment is refused the server answers `403` with
 `plan-limit-attachment-file` or `plan-limit-attachment-total`. Existing
 attachments stay downloadable and deletable. Vault items are never a plan limit.
+
+### Grant plans from another program
+
+The commands above need no network. To let a program grant plans instead, turn on
+the private operator listener with `OBSIDIAN_OPERATOR_LISTEN` and
+`OBSIDIAN_OPERATOR_URL`, keep it off the public network, and register the
+program's Ed25519 public key with
+`obsidian-server operator-key add <name> <public key hex> plans:write`. A
+`plans:read` key can only read. Every request is signed with that key in the
+`obsidian-operator-proof` header, and bodies are canonical CBOR of at most 4 KiB.
+
+| Route | Effect |
+| --- | --- |
+| `GET /operator/v1/plans` | Plans and their limits |
+| `GET /operator/v1/grants?account=<hex>`, `?owner_ref=<hex>` or `?mine` | Live grants of one account, or made by this key, 100 at a time; continue with `&after=<hex>` |
+| `POST /operator/v1/grants` | `{request_id, account or owner_ref, plan, ends_at, reference?}` grants a plan |
+| `POST /operator/v1/grants/<grant id>/change` | `{request_id, plan, ends_at, reference?}` ends the grant and starts a new one in its place |
+| `POST /operator/v1/grants/<grant id>/revoke` | `{request_id}` ends the grant |
+
+- `ends_at` is required, in Unix seconds, at most 400 days ahead.
+- `owner_ref` works only with `OBSIDIAN_IDENTITY=hosted`.
+- Repeating a request with the same `request_id` within 30 days returns the first
+  answer and changes nothing. The same `request_id` for anything else is refused
+  with `409`.
+- Changing or revoking a grant that has already ended answers `409` with the
+  account's live grants.
+- A key can change or revoke only the grants it made. Grants made on the host
+  can be ended only on the host.
+- If a key leaks, `obsidian-server operator-key revoke <credential id>
+  --revoke-grants` refuses the key and ends every grant it made.
 
 ## Email aliases
 

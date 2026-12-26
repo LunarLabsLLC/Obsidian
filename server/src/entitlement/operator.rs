@@ -6,8 +6,8 @@ use super::{Entitlements, ResolveError, resolve};
 use crate::audit::{Event, Ledger};
 use crate::instance::require_writable;
 use crate::state::now_secs;
-use crate::store::accounts;
 use crate::store::plans::{self, Grant, Plan};
+use crate::store::{accounts, hosted};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OperatorError {
@@ -25,6 +25,8 @@ pub enum OperatorError {
     AboveCeiling,
     #[error("no account has that id")]
     UnknownAccount,
+    #[error("the account has not finished signing up")]
+    UnfinishedAccount,
     #[error("no grant has that id")]
     UnknownGrant,
     #[error("until must be an RFC 3339 UTC time in the future")]
@@ -140,40 +142,62 @@ pub async fn grant(
     plan_id: &str,
     ends_at: Option<u64>,
 ) -> Result<Grant, OperatorError> {
-    if !plans::valid_plan_id(plan_id) {
+    let mut ledger = writable_ledger(db).await?;
+    let grant = Grant {
+        id: random_bytes().map_err(|_| OperatorError::Unavailable)?,
+        account,
+        plan_id: plan_id.to_owned(),
+        credential_id: None,
+        reference: None,
+        replaces: None,
+        starts_at: now_secs(),
+        ends_at,
+        revoked_at: None,
+    };
+    record_grant(&mut ledger, &grant).await?;
+    ledger.commit().await?;
+    Ok(grant)
+}
+
+pub(crate) async fn record_grant(
+    ledger: &mut Ledger<'_>,
+    grant: &Grant,
+) -> Result<(), OperatorError> {
+    if !plans::valid_plan_id(&grant.plan_id) {
         return Err(OperatorError::InvalidPlan);
     }
-    let now = now_secs();
-    if ends_at.is_some_and(|end| end <= now) {
+    if grant.ends_at.is_some_and(|end| end <= grant.starts_at) {
         return Err(OperatorError::InvalidUntil);
     }
-    let mut ledger = writable_ledger(db).await?;
-    if accounts::login_record(&mut *ledger.tx, account)
+    if accounts::login_record(&mut *ledger.tx, grant.account)
         .await?
         .is_none()
     {
         return Err(OperatorError::UnknownAccount);
     }
-    let plan = plans::plan(&mut *ledger.tx, plan_id)
+    if hosted::owner_ref(&mut *ledger.tx, grant.account)
+        .await?
+        .is_some()
+        && !hosted::set_up(&mut *ledger.tx, grant.account).await?
+    {
+        return Err(OperatorError::UnfinishedAccount);
+    }
+    let plan = plans::plan(&mut *ledger.tx, &grant.plan_id)
         .await?
         .ok_or(OperatorError::UnknownPlan)?;
     if plan.retired_at.is_some() {
         return Err(OperatorError::Retired);
     }
-    let grant = Grant {
-        id: random_bytes().map_err(|_| OperatorError::Unavailable)?,
-        account,
-        plan_id: plan_id.to_owned(),
-        starts_at: now,
-        ends_at,
-        revoked_at: None,
+    plans::insert_grant(&mut ledger.tx, grant).await?;
+    let event = if grant.replaces.is_some() {
+        Event::PlanGrantChanged
+    } else {
+        Event::PlanGrantCreated
     };
-    plans::insert_grant(&mut ledger.tx, &grant).await?;
     ledger
-        .append(Event::PlanGrantCreated, Some(account), None)
+        .append(event, Some(grant.account), grant.credential_id)
         .await?;
-    ledger.commit().await?;
-    Ok(grant)
+    Ok(())
 }
 
 pub async fn revoke(db: &AnyPool, id: plans::GrantId) -> Result<Grant, OperatorError> {

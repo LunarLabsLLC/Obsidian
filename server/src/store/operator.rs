@@ -14,6 +14,8 @@ pub enum OperatorScope {
     Identity,
     IdentityRead,
     IdentityWrite,
+    PlansRead,
+    PlansWrite,
 }
 
 impl OperatorScope {
@@ -22,6 +24,8 @@ impl OperatorScope {
             Self::Identity => "identity",
             Self::IdentityRead => "identity:read",
             Self::IdentityWrite => "identity:write",
+            Self::PlansRead => "plans:read",
+            Self::PlansWrite => "plans:write",
         }
     }
 
@@ -30,6 +34,8 @@ impl OperatorScope {
             "identity" => Some(Self::Identity),
             "identity:read" => Some(Self::IdentityRead),
             "identity:write" => Some(Self::IdentityWrite),
+            "plans:read" => Some(Self::PlansRead),
+            "plans:write" => Some(Self::PlansWrite),
             _ => None,
         }
     }
@@ -40,6 +46,14 @@ impl OperatorScope {
 
     pub const fn allows_identity_write(self) -> bool {
         matches!(self, Self::Identity | Self::IdentityWrite)
+    }
+
+    pub const fn allows_plans_read(self) -> bool {
+        matches!(self, Self::PlansRead | Self::PlansWrite)
+    }
+
+    pub const fn allows_plans_write(self) -> bool {
+        matches!(self, Self::PlansWrite)
     }
 }
 

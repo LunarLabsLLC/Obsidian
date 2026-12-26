@@ -1,10 +1,12 @@
 use obsidian_account::AccountId;
 use sqlx::{Any, AnyConnection, Executor, Row};
 
+use super::operator::CredentialId;
 use super::sync::{SyncAccountId, array, int, uint};
 
 pub const MAX_PLAN_ID_LEN: usize = 64;
 pub const INSTANCE_PLAN: &str = "instance";
+pub const MAX_GRANTS_PAGE: usize = 100;
 
 pub type GrantId = [u8; 16];
 
@@ -24,9 +26,26 @@ pub struct Grant {
     pub id: GrantId,
     pub account: AccountId,
     pub plan_id: String,
+    pub credential_id: Option<CredentialId>,
+    pub reference: Option<[u8; 32]>,
+    pub replaces: Option<GrantId>,
     pub starts_at: u64,
     pub ends_at: Option<u64>,
     pub revoked_at: Option<u64>,
+}
+
+impl Grant {
+    pub fn live(&self, now: u64) -> bool {
+        self.revoked_at.is_none()
+            && self.starts_at <= now
+            && self.ends_at.is_none_or(|end| end > now)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantFilter {
+    Account(AccountId),
+    Credential(CredentialId),
 }
 
 pub fn valid_plan_id(id: &str) -> bool {
@@ -130,18 +149,35 @@ pub async fn set_default_plan(db: &mut AnyConnection, id: &str) -> Result<bool, 
     Ok(updated == 1)
 }
 
+fn grant_from_row(row: &sqlx::any::AnyRow) -> Result<Grant, sqlx::Error> {
+    let bytes = |index| row.try_get::<Option<Vec<u8>>, _>(index);
+    Ok(Grant {
+        id: array(&row.try_get::<Vec<u8>, _>(0)?)?,
+        account: AccountId(array(&row.try_get::<Vec<u8>, _>(1)?)?),
+        plan_id: row.try_get(2)?,
+        credential_id: bytes(3)?.map(|id| array(&id)).transpose()?,
+        reference: bytes(4)?.map(|reference| array(&reference)).transpose()?,
+        replaces: bytes(5)?.map(|id| array(&id)).transpose()?,
+        starts_at: uint(row.try_get(6)?),
+        ends_at: optional_uint(row.try_get(7)?),
+        revoked_at: optional_uint(row.try_get(8)?),
+    })
+}
+
 pub async fn insert_grant(db: &mut AnyConnection, grant: &Grant) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO plan_grants \
-         (id, account_id, plan_id, starts_at, ends_at, created_at) \
-         VALUES ($1, $2, $3, $4, $5, $6)",
+         (id, account_id, plan_id, credential_id, reference, replaces, starts_at, ends_at, created_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7)",
     )
     .bind(grant.id.to_vec())
     .bind(grant.account.0.to_vec())
     .bind(grant.plan_id.clone())
+    .bind(grant.credential_id.map(|id| id.to_vec()))
+    .bind(grant.reference.map(|reference| reference.to_vec()))
+    .bind(grant.replaces.map(|id| id.to_vec()))
     .bind(int(grant.starts_at))
     .bind(grant.ends_at.map(int))
-    .bind(int(grant.starts_at))
     .execute(&mut *db)
     .await
     .map(drop)
@@ -151,26 +187,16 @@ pub async fn grant<'e>(
     db: impl Executor<'e, Database = Any>,
     id: GrantId,
 ) -> Result<Option<Grant>, sqlx::Error> {
-    let Some(row) = sqlx::query(
-        "SELECT id, account_id, plan_id, starts_at, ends_at, revoked_at \
+    sqlx::query(
+        "SELECT id, account_id, plan_id, credential_id, reference, replaces, starts_at, ends_at, revoked_at \
          FROM plan_grants WHERE id = $1 AND account_id IS NOT NULL",
     )
     .bind(id.to_vec())
     .fetch_optional(db)
     .await?
-    else {
-        return Ok(None);
-    };
-    let grant_id: Vec<u8> = row.try_get(0)?;
-    let account: Vec<u8> = row.try_get(1)?;
-    Ok(Some(Grant {
-        id: array(&grant_id)?,
-        account: AccountId(array(&account)?),
-        plan_id: row.try_get(2)?,
-        starts_at: uint(row.try_get(3)?),
-        ends_at: optional_uint(row.try_get(4)?),
-        revoked_at: optional_uint(row.try_get(5)?),
-    }))
+    .as_ref()
+    .map(grant_from_row)
+    .transpose()
 }
 
 pub async fn live_account_grants(
@@ -178,28 +204,69 @@ pub async fn live_account_grants(
     account: AccountId,
     now: u64,
 ) -> Result<Vec<Grant>, sqlx::Error> {
-    let rows = sqlx::query(
-        "SELECT id, account_id, plan_id, starts_at, ends_at, revoked_at FROM plan_grants \
-         WHERE account_id = $1 AND revoked_at IS NULL AND starts_at <= $2 \
+    sqlx::query(
+        "SELECT id, account_id, plan_id, credential_id, reference, replaces, starts_at, ends_at, revoked_at \
+         FROM plan_grants WHERE account_id = $1 AND revoked_at IS NULL AND starts_at <= $2 \
          AND (ends_at IS NULL OR ends_at > $2) ORDER BY created_at, id",
     )
     .bind(account.0.to_vec())
     .bind(int(now))
     .fetch_all(db)
+    .await?
+    .iter()
+    .map(grant_from_row)
+    .collect()
+}
+
+pub async fn live_grants_page<'e>(
+    db: impl Executor<'e, Database = Any>,
+    filter: GrantFilter,
+    now: u64,
+    after: Option<GrantId>,
+) -> Result<Vec<Grant>, sqlx::Error> {
+    let (query, id) = match filter {
+        GrantFilter::Account(account) => (
+            "SELECT id, account_id, plan_id, credential_id, reference, replaces, starts_at, ends_at, revoked_at \
+             FROM plan_grants WHERE account_id = $1 AND revoked_at IS NULL AND starts_at <= $2 \
+             AND (ends_at IS NULL OR ends_at > $2) AND id > $3 ORDER BY id LIMIT $4",
+            account.0,
+        ),
+        GrantFilter::Credential(credential) => (
+            "SELECT id, account_id, plan_id, credential_id, reference, replaces, starts_at, ends_at, revoked_at \
+             FROM plan_grants WHERE credential_id = $1 AND account_id IS NOT NULL \
+             AND revoked_at IS NULL AND starts_at <= $2 \
+             AND (ends_at IS NULL OR ends_at > $2) AND id > $3 ORDER BY id LIMIT $4",
+            credential,
+        ),
+    };
+    sqlx::query(query)
+        .bind(id.to_vec())
+        .bind(int(now))
+        .bind(after.unwrap_or_default().to_vec())
+        .bind(int(MAX_GRANTS_PAGE as u64))
+        .fetch_all(db)
+        .await?
+        .iter()
+        .map(grant_from_row)
+        .collect()
+}
+
+pub async fn revoke_credential_grants<'e>(
+    db: impl Executor<'e, Database = Any>,
+    credential: CredentialId,
+    now: u64,
+) -> Result<Vec<Option<AccountId>>, sqlx::Error> {
+    let accounts: Vec<Option<Vec<u8>>> = sqlx::query_scalar(
+        "UPDATE plan_grants SET revoked_at = $1 WHERE credential_id = $2 AND revoked_at IS NULL \
+         AND (ends_at IS NULL OR ends_at > $1) RETURNING account_id",
+    )
+    .bind(int(now))
+    .bind(credential.to_vec())
+    .fetch_all(db)
     .await?;
-    rows.iter()
-        .map(|row| {
-            let grant_id: Vec<u8> = row.try_get(0)?;
-            let owner: Vec<u8> = row.try_get(1)?;
-            Ok(Grant {
-                id: array(&grant_id)?,
-                account: AccountId(array(&owner)?),
-                plan_id: row.try_get(2)?,
-                starts_at: uint(row.try_get(3)?),
-                ends_at: optional_uint(row.try_get(4)?),
-                revoked_at: optional_uint(row.try_get(5)?),
-            })
-        })
+    accounts
+        .into_iter()
+        .map(|account| account.map(|id| array(&id).map(AccountId)).transpose())
         .collect()
 }
 
