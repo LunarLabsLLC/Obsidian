@@ -1951,6 +1951,11 @@ fn org_owner_handover(server: &Server) {
     );
     let own = hex(&own.public().fingerprint().0);
     assert!(done.contains(&own), "{done}");
+    assert!(
+        done.contains(&format!("The recovery key {ork} no longer counts")),
+        "{done}"
+    );
+    assert!(done.contains("Tell those members"), "{done}");
     assert!(done.contains("have to enrol again"), "{done}");
     let shown = member.json(&status, &input);
     assert_eq!(shown["recovery_key"]["fingerprint"], own.as_str());
@@ -1994,13 +1999,37 @@ fn org_owner_handover(server: &Server) {
     );
     assert_eq!(revoked["keys_replaced"], true);
     confirm(&revoked, Some(&own), false);
-    owner.ok(
+    let removed = owner.json(
         &[&hand_over[..], &[&org, "--no-recovery-key"]].concat(),
         &input,
     );
+    let removed = &removed["organizations"][0];
+    assert_eq!(removed["state"], "handed-over");
+    assert_eq!(removed["dropped_recovery_keys"], serde_json::json!([own]));
     let shown = member.ok(&status, &input);
     assert!(shown.contains("Recovery key  none"), "{shown}");
     assert!(shown.contains("a recovery key from before"), "{shown}");
+
+    let (_, store, client, http) = linked_client(server, &owner);
+    let request = org::policy_request(&client, &store, id, stamp().unwrap()).unwrap();
+    let mut session = obsidian_sync::session::Session::new(&http);
+    let policy = session
+        .send(obsidian_sync::session::HttpRequest::from_client(&request))
+        .unwrap()
+        .body;
+    drop(store);
+    let set_policy = "UPDATE organizations SET policy = $1 WHERE id = $2";
+    overwrite(server, set_policy, &[&[0xa0], &id.0]);
+    let rotated = &rotate_keys(&owner, &recovery_key)["organizations"][0];
+    assert_eq!(rotated["state"], "failed");
+    let why = rotated["error"].as_str().unwrap();
+    assert!(why.contains("cannot read"), "{why}");
+    let shown = owner.with_password(&["account", "rotate-keys"], &format!("{recovery_key}\n"));
+    assert!(shown.contains("NOT handed over"), "{shown}");
+    assert!(shown.contains(why), "{shown}");
+    overwrite(server, set_policy, &[&policy, &id.0]);
+    let done = owner.json(&[&hand_over[..], &[&org]].concat(), &input);
+    assert_eq!(done["organizations"][0]["state"], "handed-over");
 
     let account = hex(&account.0);
     let recovered = Home::new();

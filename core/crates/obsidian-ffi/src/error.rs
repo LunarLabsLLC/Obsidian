@@ -337,7 +337,6 @@ impl From<SessionError> for ObsidianError {
             } => Self::AccountBlocked,
             SessionError::Refused { status, .. } => Self::SyncHttp { status },
             SessionError::Unreachable => Self::SyncTransport,
-            SessionError::Organization(_) => VaultError::Tampered.into(),
         }
     }
 }

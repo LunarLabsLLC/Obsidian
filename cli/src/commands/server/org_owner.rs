@@ -2,11 +2,13 @@ use std::io::Read;
 use std::path::Path;
 
 use data_encoding::HEXLOWER;
-use obsidian_keys::{OrgRecoveryPublic, PolicyRules};
+use obsidian_keys::{Fingerprint, OrgRecoveryPublic, PolicyRules};
 use obsidian_sync::org::OrgId;
-use obsidian_sync::org_owner::{Confirmed, HandOver, OrgError, RecoveryKeyChoice, Unconfirmed};
+use obsidian_sync::org_owner::{
+    Confirmed, HandOver, HandedOver, OrgError, RecoveryKeyChoice, Unconfirmed,
+};
 use obsidian_sync::session::Session;
-use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView, VaultStore};
+use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, VaultStore};
 use serde_json::{Value, json};
 
 use super::linked;
@@ -169,9 +171,10 @@ fn run(
                 ));
                 json!({"org": id, "state": "current"})
             }
-            Ok(HandOver::Done(view)) => {
-                report.text.push_str(&handed_over(&id, &view));
-                json!({"org": id, "state": "handed-over"})
+            Ok(HandOver::Done(done)) => {
+                report.text.push_str(&handed_over(&id, &done));
+                let dropped: Vec<_> = done.dropped_keys.iter().map(shown).collect();
+                json!({"org": id, "state": "handed-over", "dropped_recovery_keys": dropped})
             }
             Ok(HandOver::Confirm(missing)) => {
                 report.unfinished = true;
@@ -179,7 +182,7 @@ fn run(
                 json!({
                     "org": id,
                     "state": "confirm",
-                    "recovery_key": missing.recovery_key.map(|key| HEXLOWER.encode(&key.0)),
+                    "recovery_key": missing.recovery_key.as_ref().map(shown),
                     "policy": missing.policy.map(|(hash, rules)| json!({
                         "hash": HEXLOWER.encode(&hash),
                         "two_step_required": rules.mfa_required,
@@ -190,11 +193,11 @@ fn run(
             Err(why) => {
                 report.unfinished = true;
                 all_checked &= why == OrgError::Trust(OrgTrustError::OwnerKeyMissing);
+                let why = org_error(why, &id).to_string();
                 report.text.push_str(&format!(
-                    "Organization {id} is NOT handed over to your new keys: {}. Run `obsidian server org hand-over {id}` to try again\n",
-                    org_error(why, &id)
+                    "Organization {id} is NOT handed over to your new keys: {why}. Run `obsidian server org hand-over {id}` to try again\n"
                 ));
-                json!({"org": id, "state": "failed"})
+                json!({"org": id, "state": "failed", "error": why})
             }
         };
         orgs.push(state);
@@ -204,6 +207,10 @@ fn run(
     }
     report.orgs = Some(orgs);
     Ok(Some(report))
+}
+
+fn shown(key: &Fingerprint) -> String {
+    HEXLOWER.encode(&key.0)
 }
 
 fn rules_shown(rules: PolicyRules) -> String {
@@ -224,7 +231,7 @@ fn unconfirmed(id: &str, missing: &Unconfirmed) -> String {
         text.push_str(&rules_shown(*rules));
         command.push_str(&format!(" --policy {}", HEXLOWER.encode(hash)));
     }
-    let key = missing.recovery_key.map(|key| HEXLOWER.encode(&key.0));
+    let key = missing.recovery_key.as_ref().map(shown);
     let chosen = |choice: &str| format!("`{command} {choice}`");
     match key {
         None => text.push_str(&format!("To sign it with your new keys, run `{command}`\n")),
@@ -241,21 +248,31 @@ fn unconfirmed(id: &str, missing: &Unconfirmed) -> String {
     text
 }
 
-fn handed_over(id: &str, view: &OrgView) -> String {
+fn handed_over(id: &str, HandedOver { view, dropped_keys }: &HandedOver) -> String {
     let mut text = format!(
         "Handed organization {} ({id}) over to your new keys. Members see the change once and are asked to compare your fingerprint\n  your fingerprint           {}\n{}",
         view.roster.name(),
-        HEXLOWER.encode(&view.roster.owner().fingerprint().0),
+        shown(&view.roster.owner().fingerprint()),
         rules_shown(view.policy.rules()),
     );
     match &view.recovery_key {
         OrgRecoveryKeyTrust::Verified { key, .. } => text.push_str(&format!(
             "  recovery key               {}\nRecovery enrolments made before this have ended, so members have to enrol again\n",
-            HEXLOWER.encode(&key.fingerprint().0)
+            shown(&key.fingerprint())
         )),
-        OrgRecoveryKeyTrust::Missing | OrgRecoveryKeyTrust::NotVerified(_) => text.push_str(
+        OrgRecoveryKeyTrust::NotVerified(key) => text.push_str(&format!(
+            "  recovery key               {}, NOT signed with your keys, so members do not trust it\nRecovery enrolments made before this have ended\n",
+            shown(&key.fingerprint())
+        )),
+        OrgRecoveryKeyTrust::Missing => text.push_str(
             "  recovery key               none\nRecovery enrolments made before this have ended\n",
         ),
+    }
+    for key in dropped_keys {
+        text.push_str(&format!(
+            "The recovery key {} no longer counts. If you did not make it, somebody else may be able to open the accounts of members who enrolled for it. Tell those members to run `obsidian account rotate-keys`\n",
+            shown(key)
+        ));
     }
     text
 }

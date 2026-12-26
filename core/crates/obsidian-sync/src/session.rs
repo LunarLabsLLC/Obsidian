@@ -100,8 +100,6 @@ pub enum SessionError {
     Unreachable,
     #[error("the vault head kept moving after {MAX_SYNC_ATTEMPTS} attempts")]
     Contended,
-    #[error("the keys were not changed, because an organization you own could not be checked: {0}")]
-    Organization(String),
 }
 
 impl From<obsidian_vault::VaultError> for SessionError {

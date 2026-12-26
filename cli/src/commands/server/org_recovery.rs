@@ -363,6 +363,15 @@ pub(super) fn org_error(error: OrgError, org: &str) -> CliError {
         OrgError::Session(error) => return error.into(),
         OrgError::Unreadable(error) => return unreadable(error),
         OrgError::Trust(error) => error,
+        OrgError::AlreadySigned(key) => {
+            let signed = key.map_or_else(
+                || "without a recovery key".to_owned(),
+                |key| format!("with the recovery key {}", HEXLOWER.encode(&key.0)),
+            );
+            return CliError::Invalid(format!(
+                "this device already signed the handover {signed}, and members may have seen it. Finish it first with `obsidian server org hand-over {org}` and no recovery key option. To choose again, replace your account keys once more with `obsidian account rotate-keys`"
+            ));
+        }
     };
     match error {
         OrgTrustError::OwnerUnknown => CliError::Invalid(format!(

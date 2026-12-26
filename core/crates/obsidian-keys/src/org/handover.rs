@@ -53,6 +53,21 @@ impl OrgOwnerHandover {
         self.recovery_key.as_ref()
     }
 
+    pub fn admitted_by(
+        &self,
+        roster: &OrgRoster,
+        policy: &OrgPolicy,
+        held: Option<&OrgRecoveryKeyStatement>,
+    ) -> bool {
+        roster.hand_over(policy, held, self).is_ok()
+    }
+
+    pub fn settles_recovery_key(&self, held: Option<&OrgRecoveryKeyStatement>) -> bool {
+        self.recovery_key
+            .as_ref()
+            .is_some_and(|key| OrgRecoveryKeyStatement::next_seq(held) == Some(key.seq()))
+    }
+
     pub fn to_cbor(&self) -> Vec<u8> {
         encode(&WireHandover {
             v: FORMAT_VERSION,

@@ -46,7 +46,10 @@ pub enum OrgRecoveryKeyTrust {
 pub enum OwnerHandover {
     Current,
     Due,
-    Signed,
+    Signed {
+        recovery_key: Option<Fingerprint>,
+        last: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +123,7 @@ impl VaultStore {
             .or(owner_fp)
             .or(own.then_some(newest))
             .ok_or(OrgTrustError::OwnerUnknown)?;
+        let published = roster;
         let roster = roster
             .verify_out_of_band(org, &trusted)
             .map_err(|_| OrgTrustError::OwnerMismatch)?;
@@ -136,6 +140,10 @@ impl VaultStore {
             Some(policy_head),
             "organization policy",
         )?;
+        let held = match &recovery_key {
+            Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement.clone()),
+            Some(PublishedOrgRecoveryKey::Unsigned(_)) | None => None,
+        };
         let (trust, key_head) = match recovery_key {
             None => (OrgRecoveryKeyTrust::Missing, None),
             Some(PublishedOrgRecoveryKey::Unsigned(key)) => {
@@ -163,10 +171,19 @@ impl VaultStore {
             .as_ref()
             .is_none_or(|pin| pin.recovery_key.is_none() && key_head.is_some());
         let signed = same_owner.and_then(|pin| pin.handover.clone());
+        let current = fingerprint(&self.identity_keys()?);
         let handover = match &signed {
-            _ if !own || fingerprint(&self.identity_keys()?) == newest => OwnerHandover::Current,
-            Some(_) => OwnerHandover::Signed,
-            None => OwnerHandover::Due,
+            _ if !own || current == newest => OwnerHandover::Current,
+            Some(signed)
+                if signed.admitted_by(published, &policy, held.as_ref())
+                    || signed.settles_recovery_key(held.as_ref()) =>
+            {
+                OwnerHandover::Signed {
+                    recovery_key: signed.recovery_key().map(|key| key.key().fingerprint()),
+                    last: signed.entry().fingerprint() == current,
+                }
+            }
+            Some(_) | None => OwnerHandover::Due,
         };
         let next = OrgPin {
             org,
@@ -228,10 +245,20 @@ impl VaultStore {
             .iter_mut()
             .find(|pin| pin.org == roster.org() && pin.owner_fp == newest)
             .ok_or(OrgTrustError::OwnerUnknown)?;
-        if let Some(signed) = &pin.handover {
-            return Ok(Some(signed.clone()));
-        }
-        let next = self.identity_after(newest)?;
+        let (next, carried) = match &pin.handover {
+            Some(signed) if signed.admitted_by(roster, policy, held) => {
+                return Ok(Some(signed.clone()));
+            }
+            Some(signed) => {
+                let next = self
+                    .held_identity(signed.entry().fingerprint())?
+                    .ok_or(OrgTrustError::OwnerKeyMissing)?;
+                let settled = signed.settles_recovery_key(held);
+                let kept = signed.recovery_key().map(OrgRecoveryKeyStatement::key);
+                (next, if settled { kept } else { carried })
+            }
+            None => (self.identity_after(newest)?, carried),
+        };
         let handover = OrgOwnerHandover::sign(roster, policy, held, carried, (&current, &next))
             .map_err(VaultError::from)?;
         pin.handover = Some(handover.clone());
@@ -861,7 +888,7 @@ mod tests {
     }
 
     #[test]
-    fn a_signed_handover_survives_a_restart_and_later_key_changes_and_is_never_signed_anew() {
+    fn a_signed_handover_survives_a_restart_and_later_key_changes_while_it_still_fits() {
         let key = FixedKey::fixed();
         let (fixture, mut owner, recovery_key, mut org) = owner(&key);
         let held = org.signed(1);
@@ -874,11 +901,18 @@ mod tests {
         drop(owner);
         let mut owner = VaultStore::unlock(&fixture.path, Unlock::Device(&key)).unwrap();
         let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
-        assert_eq!(view.handover, OwnerHandover::Signed);
+        let settled = |last| OwnerHandover::Signed {
+            recovery_key: Some(org.ork.public().fingerprint()),
+            last,
+        };
+        assert_eq!(view.handover, settled(false));
+        let PublishedOrgRecoveryKey::Signed(statement) = held.clone() else {
+            unreachable!()
+        };
         for carried in [Some(OrgRecoveryKey::generate(ORG).unwrap()), None] {
             let carried = carried.as_ref().map(OrgRecoveryKey::public);
             assert_eq!(
-                owner.sign_org_handover(&org.roster, &org.policy, None, carried),
+                owner.sign_org_handover(&org.roster, &org.policy, Some(&statement), carried),
                 Ok(Some(signed.clone()))
             );
         }
@@ -894,6 +928,51 @@ mod tests {
         let next = sign(&mut owner, &org, renewed.as_ref()).unwrap().unwrap();
         assert_eq!(next.entry().previous(), Some(second));
         assert_eq!(next.entry().fingerprint(), own_fingerprint(&owner));
+    }
+
+    #[test]
+    fn a_signed_handover_that_no_longer_fits_is_signed_again_to_the_same_key() {
+        let key = FixedKey::fixed();
+        for later_change in [false, true] {
+            let (_fixture, mut owner, recovery_key, mut org) = owner(&key);
+            let held = org.signed(1);
+            org.receive(&mut owner, None, Some(held.clone())).unwrap();
+            rotate(&mut owner, &key, &recovery_key);
+            let second = own_fingerprint(&owner);
+            let first = sign(&mut owner, &org, Some(&held)).unwrap().unwrap();
+            org.policy = org.next_policy();
+            if later_change {
+                rotate(&mut owner, &key, &recovery_key);
+            }
+            let view = org.receive(&mut owner, None, Some(held.clone())).unwrap();
+            assert!(!view.policy_confirmed);
+            assert_eq!(
+                view.handover,
+                OwnerHandover::Signed {
+                    recovery_key: Some(org.ork.public().fingerprint()),
+                    last: !later_change,
+                }
+            );
+            let PublishedOrgRecoveryKey::Signed(statement) = &held else {
+                unreachable!()
+            };
+            let again = owner
+                .sign_org_handover(&org.roster, &org.policy, Some(statement), None)
+                .unwrap()
+                .unwrap();
+            assert_eq!(again.entry().fingerprint(), second);
+            assert_eq!(again.recovery_key(), first.recovery_key());
+            assert!(again.policy().seq() > first.policy().seq());
+            assert_eq!(sign(&mut owner, &org, Some(&held)), Ok(Some(again)));
+
+            let newer = org.signed(2);
+            let view = org.receive(&mut owner, None, Some(newer.clone())).unwrap();
+            assert_eq!(view.handover, OwnerHandover::Due);
+            assert!(view.policy_confirmed);
+            let last = sign(&mut owner, &org, Some(&newer)).unwrap().unwrap();
+            assert_eq!(last.entry().fingerprint(), second);
+            assert_eq!(last.recovery_key().unwrap().seq(), 3);
+        }
     }
 
     #[test]

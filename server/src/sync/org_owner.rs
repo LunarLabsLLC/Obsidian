@@ -74,16 +74,16 @@ pub async fn hand_over(
     if !db::hand_over(&mut *ledger.tx, policy.seq(), &next, handover.policy()).await? {
         return Err(SyncFailure::conflict());
     }
-    if held.is_some() || carried.is_some() {
+    if published.is_some() || carried.is_some() {
         let statement = carried.map(OrgRecoveryKeyStatement::to_cbor);
         db::set_recovery_key(&mut *ledger.tx, org, statement).await?;
     }
-    let recovery_key = match (held, carried) {
-        (Some(held), Some(carried)) if held.key() != carried.key() => {
+    let recovery_key = match (&published, carried) {
+        (Some(before), Some(carried)) if before.key() != carried.key() => {
             Some(Event::OrgRecoveryKeyRotated)
         }
         (Some(_), None) => Some(Event::OrgRecoveryKeyRemoved),
-        (None, Some(_)) => Some(Event::OrgRecoveryKeySet),
+        (_, Some(_)) if held.is_none() => Some(Event::OrgRecoveryKeySet),
         _ => None,
     };
     for event in std::iter::once(Event::OrgOwnerKeyChanged).chain(recovery_key) {
