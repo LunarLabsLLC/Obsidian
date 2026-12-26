@@ -265,6 +265,7 @@ impl ObsidianStore {
             })
             .map_err(|error| match error {
                 ObsidianError::PairingExpired
+                | ObsidianError::PairingUnconfirmed
                 | ObsidianError::Internal
                 | ObsidianError::SyncHttp { status: 409 } => error,
                 _ => ObsidianError::PairingIncomplete,

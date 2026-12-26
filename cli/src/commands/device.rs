@@ -115,6 +115,10 @@ fn failed(session: &mut Session<Wire<'_>>, error: SessionError) -> CliError {
             "another device already answered this pairing request; run `obsidian device add` again"
                 .to_owned(),
         ),
+        SessionError::Sync(SyncError::PairingUnconfirmed) => CliError::Invalid(
+            "the new device may already have finished pairing; check `obsidian device list`"
+                .to_owned(),
+        ),
         SessionError::Sync(error @ SyncError::NoSecretKey) => CliError::Invalid(error.to_string()),
         error => error.into(),
     }

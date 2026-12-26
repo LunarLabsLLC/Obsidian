@@ -23,7 +23,7 @@ pub struct Client {
     moving_heads: Option<[ServerReceipt; 2]>,
 }
 
-pub(crate) const RECEIPT_AHEAD_LIMIT_SECS: u64 = 300;
+const RECEIPT_AHEAD_LIMIT_SECS: u64 = 300;
 
 #[derive(Clone, Copy)]
 pub struct RequestStamp {

@@ -864,8 +864,8 @@ fn exercise_pairing(forked: bool) {
         mailbox.accept(&created.to_cbor(), now)
     };
     stored(0).unwrap();
-    stored(300_000).unwrap();
-    assert!(matches!(stored(300_001), Err(SyncError::InvalidField)));
+    stored(60_000).unwrap();
+    assert!(matches!(stored(60_001), Err(SyncError::InvalidField)));
     let response = MailboxReadResponse { blob: create.blob }.to_cbor().unwrap();
 
     let pending = offer.accept(code, &response, now).unwrap();

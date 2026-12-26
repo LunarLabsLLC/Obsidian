@@ -1,6 +1,7 @@
 use obsidian_account::SecretKey;
-use obsidian_vault::{DeviceId, Unlock, VaultStore};
+use obsidian_vault::{DeviceId, Unlock, VaultError, VaultStore};
 
+use crate::pairing_session::pairing_credential_error;
 use crate::session::{HttpRequest, Session, SessionError, Transport, stamp};
 use crate::{
     Client, PairingMailbox, PairingQr, PairingScan, ServerInfo, SyncError, VerificationCode,
@@ -14,6 +15,7 @@ pub struct PairingApproval {
     needs_code: bool,
     attempts_left: u8,
     added: bool,
+    unanswered: bool,
     mailbox: Option<PairingMailbox>,
 }
 
@@ -49,6 +51,7 @@ impl PairingApproval {
             needs_code: !added,
             attempts_left: MAX_CODE_ATTEMPTS,
             added,
+            unanswered: added,
             mailbox: None,
         })
     }
@@ -101,10 +104,16 @@ impl PairingApproval {
         clock: impl Fn() -> u64,
     ) -> Result<(), SessionError> {
         self.require_open()?;
+        if !matches!(credential, Unlock::Account(_) | Unlock::Device(_)) {
+            return Err(SyncError::from(VaultError::CredentialRequired).into());
+        }
         if self.needs_code {
             self.check_code(typed_code.unwrap_or_default())?;
         }
         if self.mailbox.is_some() {
+            store
+                .reauthenticate(credential)
+                .map_err(pairing_credential_error)?;
             return Ok(());
         }
         session.pull(client, store)?;
@@ -140,8 +149,19 @@ impl PairingApproval {
     ) -> Result<(), SessionError> {
         let mailbox = self.mailbox.as_mut().ok_or(SyncError::PairingOver)?;
         mailbox.refresh_request(client, store, clock(), stamp()?)?;
-        let created = session.expect_ok(HttpRequest::from_client(mailbox.request(clock())?))?;
-        mailbox.accept(&created, clock())?;
+        let sent = session.expect_ok(HttpRequest::from_client(mailbox.request(clock())?));
+        match sent {
+            Err(SessionError::Refused { status: 409, .. }) if self.unanswered => {
+                self.added = false;
+                self.end();
+                return Err(SyncError::PairingUnconfirmed.into());
+            }
+            Err(SessionError::Refused {
+                status: 400..=499, ..
+            }) => {}
+            _ => self.unanswered = true,
+        }
+        mailbox.accept(&sent?, clock())?;
         self.added = false;
         self.end();
         Ok(())

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use obsidian_account::SecretKey;
+use obsidian_crypto::{Nonce, Purpose, SubKey, SymmetricKey};
 use obsidian_ffi::{
     Credential, DeviceKey, DeviceKeyError, LoginInput, PairingOffer, PairingScan, ProtectionLevel,
     WrappingKey, pairing_accept, pairing_offer,
@@ -51,6 +52,28 @@ impl Transport for Raw {
             status: answer.status,
             body: answer.body,
         })
+    }
+}
+
+struct HardwareKey(SubKey);
+
+impl WrappingKey for HardwareKey {
+    fn wrap(&self, aad: Vec<u8>, key: Vec<u8>) -> Result<Vec<u8>, DeviceKeyError> {
+        let nonce = Nonce::generate().unwrap();
+        let mut wrapped = nonce.as_bytes().to_vec();
+        wrapped.extend(obsidian_crypto::encrypt(&self.0, &nonce, &aad, &key).unwrap());
+        Ok(wrapped)
+    }
+
+    fn unwrap(&self, aad: Vec<u8>, wrapped: Vec<u8>) -> Result<SecretBytes, DeviceKeyError> {
+        let (nonce, ciphertext) = wrapped.split_first_chunk().ok_or(DeviceKeyError::Failed)?;
+        obsidian_crypto::decrypt(&self.0, &Nonce::from_bytes(*nonce), &aad, ciphertext)
+            .map(|plaintext| plaintext.as_bytes().to_vec().into())
+            .map_err(|_| DeviceKeyError::Invalidated)
+    }
+
+    fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
+        Ok(ProtectionLevel::Tee)
     }
 }
 
@@ -130,6 +153,15 @@ impl Place {
         Arc::new(Between {
             wire: self.wire.clone(),
             step: Mutex::new(step),
+        })
+    }
+
+    fn no_mailbox(&self) -> Arc<dyn SyncTransport> {
+        self.between(|wire, request| {
+            if path(wire, &request) == MAILBOXES {
+                return Err(SyncTransportError::Failed);
+            }
+            wire.send(request)
         })
     }
 
@@ -640,14 +672,8 @@ fn the_approver_learns_which_device_to_remove_after_a_late_cancel() {
         assert!(waiting.unwrap().is_none());
 
         let (offer, scan, code) = place.matched();
-        let no_mailbox = place.between(|wire, request| {
-            if path(wire, &request) == MAILBOXES {
-                return Err(SyncTransportError::Failed);
-            }
-            wire.send(request)
-        });
         assert_eq!(
-            place.confirm_over(&scan, &code, no_mailbox),
+            place.confirm_over(&scan, &code, place.no_mailbox()),
             Err(ObsidianError::PairingIncomplete)
         );
         assert_eq!(place.added(), 1);
@@ -792,16 +818,14 @@ fn only_one_approval_of_a_request_counts() {
 
         let again_scanned = place.scan_as(&second, &place.created, offer.qr()).unwrap();
         assert!(!again_scanned.needs_code());
-        assert!(
-            second
-                .store
-                .pairing_confirm(
-                    again_scanned,
-                    None,
-                    place.credential(MASTER_PASSWORD),
-                    place.wire.clone()
-                )
-                .is_err()
+        assert_eq!(
+            second.store.pairing_confirm(
+                again_scanned,
+                None,
+                place.credential(MASTER_PASSWORD),
+                place.wire.clone()
+            ),
+            Err(ObsidianError::SyncIntegrity)
         );
         assert_eq!(place.added(), 2);
         offer
@@ -842,14 +866,8 @@ fn a_lost_reply_or_a_restart_on_the_approver_can_be_finished() {
         }
 
         let (offer, scan, code) = place.matched();
-        let no_mailbox = place.between(|wire, request| {
-            if path(wire, &request) == MAILBOXES {
-                return Err(SyncTransportError::Failed);
-            }
-            wire.send(request)
-        });
         assert_eq!(
-            place.confirm_over(&scan, &code, no_mailbox),
+            place.confirm_over(&scan, &code, place.no_mailbox()),
             Err(ObsidianError::PairingIncomplete)
         );
         drop(scan);
@@ -980,22 +998,191 @@ fn a_request_for_somewhere_else_is_refused() {
 }
 
 #[test]
-fn a_software_device_key_cannot_approve() {
+fn only_a_hardware_key_that_opened_the_vault_can_approve() {
     everywhere(|place| {
-        let (_offer, scan, code) = place.matched();
-        let software = Credential::Device {
-            key: DeviceKey::Wrapping {
-                key: Arc::new(SoftwareKey),
-            },
+        let key = SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap);
+        let hardware: Arc<dyn WrappingKey> = Arc::new(HardwareKey(key));
+        let device = |key: &Arc<dyn WrappingKey>| Credential::Device {
+            key: DeviceKey::Wrapping { key: key.clone() },
         };
+        let store = &place.phone.store;
+        store
+            .enrol_device(
+                DeviceKey::Wrapping {
+                    key: hardware.clone(),
+                },
+                Some(place.credential(MASTER_PASSWORD)),
+                Some(place.wire.clone()),
+            )
+            .unwrap();
+        let (offer, scan, code) = place.matched();
+        let confirm = |key| {
+            store.pairing_confirm(
+                scan.clone(),
+                Some(code.clone()),
+                device(key),
+                place.wire.clone(),
+            )
+        };
+        let weak = Err(ObsidianError::CredentialTooWeak);
+        store.lock();
+        store.unlock(place.credential(MASTER_PASSWORD)).unwrap();
+        assert_eq!(confirm(&hardware), weak);
+        store.lock();
+        store.unlock(device(&hardware)).unwrap();
+        let software: Arc<dyn WrappingKey> = Arc::new(SoftwareKey);
+        assert_eq!(confirm(&software), weak);
+        assert_eq!(place.added(), 0);
+
+        confirm(&hardware).unwrap();
+        offer
+            .approved_account(password(), place.wire.clone())
+            .unwrap()
+            .unwrap();
+        place.accept(&offer).unwrap();
+    });
+}
+
+#[test]
+fn the_recovery_key_cannot_approve() {
+    everywhere(|place| {
+        let phone = Phone::new();
+        let created = phone
+            .store
+            .create_account(password(), PasswordProfile::Constrained)
+            .unwrap();
+        let shown = phone.store.take_new_recovery_key().unwrap().unwrap();
+        let recovery_key = shown.grouped().into_bytes().into();
+        phone.store.finish_new_recovery_key(true).unwrap();
+        place.sign_up(&phone, &created);
+        let added = place.added();
+        let offer = place.offer();
+        let scan = place.scan_as(&phone, &created, offer.qr()).unwrap();
+        let code = offer.pairing_code(place.wire.clone()).unwrap().unwrap();
+        let wire = || place.wire.clone();
         assert_eq!(
-            place
-                .phone
-                .store
-                .pairing_confirm(scan, Some(code), software, place.wire.clone()),
+            phone.store.pairing_scan_ready(scan.clone(), wire()),
+            Ok(true)
+        );
+        assert_eq!(
+            phone.store.pairing_confirm(
+                scan,
+                Some(code),
+                Credential::RecoveryKey { recovery_key },
+                wire(),
+            ),
             Err(ObsidianError::CredentialTooWeak)
         );
-        assert_eq!(place.added(), 0);
+        assert_eq!(place.added(), added);
+    });
+}
+
+#[test]
+fn a_retry_asks_for_the_credential_again() {
+    everywhere(|place| {
+        let (offer, scan, code) = place.matched();
+        assert_eq!(
+            place.confirm_over(&scan, &code, place.no_mailbox()),
+            Err(ObsidianError::PairingIncomplete)
+        );
+        assert_eq!(
+            place.phone.store.pairing_confirm(
+                scan.clone(),
+                Some(code.clone()),
+                place.credential(b"not the master password"),
+                place.wire.clone(),
+            ),
+            Err(ObsidianError::WrongCredential)
+        );
+        let waiting = offer.approved_account(password(), place.wire.clone());
+        assert!(waiting.unwrap().is_none());
+        place.confirm(&scan, &code).unwrap();
+    });
+}
+
+#[test]
+fn a_device_that_finished_is_not_offered_for_removal() {
+    everywhere(|place| {
+        for restarted in [false, true] {
+            let (offer, scan, code) = place.matched();
+            let losing = place.between(|wire, request| {
+                let lost = path(wire, &request) == MAILBOXES;
+                let answer = wire.send(request);
+                if lost {
+                    return Err(SyncTransportError::Failed);
+                }
+                answer
+            });
+            assert_eq!(
+                place.confirm_over(&scan, &code, losing),
+                Err(ObsidianError::PairingIncomplete)
+            );
+            offer
+                .approved_account(password(), place.wire.clone())
+                .unwrap()
+                .unwrap();
+            let second = place.accept(&offer).unwrap();
+            let scan = if restarted {
+                place.scan(&offer).unwrap()
+            } else {
+                scan
+            };
+            assert_eq!(
+                place.confirm(&scan, &code),
+                Err(ObsidianError::PairingUnconfirmed)
+            );
+            assert_eq!(scan.cancel(), Ok(None));
+            second.store.sync_now(place.wire.clone()).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_refused_first_answer_still_names_the_device_to_remove() {
+    everywhere(|place| {
+        let (_offer, scan, code) = place.matched();
+        for _ in 0..2 {
+            let taken = place.between(|wire, request| {
+                if path(wire, &request) == MAILBOXES {
+                    return Ok(SyncResponse {
+                        status: 409,
+                        body: Vec::new(),
+                    });
+                }
+                wire.send(request)
+            });
+            assert_eq!(
+                place.confirm_over(&scan, &code, taken),
+                Err(ObsidianError::SyncHttp { status: 409 })
+            );
+        }
+        assert_eq!(scan.cancel(), Ok(Some(scan.device_id())));
+    });
+}
+
+#[test]
+fn a_new_device_whose_clock_is_up_to_a_minute_ahead_can_join() {
+    everywhere(|place| {
+        let join = |ahead: u64| {
+            let server = place.wire.server.to_owned();
+            PairingJoin::new(server, &place.info(), now_ms() + ahead).unwrap()
+        };
+        let scan = |join: &PairingJoin| {
+            let request = join.request().as_bytes().to_vec().into();
+            place.scan_as(&place.phone, &place.created, request)
+        };
+        assert_eq!(scan(&join(90_000)).err(), Some(ObsidianError::InvalidInput));
+
+        let ahead = || now_ms() + 50_000;
+        let mut join = join(50_000);
+        let known = scan(&join).unwrap();
+        let mut session = Session::new(Raw(place.wire.clone()));
+        let code = join.code(&mut session, ahead).unwrap().unwrap();
+        assert_eq!(place.ready(&known), Ok(true));
+        place.confirm(&known, &code.formatted()).unwrap();
+        let master = std::str::from_utf8(MASTER_PASSWORD).unwrap();
+        assert!(join.account(&mut session, master, ahead).unwrap().is_some());
+        join.finish(&mut session, ahead).unwrap();
     });
 }
 

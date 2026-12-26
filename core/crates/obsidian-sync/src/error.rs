@@ -37,6 +37,8 @@ pub enum SyncError {
     WrongCode,
     #[error("this pairing request was already used or is over")]
     PairingOver,
+    #[error("the new device may already have finished pairing; check the device list")]
+    PairingUnconfirmed,
     #[error("the pairing request belongs to another server")]
     OtherServer,
     #[error("the approving device sent no Secret Key; update it")]

@@ -108,6 +108,8 @@ pub enum ObsidianError {
     PairingUsed,
     #[error("the device enrolment may have been appended without publishing the pairing mailbox")]
     PairingIncomplete,
+    #[error("the new device may already have finished pairing; check the device list")]
+    PairingUnconfirmed,
     #[error("the typed code is not the one the new device shows")]
     PairingCodeMismatch,
     #[error("the new device is connecting to another server")]
@@ -368,6 +370,7 @@ impl From<SyncError> for ObsidianError {
             SyncError::WrongCredential => Self::WrongCredential,
             SyncError::WrongCode => Self::PairingCodeMismatch,
             SyncError::PairingOver => Self::PairingUsed,
+            SyncError::PairingUnconfirmed => Self::PairingUnconfirmed,
             SyncError::OtherServer => Self::PairingOtherServer,
             SyncError::NoSecretKey => Self::InvalidData,
             SyncError::Tampered
