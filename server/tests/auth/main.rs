@@ -536,16 +536,19 @@ async fn an_abandoned_login_is_recorded_once_it_expires() {
         login_start(&server, unknown, CLIENT_IP).await.status,
         StatusCode::OK
     );
+    let mut sizes = Vec::new();
     for account in [known.id, unknown] {
-        let stored: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM pending_auth WHERE kind = 'login' AND account_id = $1",
+        let stored: Vec<i64> = sqlx::query_scalar(
+            "SELECT LENGTH(payload) FROM pending_auth WHERE kind = 'login' AND account_id = $1",
         )
         .bind(account.0.to_vec())
-        .fetch_one(&server.state.db)
+        .fetch_all(&server.state.db)
         .await
         .unwrap();
-        assert_eq!(stored, 1);
+        assert_eq!(stored.len(), 1);
+        sizes.extend(stored);
     }
+    assert_eq!(sizes[0], sizes[1]);
     let count = |event: &'static str| {
         let db = server.state.db.clone();
         async move {
