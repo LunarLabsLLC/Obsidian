@@ -520,7 +520,6 @@ section:has(> .fields) + .popup__option {
   padding: 12px 16px;
   border-radius: 12px;
   background: var(--color-text-primary);
-  box-shadow: var(--shadow-overlay);
   color: var(--color-bg-surface);
   font-size: 14px;
   font-weight: 600;
@@ -620,13 +619,11 @@ section:has(> .fields) + .popup__option {
   height: 20px;
   margin-top: -8px;
   border: 0;
-  box-shadow: 0 0 0 2px var(--color-bg-surface);
 }
 .generator .slider::-moz-range-thumb {
   width: 20px;
   height: 20px;
   border: 0;
-  box-shadow: 0 0 0 2px var(--color-bg-surface);
 }
 .generator .option {
   min-height: 48px;
