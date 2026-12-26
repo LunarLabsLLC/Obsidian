@@ -35,7 +35,7 @@ impl Place {
             .unwrap();
     }
 
-    fn credential_row(&self) -> CredentialRow {
+    pub(super) fn credential_row(&self) -> CredentialRow {
         self.h.rt.block_on(async {
             sqlx::query_as("SELECT opaque_record, server_slot FROM accounts")
                 .fetch_one(&self.h.server.state.db)
@@ -44,7 +44,7 @@ impl Place {
         })
     }
 
-    fn put_credential(&self, (record, slot): CredentialRow) {
+    pub(super) fn put_credential(&self, (record, slot): CredentialRow) {
         self.h.rt.block_on(async {
             sqlx::query("UPDATE accounts SET opaque_record = $1, server_slot = $2")
                 .bind(record)
@@ -80,6 +80,36 @@ impl Place {
             .await
             .unwrap()
         });
+    }
+
+    fn garbled_heads(&self) -> Arc<dyn SyncTransport> {
+        self.between(|wire, request| match path(wire, &request).as_str() {
+            HEADS => Ok(SyncResponse {
+                status: 200,
+                body: b"garbage".to_vec(),
+            }),
+            _ => wire.send(request),
+        })
+    }
+
+    fn nothing_was_replaced(&self, refused: Option<ObsidianError>, other: &Phone, device: &str) {
+        assert_eq!(refused, Some(ObsidianError::PasswordOutdated));
+        assert!(self.is_active(device));
+        let store = &self.phone.store;
+        assert_eq!(store.sign_in_behind(), Ok(None));
+        assert_eq!(store.revocation_unfinished(), Ok(false));
+        assert_eq!(
+            store.unfinished_device_removal(),
+            Ok(Some(device.to_owned()))
+        );
+        let new = NEW_PASSWORD.as_bytes();
+        self.fresh_sign_in_with(new).unwrap();
+        self.learn_password(other);
+        self.remove_as(other, device, new, self.wire.clone())
+            .unwrap();
+        self.fresh_sign_in_with(new).unwrap();
+        self.phone.store.sync_now(self.wire.clone()).unwrap();
+        assert_eq!(self.phone.store.unfinished_device_removal(), Ok(None));
     }
 
     fn told_before(&self) -> Phone {
@@ -131,7 +161,7 @@ impl Place {
 }
 
 fn the_other_password_is_kept(when: &'static str) {
-    everywhere(|place| {
+    on(true, |place| {
         let (_, device) = place.paired();
         let (other, _) = place.paired();
         let helper = Arc::clone(place);
@@ -167,50 +197,81 @@ fn a_password_changed_during_the_new_credential_is_kept() {
 
 #[test]
 fn a_password_changed_before_an_interrupted_removal_goes_on_is_kept() {
-    for reached in [false, true] {
-        everywhere(|place| {
+    on(true, |place| {
+        let (_, device) = place.paired();
+        let (other, _) = place.paired();
+        let failing = place.stopped_at(EPOCHS, true);
+        assert_eq!(
+            place.remove_over(&place.phone, &device, failing).err(),
+            Some(ObsidianError::SyncTransport)
+        );
+        assert!(!place.is_active(&device));
+        place.change_password();
+        assert!(
+            place
+                .remove_over(&place.phone, &device, place.garbled_heads())
+                .is_err()
+        );
+        let removed_device = Some(device.clone());
+        assert_eq!(
+            place.phone.store.sign_in_behind(),
+            Ok(Some(SignInBehind { removed_device }))
+        );
+        assert_eq!(
+            place.remove(&place.phone, &device).err(),
+            Some(ObsidianError::PasswordChangedElsewhere)
+        );
+        place.told_until_repaired(&other, &device);
+    });
+}
+
+#[test]
+fn a_password_changed_before_the_new_keys_were_sent_leaves_the_keys_alone() {
+    for older in [false, true] {
+        on(older, |place| {
             let (_, device) = place.paired();
             let (other, _) = place.paired();
-            let mut armed = true;
-            let failing = place.between(move |wire, request| {
-                let hit = path(wire, &request) == EPOCHS && std::mem::take(&mut armed);
-                if hit && !reached {
-                    return Err(SyncTransportError::Failed);
-                }
-                let answer = wire.send(request);
-                if hit {
-                    return Err(SyncTransportError::Failed);
-                }
-                answer
-            });
+            let failing = place.stopped_at(new_keys(older), false);
             assert_eq!(
                 place.remove_over(&place.phone, &device, failing).err(),
                 Some(ObsidianError::SyncTransport)
             );
-            assert_eq!(place.is_active(&device), !reached);
             place.change_password();
-            if reached {
-                let garbled = place.between(|wire, request| match path(wire, &request).as_str() {
-                    HEADS => Ok(SyncResponse {
-                        status: 200,
-                        body: b"garbage".to_vec(),
-                    }),
-                    _ => wire.send(request),
-                });
-                assert!(place.remove_over(&place.phone, &device, garbled).is_err());
-                let removed_device = Some(device.clone());
-                assert_eq!(
-                    place.phone.store.sign_in_behind(),
-                    Ok(Some(SignInBehind { removed_device }))
-                );
-            }
-            assert_eq!(
-                place.remove(&place.phone, &device).err(),
-                Some(ObsidianError::PasswordChangedElsewhere)
+            assert!(
+                place
+                    .remove_over(&place.phone, &device, place.garbled_heads())
+                    .is_err()
             );
-            place.told_until_repaired(&other, &device);
+            assert_eq!(place.phone.store.revocation_unfinished(), Ok(true));
+            let refused = place.remove(&place.phone, &device).err();
+            place.nothing_was_replaced(refused, &other, &device);
         });
     }
+}
+
+fn the_other_password_stops_the_new_keys(when: &'static str) {
+    everywhere(|place| {
+        let (_, device) = place.paired();
+        let (other, _) = place.paired();
+        let helper = Arc::clone(place);
+        let racing = place.at_once(when, move || helper.change_password());
+        let mut refused = place.remove_over(&place.phone, &device, racing).err();
+        if place.hosted {
+            assert_eq!(refused, Some(ObsidianError::SignInExpired), "{when}");
+            refused = place.remove(&place.phone, &device).err();
+        }
+        place.nothing_was_replaced(refused, &other, &device);
+    });
+}
+
+#[test]
+fn a_password_changed_before_the_new_credential_stops_the_new_keys() {
+    the_other_password_stops_the_new_keys(CHANGE_START);
+}
+
+#[test]
+fn a_password_changed_during_the_only_request_stops_the_new_keys() {
+    the_other_password_stops_the_new_keys(KEYS_AT_ONCE);
 }
 
 #[test]
@@ -238,13 +299,21 @@ fn a_removal_dropped_by_a_password_change_elsewhere_stays_a_reminder() {
             let (other, _) = place.paired();
             assert_eq!(
                 place
-                    .remove_over(&place.phone, &device, place.cut_off(EPOCHS))
+                    .remove_over(&place.phone, &device, place.stopped_at(KEYS_AT_ONCE, false))
                     .err(),
                 Some(ObsidianError::SyncTransport)
             );
             assert_eq!(
                 place.phone.store.dismiss_unfinished_device_removal(),
                 Err(ObsidianError::RotationRequired)
+            );
+            let password = Some(SecretBytes::from(MASTER_PASSWORD.to_vec()));
+            assert_eq!(
+                place
+                    .phone
+                    .store
+                    .resume_rotation(None, password, None, Some(place.wire.clone())),
+                Err(ObsidianError::MasterPasswordRequired)
             );
             place.learn_password(&other);
             place.change_password();
@@ -295,7 +364,7 @@ fn an_interrupted_removal_that_another_device_finished_is_not_asked_for_again() 
         let (other, _) = place.paired();
         assert!(
             place
-                .remove_over(&place.phone, &device, place.cut_off(EPOCHS))
+                .remove_over(&place.phone, &device, place.stopped_at(KEYS_AT_ONCE, false))
                 .is_err()
         );
         place.remove(&other, &device).unwrap();
@@ -315,10 +384,10 @@ fn a_reminder_left_behind_is_not_reported_as_removed() {
         let (_, second) = place.paired();
         let (other, _) = place.paired();
         let lost = Some(ObsidianError::SyncTransport);
-        let cut_off = place.cut_off(EPOCHS);
+        let cut_off = place.stopped_at(KEYS_AT_ONCE, false);
         assert_eq!(place.remove_over(&place.phone, &first, cut_off).err(), lost);
         place.learn_password(&other);
-        place.wire.lose_reply_once(EPOCHS);
+        place.wire.lose_reply_once(KEYS_AT_ONCE);
         assert_eq!(place.remove(&place.phone, &second).err(), lost);
         place.change_password();
         assert_eq!(

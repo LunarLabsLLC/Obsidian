@@ -2,7 +2,10 @@ use obsidian_vault::{
     DeviceId, PendingEpoch, PendingIdentity, PreparedVault, RestorePreview, Rotation, SyncState,
     VaultId, VaultStore, Via,
 };
+use serde_bytes::ByteBuf;
 
+use crate::auth::{CredentialChangeFinishRequest, KeyChangeRequest};
+use crate::cbor::encode;
 use crate::client::{Operation, exact_head, vault_path};
 use crate::session::HttpRequest;
 use crate::{
@@ -263,16 +266,27 @@ impl EpochRotation {
         revoke: Option<DeviceId>,
         stamp: RequestStamp,
     ) -> Result<Self, SyncError> {
+        Self::stage(client, store, rotation, sign_in, revoke)?;
+        Self::resume(client, store, None, stamp)
+    }
+
+    pub(crate) fn stage(
+        client: &Client,
+        store: &mut VaultStore,
+        rotation: Rotation<'_>,
+        sign_in: Option<DeviceId>,
+        revoke: Option<DeviceId>,
+    ) -> Result<(), SyncError> {
         if client.needs_pull {
             return Err(SyncError::StaleResponse);
         }
-        store.prepare_linked_epoch(client.state(), rotation, sign_in, revoke)?;
-        Self::resume(client, store, stamp)
+        Ok(store.prepare_linked_epoch(client.state(), rotation, sign_in, revoke)?)
     }
 
     pub fn resume(
         client: &Client,
         store: &VaultStore,
+        credential: Option<CredentialChangeFinishRequest>,
         stamp: RequestStamp,
     ) -> Result<Self, SyncError> {
         let pending = store
@@ -287,11 +301,21 @@ impl EpochRotation {
                 staged.records.clone(),
             )?;
         }
-        let body = Self::body(&pending)?;
+        let epoch = Self::body(&pending)?;
+        let (path, body) = match credential {
+            Some(credential) => (
+                "/epochs/credential",
+                encode(&KeyChangeRequest {
+                    epoch: ByteBuf::from(epoch),
+                    credential,
+                }),
+            ),
+            None => ("/epochs", epoch),
+        };
         let request = client.request(
             Some(&store.sync_signer()?),
             Operation::RotateEpoch,
-            "/epochs",
+            path,
             stamp,
             body,
         )?;

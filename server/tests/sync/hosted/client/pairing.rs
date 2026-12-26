@@ -347,8 +347,18 @@ fn everywhere(check: impl Fn(&Arc<Place>) + Sync) {
     });
 }
 
+fn on(older: bool, check: impl Fn(&Arc<Place>) + Sync) {
+    everywhere(|place| {
+        place.wire.older.store(older, Ordering::SeqCst);
+        check(place);
+    });
+}
+
 fn path(wire: &ClientWire, request: &SyncRequest) -> String {
-    request.url.strip_prefix(wire.server).unwrap().to_owned()
+    match request.url.strip_prefix(wire.server).unwrap() {
+        KEYS_AT_ONCE if request.body.is_empty() => "asks for the route".to_owned(),
+        path => path.to_owned(),
+    }
 }
 
 fn wrong(code: &str) -> String {

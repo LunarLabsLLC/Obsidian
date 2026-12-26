@@ -3636,7 +3636,7 @@ fn a_device_revoked_during_a_password_change_is_reported_until_repaired_on_postg
 }
 
 fn removal_dropped_by_a_password_change(database_url: Option<String>, changed_here: bool) {
-    let proxy = CommitDrop::start("/v1/epochs");
+    let proxy = CommitDrop::start(KEYS_AT_ONCE);
     let server = &Server::behind(&proxy.url, database_url);
     proxy.front(server);
     let (a, b, secret_key, account) = linked_pair(server);
@@ -5304,6 +5304,8 @@ fn a_server_older_than_this_client_is_named_as_the_thing_to_update() {
     );
 }
 
+const KEYS_AT_ONCE: &str = "/v1/epochs/credential";
+
 struct CommitDrop {
     url: String,
     backend: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>,
@@ -5436,7 +5438,7 @@ fn forward_proxy_request(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
-    let swallow = method == "POST" && path.ends_with(path_suffix) && {
+    let swallow = method == "POST" && path.ends_with(path_suffix) && !body.is_empty() && {
         let nth = drop_at.load(Ordering::SeqCst);
         nth != 0 && seen.fetch_add(1, Ordering::SeqCst) + 1 == nth
     };
@@ -5445,8 +5447,11 @@ fn forward_proxy_request(
     }
     let hidden =
         method == "GET" && path.ends_with(path_suffix) && drop_at.load(Ordering::SeqCst) != 0;
+    let older = path_suffix == "/v1/epochs" && path.ends_with(KEYS_AT_ONCE);
     let request_line = if hidden {
         request_line.replace(path_suffix, "/v1/unknown")
+    } else if older {
+        request_line.replace(KEYS_AT_ONCE, "/v1/unknown")
     } else {
         request_line.clone()
     };

@@ -1,6 +1,6 @@
 use obsidian_account::{
-    AccountId, CredentialChange, LoginClient, LoginOutcome, RegistrationClient, RootKeySlot,
-    SessionKey,
+    AccountId, CredentialChange, LoginClient, LoginOutcome, RegistrationClient,
+    RegistrationOutcome, RootKeySlot, SessionKey,
 };
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, SymmetricKey};
 use obsidian_vault::{
@@ -19,7 +19,7 @@ use crate::auth::{
 use crate::cbor::decode_canonical;
 use crate::pairing_session::pairing_credential_error;
 use crate::session::{HttpRequest, HttpResponse, Session, SessionError, Transport, refused};
-use crate::{Client, SyncError, SyncErrorCode};
+use crate::{Client, HttpMethod, SyncError, SyncErrorCode};
 
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
 const MAX_AUTH_RESPONSE_LEN: usize = 64 * 1024;
@@ -60,6 +60,20 @@ impl AccountLogin {
             .transpose()?
             .map(|(_, device)| device))
     }
+}
+
+pub(crate) struct NextCredential<'a> {
+    server: &'a str,
+    session: (AccountId, [u8; 16], &'a SessionKey),
+    pub(crate) credential: AccountCredential<'a>,
+    started: Option<RegistrationOutcome>,
+    pub(crate) stored: bool,
+}
+
+pub(crate) enum Landing<'l, 'a> {
+    Alone,
+    With(&'l mut NextCredential<'a>),
+    Never,
 }
 
 pub struct KeyChange<'a> {
@@ -159,28 +173,74 @@ impl<T: Transport> Session<T> {
     pub fn change_credential(
         &mut self,
         server: &str,
-        (account, login, session_key): (AccountId, [u8; 16], &SessionKey),
-        (root_key, epoch): (&SymmetricKey, u64),
+        session: (AccountId, [u8; 16], &SessionKey),
+        root: (&SymmetricKey, u64),
         credential: AccountCredential<'_>,
     ) -> Result<(), SessionError> {
-        let server = server.trim_end_matches('/');
+        let mut next = NextCredential {
+            server: server.trim_end_matches('/'),
+            session,
+            credential,
+            started: None,
+            stored: false,
+        };
+        self.store_credential(&mut next, root)
+    }
+
+    fn store_credential(
+        &mut self,
+        next: &mut NextCredential<'_>,
+        root: (&SymmetricKey, u64),
+    ) -> Result<(), SessionError> {
+        let request = self.finish_credential(next, root)?;
+        let response = self.send(HttpRequest::cbor(
+            format!("{}/v1/auth/opaque/change/finish", next.server),
+            &request,
+        ))?;
+        if (200..300).contains(&response.status) {
+            Ok(())
+        } else {
+            Err(auth_refused(&response))
+        }
+    }
+
+    fn start_credential(
+        &mut self,
+        next: &NextCredential<'_>,
+    ) -> Result<RegistrationOutcome, SessionError> {
         let invalid = |_| SyncError::InvalidField;
+        let (account, login, _) = next.session;
         let (client, request) =
-            RegistrationClient::start(credential.secret_key, credential.password)
+            RegistrationClient::start(next.credential.secret_key, next.credential.password)
                 .map_err(invalid)?;
         let started: CredentialChangeStartResponse = self.auth_reply(HttpRequest::cbor(
-            format!("{server}/v1/auth/opaque/change/start"),
+            format!("{}/v1/auth/opaque/change/start", next.server),
             &CredentialChangeStartRequest {
                 login: ByteArray::new(login),
                 request: ByteBuf::from(request),
             },
         ))?;
-        let outcome = client
+        Ok(client
             .finish(account, PROFILE, &started.response)
-            .map_err(invalid)?;
+            .map_err(invalid)?)
+    }
+
+    pub(crate) fn finish_credential(
+        &mut self,
+        next: &mut NextCredential<'_>,
+        (root_key, epoch): (&SymmetricKey, u64),
+    ) -> Result<CredentialChangeFinishRequest, SessionError> {
+        let (account, login, session_key) = next.session;
+        let outcome = match &next.started {
+            Some(outcome) => outcome,
+            None => {
+                let outcome = self.start_credential(next)?;
+                next.started.insert(outcome)
+            }
+        };
         let server_slot =
             RootKeySlot::seal_server_password(account, epoch, root_key, &outcome.export_key)
-                .map_err(invalid)?
+                .map_err(|_| SyncError::InvalidField)?
                 .to_cbor();
         let mac = CredentialChange {
             account,
@@ -190,21 +250,23 @@ impl<T: Transport> Session<T> {
             server_slot: &server_slot,
         }
         .authenticate(session_key);
-        let response = self.send(HttpRequest::cbor(
-            format!("{server}/v1/auth/opaque/change/finish"),
-            &CredentialChangeFinishRequest {
-                mac: ByteArray::new(mac),
-                login: ByteArray::new(login),
-                upload: ByteBuf::from(outcome.upload),
-                profile: PROFILE.name().to_owned(),
-                server_slot: ByteBuf::from(server_slot),
-            },
-        ))?;
-        if (200..300).contains(&response.status) {
-            Ok(())
-        } else {
-            Err(auth_refused(&response))
-        }
+        Ok(CredentialChangeFinishRequest {
+            mac: ByteArray::new(mac),
+            login: ByteArray::new(login),
+            upload: ByteBuf::from(outcome.upload.clone()),
+            profile: PROFILE.name().to_owned(),
+            server_slot: ByteBuf::from(server_slot),
+        })
+    }
+
+    fn takes_both_at_once(&mut self, server: &str) -> Result<bool, SessionError> {
+        let response = self.send(HttpRequest {
+            method: HttpMethod::Post,
+            url: format!("{server}/v1/epochs/credential"),
+            headers: Vec::new(),
+            body: Vec::new(),
+        })?;
+        Ok(!matches!(response.status, 404 | 405))
     }
 
     pub fn change_account_keys(
@@ -222,7 +284,9 @@ impl<T: Transport> Session<T> {
         let server = store
             .linked_server()
             .ok_or(SyncError::InvalidField)?
+            .trim_end_matches('/')
             .to_owned();
+        let at_once = self.takes_both_at_once(&server)?;
         let account = AccountId(client.state().account().0);
         let rotation = change.rotation();
         let mut ticket = change.ticket;
@@ -241,7 +305,7 @@ impl<T: Transport> Session<T> {
             }
             let login = match self.login(&server, account, change.credential, ticket.take()) {
                 Err(SessionError::Sync(SyncError::WrongCredential)) => {
-                    if self.resume_landing(client, store)? {
+                    if self.resume_landing(client, store, &mut Landing::Never)? {
                         let removed = store.pending_revocation()?;
                         store.set_sign_in_behind(Some(SignInBehind { removed }))?;
                         self.complete_key_rotation(client, store, rotation)?;
@@ -261,9 +325,20 @@ impl<T: Transport> Session<T> {
             let server_epoch = login.root_epoch()?;
             let sign_in = login.sign_in_device()?;
             let removing = change.removes(store);
+            let mut next = NextCredential {
+                server: &server,
+                session: (account, login.login, &login.session_key),
+                credential: change.credential,
+                started: None,
+                stored: false,
+            };
             let landed = if pending || change.wanted(store, server_epoch) {
                 let revoke = change.revokes(store).or(change.revoke);
-                match self.land_keys(client, store, rotation, sign_in, revoke) {
+                let landing = &mut match at_once {
+                    true => Landing::With(&mut next),
+                    false => Landing::Alone,
+                };
+                match self.land_keys(client, store, rotation, (sign_in, revoke), landing) {
                     Ok(()) => true,
                     Err(
                         SessionError::Contended
@@ -274,28 +349,26 @@ impl<T: Transport> Session<T> {
                         }
                         false
                     }
-                    Err(SessionError::Contended) => continue,
+                    Err(
+                        SessionError::Contended | SessionError::Sync(SyncError::WrongCredential),
+                    ) => continue,
                     Err(error) => return Err(error),
                 }
             } else {
                 false
             };
-            let (root_key, epoch) = store.next_account_root_key(change.credential)?;
-            if server_epoch < epoch {
-                let session = (account, login.login, &login.session_key);
-                match self.change_credential(
-                    &server,
-                    session,
-                    (&root_key, epoch),
-                    change.credential,
-                ) {
-                    Err(SessionError::Sync(SyncError::WrongCredential))
-                        if change.revoke.is_some() && !landed =>
-                    {
-                        return Err(SyncError::AlreadyRemoved.into());
+            if !next.stored {
+                let (root_key, epoch) = store.next_account_root_key(change.credential)?;
+                if server_epoch < epoch {
+                    match self.store_credential(&mut next, (&root_key, epoch)) {
+                        Err(SessionError::Sync(SyncError::WrongCredential))
+                            if change.revoke.is_some() && !landed =>
+                        {
+                            return Err(SyncError::AlreadyRemoved.into());
+                        }
+                        Err(SessionError::Sync(SyncError::WrongCredential)) => continue,
+                        changed => changed?,
                     }
-                    Err(SessionError::Sync(SyncError::WrongCredential)) => continue,
-                    changed => changed?,
                 }
             }
             store.set_sign_in_behind(None)?;

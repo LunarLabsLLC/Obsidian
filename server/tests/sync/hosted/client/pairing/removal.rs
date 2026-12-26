@@ -6,6 +6,7 @@ use obsidian_vault::{AccountCredential, DeviceId, RotationRecovery, Unlock, Vaul
 
 use super::*;
 
+mod at_once;
 mod elsewhere;
 mod organization;
 mod posing;
@@ -14,6 +15,10 @@ const EPOCHS: &str = "/v1/epochs";
 const CHANGE_START: &str = "/v1/auth/opaque/change/start";
 const CHANGE_FINISH: &str = "/v1/auth/opaque/change/finish";
 const NEW_PASSWORD: &str = "a password chosen on another device";
+
+fn new_keys(older: bool) -> &'static str {
+    if older { EPOCHS } else { KEYS_AT_ONCE }
+}
 
 type Removed = Result<Arc<RecoveryKeyDisplay>, ObsidianError>;
 
@@ -149,10 +154,18 @@ impl Place {
     }
 
     fn log_in(&self, password: &str) -> Result<AccountLogin, SessionError> {
+        self.log_in_over(password, self.wire.clone())
+    }
+
+    fn log_in_over(
+        &self,
+        password: &str,
+        wire: Arc<dyn SyncTransport>,
+    ) -> Result<AccountLogin, SessionError> {
         self.rest();
         let account = HEXLOWER.decode(self.created.account_id.as_bytes()).unwrap();
         let ticket = self.hosted.then(|| self.ticket());
-        Session::new(Raw(self.wire.clone())).login(
+        Session::new(Raw(wire)).login(
             self.wire.server,
             AccountId(account.try_into().unwrap()),
             AccountCredential {
@@ -164,7 +177,11 @@ impl Place {
     }
 
     fn ticket(&self) -> [u8; 32] {
-        let mut claims = self.wire.issuer.claims(self.person, "confirm");
+        self.ticket_of(self.person)
+    }
+
+    fn ticket_of(&self, person: [u8; 16]) -> [u8; 32] {
+        let mut claims = self.wire.issuer.claims(person, "confirm");
         claims.aud = HOSTED_SERVER.to_owned();
         let body = encode(&HostedSignInRequest {
             token: self.wire.issuer.sign(&claims),
@@ -204,13 +221,21 @@ impl Place {
             .unwrap();
     }
 
-    fn cut_off(&self, step: &'static str) -> Arc<dyn SyncTransport> {
+    fn stopped_at(&self, step: &'static str, reached: bool) -> Arc<dyn SyncTransport> {
         let mut armed = true;
         self.between(move |wire, request| {
-            if path(wire, &request) == step && std::mem::take(&mut armed) {
+            let hit = path(wire, &request) == step
+                && matches!(request.method, SyncMethod::Post)
+                && std::mem::take(&mut armed);
+            if hit && !reached {
                 return Err(SyncTransportError::Failed);
             }
-            wire.send(request)
+            let answer = wire.send(request);
+            if hit {
+                assert!(answer.unwrap().status < 300);
+                return Err(SyncTransportError::Failed);
+            }
+            answer
         })
     }
 
@@ -492,41 +517,28 @@ fn this_device_the_sign_in_identity_and_strangers_are_told_apart() {
     });
 }
 
-fn interrupted_at(step: &'static str) {
+fn interrupted_at(step: &'static str, older: bool, updated: bool) {
     for reached in [false, true] {
-        everywhere(|place| {
+        on(older, |place| {
             let (_, device) = place.paired();
-            let mut armed = true;
-            let failing = place.between(move |wire, request| {
-                let hit = path(wire, &request) == step
-                    && matches!(request.method, SyncMethod::Post)
-                    && std::mem::take(&mut armed);
-                if hit && !reached {
-                    return Err(SyncTransportError::Failed);
-                }
-                let answer = wire.send(request);
-                if hit {
-                    assert!(answer.unwrap().status < 300);
-                    return Err(SyncTransportError::Failed);
-                }
-                answer
-            });
             assert_eq!(
-                place.remove_over(&place.phone, &device, failing).err(),
+                place
+                    .remove_over(&place.phone, &device, place.stopped_at(step, reached))
+                    .err(),
                 Some(ObsidianError::SyncTransport),
                 "{step} {reached}"
             );
+            let changes = step.starts_with("/v1/auth/opaque/change");
+            let replaces = step == new_keys(older);
             let landed = !place.is_active(&device);
-            assert_eq!(
-                landed,
-                step.starts_with("/v1/auth/opaque/change") || (step == EPOCHS && reached)
-            );
+            assert_eq!(landed, (older && changes) || (replaces && reached));
             let password = std::str::from_utf8(MASTER_PASSWORD).unwrap();
             let login = place.log_in(password).unwrap();
             assert!(login.root_key().is_ok());
 
+            place.wire.older.store(older && !updated, Ordering::SeqCst);
             let again = place.restarted();
-            let staged = landed || step == EPOCHS;
+            let staged = changes || replaces;
             assert_eq!(again.store.revocation_unfinished(), Ok(staged));
             assert_eq!(
                 again.store.unfinished_device_removal(),
@@ -552,29 +564,78 @@ fn interrupted_at(step: &'static str) {
 
 #[test]
 fn a_removal_interrupted_at_the_login_can_be_repeated() {
-    interrupted_at(LOGIN_START);
-    interrupted_at(LOGIN_FINISH);
-}
-
-#[test]
-fn a_removal_interrupted_at_the_new_keys_can_be_finished_after_a_restart() {
-    interrupted_at(EPOCHS);
+    interrupted_at(LOGIN_START, false, false);
+    interrupted_at(LOGIN_FINISH, false, false);
 }
 
 #[test]
 fn a_removal_interrupted_before_the_new_credential_can_be_finished_after_a_restart() {
-    interrupted_at(CHANGE_START);
+    interrupted_at(CHANGE_START, false, false);
 }
 
 #[test]
-fn a_removal_interrupted_at_the_new_credential_can_be_finished_after_a_restart() {
-    interrupted_at(CHANGE_FINISH);
+fn a_removal_interrupted_at_the_new_keys_can_be_finished_after_a_restart() {
+    interrupted_at(KEYS_AT_ONCE, false, false);
+}
+
+#[test]
+fn a_removal_interrupted_at_the_new_keys_of_an_older_server_can_be_finished() {
+    interrupted_at(EPOCHS, true, false);
+}
+
+#[test]
+fn a_removal_interrupted_before_the_new_credential_of_an_older_server_can_be_finished() {
+    interrupted_at(CHANGE_START, true, false);
+}
+
+#[test]
+fn a_removal_interrupted_at_the_new_credential_of_an_older_server_can_be_finished() {
+    interrupted_at(CHANGE_FINISH, true, false);
+}
+
+#[test]
+fn a_removal_interrupted_at_the_new_keys_finishes_after_the_server_update() {
+    interrupted_at(EPOCHS, true, true);
+}
+
+#[test]
+fn a_removal_interrupted_before_the_new_credential_finishes_after_the_server_update() {
+    interrupted_at(CHANGE_START, true, true);
+}
+
+#[test]
+fn a_removal_interrupted_at_the_new_credential_finishes_after_the_server_update() {
+    interrupted_at(CHANGE_FINISH, true, true);
+}
+
+#[test]
+fn the_password_opens_the_account_after_the_removing_device_is_lost() {
+    for (older, reached) in [(false, false), (false, true), (true, true)] {
+        on(older, |place| {
+            place.item(&place.phone, "before");
+            let (_, device) = place.paired();
+            let failing = place.stopped_at(new_keys(older), reached);
+            assert!(place.remove_over(&place.phone, &device, failing).is_err());
+            assert_eq!(place.is_active(&device), !reached);
+            place.phone.store.lock();
+            let fresh = place.fresh_sign_in();
+            assert_eq!(fresh.is_ok(), !older);
+            if let Ok(fresh) = fresh {
+                place.item(&fresh, "after");
+                assert_eq!(
+                    place.titles(&place.fresh_sign_in().unwrap()),
+                    ["after", "before"]
+                );
+            }
+        });
+    }
 }
 
 #[test]
 fn a_removal_that_only_loses_the_last_read_is_done() {
-    for refused in [false, true] {
-        everywhere(|place| {
+    for (older, refused) in [(false, false), (false, true), (true, false)] {
+        on(older, |place| {
+            let last = if older { CHANGE_FINISH } else { KEYS_AT_ONCE };
             let (_, device) = place.paired();
             let mut changed = false;
             let failing = place.between(move |wire, request| {
@@ -587,7 +648,7 @@ fn a_removal_that_only_loses_the_last_read_is_done() {
                         false => Err(SyncTransportError::Failed),
                     };
                 }
-                changed = path(wire, &request) == CHANGE_FINISH;
+                changed = path(wire, &request) == last;
                 wire.send(request)
             });
             let shown = place.remove_over(&place.phone, &device, failing).unwrap();
@@ -606,7 +667,7 @@ fn an_unfinished_removal_does_not_hide_the_next_one() {
     everywhere(|place| {
         let (_, first) = place.paired();
         let (_, second) = place.paired();
-        place.wire.lose_reply_once(EPOCHS);
+        place.wire.lose_reply_once(KEYS_AT_ONCE);
         assert_eq!(
             place.remove(&place.phone, &first).err(),
             Some(ObsidianError::SyncTransport)
@@ -634,7 +695,7 @@ fn another_device_that_removes_it_first_wins() {
         let taken = device.clone();
         let shown = Arc::new(Mutex::new(None));
         let kept = Arc::clone(&shown);
-        let racing = place.at_once(EPOCHS, move || {
+        let racing = place.at_once(KEYS_AT_ONCE, move || {
             let removed = helper.remove(&other, &taken).unwrap();
             *kept.lock().unwrap() = Some((other, removed));
         });
@@ -674,8 +735,24 @@ fn a_device_that_changes_its_identity_meanwhile_is_still_removed() {
     });
 }
 
-fn both_removals_finish(when: &'static str) {
-    everywhere(|place| {
+#[test]
+fn an_item_written_meanwhile_needs_no_second_login() {
+    for older in [false, true] {
+        on(older, |place| {
+            let (_, device) = place.paired();
+            let (other, _) = place.paired();
+            let helper = Arc::clone(place);
+            let racing = place.at_once(new_keys(older), move || helper.item(&other, "newer"));
+            place.remove_over(&place.phone, &device, racing).unwrap();
+            assert!(!place.is_active(&device));
+            assert_eq!(place.titles(&place.phone), ["newer"]);
+            place.fresh_sign_in().unwrap();
+        });
+    }
+}
+
+fn both_removals_finish(when: &'static str, older: bool) {
+    on(older, |place| {
         let (_, first) = place.paired();
         let (_, second) = place.paired();
         let (other, _) = place.paired();
@@ -693,7 +770,7 @@ fn both_removals_finish(when: &'static str) {
             assert_eq!(asked, Some(ObsidianError::SignInExpired));
             asked = place.remove(&place.phone, &first).err();
         }
-        let newest = when == EPOCHS;
+        let newest = !older || when == EPOCHS;
         let expected = (!newest).then_some(ObsidianError::DeviceAlreadyRemoved);
         assert_eq!(asked, expected);
         let shown_here = place.phone.store.pending_new_recovery_key().unwrap();
@@ -708,17 +785,19 @@ fn both_removals_finish(when: &'static str) {
 
 #[test]
 fn two_removals_that_meet_at_the_new_keys_both_finish() {
-    both_removals_finish(EPOCHS);
+    both_removals_finish(KEYS_AT_ONCE, false);
+    both_removals_finish(EPOCHS, true);
 }
 
 #[test]
 fn two_removals_that_meet_before_the_new_credential_both_finish() {
-    both_removals_finish(CHANGE_START);
+    both_removals_finish(CHANGE_START, false);
+    both_removals_finish(CHANGE_START, true);
 }
 
 #[test]
 fn two_removals_that_meet_at_the_new_credential_both_finish() {
-    both_removals_finish(CHANGE_FINISH);
+    both_removals_finish(CHANGE_FINISH, true);
 }
 
 #[test]
@@ -754,7 +833,7 @@ fn a_replaced_recovery_key_is_the_one_asked_for_after_an_interruption() {
         RecoveryKey::generate().unwrap(),
         RecoveryKey::generate().unwrap(),
     );
-    place.wire.lose_reply_once(CHANGE_FINISH);
+    place.wire.lose_reply_once(KEYS_AT_ONCE);
     assert_eq!(replace(&lost), (Err(SessionError::Unreachable), false));
     assert_eq!(replace(&asked), (Ok(()), true));
     drop(store);

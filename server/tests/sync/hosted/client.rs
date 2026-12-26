@@ -1,6 +1,7 @@
 mod pairing;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -22,6 +23,7 @@ const INFO: &str = "/v1/info";
 const REGISTER_START: &str = "/v1/auth/opaque/register/start";
 const LOGIN_START: &str = "/v1/auth/opaque/login/start";
 const LOGIN_FINISH: &str = "/v1/auth/opaque/login/finish";
+const KEYS_AT_ONCE: &str = "/v1/epochs/credential";
 const ACCOUNTS: &str = "/v1/accounts";
 
 type Grant = ([u8; 32], [u8; 16], &'static str);
@@ -33,6 +35,7 @@ struct ClientWire {
     server: &'static str,
     issuer: Issuer,
     mfa: bool,
+    older: AtomicBool,
     grants: Mutex<BTreeMap<String, Grant>>,
     log: Mutex<Vec<(String, bool)>>,
     loses_reply: Mutex<AfterReply>,
@@ -46,6 +49,7 @@ impl ClientWire {
             server,
             issuer,
             mfa: false,
+            older: AtomicBool::new(false),
             grants: Mutex::default(),
             log: Mutex::default(),
             loses_reply: Mutex::new(Box::new(|_| false)),
@@ -138,6 +142,13 @@ impl SyncTransport for ClientWire {
             .lock()
             .unwrap()
             .push((path.clone(), request.ticket.is_some()));
+        if path == KEYS_AT_ONCE && self.older.load(Ordering::SeqCst) {
+            return Ok(SyncResponse {
+                status: 405,
+                body: Vec::new(),
+            });
+        }
+        let asks = path == KEYS_AT_ONCE && request.body.is_empty();
         let mut headers = Vec::new();
         if !request.body.is_empty() {
             headers.push(("content-type", "application/cbor".to_owned()));
@@ -166,7 +177,7 @@ impl SyncTransport for ClientWire {
             .rt
             .block_on(send_over_http(&self.app, &request))
             .map_err(|_| SyncTransportError::Failed)?;
-        if (self.loses_reply.lock().unwrap())(&path) {
+        if !asks && (self.loses_reply.lock().unwrap())(&path) {
             return Err(SyncTransportError::Failed);
         }
         Ok(SyncResponse {
