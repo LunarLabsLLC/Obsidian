@@ -600,16 +600,13 @@ final class AppModel: ObservableObject {
 
     func sceneLeftForeground() {
         let held = typed
-        let password = phase == .browser && !busy ? signUpPassword : nil
-        let stays = signingIn && (password != nil || !session.exists)
+        let browsing = phase == .browser && errand == .finishSignUp && !busy
+        let typing = signingIn && !session.exists
         away = true
         lock()
-        guard stays else { return }
+        if browsing { phase = .browser }
+        guard typing else { return }
         typed = held
-        if password != nil {
-            signUpPassword = password
-            phase = .browser
-        }
         typedUntil = ContinuousClock.now + typedHold
         typedExpiry = Task { [weak self, typedHold] in
             try? await Task.sleep(for: typedHold)

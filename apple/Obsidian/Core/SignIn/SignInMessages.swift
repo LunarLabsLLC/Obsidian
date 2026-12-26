@@ -75,7 +75,10 @@ extension Messages {
     static func signUpFailed(_ error: Error, server: String) -> String {
         switch error {
         case ObsidianError.HostedAccountExists, ObsidianError.HostedAccountMismatch:
-            return "This Moonstead account already has a vault. This vault stays on this device, as it is."
+            return """
+            This Moonstead account already has a vault. This vault stays on this device. \
+            To sync it, use another account the next time you unlock.
+            """
         case ObsidianError.AccountBlocked, ObsidianError.SecondFactorRequired, VaultSessionError.noSecretKey:
             return describe(error, biometry: nil)
         case ObsidianError.SyncHttp(let status) where status == 429:

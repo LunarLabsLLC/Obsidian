@@ -158,11 +158,10 @@ extension AppModel {
             return
         }
         let hosted = server == builtInServerUrl()
-        await work(era, opensVault: true) { [session] () -> Result<Void, Error> in
+        await work(era) { [session] () -> Result<Void, Error> in
             Result {
-                let typed = password.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
-                if session.isLocked { try session.unlock(password: typed) }
                 let secretKey = try session.secretKey()
+                let typed = password.withUnsafeBytes { String(decoding: $0, as: UTF8.self) }
                 if hosted {
                     try session.signUpHosted(secretKey: secretKey, password: typed)
                 } else {
@@ -173,11 +172,6 @@ extension AppModel {
             }
         } then: { [weak self] result in
             guard let self, era == generation else { return }
-            guard !session.isLocked else {
-                lock()
-                return
-            }
-            claim(era)
             switch result {
             case .success:
                 createsAccount = false
@@ -185,6 +179,10 @@ extension AppModel {
             case .failure(ObsidianError.SignInExpired) where hosted, .failure(ObsidianError.SignInOver) where hosted:
                 await openBrowser(for: .finishSignUp)
             case .failure(let error):
+                switch error {
+                case ObsidianError.HostedAccountExists, ObsidianError.HostedAccountMismatch: session.cancelSignIn()
+                default: break
+                }
                 await signUpFailed(Messages.signUpFailed(error, server: server), era: era)
             }
         }
@@ -245,7 +243,7 @@ extension AppModel {
 
     private func entered(_ account: HostedAccount) async {
         if errand == .finishSignUp {
-            guard !away else {
+            guard !session.isLocked else {
                 lock()
                 return
             }

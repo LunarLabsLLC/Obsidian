@@ -301,7 +301,7 @@ final class SignInFlowTests: XCTestCase {
         XCTAssertTrue(browser.pages.isEmpty)
     }
 
-    func testLeavingTheAppWhileFinishingASignUpLocksTheVaultAndGoesOn() async {
+    func testLeavingTheAppWhileFinishingASignUpEndsOnUnlock() async {
         let vault = FakeVault()
         vault.signUpAnswers = [.SignInExpired, nil]
         let model = model(vault)
@@ -310,14 +310,59 @@ final class SignInFlowTests: XCTestCase {
             model.sceneLeftForeground()
             XCTAssertTrue(vault.locked)
             XCTAssertEqual(model.phase, .browser)
+            XCTAssertNil(model.signUpPassword)
             await model.cameBackToForeground()
         }
 
         await signedUp(model)
 
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(vault.locked, "the browser step opened the vault without its master password")
+        XCTAssertNil(model.signUpPassword)
+        XCTAssertTrue(model.signUpPending)
+
+        await model.unlock(password: password)
         XCTAssertEqual(model.phase, .open)
-        XCTAssertFalse(vault.locked)
         XCTAssertFalse(model.signUpPending)
+        XCTAssertEqual(vault.signUps.count, 2)
+        XCTAssertEqual(browser.pages.count, 2, "unlocking opened the browser again")
+    }
+
+    func testCancellingAfterLeavingTheAppStaysLocked() async {
+        let vault = FakeVault()
+        vault.signUpAnswers = [.SignInExpired]
+        let model = model(vault)
+        await model.continueWithMoonstead()
+        browser.answers = [.failure(ObsidianError.SignInCancelled)]
+        browser.during = {
+            model.sceneLeftForeground()
+            await model.cameBackToForeground()
+        }
+
+        await signedUp(model)
+
+        XCTAssertEqual(model.phase, .locked)
+        XCTAssertTrue(vault.locked)
+        XCTAssertNil(model.signUpPassword)
+        XCTAssertTrue(model.signUpPending)
+    }
+
+    func testAnAccountWithAVaultIsNamedAndNotTriedAgain() async {
+        let vault = FakeVault()
+        vault.signUpAnswers = [.HostedAccountExists]
+        let model = model(vault)
+        await model.continueWithMoonstead()
+        let cancelled = vault.signInsCancelled
+
+        await signedUp(model)
+
+        XCTAssertEqual(
+            model.failure,
+            "This Moonstead account already has a vault. This vault stays on this device. "
+                + "To sync it, use another account the next time you unlock."
+        )
+        XCTAssertGreaterThan(vault.signInsCancelled, cancelled, "the next unlock would use the same account")
+        XCTAssertTrue(model.signUpPending)
     }
 
     func testAReturnInTheBackgroundNeverOpensTheVault() async {
