@@ -20,6 +20,7 @@ const CHECK: &str = "/v1/auth/opaque/check";
 const REGISTRY: &str = "/v1/registry";
 const MAILBOXES: &str = "/v1/mailboxes";
 const REVEALS: &str = "/v1/pairing/reveals/";
+const ASKS: &str = "asks for the route";
 const TTL_MS: u64 = 600_000;
 
 type Sent = Result<SyncResponse, SyncTransportError>;
@@ -356,7 +357,7 @@ fn on(older: bool, check: impl Fn(&Arc<Place>) + Sync) {
 
 fn path(wire: &ClientWire, request: &SyncRequest) -> String {
     match request.url.strip_prefix(wire.server).unwrap() {
-        KEYS_AT_ONCE if request.body.is_empty() => "asks for the route".to_owned(),
+        KEYS_AT_ONCE if request.body.is_empty() => ASKS.to_owned(),
         path => path.to_owned(),
     }
 }

@@ -18,7 +18,7 @@ use crate::{
     ensure_history_span, ensure_snapshot_capacity,
 };
 
-use crate::account_keys::Landing;
+use crate::account_keys::NextCredential;
 use crate::cbor::encode;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
@@ -809,7 +809,7 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
     ) -> Result<bool, SessionError> {
-        let landed = self.resume_landing(client, store, &mut Landing::Alone)?;
+        let landed = self.resume_landing(client, store, &mut None)?;
         if landed {
             self.complete_key_rotation(client, store, rotation)?;
         }
@@ -820,7 +820,7 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
-        landing: &mut Landing<'_, '_>,
+        with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<bool, SessionError> {
         let Some(pending) = store.pending_linked_epoch()? else {
             return Ok(false);
@@ -830,12 +830,11 @@ impl<T: Transport> Session<T> {
             return Ok(true);
         }
         for _ in 0..MAX_SYNC_ATTEMPTS {
-            let superseded = pending.superseded_in(&self.verified_state(client, store)?)?;
-            if superseded || matches!(landing, Landing::Never) {
+            if pending.superseded_in(&self.verified_state(client, store)?)? {
                 store.discard_linked_epoch()?;
                 return Ok(false);
             }
-            let (resent, response) = self.send_epoch(client, store, landing)?;
+            let (resent, response) = self.send_epoch(client, store, with)?;
             match response.status {
                 200 | 201 => {
                     resent.accept(client, &response.body)?;
@@ -856,8 +855,7 @@ impl<T: Transport> Session<T> {
         sign_in: Option<DeviceId>,
         revoke: Option<DeviceId>,
     ) -> Result<(), SessionError> {
-        let landing = &mut Landing::Alone;
-        self.land_keys(client, store, rotation, (sign_in, revoke), landing)?;
+        self.land_keys(client, store, rotation, (sign_in, revoke), &mut None)?;
         self.complete_key_rotation(client, store, rotation)
     }
 
@@ -867,10 +865,10 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
         (sign_in, revoke): (Option<DeviceId>, Option<DeviceId>),
-        landing: &mut Landing<'_, '_>,
+        with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<(), SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
-            if self.resume_landing(client, store, landing)? {
+            if self.resume_landing(client, store, with)? {
                 return Ok(());
             }
             let known = sign_in.filter(|device| store.active_devices().contains(device));
@@ -880,7 +878,7 @@ impl<T: Transport> Session<T> {
             }
             self.pin_owned_orgs(client, store)?;
             EpochRotation::stage(client, store, rotation, sign_in, revoke)?;
-            let (prepared, response) = self.send_epoch(client, store, landing)?;
+            let (prepared, response) = self.send_epoch(client, store, with)?;
             match response.status {
                 200 | 201 => return Ok(prepared.accept(client, &response.body)?),
                 status if status >= 500 => return Err(refused(&response)),
@@ -894,23 +892,24 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &Client,
         store: &VaultStore,
-        landing: &mut Landing<'_, '_>,
+        with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<(EpochRotation, HttpResponse), SessionError> {
-        let credential = match landing {
-            Landing::With(next) => {
-                let (root_key, epoch) = store.next_account_root_key(next.credential)?;
-                Some(self.finish_credential(next, (&root_key, epoch))?)
-            }
-            _ => None,
-        };
-        let rotation = EpochRotation::resume(client, store, credential, stamp()?)?;
-        let response = self.send(HttpRequest::from_client(rotation.request()))?;
-        if let Landing::With(next) = landing {
+        if let Some(next) = with {
+            let (root_key, epoch) = store.next_account_root_key(next.credential)?;
+            let credential = self.finish_credential(next, (&root_key, epoch))?;
+            let rotation = EpochRotation::resume(client, store, Some(credential), stamp()?)?;
+            let response = self.send(HttpRequest::from_client(rotation.request()))?;
             next.stored = matches!(response.status, 200 | 201);
             if credential_refused(&response) {
                 return Err(SyncError::WrongCredential.into());
             }
+            if !matches!(response.status, 404 | 405) {
+                return Ok((rotation, response));
+            }
+            *with = None;
         }
+        let rotation = EpochRotation::resume(client, store, None, stamp()?)?;
+        let response = self.send(HttpRequest::from_client(rotation.request()))?;
         Ok((rotation, response))
     }
 

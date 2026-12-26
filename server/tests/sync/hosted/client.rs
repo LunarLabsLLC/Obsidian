@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
+use axum::extract::connect_info::MockConnectInfo;
 use obsidian_crypto::sha256;
 use obsidian_ffi::{
     AccountCreated, HostedAccount, HostedSignIn, ObsidianError, ObsidianStore, PasswordProfile,
@@ -12,10 +13,12 @@ use obsidian_ffi::{
     built_in_server_url, check_server, format_recovery_kit_qr,
 };
 use obsidian_server::config::TwoStepMinimum;
+use obsidian_server::older_router;
 use obsidian_sync::hosted::{HOSTED_RETURN_URL, HOSTED_SERVER, HOSTED_TOKEN_URL};
 use tokio::runtime::Handle;
 
 use super::*;
+use crate::common::PROXY;
 
 const MASTER_PASSWORD: &[u8] = b"correct horse battery staple";
 const VECTORS: &str = include_str!("../../../../spec/vectors/identity/hosted-token.json");
@@ -23,7 +26,7 @@ const INFO: &str = "/v1/info";
 const REGISTER_START: &str = "/v1/auth/opaque/register/start";
 const LOGIN_START: &str = "/v1/auth/opaque/login/start";
 const LOGIN_FINISH: &str = "/v1/auth/opaque/login/finish";
-const KEYS_AT_ONCE: &str = "/v1/epochs/credential";
+const KEYS_AT_ONCE: &str = "/v1/key-changes";
 const ACCOUNTS: &str = "/v1/accounts";
 
 type Grant = ([u8; 32], [u8; 16], &'static str);
@@ -32,6 +35,7 @@ type AfterReply = Box<dyn FnMut(&str) -> bool + Send>;
 struct ClientWire {
     rt: Handle,
     app: Router,
+    older_app: Router,
     server: &'static str,
     issuer: Issuer,
     mfa: bool,
@@ -46,6 +50,7 @@ impl ClientWire {
         Arc::new(Self {
             rt: h.rt.handle().clone(),
             app: h.server.app.clone(),
+            older_app: older_router(h.server.state.clone()).layer(MockConnectInfo(PROXY)),
             server,
             issuer,
             mfa: false,
@@ -142,12 +147,6 @@ impl SyncTransport for ClientWire {
             .lock()
             .unwrap()
             .push((path.clone(), request.ticket.is_some()));
-        if path == KEYS_AT_ONCE && self.older.load(Ordering::SeqCst) {
-            return Ok(SyncResponse {
-                status: 405,
-                body: Vec::new(),
-            });
-        }
         let asks = path == KEYS_AT_ONCE && request.body.is_empty();
         let mut headers = Vec::new();
         if !request.body.is_empty() {
@@ -173,9 +172,13 @@ impl SyncTransport for ClientWire {
             headers,
             body: request.body,
         };
+        let app = match self.older.load(Ordering::SeqCst) {
+            true => &self.older_app,
+            false => &self.app,
+        };
         let response = self
             .rt
-            .block_on(send_over_http(&self.app, &request))
+            .block_on(send_over_http(app, &request))
             .map_err(|_| SyncTransportError::Failed)?;
         if !asks && (self.loses_reply.lock().unwrap())(&path) {
             return Err(SyncTransportError::Failed);

@@ -304,7 +304,7 @@ impl EpochRotation {
         let epoch = Self::body(&pending)?;
         let (path, body) = match credential {
             Some(credential) => (
-                "/epochs/credential",
+                "/key-changes",
                 encode(&KeyChangeRequest {
                     epoch: ByteBuf::from(epoch),
                     credential,

@@ -331,3 +331,124 @@ fn both_orders_end_the_same_logins_and_leave_the_same_audit_trail() {
         }
     });
 }
+
+fn answered(status: u16, error: &str) -> Sent {
+    let error = error.to_owned();
+    Ok(SyncResponse {
+        status,
+        body: encode(&obsidian_sync::auth::ErrorBody { error }),
+    })
+}
+
+fn withheld_keys_are_never_given_up(older: bool) {
+    on(older, |place| {
+        place.item(&place.phone, "before");
+        let (_, device) = place.paired();
+        let held: Arc<Mutex<Option<SyncRequest>>> = Arc::default();
+        let kept = Arc::clone(&held);
+        let withholding = place.between(move |wire, request| {
+            if path(wire, &request) == new_keys(older) {
+                *kept.lock().unwrap() = Some(request);
+                return Err(SyncTransportError::Failed);
+            }
+            wire.send(request)
+        });
+        assert_eq!(
+            place.remove_over(&place.phone, &device, withholding).err(),
+            Some(ObsidianError::SyncTransport)
+        );
+        let lying = place.between(|wire, request| match path(wire, &request).as_str() {
+            LOGIN_FINISH => answered(401, "unauthorized"),
+            _ => wire.send(request),
+        });
+        assert_eq!(
+            place.remove_over(&place.phone, &device, lying).err(),
+            Some(ObsidianError::PasswordChangedElsewhere)
+        );
+        assert!(!place.is_active(&device));
+        let before = place.stored();
+        let late = held.lock().unwrap().take().unwrap();
+        assert!(place.wire.send(late).unwrap().status >= 400);
+        assert_eq!(place.stored(), before);
+
+        let phone = &place.phone.store;
+        assert!(phone.pending_new_recovery_key().unwrap().is_some());
+        assert_eq!(place.titles(&place.phone), ["before"]);
+        assert_eq!(
+            place.remove(&place.phone, &device).err(),
+            Some(ObsidianError::DeviceAlreadyRemoved)
+        );
+        assert_eq!(phone.sign_in_behind(), Ok(None));
+        assert_eq!(place.titles(&place.fresh_sign_in().unwrap()), ["before"]);
+    });
+}
+
+#[test]
+fn a_withheld_request_and_a_forged_refusal_never_cost_the_new_keys() {
+    withheld_keys_are_never_given_up(false);
+}
+
+#[test]
+fn withheld_keys_and_a_forged_refusal_on_an_older_server_never_cost_them() {
+    withheld_keys_are_never_given_up(true);
+}
+
+#[test]
+fn an_unclear_answer_about_the_route_never_leads_to_the_old_order() {
+    everywhere(|place| {
+        for status in [429, 500, 502, 503] {
+            let (_, device) = place.paired();
+            place.wire.paths();
+            let unclear = place.between(move |wire, request| match path(wire, &request).as_str() {
+                ASKS => answered(status, "unclear"),
+                _ => wire.send(request),
+            });
+            place.remove_over(&place.phone, &device, unclear).unwrap();
+            let paths = place.wire.paths();
+            assert!(paths.iter().any(|sent| sent == KEYS_AT_ONCE), "{status}");
+            for old in [EPOCHS, CHANGE_FINISH] {
+                assert!(!paths.iter().any(|sent| sent == old), "{status} {old}");
+            }
+        }
+    });
+}
+
+#[test]
+fn an_older_server_is_asked_but_never_sent_the_new_request() {
+    on(true, |place| {
+        let (_, device) = place.paired();
+        place.wire.paths();
+        place.remove(&place.phone, &device).unwrap();
+        let paths = place.wire.paths();
+        let times = paths.iter().filter(|sent| *sent == KEYS_AT_ONCE).count();
+        assert_eq!(times, 1);
+    });
+}
+
+#[test]
+fn a_server_that_only_refuses_the_request_itself_gets_the_old_order() {
+    on(true, |place| {
+        for status in [404, 405] {
+            let (_, device) = place.paired();
+            place.wire.paths();
+            let late = place.between(move |wire, request| match path(wire, &request).as_str() {
+                ASKS => answered(401, "unauthorized"),
+                KEYS_AT_ONCE if status == 405 => answered(status, "method-not-allowed"),
+                KEYS_AT_ONCE => {
+                    let answer = wire.send(request);
+                    assert_eq!(answer.as_ref().unwrap().status, status);
+                    answer
+                }
+                _ => wire.send(request),
+            });
+            place.remove_over(&place.phone, &device, late).unwrap();
+            assert!(!place.is_active(&device));
+            let paths = place.wire.paths();
+            for once in [CHANGE_START, EPOCHS, CHANGE_FINISH] {
+                let times = paths.iter().filter(|sent| *sent == once).count();
+                assert_eq!(times, 1, "{status} {once}");
+            }
+            place.fresh_sign_in().unwrap();
+        }
+    });
+}

@@ -916,6 +916,15 @@ impl Server {
         Self::open(&listen.to_string(), public_url, database_url, false, &[])
     }
 
+    fn older_behind(public_url: &str, database_url: Option<String>) -> Self {
+        let listen = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let older = [("OBSIDIAN_DEBUG_OLDER_ROUTES", "1".to_owned())];
+        Self::open(&listen.to_string(), public_url, database_url, false, &older)
+    }
+
     fn launch_on(
         address: &str,
         database_url: Option<String>,
@@ -3548,7 +3557,7 @@ fn put_credential(server: &Server, account: &[u8], (record, slot): &ServerCreden
 
 fn revoked_during_a_password_change(database_url: Option<String>, repaired_here: bool) {
     let proxy = CommitDrop::start("/v1/epochs");
-    let server = &Server::behind(&proxy.url, database_url);
+    let server = &Server::older_behind(&proxy.url, database_url);
     proxy.front(server);
     let (a, b, secret_key, account) = linked_pair(server);
     let id = data_encoding::HEXLOWER.decode(account.as_bytes()).unwrap();
@@ -3735,7 +3744,7 @@ fn a_removal_dropped_by_a_password_change_is_reported_on_postgres() {
 
 fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/epochs");
-    let server = Server::behind(&proxy.url, database_url);
+    let server = Server::older_behind(&proxy.url, database_url);
     proxy.front(&server);
     let (a, b, secret_key, account) = linked_pair(&server);
     let file = a.root.join("replaced-kit.txt");
@@ -5304,7 +5313,7 @@ fn a_server_older_than_this_client_is_named_as_the_thing_to_update() {
     );
 }
 
-const KEYS_AT_ONCE: &str = "/v1/epochs/credential";
+const KEYS_AT_ONCE: &str = "/v1/key-changes";
 
 struct CommitDrop {
     url: String,
@@ -5447,11 +5456,8 @@ fn forward_proxy_request(
     }
     let hidden =
         method == "GET" && path.ends_with(path_suffix) && drop_at.load(Ordering::SeqCst) != 0;
-    let older = path_suffix == "/v1/epochs" && path.ends_with(KEYS_AT_ONCE);
     let request_line = if hidden {
         request_line.replace(path_suffix, "/v1/unknown")
-    } else if older {
-        request_line.replace(KEYS_AT_ONCE, "/v1/unknown")
     } else {
         request_line.clone()
     };

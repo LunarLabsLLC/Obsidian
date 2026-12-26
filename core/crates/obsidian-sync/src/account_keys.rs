@@ -70,12 +70,6 @@ pub(crate) struct NextCredential<'a> {
     pub(crate) stored: bool,
 }
 
-pub(crate) enum Landing<'l, 'a> {
-    Alone,
-    With(&'l mut NextCredential<'a>),
-    Never,
-}
-
 pub struct KeyChange<'a> {
     pub credential: AccountCredential<'a>,
     pub recovery: RotationRecovery<'a>,
@@ -262,7 +256,7 @@ impl<T: Transport> Session<T> {
     fn takes_both_at_once(&mut self, server: &str) -> Result<bool, SessionError> {
         let response = self.send(HttpRequest {
             method: HttpMethod::Post,
-            url: format!("{server}/v1/epochs/credential"),
+            url: format!("{server}/v1/key-changes"),
             headers: Vec::new(),
             body: Vec::new(),
         })?;
@@ -305,7 +299,7 @@ impl<T: Transport> Session<T> {
             }
             let login = match self.login(&server, account, change.credential, ticket.take()) {
                 Err(SessionError::Sync(SyncError::WrongCredential)) => {
-                    if self.resume_landing(client, store, &mut Landing::Never)? {
+                    if self.resume_landing(client, store, &mut None)? {
                         let removed = store.pending_revocation()?;
                         store.set_sign_in_behind(Some(SignInBehind { removed }))?;
                         self.complete_key_rotation(client, store, rotation)?;
@@ -334,11 +328,8 @@ impl<T: Transport> Session<T> {
             };
             let landed = if pending || change.wanted(store, server_epoch) {
                 let revoke = change.revokes(store).or(change.revoke);
-                let landing = &mut match at_once {
-                    true => Landing::With(&mut next),
-                    false => Landing::Alone,
-                };
-                match self.land_keys(client, store, rotation, (sign_in, revoke), landing) {
+                let mut with = at_once.then_some(&mut next);
+                match self.land_keys(client, store, rotation, (sign_in, revoke), &mut with) {
                     Ok(()) => true,
                     Err(
                         SessionError::Contended
