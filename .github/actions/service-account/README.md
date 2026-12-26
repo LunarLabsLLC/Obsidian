@@ -19,6 +19,40 @@ Reads named values from a vault as an Obsidian service account and sets them as 
 
 `version` picks another Obsidian release. 1.1.0 is the first one that works.
 
+## Other CI systems
+
+`read.sh` also runs one command with the values in its environment. It needs bash, curl and [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on Linux x86_64. Copy the script from a commit you reviewed into your repository, make it executable, and give it the same inputs as variables.
+
+Shipyard. Add `OBSIDIAN_CREDENTIAL` and `OBSIDIAN_PASSWORD` as secrets of the project:
+
+```yaml
+deploy:
+  secrets: [OBSIDIAN_CREDENTIAL, OBSIDIAN_PASSWORD]
+  env:
+    OBSIDIAN_GRANT: 00112233445566778899aabbccddeeff
+    OBSIDIAN_ISSUER_IDENTITY: ci/obsidian-issuer.identity
+    OBSIDIAN_ISSUER_FINGERPRINT: <64 hex characters>
+    OBSIDIAN_SECRETS: DEPLOY_TOKEN=obsidian://CI/Deploy/password
+  steps:
+    - uses: shipyard/checkout@v1
+    - run: ci/read.sh ./deploy.sh
+```
+
+Forgejo Actions:
+
+```yaml
+- run: ci/read.sh ./deploy.sh
+  env:
+    OBSIDIAN_CREDENTIAL: ${{ secrets.OBSIDIAN_CREDENTIAL }}
+    OBSIDIAN_PASSWORD: ${{ secrets.OBSIDIAN_PASSWORD }}
+    OBSIDIAN_GRANT: 00112233445566778899aabbccddeeff
+    OBSIDIAN_ISSUER_IDENTITY: ci/obsidian-issuer.identity
+    OBSIDIAN_ISSUER_FINGERPRINT: <64 hex characters>
+    OBSIDIAN_SECRETS: DEPLOY_TOKEN=obsidian://CI/Deploy/password
+```
+
+The command starts only when every value was read. Other steps do not get the values, and the log does not mask them, so the command must not print them. Shipyard gives the credential and password to every step of that job, so keep other steps out of it.
+
 ## Setup
 
 1. On a trusted machine, make a separate account for CI on the same server. Use a long random password.
