@@ -85,6 +85,10 @@ impl OrgRecoveryKeyStatement {
         self.seq
     }
 
+    pub fn next_seq(current: Option<&Self>) -> Option<u64> {
+        current.map_or(Some(1), |current| current.seq.checked_add(1))
+    }
+
     pub fn hash(&self) -> [u8; KEY_LEN] {
         sha256(&self.to_cbor())
     }

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 
 use super::account::Keyring;
+use super::org_pin::{MAX_ORG_PINS, org_owner_keys};
 use super::sync::{SyncRecord, SyncRecordState, verify_records};
 use super::{Change, EMERGENCY_KEYS_SLOT, EMERGENCY_PINS_SLOT, VaultStore, db};
 use crate::cbor::{decode_canonical, encode};
@@ -23,7 +24,8 @@ use crate::{
 
 pub const MAX_EMERGENCY_PINS: usize = 16;
 const MAX_PINS_LEN: usize = 256 * 1024;
-const MAX_RETAINED_LEN: usize = 16 * 1024;
+pub(super) const MAX_RETAINED_KEYS: usize = MAX_EMERGENCY_PINS + MAX_ORG_PINS;
+pub(super) const MAX_RETAINED_LEN: usize = 32 * 1024;
 const PINS_VERSION: u64 = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,7 +164,9 @@ impl VaultStore {
         if grant.contact_fingerprint() != stored.contact_fp {
             return Err(VaultError::StaleGrant);
         }
-        let contact_keys = self.contact_keys(stored.contact_fp)?;
+        let contact_keys = self
+            .held_identity(stored.contact_fp)?
+            .ok_or(VaultError::StaleGrant)?;
         let (_, contact, _) =
             Pin::trust_on_first_use(&DirectoryEntry::first(account, &contact_keys))?;
         let keys = grant
@@ -216,19 +220,37 @@ impl VaultStore {
         obsidian_account::AccountId(self.registry.account().0)
     }
 
-    fn contact_keys(&self, wanted: Fingerprint) -> Result<IdentityKeys, VaultError> {
+    pub(super) fn held_identity(
+        &self,
+        wanted: Fingerprint,
+    ) -> Result<Option<IdentityKeys>, VaultError> {
         let current = self.identity_keys()?;
         if fingerprint(&current) == wanted {
-            return Ok(current);
+            return Ok(Some(current));
         }
         for (_, keyring) in
             open_retained(&self.connection, &self.user_key, self.registry.account())?
         {
             if fingerprint_of(&keyring)? == wanted {
-                return keyring.identity_keys();
+                return keyring.identity_keys().map(Some);
             }
         }
-        Err(VaultError::StaleGrant)
+        Ok(None)
+    }
+
+    pub(super) fn keep_identities_for_orgs(
+        &self,
+        org_owners: Vec<Fingerprint>,
+    ) -> Result<Change, VaultError> {
+        let retained = retained_slot(
+            &self.connection,
+            &self.user_key,
+            self.registry.account(),
+            None,
+            &wanted_keys(&read_pins(&self.connection)?, org_owners),
+            &self.user_key,
+        )?;
+        Ok(slot_change(EMERGENCY_KEYS_SLOT, retained))
     }
 
     fn write_pins(&mut self, mut pins: Vec<EmergencyPin>) -> Result<(), VaultError> {
@@ -245,7 +267,7 @@ impl VaultStore {
             &self.user_key,
             self.registry.account(),
             None,
-            &pins,
+            &wanted_keys(&pins, org_owner_keys(&self.connection, &self.registry)?),
             &self.user_key,
         )?;
         self.apply(vec![
@@ -264,7 +286,10 @@ impl VaultStore {
             &self.user_key,
             self.registry.account(),
             Some((self.registry.epoch(), &self.keyring)),
-            &read_pins(connection)?,
+            &wanted_keys(
+                &read_pins(connection)?,
+                org_owner_keys(connection, &self.registry)?,
+            ),
             next,
         )?;
         match retained {
@@ -416,7 +441,13 @@ pub(super) fn open_items(
     Ok(items)
 }
 
-fn fingerprint(keys: &IdentityKeys) -> Fingerprint {
+fn wanted_keys(pins: &[EmergencyPin], org_owners: Vec<Fingerprint>) -> Vec<Fingerprint> {
+    let mut wanted: Vec<_> = pins.iter().map(|pin| pin.contact_fp).collect();
+    wanted.extend(org_owners);
+    wanted
+}
+
+pub(super) fn fingerprint(keys: &IdentityKeys) -> Fingerprint {
     keys.public_at(Suite::Two.id()).fingerprint()
 }
 
@@ -424,7 +455,7 @@ fn fingerprint_of(keyring: &Keyring) -> Result<Fingerprint, VaultError> {
     Ok(fingerprint(&keyring.identity_keys()?))
 }
 
-fn slot_change(name: &'static str, bytes: Option<Vec<u8>>) -> Change {
+pub(super) fn slot_change(name: &'static str, bytes: Option<Vec<u8>>) -> Change {
     match bytes {
         Some(bytes) => Change::Slot(name, bytes),
         None => Change::DeleteSlot(name),
@@ -436,21 +467,29 @@ fn retained_slot(
     user_key: &SymmetricKey,
     account: AccountId,
     retiring: Option<(u64, &Keyring)>,
-    pins: &[EmergencyPin],
+    wanted: &[Fingerprint],
     seal_under: &SymmetricKey,
 ) -> Result<Option<Vec<u8>>, VaultError> {
     let mut candidates = open_retained(connection, user_key, account)?;
     if let Some((epoch, keyring)) = retiring {
         candidates.push((epoch, keyring.for_emergency_retention()?));
     }
-    let mut keys: Vec<WireRetainedKey> = Vec::new();
+    let mut kept = BTreeMap::new();
     for (epoch, keyring) in candidates {
         let fingerprint = fingerprint_of(&keyring)?;
-        if keys.iter().any(|kept| kept.epoch == epoch)
-            || !pins.iter().any(|pin| pin.contact_fp == fingerprint)
-        {
-            continue;
+        if let Some(rank) = wanted.iter().position(|key| *key == fingerprint) {
+            kept.entry(epoch).or_insert((rank, keyring));
         }
+    }
+    while kept.len() > MAX_RETAINED_KEYS {
+        let last = kept.iter().max_by_key(|(_, (rank, _))| *rank);
+        let Some(epoch) = last.map(|(epoch, _)| *epoch) else {
+            break;
+        };
+        kept.remove(&epoch);
+    }
+    let mut keys: Vec<WireRetainedKey> = Vec::new();
+    for (epoch, (_, keyring)) in kept {
         let sealed =
             keyring.seal_as(seal_under, &WrapContext::RetainedKeyring { account, epoch })?;
         keys.push(WireRetainedKey {
@@ -459,7 +498,6 @@ fn retained_slot(
             nonce: ByteArray::new(*sealed.nonce.as_bytes()),
         });
     }
-    keys.sort_by_key(|key| key.epoch);
     Ok((!keys.is_empty()).then(|| {
         encode(&WireRetained {
             v: PINS_VERSION,
@@ -478,7 +516,7 @@ fn open_retained(
     };
     let wire: WireRetained = decode_canonical(&bytes, MAX_RETAINED_LEN)?;
     if wire.v != PINS_VERSION
-        || wire.keys.len() > MAX_EMERGENCY_PINS
+        || wire.keys.len() > MAX_RETAINED_KEYS
         || wire
             .keys
             .windows(2)
@@ -1003,6 +1041,59 @@ pub(super) mod tests {
             stale.receive_registry(&at_grant).err(),
             Some(VaultError::Rollback)
         );
+    }
+
+    #[test]
+    fn a_grant_and_an_owned_organization_each_keep_the_replaced_keys_they_need() {
+        use obsidian_keys::{OrgId, OrgPolicy, OrgRoster, PolicyRules};
+        let key = FixedKey::fixed();
+        let owner = owner(&key);
+        let org = OrgId([7; 16]);
+        let rules = PolicyRules {
+            mfa_required: false,
+            external_sharing: false,
+        };
+        for handed_over_first in [true, false] {
+            let mut contact = party(&key);
+            let store = &mut contact.store;
+            let recovery_key = store.create_recovery_key().unwrap();
+            store.mark_recovery_key_displayed().unwrap();
+            let (keys, first) = (store.identity_keys().unwrap(), entry(store));
+            let roster = OrgRoster::create(org, "Acme", (&keys, &first)).unwrap();
+            let policy = OrgPolicy::sign(org, 1, rules, (&keys, &first)).unwrap();
+            store
+                .receive_org(org, None, &roster, policy.clone(), None)
+                .unwrap();
+            accept(store, &owner.party.store);
+            let grant = grant(&owner, store);
+            store
+                .rotate_keys(Rotation {
+                    recovery: RotationRecovery::Entered(&recovery_key),
+                    device_key: Some(&key),
+                    password: None,
+                })
+                .unwrap();
+            let hand_over = |store: &mut VaultStore| {
+                let handover = store
+                    .sign_org_handover(&roster, &policy, None, None)
+                    .unwrap()
+                    .unwrap();
+                let next = roster.hand_over(&policy, None, &handover).unwrap();
+                store
+                    .receive_org(org, None, &next, handover.policy().clone(), None)
+                    .unwrap();
+            };
+            if handed_over_first {
+                hand_over(store);
+                assert!(release(store, &owner, &grant).is_ok());
+                store.forget_emergency_grant(grant.id()).unwrap();
+            } else {
+                store.forget_emergency_grant(grant.id()).unwrap();
+                hand_over(store);
+            }
+            let retained = db::slot(&store.connection, EMERGENCY_KEYS_SLOT).unwrap();
+            assert!(retained.is_none());
+        }
     }
 
     #[test]

@@ -875,6 +875,7 @@ impl<T: Transport> Session<T> {
             if known.is_some_and(|device| !store.active_devices().contains(&device)) {
                 return Err(SessionError::Contended);
             }
+            self.pin_owned_orgs(client, store)?;
             let prepared =
                 EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
             let response = self.send(HttpRequest::from_client(prepared.request()))?;

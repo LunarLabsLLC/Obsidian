@@ -15,14 +15,16 @@ use crate::{
     EMERGENCY_GRANT_KIND, EMERGENCY_GRANT_LABEL, EmergencyGrant, EmergencyGrantId, ITEM_KEY_LABEL,
     ITEM_RECORD_LABEL, IdentityKeys, IssuerHead, ItemKey, ItemRecord, KeyError,
     MAX_WAITING_PERIOD_SECS, MEMBERSHIP_LABEL, MIN_WAITING_PERIOD_SECS, MembershipChange,
-    MembershipEntry, MembershipHead, MembershipLog, ORG_RECOVERY_ENROLMENT_KIND,
-    ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_KEY_STATEMENT_KIND,
-    ORG_RECOVERY_KEY_STATEMENT_LABEL, ORG_RECOVERY_REVOCATION_KIND, ORG_RECOVERY_REVOCATION_LABEL,
-    OrgId, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryKey, OrgRecoveryKeyStatement,
-    OrgRecoveryRevocation, OrgRoster, Pin, PublishedOrgRecoveryKey, RekeyJob, Role,
-    SERVICE_ACCOUNT_LABEL, SERVICE_WRITE_LABEL, SHARE_LABEL, ServiceAccount, ServiceAccountGrant,
-    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ServiceWrite, ServiceWriteId,
-    ShareGrant, VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
+    MembershipEntry, MembershipHead, MembershipLog, ORG_GENESIS_LABEL, ORG_POLICY_LABEL,
+    ORG_RECOVERY_ENROLMENT_KIND, ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND,
+    ORG_RECOVERY_KEY_STATEMENT_KIND, ORG_RECOVERY_KEY_STATEMENT_LABEL,
+    ORG_RECOVERY_REVOCATION_KIND, ORG_RECOVERY_REVOCATION_LABEL, OrgId, OrgOwnerHandover,
+    OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryKey,
+    OrgRecoveryKeyStatement, OrgRecoveryRevocation, OrgRoster, Pin, PolicyRules,
+    PublishedOrgRecoveryKey, RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SERVICE_WRITE_LABEL,
+    SHARE_LABEL, ServiceAccount, ServiceAccountGrant, ServiceAccountSpec, ServiceRole,
+    ServiceScope, ServiceTokenId, ServiceWrite, ServiceWriteId, ShareGrant, VAULT_KEY_LABEL,
+    VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
@@ -1451,7 +1453,173 @@ fn org_recovery_key_statement() -> Value {
     })
 }
 
-fn build() -> [(&'static str, Value); 11] {
+struct PublishedOrg {
+    owner: &'static str,
+    roster: OrgRoster,
+    policy: OrgPolicy,
+    statement: OrgRecoveryKeyStatement,
+}
+
+impl PublishedOrg {
+    fn json(&self) -> Value {
+        json!({
+            "owner": self.owner,
+            "roster_hex": hex::encode(self.roster.to_cbor()),
+            "policy_hex": hex::encode(self.policy.to_cbor()),
+            "statement_hex": hex::encode(self.statement.to_cbor()),
+        })
+    }
+
+    fn sign(&self, current: &IdentityKeys, next: &IdentityKeys) -> OrgOwnerHandover {
+        OrgOwnerHandover::sign(
+            &self.roster,
+            &self.policy,
+            Some(&self.statement),
+            Some(self.statement.key()),
+            (current, next),
+        )
+        .unwrap()
+    }
+
+    fn accept(&self, owner: &'static str, handover: &OrgOwnerHandover) -> Self {
+        Self {
+            owner,
+            roster: self
+                .roster
+                .hand_over(&self.policy, Some(&self.statement), handover)
+                .unwrap(),
+            policy: handover.policy().clone(),
+            statement: handover.recovery_key().unwrap().clone(),
+        }
+    }
+}
+
+fn with_field(encoded: &[u8], name: &str, field: ciborium::Value) -> Vec<u8> {
+    let mut value: ciborium::Value = ciborium::from_reader(encoded).unwrap();
+    let fields = value.as_map_mut().unwrap();
+    match fields
+        .iter_mut()
+        .find(|(key, _)| key.as_text() == Some(name))
+    {
+        Some((_, held)) => *held = field,
+        None => fields.push((name.into(), field)),
+    }
+    encode(&value)
+}
+
+fn without_field(encoded: &[u8], name: &str) -> Vec<u8> {
+    let mut value: ciborium::Value = ciborium::from_reader(encoded).unwrap();
+    value
+        .as_map_mut()
+        .unwrap()
+        .retain(|(key, _)| key.as_text() != Some(name));
+    encode(&value)
+}
+
+fn org_owner() -> Value {
+    let (first, second, third) = (identity(0x21), identity(0x23), identity(0x25));
+    let other = identity(0x41);
+    let entry = DirectoryEntry::first(ALICE, &first);
+    let rules = PolicyRules {
+        mfa_required: true,
+        external_sharing: false,
+    };
+    let ork = org_recovery_key(ORK_SEED);
+    let created = PublishedOrg {
+        owner: "first",
+        roster: OrgRoster::create(ORG, "Acme", (&first, &entry)).unwrap(),
+        policy: OrgPolicy::sign(ORG, 1, rules, (&first, &entry)).unwrap(),
+        statement: OrgRecoveryKeyStatement::sign(ork.public(), 1, (&first, &entry)).unwrap(),
+    };
+    let to_second = created.sign(&first, &second);
+    let once = created.accept("second", &to_second);
+    let to_third = once.sign(&second, &third);
+    let twice = once.accept("third", &to_third);
+
+    let next = to_second.entry();
+    let bytes = ciborium::Value::Bytes;
+    let chain = |entries: &[Vec<u8>]| {
+        let entries = entries.iter().cloned().map(bytes).collect();
+        with_field(
+            &created.roster.to_cbor(),
+            "handovers",
+            ciborium::Value::Array(entries),
+        )
+    };
+    let relinked = |label: &str, signer: &IdentityKeys| {
+        let link = signer.signing().sign(&labelled(label, &next.body()));
+        with_field(&next.to_cbor(), "cont", bytes(link.to_bytes().to_vec()))
+    };
+    let elsewhere = DirectoryEntry::first(CAROL, &other)
+        .rotate(&other, &second)
+        .unwrap();
+    let back = next.rotate(&second, &first).unwrap();
+    let refused = |name: &str, error: &str, raw: Vec<u8>| json!({"name": name, "error": error, "raw_hex": hex::encode(raw)});
+
+    let handover = to_second.to_cbor();
+    let policy = |policy: Result<OrgPolicy, KeyError>| {
+        with_field(&handover, "policy", bytes(policy.unwrap().to_cbor()))
+    };
+    let statement = |ork: &OrgRecoveryKey, seq, signer| {
+        let statement = OrgRecoveryKeyStatement::sign(ork.public(), seq, signer).unwrap();
+        with_field(&handover, "recovery_key", bytes(statement.to_cbor()))
+    };
+    let (by_first, by_second) = ((&first, &entry), (&second, next));
+    let looser = PolicyRules {
+        mfa_required: false,
+        ..rules
+    };
+    json!({
+        "description": "Organization owner key handover. The roster is canonical CBOR {v, owner, genesis, handovers?}: owner is the key directory entry the genesis names, and handovers lists the later entries of that same directory chain, oldest first, left out when empty. Each entry carries cont, the signature by the key before it over continuity_label || body, exactly as in directory.json, so no new signature exists. seq rises by one per entry, no fingerprint repeats, and only the newest key speaks for the organization. A handover is canonical CBOR {v, entry, policy, recovery_key?}: the next entry, the current policy signed again by the new key with seq + 1 and the previous hash, and a recovery key statement signed by the new key: the current key or another one with seq + 1, or seq 1 if none was signed before. Without recovery_key the organization has no recovery key afterwards. published lists what a server holds before and after each handover. accepted_handovers and refused_handovers are offered to published[0]; refused_after are signed by the replaced key and offered to published[1].",
+        "continuity_label": DIRECTORY_CONTINUITY_LABEL,
+        "directory_label": DIRECTORY_LABEL,
+        "genesis_label": ORG_GENESIS_LABEL,
+        "policy_label": ORG_POLICY_LABEL,
+        "statement_label": ORG_RECOVERY_KEY_STATEMENT_LABEL,
+        "org": hex::encode(ORG.0),
+        "org_name": "Acme",
+        "identities": {
+            "first": identity_json(0x21, ALICE),
+            "second": identity_json(0x23, ALICE),
+            "third": identity_json(0x25, ALICE),
+            "other": identity_json(0x41, CAROL),
+        },
+        "published": [created.json(), once.json(), twice.json()],
+        "handovers_hex": [hex::encode(&handover), hex::encode(to_third.to_cbor())],
+        "accepted_handovers": [
+            json!({"name": "recovery key replaced", "raw_hex": hex::encode(statement(&org_recovery_key(OTHER_ORK_SEED), 2, by_second))}),
+            json!({"name": "recovery key dropped", "raw_hex": hex::encode(without_field(&handover, "recovery_key"))}),
+        ],
+        "refused_rosters": [
+            refused("a key left out", "key-changed", chain(&[to_third.entry().to_cbor()])),
+            refused("link signed by another key", "key-changed", chain(&[relinked(DIRECTORY_CONTINUITY_LABEL, &other)])),
+            refused("link signed under another label", "key-changed", chain(&[relinked(DIRECTORY_LABEL, &first)])),
+            refused("another account", "account-mismatch", chain(&[elsewhere.to_cbor()])),
+            refused("back to a replaced key", "malformed", chain(&[next.to_cbor(), back.to_cbor()])),
+            refused("first entry listed again", "malformed", chain(&[entry.to_cbor()])),
+            refused("empty list", "non-canonical", chain(&[])),
+        ],
+        "refused_handovers": [
+            refused("changed rules", "policy-mismatch", policy(created.policy.advance(looser, by_second))),
+            refused("skipped policy", "policy-out-of-order", policy(OrgPolicy::sign_update(ORG, 3, created.policy.hash(), rules, by_second))),
+            refused("policy bound to another", "policy-out-of-order", policy(OrgPolicy::sign_update(ORG, 2, POLICY_DIGEST, rules, by_second))),
+            refused("policy signed by the replaced key", "wrong-sender", policy(created.policy.advance(rules, by_first))),
+            refused("recovery key swapped at a later version", "wrong-key", statement(&org_recovery_key(OTHER_ORK_SEED), 3, by_second)),
+            refused("recovery key version kept", "wrong-key", statement(&ork, 1, by_second)),
+            refused("recovery key signed by the replaced key", "wrong-sender", statement(&ork, 2, by_first)),
+        ],
+        "refused_after": {
+            "policy": refused("policy by the replaced key", "wrong-sender", once.policy.advance(looser, by_first).unwrap().to_cbor()),
+            "statement": refused(
+                "recovery key by the replaced key",
+                "wrong-sender",
+                OrgRecoveryKeyStatement::sign(org_recovery_key(OTHER_ORK_SEED).public(), 3, by_first).unwrap().to_cbor(),
+            ),
+        },
+    })
+}
+
+fn build() -> [(&'static str, Value); 12] {
     let alice = identity(0x21);
     let second = identity(0x23);
     let first = DirectoryEntry::first(ALICE, &alice);
@@ -1556,6 +1724,7 @@ fn build() -> [(&'static str, Value); 11] {
         ("emergency.json", emergency()),
         ("org-recovery.json", org_recovery()),
         ("org-recovery-key.json", org_recovery_key_statement()),
+        ("org-owner.json", org_owner()),
     ]
 }
 
@@ -2081,6 +2250,9 @@ fn org_recovery_error(name: &str) -> KeyError {
         "wrong-organization" => KeyError::WrongOrganization,
         "wrong-key" => KeyError::WrongKey,
         "policy-mismatch" => KeyError::PolicyMismatch,
+        "policy-out-of-order" => KeyError::PolicyOutOfOrder,
+        "key-changed" => KeyError::KeyChanged,
+        "account-mismatch" => KeyError::AccountMismatch,
         _ => panic!("unknown org recovery error {name}"),
     }
 }
@@ -2277,4 +2449,75 @@ fn the_shared_org_recovery_key_statements_verify_and_their_refusals_hold() {
             .err(),
         Some(KeyError::Malformed)
     );
+}
+
+#[test]
+fn the_shared_owner_handovers_replay_and_their_refusals_hold() {
+    let vectors = load("org-owner.json");
+    let expected = |case: &Value| Some(org_recovery_error(case["error"].as_str().unwrap()));
+    let cases = |name: &str| vectors[name].as_array().unwrap().clone();
+    let published: Vec<_> = cases("published")
+        .iter()
+        .map(|state| {
+            (
+                OrgRoster::from_cbor(&bytes(&state["roster_hex"])).unwrap(),
+                OrgPolicy::from_cbor(&bytes(&state["policy_hex"])).unwrap(),
+                OrgRecoveryKeyStatement::from_cbor(&bytes(&state["statement_hex"])).unwrap(),
+            )
+        })
+        .collect();
+    let handovers = cases("handovers_hex");
+    assert_eq!((published.len(), handovers.len()), (3, 2));
+    for (states, handover) in published.windows(2).zip(&handovers) {
+        let (roster, policy, statement) = &states[0];
+        let handover = OrgOwnerHandover::from_cbor(&bytes(handover)).unwrap();
+        let next = roster
+            .hand_over(policy, Some(statement), &handover)
+            .unwrap();
+        assert_eq!(next, states[1].0);
+        assert_eq!(handover.policy(), &states[1].1);
+        assert_eq!(handover.recovery_key(), Some(&states[1].2));
+    }
+    let pin = Pin::trust_on_first_use(published[0].0.owner_key())
+        .unwrap()
+        .0;
+    let (roster, policy, statement) = &published[2];
+    let verified = roster.verify(ORG, &pin).unwrap();
+    assert_eq!(
+        verified.owner().fingerprint().0.to_vec(),
+        bytes(&vectors["identities"]["third"]["fingerprint_hex"])
+    );
+    policy.verify(&verified).unwrap();
+    statement.verify(&verified).unwrap();
+    let refused = cases("refused_rosters");
+    assert_eq!(refused.len(), 7);
+    for case in &refused {
+        let raw = bytes(&case["raw_hex"]);
+        assert_eq!(OrgRoster::from_cbor(&raw).err(), expected(case), "{case}");
+    }
+    let (roster, policy, statement) = &published[0];
+    let accepted = cases("accepted_handovers");
+    assert_eq!(accepted.len(), 2);
+    for (case, seq) in accepted.iter().zip([Some(2), None]) {
+        let handover = OrgOwnerHandover::from_cbor(&bytes(&case["raw_hex"])).unwrap();
+        let next = roster.hand_over(policy, Some(statement), &handover);
+        assert_eq!(next.unwrap(), published[1].0, "{case}");
+        let carried = handover.recovery_key();
+        assert_eq!(carried.map(OrgRecoveryKeyStatement::seq), seq);
+        assert!(carried.is_none_or(|carried| carried.key() != statement.key()));
+    }
+    let refused = cases("refused_handovers");
+    assert_eq!(refused.len(), 7);
+    for case in &refused {
+        let handover = OrgOwnerHandover::from_cbor(&bytes(&case["raw_hex"])).unwrap();
+        let accepted = roster.hand_over(policy, Some(statement), &handover);
+        assert_eq!(accepted.err(), expected(case), "{case}");
+    }
+    let (roster, _, _) = &published[1];
+    let case = &vectors["refused_after"]["policy"];
+    let late = OrgPolicy::from_cbor(&bytes(&case["raw_hex"])).unwrap();
+    assert_eq!(roster.admits_policy(&late).err(), expected(case));
+    let case = &vectors["refused_after"]["statement"];
+    let late = OrgRecoveryKeyStatement::from_cbor(&bytes(&case["raw_hex"])).unwrap();
+    assert_eq!(roster.admits_recovery_key(&late).err(), expected(case));
 }

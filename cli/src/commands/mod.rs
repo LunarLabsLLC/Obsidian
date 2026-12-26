@@ -53,6 +53,14 @@ impl Reply {
         self
     }
 
+    pub fn with_orgs(mut self, report: &server::org_owner::Report) -> Self {
+        self.text.push_str(&report.text);
+        if let Value::Object(fields) = &mut self.json.0 {
+            fields.insert("organizations".to_owned(), report.json());
+        }
+        self
+    }
+
     pub fn with_secret_key_storage(
         mut self,
         location: obsidian_keystore::Location,
@@ -131,6 +139,20 @@ pub fn execute(
         Command::Resolve { references, .. } => reference::resolve_all(store, references),
         Command::Totp { item, qr: true, .. } => item::setup_qr(store, item),
         Command::Totp { item, copy, .. } => item::totp(store, item, *copy),
+        Command::Server(ServerCommand::Org(OrgCommand::HandOver {
+            org,
+            recovery_key,
+            new_recovery_key,
+            no_recovery_key,
+            policy,
+        })) => {
+            let recovery_key = match (recovery_key, new_recovery_key) {
+                (Some(confirmed), _) => Some(server::org_owner::KeyArg::Keep(confirmed)),
+                (None, Some(file)) => Some(server::org_owner::KeyArg::Replace(file)),
+                (None, None) => no_recovery_key.then_some(server::org_owner::KeyArg::Remove),
+            };
+            server::org_owner::hand_over(store, org.as_deref(), recovery_key, policy.as_deref())
+        }
         Command::Server(ServerCommand::Org(OrgCommand::Recovery(command))) => {
             server::org_recovery::execute(command, store)
         }

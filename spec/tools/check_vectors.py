@@ -1989,6 +1989,106 @@ def check_keys_org_recovery_key():
                [] if case["error"] == "signature" else [case["error"]])
 
 
+def owner_chain(vectors, roster):
+    fields = decode(roster)
+    entries = [decode(raw) for raw in (fields["owner"], *fields.get("handovers", []))]
+    names = {unhex(keys["ask_pub_hex"]): name for name, keys in vectors["identities"].items()}
+    return fields, entries, [names[entry["ask"]] for entry in entries]
+
+
+def owner_chain_fault(vectors, entries, names):
+    prints = [identity_fingerprint(vectors["identities"][name]) for name in names]
+    if any(entry["account"] != entries[0]["account"] for entry in entries):
+        return "account-mismatch"
+    if len(set(prints)) != len(prints):
+        return "malformed"
+    linked = all(entry["seq"] == at + 1 and entry.get("previous") == (prints[at - 1] if at else None)
+                 for at, entry in enumerate(entries))
+    return None if linked else "key-changed"
+
+
+def handover_fault(vectors, held, handover):
+    fresh = decode(handover["entry"])
+    new_fp = next(unhex(keys["fingerprint_hex"]) for keys in vectors["identities"].values()
+                  if unhex(keys["ask_pub_hex"]) == fresh["ask"])
+    old_policy, policy = decode(unhex(held["policy_hex"])), decode(handover["policy"])
+    if policy["signer_fp"] != new_fp:
+        return "wrong-sender"
+    if policy["seq"] != old_policy["seq"] + 1 or policy["prev_hash"] != sha256(unhex(held["policy_hex"])):
+        return "policy-out-of-order"
+    if any(policy[rule] != old_policy[rule] for rule in ("mfa_required", "external_sharing")):
+        return "policy-mismatch"
+    if "recovery_key" not in handover:
+        return None
+    old, carried = decode(unhex(held["statement_hex"])), decode(handover["recovery_key"])
+    if carried["signer_fp"] != new_fp:
+        return "wrong-sender"
+    return None if carried["seq"] == old["seq"] + 1 else "wrong-key"
+
+
+def check_keys_org_owner():
+    vectors = load_keys("org-owner.json")
+    prefix = "keys org owner"
+    expect(f"{prefix}: labels", [vectors[f"{name}_label"] for name in
+                                 ("continuity", "directory", "genesis", "policy", "statement")],
+           ["obsidian/v1/key-continuity", "obsidian/v1/key-directory", "obsidian/v1/org-genesis",
+            "obsidian/v1/org-policy", "obsidian/v1/org-recovery-key-statement"])
+    identities, org = vectors["identities"], unhex(vectors["org"])
+    for name, keys in identities.items():
+        expect(f"{prefix}: {name}: fingerprint", identity_fingerprint(keys), unhex(keys["fingerprint_hex"]))
+    order = ["first", "second", "third"]
+    for at, state in enumerate(vectors["published"]):
+        label, raw = f"{prefix}: published {at}", unhex(state["roster_hex"])
+        fields, entries, names = owner_chain(vectors, raw)
+        expect(f"{label}: chain", (names, state["owner"]), (order[:at + 1], order[at]))
+        expect(f"{label}: links", owner_chain_fault(vectors, entries, names), None)
+        layout = {"v": 1, "owner": fields["owner"], "genesis": fields["genesis"]}
+        expect(f"{label}: roster layout", encode({**layout, **({"handovers": fields["handovers"]} if at else {})}), raw)
+        genesis = decode(fields["genesis"])
+        first = {"v": 1, "org": org, "sig": genesis["sig"], "name": vectors["org_name"], "suite": 2, "sig_alg": 1,
+                 "owner": unhex(identities["first"]["account_id_hex"]),
+                 "owner_fp": unhex(identities["first"]["fingerprint_hex"])}
+        expect(f"{label}: genesis layout", encode(first), fields["genesis"])
+        for kind in ("policy_hex", "statement_hex"):
+            canonical(f"{label}: {kind}", unhex(state[kind]))
+            expect(f"{label}: {kind} signer", decode(unhex(state[kind]))["signer_fp"],
+                   unhex(identities[order[at]]["fingerprint_hex"]))
+    for at, handover in enumerate(vectors["handovers_hex"]):
+        label, raw = f"{prefix}: handover {at}", unhex(handover)
+        held, after, fields = vectors["published"][at], vectors["published"][at + 1], decode(raw)
+        expect(f"{label}: layout", encode({"v": 1, "entry": fields["entry"], "policy": unhex(after["policy_hex"]),
+                                           "recovery_key": unhex(after["statement_hex"])}), raw)
+        expect(f"{label}: entry", decode(unhex(after["roster_hex"]))["handovers"][-1], fields["entry"])
+        expect(f"{label}: accepted", handover_fault(vectors, held, fields), None)
+    held = vectors["published"][0]
+    for case, seq in zip(vectors["accepted_handovers"], (2, None), strict=True):
+        label, raw = f"{prefix} accepted: {case['name']}", unhex(case["raw_hex"])
+        canonical(f"{label}: canonical", raw)
+        fields = decode(raw)
+        carried = decode(fields["recovery_key"]) if "recovery_key" in fields else {}
+        expect(f"{label}: accepted", handover_fault(vectors, held, fields), None)
+        expect(f"{label}: version", carried.get("seq"), seq)
+        expect(f"{label}: not the held key", carried.get("ork_pub") != decode(unhex(held["statement_hex"]))["ork_pub"], True)
+    for case in vectors["refused_rosters"]:
+        label, raw = f"{prefix} refused: {case['name']}", unhex(case["raw_hex"])
+        canonical(f"{label}: canonical", raw)
+        fields, entries, names = owner_chain(vectors, raw)
+        if case["error"] == "non-canonical":
+            expect(f"{label}: empty list", fields["handovers"], [])
+            continue
+        fault = owner_chain_fault(vectors, entries, names)
+        expect(f"{label}: reason", fault, None if case["name"].startswith("link signed") else case["error"])
+    for case in vectors["refused_handovers"]:
+        raw = unhex(case["raw_hex"])
+        canonical(f"{prefix} refused: {case['name']}: canonical", raw)
+        expect(f"{prefix} refused: {case['name']}: reason",
+               handover_fault(vectors, vectors["published"][0], decode(raw)), case["error"])
+    for kind, case in vectors["refused_after"].items():
+        late, held = decode(unhex(case["raw_hex"])), decode(unhex(vectors["published"][1][f"{kind}_hex"]))
+        expect(f"{prefix} refused: {case['name']}: newer but by the replaced key", (late["seq"], late["signer_fp"]),
+               (held["seq"] + 1, unhex(identities["first"]["fingerprint_hex"])))
+
+
 def check_attachment_stream():
     vectors = load("attachment.json")
     label, chunk = vectors["label"], vectors["chunk_len"]
@@ -2096,6 +2196,7 @@ def main():
     check_keys_emergency()
     check_keys_org_recovery()
     check_keys_org_recovery_key()
+    check_keys_org_owner()
     check_import_export()
     check_export_chunked()
     check_attachment_stream()

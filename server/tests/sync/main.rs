@@ -15,6 +15,7 @@ mod linked;
 mod links;
 mod lost_replies;
 mod membership;
+mod org_owner;
 mod org_recovery;
 mod orgs;
 mod registry_changes;

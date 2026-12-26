@@ -1,15 +1,15 @@
 use data_encoding::HEXLOWER;
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryPublic, OrgRecoveryRevocation, OrgRoster,
-    PublishedOrgRecoveryKey, VerifiedIdentity, org_policy_digest,
+    OrgRecoveryEnrolment, OrgRecoveryPublic, OrgRecoveryRevocation, VerifiedIdentity,
+    org_policy_digest,
 };
-use obsidian_sync::org::{OrgId, policy_request, roster_request};
+use obsidian_sync::org::OrgId;
+use obsidian_sync::org_owner::OrgError;
 use obsidian_sync::org_recovery::{
-    OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord, key_request, list_enrolments_request,
-    revoke_request,
+    OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord, list_enrolments_request, revoke_request,
 };
-use obsidian_sync::session::{HttpRequest, HttpResponse, stamp};
+use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, ClientRequest};
 use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, OrgView, VaultStore};
 use serde_json::json;
@@ -107,23 +107,14 @@ fn status(
     let owner = owner_fingerprint.map(parse_fingerprint).transpose()?;
     let (client, http) = linked(store)?;
     let me = own_identity(store, &client)?;
-    let roster = send(&http, roster_request(&client, store, org, stamp()?)?)?;
-    if roster.status == 404 {
-        return Err(CliError::Invalid(format!(
-            "organization {raw} does not exist, you are not a member of it, or the server runs an older version of Obsidian that shows this only to the owner; if you left it, `obsidian server org recovery revoke {raw}` still withdraws an enrolment you made"
-        )));
-    }
-    let roster = OrgRoster::from_cbor(&expect_ok(roster)?).map_err(unreadable)?;
-    let policy = expect_ok(send(&http, policy_request(&client, store, org, stamp()?)?)?)?;
-    let policy = OrgPolicy::from_cbor(&policy).map_err(unreadable)?;
-    let key = send(&http, key_request(&client, store, org, stamp()?)?)?;
-    let key = match key.status {
-        404 => None,
-        _ => Some(PublishedOrgRecoveryKey::from_cbor(&expect_ok(key)?).map_err(unreadable)?),
-    };
-    let view = store
-        .receive_org(org, owner, &roster, policy, key)
-        .map_err(|error| untrusted(error, raw))?;
+    let (_, view) = Session::new(&http)
+        .check_org(&client, store, org, owner)
+        .map_err(|error| org_error(error, raw))?
+        .ok_or_else(|| {
+            CliError::Invalid(format!(
+                "organization {raw} does not exist, you are not a member of it, or the server runs an older version of Obsidian that shows this only to the owner; if you left it, `obsidian server org recovery revoke {raw}` still withdraws an enrolment you made"
+            ))
+        })?;
     let enrolments = own_enrolments(store, &client, &http, org, &me)?;
     Ok(report(org, &view, &enrolments))
 }
@@ -132,15 +123,35 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
     let owner = view.roster.owner();
     let owner_fp = HEXLOWER.encode(&owner.fingerprint().0);
     let mut text = format!(
-        "Organization  {} ({})\nOwner         {}\nFingerprint   {owner_fp}\nPolicy        version {}, signed by the owner\n",
+        "Organization  {} ({})\nOwner         {}\nFingerprint   {owner_fp}\n",
         view.roster.name(),
         hex(org.0),
         hex(owner.account().0),
-        view.policy.seq()
     );
+    let replaced = view
+        .replaced_owner
+        .map(|fingerprint| HEXLOWER.encode(&fingerprint.0));
+    if let Some(replaced) = &replaced {
+        text.push_str(&format!(
+            "              CHANGED: the owner replaced their account keys and signed the change with the old ones\n              before: {replaced}\n"
+        ));
+    }
+    if !view.owner_compared {
+        text.push_str(&format!(
+            "              NOT COMPARED: somebody who got hold of the old keys could have made this change; ask the owner for their fingerprint in person or by call, then run `obsidian server org recovery status {} --owner-fingerprint <HEX>`\n",
+            hex(org.0)
+        ));
+    }
+    text.push_str(&format!(
+        "Policy        version {}, signed by the owner\n",
+        view.policy.seq()
+    ));
     let key = match &view.recovery_key {
         OrgRecoveryKeyTrust::Missing => {
             text.push_str("Recovery key  none\n");
+            if replaced.is_some() {
+                text.push_str("              a recovery key from before the owner's key change no longer counts\n");
+            }
             json!({"state": "none"})
         }
         OrgRecoveryKeyTrust::NotVerified(key) => {
@@ -189,6 +200,8 @@ fn report(org: OrgId, view: &OrgView, enrolments: &[Own]) -> Reply {
             "name": view.roster.name(),
             "owner": hex(owner.account().0),
             "owner_fingerprint": owner_fp,
+            "owner_replaced_fingerprint": replaced,
+            "owner_compared": view.owner_compared,
             "policy_version": view.policy.seq(),
             "first_check": view.first_seen,
             "recovery_key": key,
@@ -345,15 +358,32 @@ fn forged() -> CliError {
     )
 }
 
-fn untrusted(error: OrgTrustError, org: &str) -> CliError {
+pub(super) fn org_error(error: OrgError, org: &str) -> CliError {
+    let error = match error {
+        OrgError::Session(error) => return error.into(),
+        OrgError::Unreadable(error) => return unreadable(error),
+        OrgError::Trust(error) => error,
+        OrgError::AlreadySigned(key) => {
+            let signed = key.map_or_else(
+                || "without a recovery key".to_owned(),
+                |key| format!("with the recovery key {}", HEXLOWER.encode(&key.0)),
+            );
+            return CliError::Invalid(format!(
+                "this device already signed the handover {signed}, and members may have seen it. Finish it first with `obsidian server org hand-over {org}` and no recovery key option. To choose again, replace your account keys once more with `obsidian account rotate-keys`"
+            ));
+        }
+    };
     match error {
         OrgTrustError::OwnerUnknown => CliError::Invalid(format!(
             "this device has not checked organization {org} yet; ask its owner for their fingerprint, compare it in person or by call, and pass it with --owner-fingerprint"
         )),
         OrgTrustError::OwnerMismatch => CliError::Damaged(
-            "the server names an organization owner whose keys do not match the fingerprint; nothing was accepted"
+            "the server names an organization owner whose keys do not match the fingerprint, or leaves out a key change this device has seen; nothing was accepted"
                 .to_owned(),
         ),
+        OrgTrustError::OwnerKeyMissing => CliError::Damaged(format!(
+            "organization {org} belongs to your account, but this device does not have the keys that own it. Run `obsidian sync` and try again. If you replaced your account keys on another device, run `obsidian server org hand-over {org}` there. If you did neither, somebody else may have taken the organization over"
+        )),
         OrgTrustError::Unverified(_) | OrgTrustError::Rollback(_) => CliError::Damaged(format!(
             "{error}; the server may have replaced it, and nothing was accepted"
         )),

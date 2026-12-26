@@ -20,8 +20,8 @@ pub use identity::{
     IdentityKeys, IdentityPublic, Pin, SAFETY_NUMBER_GROUPS, Trust, VerifiedIdentity,
 };
 pub use org::{
-    MAX_ORG_NAME_LEN, ORG_GENESIS_LABEL, ORG_POLICY_LABEL, OrgCreation, OrgId, OrgPolicy,
-    OrgRoster, PolicyRules, VerifiedRoster,
+    MAX_ORG_NAME_LEN, MAX_ORG_OWNER_HANDOVERS, ORG_GENESIS_LABEL, ORG_POLICY_LABEL, OrgCreation,
+    OrgId, OrgOwnerHandover, OrgPolicy, OrgRoster, PolicyRules, VerifiedRoster,
 };
 pub use org_recovery::{
     DEFAULT_ORG_RECOVERY_HOLD_SECS, MAX_ORG_RECOVERY_HOLD_SECS, MAX_RECOVERY_ADMINS,
