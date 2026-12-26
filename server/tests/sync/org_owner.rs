@@ -713,6 +713,28 @@ fn an_owner_replaces_or_removes_a_foreign_recovery_key_while_handing_over() {
 }
 
 #[test]
+fn an_organization_never_goes_back_to_an_older_key_of_the_account() {
+    both(|h| {
+        let mut session = h.session();
+        let mut org = Org::new(h, &mut session);
+        let first = org.owner.store.identity_keys().unwrap();
+        rotate_keys(&mut session, &mut org.owner);
+        let second = org.owner.store.identity_keys().unwrap();
+        rotate_keys(&mut session, &mut org.owner);
+        let third = org.owner.store.identity_keys().unwrap();
+        let forward = signed_handover(&org.published(&mut session), &first, &third);
+        let sent = org.send(&mut session, &org.owner, forward.to_cbor());
+        assert_eq!(sent.status, 200);
+        let back = signed_handover(&org.published(&mut session), &third, &second);
+        assert_eq!(
+            refusal(&org.send(&mut session, &org.owner, back.to_cbor())),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(key_changes(h), 1);
+    });
+}
+
+#[test]
 fn a_repeated_handover_that_differs_from_the_stored_one_is_a_conflict() {
     both(|h| {
         let mut session = h.session();
