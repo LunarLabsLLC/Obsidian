@@ -291,6 +291,8 @@ class FakeVault(
         return storeLogin(input)
     }
 
+    fun savedPassword(itemId: String): String? = stored.getValue(itemId).first.password?.decodeToString()
+
     fun seedLogin(title: String): String = storeLogin(LoginInput(VAULT, null, title, "", null, "", ""))
 
     fun receiveLogin(title: String) {
@@ -300,7 +302,7 @@ class FakeVault(
 
     private fun storeLogin(input: LoginInput): String {
         val id = input.itemId ?: "item-${next++}"
-        val carried = input.password?.copyOf() ?: stored[id]?.first?.password
+        val carried = (input.password?.copyOf() ?: stored[id]?.first?.password)?.takeIf { it.isNotEmpty() }
         stored[id] = input.copy(itemId = id, password = carried) to 1_765_000_000L
         return id
     }

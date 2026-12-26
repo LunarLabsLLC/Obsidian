@@ -47,6 +47,47 @@ final class EditorTests: XCTestCase {
         XCTAssertNil(model.generator)
     }
 
+    func testTheSavedPasswordIsKeptReplacedOrRemoved() async throws {
+        let fake = FakeVault(created: true)
+        let model = await opened(fake)
+        let item = try XCTUnwrap(model.items.first { $0.title == "Example Mail" })
+        await model.open(item)
+
+        model.editSelected()
+        XCTAssertEqual(model.editing?.passwordField, LoginDraft.savedDots)
+        XCTAssertFalse(model.draftChanged)
+        model.generatePassword()
+        model.generator = nil
+        XCTAssertEqual(model.editing?.passwordField, LoginDraft.savedDots)
+        model.editing?.username = "mara"
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertEqual(fake.savedPassword(item.itemId), "secret of Example Mail")
+
+        model.editSelected()
+        model.generatePassword()
+        model.useGeneratedPassword()
+        let made = try XCTUnwrap(model.editing?.password)
+        XCTAssertFalse(made.isEmpty)
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertEqual(fake.savedPassword(item.itemId), made)
+
+        model.editSelected()
+        model.editing?.passwordField = ""
+        XCTAssertEqual(model.editing?.removesPassword, true)
+        XCTAssertTrue(model.draftChanged)
+        model.discardDraft(for: EditorDeparture(vault: nil, proceed: nil))
+        XCTAssertEqual(fake.savedPassword(item.itemId), made)
+
+        model.editSelected()
+        model.editing?.passwordField = ""
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertNil(fake.savedPassword(item.itemId))
+
+        model.editSelected()
+        XCTAssertEqual(model.editing?.passwordField, "")
+        XCTAssertEqual(model.editing?.removesPassword, false)
+    }
+
     func testAFailedGenerationLeavesTheDraftAloneAndCanBeRetried() async {
         let fake = FakeVault(created: true)
         let model = await opened(fake)

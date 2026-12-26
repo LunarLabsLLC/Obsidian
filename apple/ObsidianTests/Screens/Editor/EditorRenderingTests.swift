@@ -56,7 +56,7 @@ final class EditorRenderingTests: XCTestCase {
         try await assertShows(["Generator", "Length", "Uppercase letters"], hides: [save], in: window, model, "generator")
         model.useGeneratedPassword()
         try await assertShows(
-            [save], hides: ["Leave this empty", "Uppercase letters"], in: window, model, "editor after generator"
+            [save], hides: ["Saving removes", "Uppercase letters"], in: window, model, "editor after generator"
         )
         model.leaveEditor()
         model.discardDraft(for: try XCTUnwrap(model.departure, "a changed draft closed without asking"))
@@ -76,6 +76,38 @@ final class EditorRenderingTests: XCTestCase {
 
         model.selected = nil
         try await assertShows(["Calder Works"], hides: ["Copy password"], in: window, model, "list after item")
+    }
+
+    func testTheSavedPasswordShowsAsDotsThatTypingReplaces() async throws {
+        let model = await openedVault()
+        try await openItem(in: model)
+        let window = try phone(model)
+        model.editSelected()
+        try await assertShows(["Save changes"], hides: ["Saving removes"], in: window, model, "saved password")
+
+        let field = try XCTUnwrap(secureField(in: window))
+        XCTAssertEqual(field.text, LoginDraft.savedDots)
+        XCTAssertEqual(field.accessibilityLabel, "Password")
+        XCTAssertEqual(field.accessibilityValue, "Saved")
+
+        XCTAssertTrue(field.becomeFirstResponder())
+        field.insertText("n")
+        try await Task.sleep(for: .seconds(0.5))
+        XCTAssertEqual(model.editing?.password, "n")
+        XCTAssertEqual(field.text, "n")
+        XCTAssertNotEqual(field.accessibilityValue, "Saved")
+
+        field.deleteBackward()
+        XCTAssertEqual(model.editing?.password, "")
+        try await assertShows(["Saving removes the saved password"], in: window, model, "removed password")
+    }
+
+    private func secureField(in view: UIView) -> UITextField? {
+        if let field = view as? UITextField, field.isSecureTextEntry { return field }
+        for child in view.subviews {
+            if let field = secureField(in: child) { return field }
+        }
+        return nil
     }
 
     func testThePhoneEditsAnItemThatWasOpenBeforeTheFirstRender() async throws {
