@@ -215,6 +215,22 @@ impl RelayRegistry {
         Ok(devices)
     }
 
+    pub fn paired_by(
+        entries: &[Vec<u8>],
+        paired: DeviceId,
+    ) -> Result<Option<DeviceId>, RelayError> {
+        for entry in entries.iter().rev() {
+            let entry = Entry::from_cbor(entry)?;
+            if let (EntryKind::AddDevice { device, via, .. }, Signer::Device(signer)) =
+                (&entry.kind, entry.signer)
+                && *device == paired
+            {
+                return Ok((*via == Via::Pairing).then_some(signer));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn is_active(&self, device: DeviceId) -> bool {
         self.registry.active(device).is_some()
     }

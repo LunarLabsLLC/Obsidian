@@ -13,6 +13,8 @@ use obsidian_sync::{
 
 use super::*;
 
+mod check;
+
 const CHECK: &str = "/v1/auth/opaque/check";
 const REGISTRY: &str = "/v1/registry";
 const MAILBOXES: &str = "/v1/mailboxes";
