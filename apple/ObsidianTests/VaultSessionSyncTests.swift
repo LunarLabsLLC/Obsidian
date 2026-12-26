@@ -111,6 +111,7 @@ final class VaultSessionSyncTests: XCTestCase {
     func testAPendingSignUpSurvivesARestartAndALocalVaultHasNone() throws {
         let server = "https://vault.example.com"
         _ = try session.createAccount(password: password, server: server)
+        try session.confirmRecoveryKey()
         session.lock()
 
         let restarted = try VaultSession(directory: session.directory, service: session.service)
