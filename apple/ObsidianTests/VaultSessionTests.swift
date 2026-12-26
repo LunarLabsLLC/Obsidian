@@ -94,6 +94,18 @@ final class VaultSessionTests: XCTestCase {
         )
     }
 
+    func testOnlyLoginsThatShareAPasswordAreFlaggedAsReused() throws {
+        _ = try create()
+        let shared = try ["Example Mail", "Shop Example"].map { title in
+            try saveLogin(title: title, username: "mara", password: "shared password", url: "")
+        }
+        _ = try saveLogin(title: "Calder Works", username: "mara", password: "works password", url: "")
+
+        let flagged = try session.flaggedItems()
+        XCTAssertEqual(Set(flagged.map(\.itemId)), Set(shared))
+        XCTAssertTrue(flagged.allSatisfy { $0.check == .reused })
+    }
+
     func testEditingALoginKeepsItsIdAndDropsClearedFields() throws {
         _ = try create()
         let id = try saveLogin(

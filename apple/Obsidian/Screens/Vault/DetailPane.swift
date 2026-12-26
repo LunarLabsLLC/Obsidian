@@ -52,7 +52,7 @@ struct DetailPane: View {
         #if os(macOS)
         Size.detailGutter(in: width)
         #else
-        pushed ? Space.x20 : Space.x24
+        Space.x24
         #endif
     }
 
