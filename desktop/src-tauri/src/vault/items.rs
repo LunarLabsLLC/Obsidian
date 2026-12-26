@@ -1,6 +1,6 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
-use obsidian_vault::{ItemId, Record, RecordEdit, VaultId, VaultKind};
+use obsidian_vault::{ItemId, Record, RecordEdit, VaultError, VaultIcon, VaultId, VaultKind};
 use qrcode::{Color, EcLevel, QrCode, types::QrError};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -13,6 +13,7 @@ use crate::error::{AppError, AppResult};
 pub struct VaultView {
     pub id: String,
     pub name: String,
+    pub icon: &'static str,
     pub personal: bool,
 }
 
@@ -39,6 +40,7 @@ pub struct Snapshot {
     pub vaults: Vec<VaultView>,
     pub items: Vec<ItemSummary>,
     pub linked: bool,
+    pub account_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -284,20 +286,24 @@ fn code_at(otp: &OtpUri, now: u64) -> AppResult<Code> {
 impl Session {
     pub fn snapshot(&self) -> AppResult<Snapshot> {
         self.with(|open| {
-            let vaults: Vec<(VaultId, String, bool)> = open
+            let vaults: Vec<(VaultId, VaultView)> = open
                 .store
                 .vaults()
                 .into_iter()
                 .map(|(id, vault)| {
                     (
                         id,
-                        vault.name().to_owned(),
-                        vault.kind() == VaultKind::Personal,
+                        VaultView {
+                            id: hex(id.0),
+                            name: vault.name().to_owned(),
+                            icon: open.store.vault_icon(id).name(),
+                            personal: vault.kind() == VaultKind::Personal,
+                        },
                     )
                 })
                 .collect();
             let mut items = Vec::new();
-            for (vault, _, _) in &vaults {
+            for (vault, _) in &vaults {
                 for (id, record) in open.store.items(*vault)? {
                     items.push(summary(&mut open.handles, *vault, id, record));
                 }
@@ -307,16 +313,10 @@ impl Session {
                 items.push(summary(&mut open.handles, vault, id, record));
             }
             Ok(Snapshot {
-                vaults: vaults
-                    .into_iter()
-                    .map(|(id, name, personal)| VaultView {
-                        id: hex(id.0),
-                        name,
-                        personal,
-                    })
-                    .collect(),
+                vaults: vaults.into_iter().map(|(_, view)| view).collect(),
                 items,
                 linked: open.store.linked_server().is_some(),
+                account_name: open.store.account_name().map(str::to_owned),
             })
         })
     }
@@ -650,11 +650,9 @@ impl Session {
         })
     }
 
-    pub fn create_vault(&self, name: &str) -> AppResult<String> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(AppError::Invalid("give the vault a name".to_owned()));
-        }
+    pub fn create_vault(&self, name: &str, icon: Option<&str>) -> AppResult<String> {
+        let name = vault_name(name)?;
+        let icon = icon.map(vault_icon).transpose()?;
         self.with(|open| {
             let id = if open.store.linked_server().is_some() {
                 let live = self.live(open);
@@ -665,10 +663,51 @@ impl Session {
                 .create_vault(&mut client, &mut open.store, name)
                 .map_err(|error| AppError::Failed(error.to_string()))?
             } else {
-                open.store.create_vault(name)?
+                open.store.create_vault(name).map_err(display_text_error)?
             };
+            open.store.edit_vault(id, None, icon)?;
             Ok(hex(id.0))
         })
+    }
+
+    pub fn edit_vault(&self, vault: &str, name: Option<&str>, icon: Option<&str>) -> AppResult<()> {
+        let name = name.map(vault_name).transpose()?;
+        let icon = icon.map(vault_icon).transpose()?;
+        self.with(|open| {
+            let vault = vault_id(vault)?;
+            open.store
+                .edit_vault(vault, name, icon)
+                .map_err(display_text_error)
+        })
+    }
+
+    pub fn set_account_name(&self, name: &str) -> AppResult<()> {
+        let name = name.trim();
+        self.with(|open| {
+            open.store
+                .set_account_name((!name.is_empty()).then_some(name))
+                .map_err(display_text_error)
+        })
+    }
+}
+
+fn vault_name(name: &str) -> AppResult<&str> {
+    match name.trim() {
+        "" => Err(AppError::Invalid("give the vault a name".to_owned())),
+        name => Ok(name),
+    }
+}
+
+fn vault_icon(name: &str) -> AppResult<VaultIcon> {
+    VaultIcon::from_name(name).ok_or_else(|| AppError::Invalid("unknown vault icon".to_owned()))
+}
+
+fn display_text_error(error: VaultError) -> AppError {
+    match error {
+        VaultError::InvalidField => AppError::Invalid(
+            "use at most 256 bytes and no hidden or control characters".to_owned(),
+        ),
+        other => other.into(),
     }
 }
 
@@ -1211,7 +1250,7 @@ pub mod tests {
         let scratch = unlocked("vaults");
         let session = &scratch.session;
         let handle = add_login(session, "Example Travel");
-        let work = session.create_vault("Work").unwrap();
+        let work = session.create_vault("Work", None).unwrap();
         session
             .save_item(&ItemInput {
                 handle: Some(handle),
@@ -1231,9 +1270,76 @@ pub mod tests {
             "meadow-quartz-otter-ember-41"
         );
         assert!(matches!(
-            session.create_vault("  "),
+            session.create_vault("  ", None),
             Err(AppError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn icons_and_the_account_name_reach_the_snapshot() {
+        let scratch = unlocked("vault-icons");
+        let session = &scratch.session;
+        let shown = || {
+            let snapshot = session.snapshot().unwrap();
+            let icons: Vec<_> = snapshot
+                .vaults
+                .iter()
+                .map(|vault| (vault.name.clone(), vault.icon))
+                .collect();
+            (icons, snapshot.account_name)
+        };
+        let home = ("Personal".to_owned(), "home");
+        let work = session.create_vault("Work", None).unwrap();
+        let lab = session.create_vault("Homelab", Some("server")).unwrap();
+        assert_eq!(
+            shown(),
+            (
+                vec![
+                    home.clone(),
+                    ("Work".to_owned(), "vault"),
+                    ("Homelab".to_owned(), "server")
+                ],
+                None
+            )
+        );
+        session
+            .edit_vault(&work, Some(" Example Works "), Some("briefcase"))
+            .unwrap();
+        session.edit_vault(&lab, Some("Lab"), None).unwrap();
+        session.set_account_name(" Mara Demo ").unwrap();
+        assert_eq!(
+            shown(),
+            (
+                vec![
+                    home,
+                    ("Example Works".to_owned(), "briefcase"),
+                    ("Lab".to_owned(), "server")
+                ],
+                Some("Mara Demo".to_owned())
+            )
+        );
+        for refused in [
+            session.edit_vault(&lab, Some(" "), None),
+            session.edit_vault(&lab, None, Some("rocket")),
+            session.edit_vault(&lab, Some("La\u{202e}b"), None),
+            session.create_vault("Late", Some("rocket")).map(drop),
+            session.create_vault("La\u{202e}te", None).map(drop),
+            session.set_account_name("Ma\u{202e}ra"),
+            session.set_account_name(&"x".repeat(257)),
+        ] {
+            assert!(matches!(refused, Err(AppError::Invalid(_))));
+        }
+        assert_eq!(session.snapshot().unwrap().vaults.len(), 3);
+        session.set_account_name("").unwrap();
+        assert_eq!(shown().1, None);
+        session.set_account_name("Mara Demo").unwrap();
+        assert!(session.lock());
+        let status = serde_json::to_string(&session.status()).unwrap();
+        assert!(!status.contains("Mara Demo"));
+        assert_eq!(
+            session.set_account_name("Ines").err(),
+            Some(AppError::Locked)
+        );
     }
 
     #[test]
