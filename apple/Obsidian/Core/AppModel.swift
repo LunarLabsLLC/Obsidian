@@ -20,14 +20,34 @@ struct LoginDraft: Equatable, Identifiable {
     var title = ""
     var username = ""
     var password = ""
+    private(set) var savedPassword = false
+    private(set) var keepsPassword = false
     var url = ""
     var note = ""
 
     var heading: String { itemId == nil ? "New login" : "Edit login" }
 
+    private static let savedDot = "\u{2219}"
+    static let savedDots = String(repeating: savedDot, count: 12)
+
+    var removesPassword: Bool { savedPassword && !keepsPassword && password.isEmpty }
+
+    var passwordField: String {
+        get { keepsPassword ? Self.savedDots : password }
+        set {
+            guard newValue != passwordField else { return }
+            keepsPassword = false
+            password = savedPassword
+                ? newValue.trimmingCharacters(in: CharacterSet(charactersIn: Self.savedDot))
+                : newValue
+        }
+    }
+
     static func from(_ detail: ItemView) -> LoginDraft {
         var draft = LoginDraft(vaultId: detail.summary.vaultId, itemId: detail.summary.itemId)
         draft.title = detail.summary.title
+        draft.savedPassword = detail.fields.contains { $0.name == "password" }
+        draft.keepsPassword = draft.savedPassword
         for field in detail.fields where !field.concealed {
             switch field.name {
             case "username": draft.username = field.value ?? ""
@@ -753,7 +773,7 @@ final class AppModel: ObservableObject {
 
     func useGeneratedPassword() {
         guard editing != nil, !savingLogin, let password = generator?.text else { return }
-        editing?.password = password
+        editing?.passwordField = password
         generator = nil
     }
 
@@ -774,7 +794,7 @@ final class AppModel: ObservableObject {
                 itemId: draft.itemId,
                 title: draft.title,
                 username: draft.username,
-                password: draft.password.isEmpty ? nil : Data(draft.password.utf8),
+                password: draft.password.isEmpty && !draft.removesPassword ? nil : Data(draft.password.utf8),
                 website: draft.url,
                 note: draft.note
             )

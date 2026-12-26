@@ -27,6 +27,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.FillableData
+import androidx.compose.ui.autofill.createFromText
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -39,12 +41,19 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.editableText
 import androidx.compose.ui.semantics.error as invalidField
+import androidx.compose.ui.semantics.fillableData
+import androidx.compose.ui.semantics.inputText
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.textSelectionRange
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -179,37 +188,54 @@ private fun EditableText(
     imeAction: ImeAction = ImeAction.Next,
     onSubmit: (() -> Unit)? = null,
     cursor: Color = colors.textPrimary,
+    saved: Boolean = false,
     decoration: @Composable (@Composable () -> Unit) -> Unit = { it() },
-) = BasicTextField(
-    value = value,
-    onValueChange = onValue,
-    modifier = modifier
-        .fillMaxWidth()
-        .focusRequester(focus)
-        .semantics {
-            if (label != null) contentDescription = label
-            if (error != null) invalidField(error)
+) {
+    var edited by remember { mutableStateOf(TextFieldValue(value)) }
+    var sent by remember(value) { mutableStateOf(value) }
+    BasicTextField(
+        value = if (saved) TextFieldValue(value, TextRange(value.length)) else edited.copy(text = value),
+        onValueChange = { next ->
+            edited = next
+            if (next.text != sent) {
+                sent = next.text
+                onValue(next.text)
+            }
         },
-    textStyle = style.copy(color = colors.textPrimary),
-    cursorBrush = SolidColor(cursor),
-    singleLine = singleLine,
-    minLines = minLines,
-    readOnly = readOnly,
-    visualTransformation = when {
-        secret && !revealed -> PasswordVisualTransformation()
-        else -> transformation
-    },
-    keyboardOptions = KeyboardOptions(
-        keyboardType = if (secret) KeyboardType.Password else keyboard,
-        imeAction = imeAction,
-        autoCorrectEnabled = if (secret) false else null,
-    ),
-    keyboardActions = KeyboardActions(
-        onDone = { onSubmit?.invoke() },
-        onGo = { onSubmit?.invoke() },
-    ),
-    decorationBox = decoration,
-)
+        modifier = modifier
+            .fillMaxWidth()
+            .focusRequester(focus)
+            .semantics {
+                if (label != null) contentDescription = if (saved) "$label, saved" else label
+                if (error != null) invalidField(error)
+                if (saved) {
+                    editableText = AnnotatedString("")
+                    inputText = AnnotatedString("")
+                    FillableData.createFromText("")?.let { fillableData = it }
+                    textSelectionRange = TextRange.Zero
+                }
+            },
+        textStyle = style.copy(color = colors.textPrimary),
+        cursorBrush = SolidColor(cursor),
+        singleLine = singleLine,
+        minLines = minLines,
+        readOnly = readOnly,
+        visualTransformation = when {
+            secret && !revealed -> PasswordVisualTransformation()
+            else -> transformation
+        },
+        keyboardOptions = KeyboardOptions(
+            keyboardType = if (secret) KeyboardType.Password else keyboard,
+            imeAction = imeAction,
+            autoCorrectEnabled = if (secret) false else null,
+        ),
+        keyboardActions = KeyboardActions(
+            onDone = { onSubmit?.invoke() },
+            onGo = { onSubmit?.invoke() },
+        ),
+        decorationBox = decoration,
+    )
+}
 
 @Composable
 fun LineInput(
@@ -220,6 +246,7 @@ fun LineInput(
     placeholder: String? = null,
     secret: Boolean = false,
     revealed: Boolean = false,
+    saved: Boolean = false,
     hint: String? = null,
     singleLine: Boolean = true,
     readOnly: Boolean = false,
@@ -228,8 +255,9 @@ fun LineInput(
     imeAction: ImeAction = ImeAction.Next,
     actions: @Composable () -> Unit = {},
 ) = Column(modifier.fillMaxWidth()) {
+    val shown = revealed && !saved
     val style = when {
-        secret && revealed -> text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp)
+        secret && shown -> text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp)
         secret -> text.hiddenValue
         singleLine -> text.fieldValue
         else -> text.bodyLarge
@@ -247,12 +275,13 @@ fun LineInput(
             modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
             label = label,
             secret = secret,
-            revealed = revealed,
+            revealed = shown,
             singleLine = singleLine,
             readOnly = readOnly,
             keyboard = keyboard,
             imeAction = imeAction,
             cursor = colors.textLink,
+            saved = saved,
         ) { field ->
             Column(
                 modifier = Modifier.heightIn(min = Sizes.fieldRowLarge).padding(vertical = Space.snug),
