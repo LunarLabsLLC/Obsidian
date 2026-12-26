@@ -837,6 +837,27 @@ def check_keys_org_recovery():
                                         org_recovery_aad(entry, vectors["enrolment_label"])) == "")
 
 
+def check_keys_org_recovery_key():
+    vectors = load_keys("org-recovery-key.json")
+    label = vectors["label"].encode()
+    publics = {}
+    for name, keys in vectors["identities"].items():
+        ask = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(keys["ask_seed_hex"]))
+        publics[name] = raw(ask.public_key())
+        expect(f"keys org recovery key: {name}: ask", publics[name].hex() == keys["ask_pub_hex"])
+    for name, stored in vectors["statements"].items():
+        sig, body = decode(bytes.fromhex(stored["raw_hex"]))["sig"], bytes.fromhex(stored["body_hex"])
+        expect(f"keys org recovery key: {name}: signed by the owner", verifies(publics["owner"], sig, label + body))
+        expect(f"keys org recovery key: {name}: refuses another account",
+               not verifies(publics["other"], sig, label + body))
+        expect(f"keys org recovery key: {name}: bound to its label", not verifies(publics["owner"], sig, body))
+    for case in vectors["refused"]:
+        sig = decode(bytes.fromhex(case["raw_hex"])).get("sig") if "signed" in case else None
+        if sig is not None:
+            expect(f"keys org recovery key refused: {case['name']}: signature",
+                   verifies(publics["owner"], sig, label + bytes.fromhex(case["body_hex"])) == case["signed"])
+
+
 def xchacha_seal(key, nonce, plaintext, aad):
     return ChaCha20Poly1305(hchacha20(key, nonce[:16])).encrypt(bytes(4) + nonce[16:], plaintext, aad)
 
@@ -1080,6 +1101,7 @@ check_hosted_tokens()
 check_ed25519_edge_cases()
 check_keys()
 check_keys_org_recovery()
+check_keys_org_recovery_key()
 check_import_export()
 check_attachment_stream()
 check_backup_chunked()

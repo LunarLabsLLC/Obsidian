@@ -15,7 +15,7 @@ use obsidian_sync::org::{
     OrgGroupId, OrgGroupList, OrgGroupPendingMembers, OrgGroupVaultList,
 };
 use serde::{Deserialize, Serialize};
-use sqlx::{Any, Executor};
+use sqlx::{Any, AnyConnection, Executor};
 
 use super::error::SyncFailure;
 use super::membership::replay;
@@ -268,7 +268,27 @@ pub(super) async fn member_of(
         return Err(SyncFailure::invalid());
     }
     require_empty(body)?;
-    owned_by(&state.db, principal, OrgId(route_id(id)?)).await
+    let org = OrgId(route_id(id)?);
+    let mut tx = begin_read(&state.db).await?;
+    let stored = joined_by(&mut tx, principal, org).await?;
+    tx.commit().await?;
+    Ok(stored)
+}
+
+pub(super) async fn joined_by(
+    db: &mut AnyConnection,
+    principal: &SyncPrincipal,
+    org: OrgId,
+) -> Result<StoredOrg, SyncFailure> {
+    let stored = db::find(&mut *db, org)
+        .await?
+        .ok_or_else(SyncFailure::not_found)?;
+    if stored.owner != principal.account
+        && !db::is_org_member(&mut *db, org, principal.owner).await?
+    {
+        return Err(SyncFailure::not_found());
+    }
+    Ok(stored)
 }
 
 pub(super) async fn owned_by<'e>(

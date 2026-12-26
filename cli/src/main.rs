@@ -40,15 +40,16 @@ fn main() -> ExitCode {
         report(&cli, &error);
         return ExitCode::from(code);
     }
-    if let Command::Server(ServerCommand::Org(org_command)) = &cli.command {
-        let result = match org_command {
-            OrgCommand::AuditExport { org, after, limit } => {
-                export_org_audit(&cli, org, *after, *limit)
-            }
-            OrgCommand::AuditReport { org, after, limit } => {
-                download_org_audit_report(&cli, org, *after, *limit)
-            }
-        };
+    let streamed = match &cli.command {
+        Command::Server(ServerCommand::Org(OrgCommand::AuditExport { org, after, limit })) => {
+            Some(export_org_audit(&cli, org, *after, *limit))
+        }
+        Command::Server(ServerCommand::Org(OrgCommand::AuditReport { org, after, limit })) => {
+            Some(download_org_audit_report(&cli, org, *after, *limit))
+        }
+        _ => None,
+    };
+    if let Some(result) = streamed {
         return match result {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

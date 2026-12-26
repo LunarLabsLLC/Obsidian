@@ -55,12 +55,12 @@ pub(super) fn create(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn roster(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> HttpResponse {
+pub(super) fn roster(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> HttpResponse {
     let request = org::roster_request(&device.client, &device.store, id, stamp()).unwrap();
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn policy(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> HttpResponse {
+pub(super) fn policy(session: &mut Session<Wire<'_>>, device: &Device, id: OrgId) -> HttpResponse {
     let request = org::policy_request(&device.client, &device.store, id, stamp()).unwrap();
     session.send(HttpRequest::from_client(&request)).unwrap()
 }

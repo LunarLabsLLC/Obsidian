@@ -5,16 +5,16 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_crypto::sha256;
 use obsidian_keys::{
-    KeyError, OrgId, OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId, OrgRecoveryPublic,
-    OrgRecoveryRevocation, org_policy_digest,
+    KeyError, OrgId, OrgPolicy, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId,
+    OrgRecoveryKeyStatement, OrgRecoveryPublic, OrgRecoveryRevocation, OrgRoster,
+    PublishedOrgRecoveryKey, org_policy_digest,
 };
-use obsidian_sync::cbor::encode;
-use serde::Serialize;
-use serde_bytes::ByteBuf;
+use obsidian_sync::org_recovery::{OrgRecoveryEnrolmentList, OrgRecoveryEnrolmentRecord};
+use serde_bytes::{ByteArray, ByteBuf};
 
 use super::error::SyncFailure;
 use super::membership::registered_identity;
-use super::org::{member_of, owned_by};
+use super::org::{joined_by, member_of, owned_by};
 use super::proof::SyncPrincipal;
 use super::receipt::{cbor, require_cbor, require_empty, route_id};
 use crate::AppState;
@@ -23,20 +23,6 @@ use crate::state::now_secs;
 use crate::store::{begin_read, org_recovery as db, orgs};
 
 pub const MAX_ACTIVE_ORG_RECOVERY_ENROLMENTS: usize = 4;
-
-#[derive(Serialize)]
-pub struct EnrolmentList {
-    pub enrolments: Vec<EnrolmentRecord>,
-}
-
-#[derive(Serialize)]
-pub struct EnrolmentRecord {
-    pub enrolment: ByteBuf,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revocation: Option<ByteBuf>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub superseded: bool,
-}
 
 pub async fn enrol(
     State(state): State<AppState>,
@@ -60,9 +46,7 @@ pub async fn enrol(
     }
     let request_hash = sha256(&body);
     let mut ledger = state.writable_ledger().await?;
-    let stored_org = orgs::find(&mut *ledger.tx, org)
-        .await?
-        .ok_or_else(SyncFailure::not_found)?;
+    let stored_org = joined_by(&mut ledger.tx, &principal, org).await?;
     let digest = policy_digest(&stored_org.policy)?;
     if let Some(existing) = db::find(&mut *ledger.tx, enrolment.id()).await? {
         if existing.member != principal.owner
@@ -74,7 +58,7 @@ pub async fn enrol(
         }
         return Ok(cbor(StatusCode::OK, existing.enrolment_cbor));
     }
-    let ork = recovery_key(&stored_org.recovery_key)?.ok_or_else(SyncFailure::conflict)?;
+    let ork = signed_key(&stored_org.recovery_key)?.ok_or_else(SyncFailure::conflict)?;
     let member = registered_identity(&state, &mut ledger.tx, principal.owner)
         .await?
         .ok_or_else(SyncFailure::forbidden)?;
@@ -187,24 +171,28 @@ pub async fn list(
         .ok_or_else(SyncFailure::not_found)?;
     let owner = stored_org.owner == principal.account;
     let stored = db::list(&mut *tx, org, (!owner).then_some(principal.owner), true).await?;
+    let member = owner || orgs::is_org_member(&mut *tx, org, principal.owner).await?;
     tx.commit().await?;
-    if !owner && stored.is_empty() {
+    if !member && stored.is_empty() {
         return Err(SyncFailure::not_found());
     }
     let digest = policy_digest(&stored_org.policy)?;
     let mut enrolments = Vec::with_capacity(stored.len());
     for stored in stored {
+        let enrolment = parsed_enrolment(&stored)?;
         let superseded = stored.superseded
-            || (stored.revocation_cbor.is_none()
-                && parsed_enrolment(&stored)?.policy_digest() != &digest);
-        enrolments.push(EnrolmentRecord {
-            enrolment: ByteBuf::from(stored.enrolment_cbor),
+            || (stored.revocation_cbor.is_none() && enrolment.policy_digest() != &digest);
+        enrolments.push(OrgRecoveryEnrolmentRecord {
+            id: ByteArray::new(enrolment.id().0),
+            member: ByteArray::new(stored.member.0),
+            enrolment: (stored.member == principal.owner)
+                .then(|| ByteBuf::from(stored.enrolment_cbor)),
             revocation: stored.revocation_cbor.map(ByteBuf::from),
             superseded,
         });
     }
-    let list = EnrolmentList { enrolments };
-    Ok(cbor(StatusCode::OK, encode(&list)))
+    let list = OrgRecoveryEnrolmentList { enrolments };
+    Ok(cbor(StatusCode::OK, list.to_cbor()))
 }
 
 pub async fn set_key(
@@ -220,20 +208,32 @@ pub async fn set_key(
     }
     require_cbor(&headers)?;
     let org = OrgId(route_id(&id)?);
-    let ork = OrgRecoveryPublic::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    let statement =
+        OrgRecoveryKeyStatement::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    let ork = statement.key();
     if ork.org() != org {
         return Err(SyncFailure::invalid());
     }
     let mut ledger = state.writable_ledger().await?;
     let stored_org = owned_by(&mut *ledger.tx, &principal, org).await?;
-    let event = match recovery_key(&stored_org.recovery_key)? {
-        Some(current) if current.fingerprint() == ork.fingerprint() => {
+    let roster = OrgRoster::from_cbor(&stored_org.roster).map_err(|_| SyncFailure::internal())?;
+    roster.admits_recovery_key(&statement).map_err(refusal)?;
+    let current = published_key(&stored_org.recovery_key)?;
+    if let Some(PublishedOrgRecoveryKey::Signed(current)) = &current {
+        if *current == statement {
             return Ok(StatusCode::NO_CONTENT);
         }
-        Some(_) => Event::OrgRecoveryKeyRotated,
-        None => Event::OrgRecoveryKeySet,
+        if statement.seq() <= current.seq() {
+            return Err(SyncFailure::conflict());
+        }
+    }
+    let event = match &current {
+        Some(current) if current.key().fingerprint() != ork.fingerprint() => {
+            Event::OrgRecoveryKeyRotated
+        }
+        _ => Event::OrgRecoveryKeySet,
     };
-    orgs::set_recovery_key(&mut *ledger.tx, org, &ork.to_cbor()).await?;
+    orgs::set_recovery_key(&mut *ledger.tx, org, &statement.to_cbor()).await?;
     ledger
         .append_for_org(
             event,
@@ -248,7 +248,7 @@ pub async fn set_key(
     for stored in db::list(&mut *ledger.tx, org, None, false).await? {
         let enrolment = parsed_enrolment(&stored)?;
         let verified = match registered_identity(&state, &mut ledger.tx, stored.member).await? {
-            Some(member) => enrolment.verify(org, &ork, &member, &digest).is_ok(),
+            Some(member) => enrolment.verify(org, ork, &member, &digest).is_ok(),
             None => false,
         };
         if verified {
@@ -312,12 +312,19 @@ pub async fn key(
     Ok(cbor(StatusCode::OK, ork))
 }
 
-fn recovery_key(stored: &Option<Vec<u8>>) -> Result<Option<OrgRecoveryPublic>, SyncFailure> {
+fn published_key(stored: &Option<Vec<u8>>) -> Result<Option<PublishedOrgRecoveryKey>, SyncFailure> {
     stored
         .as_deref()
-        .map(OrgRecoveryPublic::from_cbor)
+        .map(PublishedOrgRecoveryKey::from_cbor)
         .transpose()
         .map_err(|_| SyncFailure::internal())
+}
+
+fn signed_key(stored: &Option<Vec<u8>>) -> Result<Option<OrgRecoveryPublic>, SyncFailure> {
+    Ok(match published_key(stored)? {
+        Some(PublishedOrgRecoveryKey::Signed(statement)) => Some(statement.key().clone()),
+        Some(PublishedOrgRecoveryKey::Unsigned(_)) | None => None,
+    })
 }
 
 fn policy_digest(stored: &[u8]) -> Result<[u8; 32], SyncFailure> {

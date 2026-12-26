@@ -186,13 +186,7 @@ impl OrgRecoveryEnrolment {
         if &self.policy_digest != expected_policy_digest {
             return Err(KeyError::PolicyMismatch);
         }
-        if member.account() != self.member || member.fingerprint() != self.member_fp {
-            return Err(KeyError::WrongSender);
-        }
-        member.keys().ask().verify(
-            &labelled(ORG_RECOVERY_ENROLMENT_LABEL, &encode(&self.wire(false))),
-            &self.signature,
-        )?;
+        self.verify_signature(member)?;
         let floor = suite_floor
             .max(Suite::Two.id())
             .max(ork.suite())
@@ -200,6 +194,17 @@ impl OrgRecoveryEnrolment {
         if self.suite < floor || self.min_suite < floor || self.min_suite > self.suite {
             return Err(KeyError::Downgrade);
         }
+        Ok(())
+    }
+
+    pub fn verify_signature(&self, member: &VerifiedIdentity) -> Result<(), KeyError> {
+        if member.account() != self.member || member.fingerprint() != self.member_fp {
+            return Err(KeyError::WrongSender);
+        }
+        member.keys().ask().verify(
+            &labelled(ORG_RECOVERY_ENROLMENT_LABEL, &encode(&self.wire(false))),
+            &self.signature,
+        )?;
         Ok(())
     }
 
