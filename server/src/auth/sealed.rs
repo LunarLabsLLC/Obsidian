@@ -250,7 +250,18 @@ pub async fn take_enrolment(
     login: [u8; LOGIN_ID_LEN],
     action: SessionUse,
 ) -> Result<Option<PendingEnrolment>, ApiError> {
-    let Some(payload) = take(state, kind, &login).await? else {
+    let _writing = state.writing().await;
+    take_enrolment_in(&state.db, state, kind, login, action).await
+}
+
+pub async fn take_enrolment_in<'e>(
+    db: impl Executor<'e, Database = Any>,
+    state: &AppState,
+    kind: &str,
+    login: [u8; LOGIN_ID_LEN],
+    action: SessionUse,
+) -> Result<Option<PendingEnrolment>, ApiError> {
+    let Some(payload) = take_in(db, state, kind, &login).await? else {
         return Ok(None);
     };
     let enrolment = enrolment_state(payload.as_bytes()).ok_or(ApiError::Unauthorized)?;
@@ -347,11 +358,17 @@ async fn put_in<'e>(
 }
 
 async fn take(state: &AppState, kind: &str, id: &[u8]) -> Result<Option<Plaintext>, ApiError> {
-    let taken = {
-        let _writing = state.writing().await;
-        pending::take(&state.db, kind, id, now_secs()).await?
-    };
-    let Some(sealed) = taken else {
+    let _writing = state.writing().await;
+    take_in(&state.db, state, kind, id).await
+}
+
+async fn take_in<'e>(
+    db: impl Executor<'e, Database = Any>,
+    state: &AppState,
+    kind: &str,
+    id: &[u8],
+) -> Result<Option<Plaintext>, ApiError> {
+    let Some(sealed) = pending::take(db, kind, id, now_secs()).await? else {
         return Ok(None);
     };
     state

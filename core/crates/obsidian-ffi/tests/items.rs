@@ -286,6 +286,28 @@ fn an_edit_without_a_password_keeps_the_stored_one() {
 }
 
 #[test]
+fn an_edit_with_an_empty_password_removes_the_stored_one() {
+    let directory = TempDir::new();
+    let store = opened(&directory);
+    let personal = store.vaults().unwrap()[0].id.clone();
+    let id = store
+        .save_login(login(
+            &personal,
+            "Example Mail",
+            "mara",
+            "mail password",
+            "",
+        ))
+        .unwrap();
+    let mut edit = login(&personal, "Example Mail", "mara", "", "");
+    edit.item_id = Some(id.clone());
+    store.save_login(edit).unwrap();
+    let fields = store.item(personal, id).unwrap().fields;
+    assert!(fields.iter().any(|field| field.name == "username"));
+    assert!(fields.iter().all(|field| field.name != "password"));
+}
+
+#[test]
 fn an_edited_login_keeps_its_id_and_replaces_its_fields() {
     let directory = TempDir::new();
     let store = opened(&directory);

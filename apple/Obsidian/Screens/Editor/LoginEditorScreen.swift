@@ -88,13 +88,14 @@ struct LoginEditorScreen: View {
                     .keyboard(.email)
             }
             row("Password", .password) {
-                SecretInput(label: "Password", text: editor.password, revealed: revealed)
-                    .textStyle(revealed ? .secret : .dots)
+                SecretInput(label: "Password", text: editor.passwordField, revealed: revealed)
+                    .textStyle(revealed && !draft.keepsPassword ? .secret : .dots)
+                    .accessibilityValue("Saved", isEnabled: draft.keepsPassword)
             } buttons: {
                 passwordButtons
             }
-            if editing, draft.password.isEmpty {
-                Text("Leave this empty to keep the saved password.")
+            if draft.removesPassword {
+                Text("Saving removes the saved password.")
                     .textStyle(.support)
                     .foregroundStyle(palette.textSecondary)
                     .padding(.vertical, Space.x8)

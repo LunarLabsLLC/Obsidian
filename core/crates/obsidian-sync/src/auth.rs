@@ -8,7 +8,7 @@ use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::cbor::{decode_canonical, encode};
 use crate::client::Operation;
-use crate::{Client, ClientRequest, RequestStamp, SyncError};
+use crate::{Client, ClientRequest, MAX_EPOCH_REQUEST_LEN, RequestStamp, SyncError};
 
 pub const DEVICE_ID_LEN: usize = 16;
 pub const MAX_EMAIL_LEN: usize = 254;
@@ -146,6 +146,15 @@ pub struct CredentialChangeFinishRequest {
     pub upload: ByteBuf,
     pub profile: String,
     pub server_slot: ByteBuf,
+}
+
+pub const MAX_KEY_CHANGE_REQUEST_LEN: usize = MAX_EPOCH_REQUEST_LEN + 4096;
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyChangeRequest {
+    pub epoch: ByteBuf,
+    pub credential: CredentialChangeFinishRequest,
 }
 
 pub fn account_email_request(

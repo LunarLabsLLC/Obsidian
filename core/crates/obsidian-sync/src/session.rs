@@ -18,6 +18,7 @@ use crate::{
     ensure_history_span, ensure_snapshot_capacity,
 };
 
+use crate::account_keys::NextCredential;
 use crate::cbor::encode;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
@@ -808,7 +809,7 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
     ) -> Result<bool, SessionError> {
-        let landed = self.resume_landing(client, store)?;
+        let landed = self.resume_landing(client, store, &mut None)?;
         if landed {
             self.complete_key_rotation(client, store, rotation)?;
         }
@@ -819,6 +820,7 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
+        with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<bool, SessionError> {
         let Some(pending) = store.pending_linked_epoch()? else {
             return Ok(false);
@@ -832,8 +834,7 @@ impl<T: Transport> Session<T> {
                 store.discard_linked_epoch()?;
                 return Ok(false);
             }
-            let resent = EpochRotation::resume(client, store, stamp()?)?;
-            let response = self.send(HttpRequest::from_client(resent.request()))?;
+            let (resent, response) = self.send_epoch(client, store, with)?;
             match response.status {
                 200 | 201 => {
                     resent.accept(client, &response.body)?;
@@ -854,7 +855,7 @@ impl<T: Transport> Session<T> {
         sign_in: Option<DeviceId>,
         revoke: Option<DeviceId>,
     ) -> Result<(), SessionError> {
-        self.land_keys(client, store, rotation, sign_in, revoke)?;
+        self.land_keys(client, store, rotation, (sign_in, revoke), &mut None)?;
         self.complete_key_rotation(client, store, rotation)
     }
 
@@ -863,11 +864,11 @@ impl<T: Transport> Session<T> {
         client: &mut Client,
         store: &mut VaultStore,
         rotation: Rotation<'_>,
-        sign_in: Option<DeviceId>,
-        revoke: Option<DeviceId>,
+        (sign_in, revoke): (Option<DeviceId>, Option<DeviceId>),
+        with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<(), SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
-            if self.resume_landing(client, store)? {
+            if self.resume_landing(client, store, with)? {
                 return Ok(());
             }
             let known = sign_in.filter(|device| store.active_devices().contains(device));
@@ -876,9 +877,8 @@ impl<T: Transport> Session<T> {
                 return Err(SessionError::Contended);
             }
             self.pin_owned_orgs(client, store)?;
-            let prepared =
-                EpochRotation::prepare(client, store, rotation, sign_in, revoke, stamp()?)?;
-            let response = self.send(HttpRequest::from_client(prepared.request()))?;
+            EpochRotation::stage(client, store, rotation, sign_in, revoke)?;
+            let (prepared, response) = self.send_epoch(client, store, with)?;
             match response.status {
                 200 | 201 => return Ok(prepared.accept(client, &response.body)?),
                 status if status >= 500 => return Err(refused(&response)),
@@ -886,6 +886,31 @@ impl<T: Transport> Session<T> {
             }
         }
         Err(SessionError::Contended)
+    }
+
+    fn send_epoch(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+        with: &mut Option<&mut NextCredential<'_>>,
+    ) -> Result<(EpochRotation, HttpResponse), SessionError> {
+        if let Some(next) = with {
+            let (root_key, epoch) = store.next_account_root_key(next.credential)?;
+            let credential = self.finish_credential(next, (&root_key, epoch))?;
+            let rotation = EpochRotation::resume(client, store, Some(credential), stamp()?)?;
+            let response = self.send(HttpRequest::from_client(rotation.request()))?;
+            next.stored = matches!(response.status, 200 | 201);
+            if credential_refused(&response) {
+                return Err(SyncError::WrongCredential.into());
+            }
+            if !matches!(response.status, 404 | 405) {
+                return Ok((rotation, response));
+            }
+            *with = None;
+        }
+        let rotation = EpochRotation::resume(client, store, None, stamp()?)?;
+        let response = self.send(HttpRequest::from_client(rotation.request()))?;
+        Ok((rotation, response))
     }
 
     pub(crate) fn complete_key_rotation(
@@ -908,6 +933,12 @@ impl<T: Transport> Session<T> {
 fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
     client.latest_receipt(vault).is_some()
         && local.vault_head(vault) == client.state().vault_head(vault)
+}
+
+fn credential_refused(response: &HttpResponse) -> bool {
+    response.status == 401
+        && SyncErrorBody::from_cbor(&response.body)
+            .is_ok_and(|body| body.error.as_str() == "unauthorized")
 }
 
 pub(crate) fn refused(response: &HttpResponse) -> SessionError {
