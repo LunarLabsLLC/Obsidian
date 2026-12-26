@@ -1376,7 +1376,7 @@ fn overwrite(server: &Server, statement: &'static str, values: &[&[u8]]) {
             for value in values {
                 query = query.bind(value.to_vec());
             }
-            assert_eq!(query.execute(&pool).await.unwrap().rows_affected(), 1);
+            assert_ne!(query.execute(&pool).await.unwrap().rows_affected(), 0);
             pool.close().await;
         });
 }
@@ -2018,6 +2018,8 @@ fn org_owner_handover(server: &Server) {
         .unwrap()
         .body;
     drop(store);
+    let allow_logins = "UPDATE rate_windows SET expires_at = 0 WHERE scope = 'login'";
+    overwrite(server, allow_logins, &[]);
     let set_policy = "UPDATE organizations SET policy = $1 WHERE id = $2";
     overwrite(server, set_policy, &[&[0xa0], &id.0]);
     let rotated = &rotate_keys(&owner, &recovery_key)["organizations"][0];
