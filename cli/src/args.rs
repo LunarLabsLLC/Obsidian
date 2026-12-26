@@ -589,7 +589,7 @@ pub enum OrgCommand {
     },
     #[command(
         about = "Confirm an organization owner who started again with new keys",
-        long_about = "Confirm an organization owner who started again with new keys because the old ones were lost. Without options it confirms no restart and shows the keys this device trusted, the keys the server shows now and the policy rules. Ask the owner for their fingerprint in person or by call, then pass it with the policy's hash. A wrong or older fingerprint and the hash of another policy are refused, and so is a policy older than the last one this device saw. Afterwards this device never accepts the earlier keys again, and your recovery enrolments in the organization have ended."
+        long_about = "Confirm an organization owner who started again with new keys because the old ones were lost, or any owner after this device forgot the organization. Without options it confirms no restart and shows the keys this device trusted, the keys the server shows now and the policy rules. Ask the owner for their fingerprint in person or by call, then pass it with the policy's hash. A wrong or older fingerprint and the hash of another policy are refused, and so is a policy older than the last one this device saw. Afterwards this device never accepts the earlier keys again, and your recovery enrolments in the organization have ended."
     )]
     ConfirmOwner {
         #[arg(help = "Organization ID in lowercase hex")]
@@ -607,6 +607,20 @@ pub enum OrgCommand {
             help = "Hash of the organization's policy, to confirm the rules shown with it"
         )]
         policy: Option<String>,
+    },
+    #[command(
+        about = "Forget what this device saved about one organization after a server showed it a false state",
+        long_about = "Forget what this device saved about one organization after a server showed it a false state, so that it refuses the real organization. This is the last resort, not a way around a refusal: a refusal can also mean that the server is attacking you, so ask the owner in person or by call first. It never contacts the server. The first run changes nothing and shows the saved owner's fingerprint, policy version and recovery key version; a second run with the shown hash forgets exactly that. Afterwards this device cannot notice an older owner, policy or recovery key any more, and it accepts nothing from the organization until you type the owner's newest fingerprint with `obsidian server org confirm-owner`, also after a restart. An owner whose old keys are lost runs `obsidian server org restart-owner` instead. Your vaults, your account keys and the replaced keys an organization may still need stay."
+    )]
+    Forget {
+        #[arg(help = "Organization ID in lowercase hex")]
+        org: String,
+        #[arg(
+            long,
+            value_name = "HEX",
+            help = "Hash shown by the first run, to forget exactly that saved state"
+        )]
+        state: Option<String>,
     },
     #[command(
         subcommand,
