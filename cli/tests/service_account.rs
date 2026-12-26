@@ -1674,6 +1674,23 @@ impl Pipeline {
         self.runner.run_with_password(&args)
     }
 
+    fn write(&self, token: &str, reference: &str, fingerprint: &str, value: &str) -> Output {
+        self.runner.run(
+            &[
+                "--password-stdin",
+                "service-account",
+                "write",
+                token,
+                reference,
+                "--issuer-identity",
+                self.issuer_file.to_str().unwrap(),
+                "--issuer-fingerprint",
+                fingerprint,
+            ],
+            &format!("{PASSWORD}\n{value}"),
+        )
+    }
+
     fn reads(&self, token: &str, reference: &str, fingerprint: &str) {
         let output = self.read(token, reference, fingerprint);
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -2028,4 +2045,65 @@ fn service_account_read_refuses_tampered_grants_and_needs_a_new_grant_after_key_
     let fingerprint = pipeline.issuer_fingerprint();
     let token = pipeline.grant("Work:edit", "1h");
     pipeline.reads(&token, Pipeline::REFERENCE, &fingerprint);
+}
+
+#[test]
+fn service_account_write_changes_one_field_at_the_owners_next_sync() {
+    const WRITTEN: &str = "canary-written-token-5d2e";
+    let server = Server::start();
+    let pipeline = Pipeline::new(&server.url);
+    let fingerprint = pipeline.issuer_fingerprint();
+    let owner_reads = || {
+        let args = ["read", Pipeline::REFERENCE];
+        pipeline.issuer.with_password(&args)
+    };
+    let refused = |output: Output, why: &str| {
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(!output.status.success() && output.stdout.is_empty());
+        assert!(stderr.contains(why), "{stderr}");
+        assert!(!stderr.contains(WRITTEN), "{stderr}");
+        pipeline.assert_quiet(&stderr);
+    };
+
+    let view = pipeline.grant("Work:view", "1h");
+    refused(
+        pipeline.write(&view, Pipeline::REFERENCE, &fingerprint, WRITTEN),
+        "only allows reading",
+    );
+    pipeline.revoke(&view, &[]);
+
+    let token = pipeline.grant("Work:edit", "1h");
+    let fingerprint = pipeline.issuer_fingerprint();
+    for (reference, why) in [
+        ("obsidian://Secret/Root/password", "in the scope"),
+        ("obsidian://Work/Missing/password", "not found"),
+        ("obsidian://Work/Deploy/missing", "not found"),
+    ] {
+        refused(
+            pipeline.write(&token, reference, &fingerprint, WRITTEN),
+            why,
+        );
+    }
+    let first = pipeline.write(&token, Pipeline::REFERENCE, &fingerprint, "first try");
+    assert!(first.status.success());
+    let sent = pipeline.write(&token, Pipeline::REFERENCE, &fingerprint, WRITTEN);
+    let shown = [sent.stdout, sent.stderr].concat();
+    let shown = String::from_utf8(shown).unwrap();
+    assert!(sent.status.success(), "{shown}");
+    assert!(shown.contains("syncs next"), "{shown}");
+    assert!(!shown.contains(WRITTEN), "{shown}");
+    assert_eq!(owner_reads(), Pipeline::DEPLOY_TOKEN);
+    pipeline.issuer.with_password(&["sync"]);
+    assert_eq!(owner_reads(), WRITTEN);
+    let read = pipeline.read(&token, Pipeline::REFERENCE, &fingerprint);
+    assert_eq!(String::from_utf8(read.stdout).unwrap(), WRITTEN);
+
+    pipeline.revoke(&token, &[]);
+    refused(
+        pipeline.write(&token, Pipeline::REFERENCE, &fingerprint, WRITTEN),
+        "revoked",
+    );
+    let log = std::fs::read_to_string(server.dir.with_extension("log")).unwrap();
+    pipeline.assert_quiet(&log);
+    assert!(!log.contains(WRITTEN));
 }

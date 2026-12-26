@@ -2,14 +2,15 @@ use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use obsidian_account::AccountId;
 use obsidian_crypto::sha256;
-use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId};
+use obsidian_keys::{Permission, ServiceAccountGrant, ServiceTokenId, ServiceWrite};
 use obsidian_sync::service_account::{
-    LiveServiceGrant, MAX_ACTIVE_SERVICE_GRANTS, RevokedServiceGrant,
+    LiveServiceGrant, MAX_ACTIVE_SERVICE_GRANTS, MAX_PENDING_SERVICE_WRITES, PendingServiceWrite,
+    PendingServiceWrites, RevokedServiceGrant, SettledServiceWrites,
 };
-use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse};
+use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, PROOF_CLOCK_WINDOW_SECS, RegistryResponse};
 use sqlx::AnyConnection;
 
 use super::emergency::require_native;
@@ -166,6 +167,7 @@ pub async fn revoke(
     if !db::mark_revoked(&mut *ledger.tx, token_id, principal.owner, now).await? {
         return Err(SyncFailure::conflict());
     }
+    db::remove_writes_of(&mut *ledger.tx, token_id).await?;
     ledger
         .append(
             Event::ServiceGrantRevoked,
@@ -230,6 +232,114 @@ pub async fn read_snapshot(
     let page = snapshot_page(&state, &principal, source, vault, query.as_deref()).await?;
     record_read(&state, &principal, token_id, Event::ServiceSnapshotRead).await?;
     Ok(page)
+}
+
+pub async fn store_write(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let token_id = ServiceTokenId(route_id(&id)?);
+    let write = ServiceWrite::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    if write.token_id() != token_id || write.account() != principal.owner {
+        return Err(SyncFailure::invalid());
+    }
+    let mut ledger = state.writable_ledger().await?;
+    let stored = live_service_grant(&mut ledger.tx, token_id, principal.owner).await?;
+    let grant = stored_grant(&stored.grant_cbor)?;
+    if !grant.scope().contains(write.vault()) {
+        return Err(SyncFailure::not_found());
+    }
+    if grant.require_write(write.vault()).is_err() {
+        return Err(SyncFailure::forbidden());
+    }
+    if let Some(existing) = db::find_write(&mut *ledger.tx, write.id()).await? {
+        return if existing == body {
+            Ok(cbor(StatusCode::OK, existing))
+        } else {
+            Err(SyncFailure::conflict())
+        };
+    }
+    let now = now_secs();
+    if now.abs_diff(write.created()) > PROOF_CLOCK_WINDOW_SECS
+        || grant.check_time(write.created()).is_err()
+    {
+        return Err(SyncFailure::invalid());
+    }
+    if db::pending_writes(&mut *ledger.tx, token_id).await? >= MAX_PENDING_SERVICE_WRITES as u64 {
+        return Err(SyncFailure::quota_exceeded());
+    }
+    db::insert_write(&mut *ledger.tx, &write, &body).await?;
+    ledger
+        .append(
+            Event::ServiceWriteStored,
+            Some(principal.owner),
+            Some(principal.device),
+        )
+        .await?;
+    ledger.commit().await?;
+    Ok(cbor(StatusCode::CREATED, body.to_vec()))
+}
+
+pub async fn list_writes(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let mut conn = state.db.acquire().await?;
+    require_native(&state, &mut conn, &principal).await?;
+    let mut writes = Vec::new();
+    for (grant, write) in
+        db::writes_for_issuer(&mut *conn, principal.owner, MAX_PENDING_SERVICE_WRITES).await?
+    {
+        let grant = stored_grant(&grant)?;
+        let service = registered_identity(&state, &mut conn, grant.account()).await?;
+        let live = LiveServiceGrant { grant, service };
+        writes.push(PendingServiceWrite { live, write });
+    }
+    Ok(cbor(StatusCode::OK, PendingServiceWrites(writes).to_cbor()))
+}
+
+pub async fn settle_writes(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_cbor(&headers)?;
+    let settled = SettledServiceWrites::from_cbor(&body).map_err(|_| SyncFailure::invalid())?;
+    let mut ledger = state.writable_ledger().await?;
+    require_native(&state, &mut ledger.tx, &principal).await?;
+    for (ids, event) in [
+        (settled.applied, Event::ServiceWriteApplied),
+        (settled.refused, Event::ServiceWriteRefused),
+    ] {
+        for id in ids {
+            if db::remove_write(&mut *ledger.tx, principal.owner, id).await? {
+                ledger
+                    .append(event, Some(principal.owner), Some(principal.device))
+                    .await?;
+            }
+        }
+    }
+    ledger.commit().await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn record_read(

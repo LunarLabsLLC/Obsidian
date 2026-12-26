@@ -1,9 +1,12 @@
 use obsidian_account::AccountId;
 use obsidian_keys::{
     DirectoryEntry, Fingerprint, IssuerHead, MembershipChange, MembershipEntry, MembershipLog, Pin,
-    ScopedVaultKey, ServiceAccount, ServiceAccountGrant, ShareGrant, VerifiedIdentity,
+    ScopedVaultKey, ServiceAccount, ServiceAccountGrant, ServiceWrite, ShareGrant,
+    VerifiedIdentity,
 };
+use obsidian_model::Field;
 
+use super::Change;
 use super::VaultStore;
 use super::emergency::{open_items, verify_snapshot};
 use super::service_pin::{ServicePin, pin_refusal};
@@ -76,6 +79,48 @@ impl VaultStore {
             .any(|issuer| grant.verify_issuer(&issuer).is_ok())
     }
 
+    pub fn receive_service_write(
+        &mut self,
+        grant: &ServiceAccountGrant,
+        service: &VerifiedIdentity,
+        write: &ServiceWrite,
+    ) -> Result<bool, VaultError> {
+        match self.checked_service_write(grant, service, write) {
+            Ok(Some(record)) => {
+                let change = Change::Item(write.vault(), write.item(), Box::new(record));
+                self.apply(vec![change])?;
+                Ok(true)
+            }
+            Ok(None) => Ok(true),
+            Err(_) => Ok(false),
+        }
+    }
+
+    fn checked_service_write(
+        &self,
+        grant: &ServiceAccountGrant,
+        service: &VerifiedIdentity,
+        write: &ServiceWrite,
+    ) -> Result<Option<Record>, VaultError> {
+        let issuer = self
+            .registry
+            .published_identities()
+            .last()
+            .ok_or(VaultError::Tampered)?;
+        let vault = self.vaults.get(&write.vault());
+        let field = write.open(
+            &vault.ok_or(VaultError::NotFound)?.key,
+            grant,
+            service,
+            &issuer,
+        )?;
+        let now = self.unix_now();
+        let created = write.created().min(now);
+        let mut record = self.live_item(write.vault(), write.item())?.duplicate()?;
+        let changed = record.receive_service_write(write.id().0, &field, created, now)?;
+        Ok(changed.then_some(record))
+    }
+
     pub fn remove_service_member(
         &self,
         member: AccountId,
@@ -146,6 +191,16 @@ impl VaultStore {
 impl ServiceReader {
     pub fn pin(&self) -> &ServicePin {
         &self.pin
+    }
+
+    pub fn seal_write(
+        &self,
+        key: &ScopedVaultKey,
+        item: ItemId,
+        field: Field,
+        now: u64,
+    ) -> Result<ServiceWrite, VaultError> {
+        Ok(self.service.seal_write(key, item, field, now)?)
     }
 
     pub fn open_key(
@@ -635,5 +690,119 @@ mod tests {
         assert!(registry.successor(old, old).is_some());
         assert!(registry.successor(old, new).is_some());
         assert!(registry.successor(new, old).is_none());
+    }
+
+    #[test]
+    fn a_store_takes_a_service_write_only_under_its_own_live_edit_grant() {
+        let key = FixedKey::fixed();
+        let issuer = owner(&key);
+        let service = party(&key).store;
+        let stranger = party(&key).store;
+        let (work, mut issuer) = (issuer.work, issuer.party.store);
+        let item = issuer.items(work).unwrap()[0].0;
+        let name = issuer.item(work, item).unwrap().item().fields()[0]
+            .name()
+            .to_owned();
+        let kind = issuer.item(work, item).unwrap().item().fields()[0]
+            .kind()
+            .clone();
+        let field = |value: &str| Field::text(&name, kind.clone(), value).unwrap();
+        let granted = |signer: &VaultStore, vault: VaultId, role: Role| {
+            ServiceAccountGrant::issue(
+                &verified(&service),
+                ServiceAccountSpec::new(
+                    ServiceTokenId([7; 16]),
+                    1,
+                    NOW,
+                    NOW + 60,
+                    ServiceScope::from_roles([(vault, role)]).unwrap(),
+                )
+                .unwrap(),
+                (&signer.identity_keys().unwrap(), &verified(signer)),
+            )
+            .unwrap()
+        };
+        let edit = granted(&issuer, work, Role::Edit);
+        let (entries, share) = issuer
+            .seal_service_vault(&edit, work, &verified(&issuer), &verified(&service), &[])
+            .unwrap();
+        let registry = db::registry(&issuer.connection).unwrap();
+        let mut reader = service
+            .service_reader(edit.clone(), &verified(&issuer), &registry, NOW, None)
+            .unwrap();
+        let opened = reader.open_key(work, &entries, &share, NOW).unwrap();
+        let seal = |value: &str| {
+            reader
+                .seal_write(&opened, item, field(value), NOW + 1)
+                .unwrap()
+        };
+        let current = |store: &VaultStore| {
+            let record = store.item(work, item).unwrap();
+            let field = record.item().field(&name).unwrap();
+            field.as_text().unwrap().to_owned()
+        };
+
+        let first = seal("written by the pipeline");
+        let before = current(&issuer);
+        let service_id = verified(&service);
+        for (grant, sender) in [
+            (granted(&issuer, work, Role::View), &service_id),
+            (
+                granted(&issuer, issuer.personal_vault(), Role::Edit),
+                &service_id,
+            ),
+            (granted(&stranger, work, Role::Edit), &service_id),
+            (edit.clone(), &verified(&stranger)),
+        ] {
+            assert_eq!(
+                issuer.receive_service_write(&grant, sender, &first),
+                Ok(false)
+            );
+        }
+        let mut forged = first.to_cbor();
+        *forged.last_mut().unwrap() ^= 1;
+        let forged = ServiceWrite::from_cbor(&forged).unwrap();
+        assert_eq!(
+            issuer.receive_service_write(&edit, &service_id, &forged),
+            Ok(false)
+        );
+        assert_eq!(current(&issuer), before);
+        assert!(
+            reader
+                .seal_write(&opened, item, field("late"), NOW + 60)
+                .is_err()
+        );
+
+        let encoded = ServiceWrite::from_cbor(&first.to_cbor()).unwrap();
+        assert_eq!(encoded, first);
+        assert_eq!(
+            issuer.receive_service_write(&edit, &service_id, &encoded),
+            Ok(true)
+        );
+        assert_eq!(current(&issuer), "written by the pipeline");
+        let head = issuer.sync_state().unwrap().vault_head(work);
+        assert_eq!(
+            issuer.receive_service_write(&edit, &service_id, &first),
+            Ok(true)
+        );
+        assert_eq!(issuer.sync_state().unwrap().vault_head(work), head);
+
+        let second = seal("after a key change");
+        issuer.trash_item(work, item).unwrap();
+        assert_eq!(
+            issuer.receive_service_write(&edit, &service_id, &second),
+            Ok(false)
+        );
+        issuer.restore_item(work, item).unwrap();
+        rotate(&mut issuer, &key);
+        assert_eq!(
+            issuer.receive_service_write(&edit, &service_id, &second),
+            Ok(false)
+        );
+        assert_eq!(
+            issuer.receive_service_write(&granted(&issuer, work, Role::Edit), &service_id, &second),
+            Ok(false)
+        );
+        assert_eq!(current(&issuer), "written by the pipeline");
     }
 }

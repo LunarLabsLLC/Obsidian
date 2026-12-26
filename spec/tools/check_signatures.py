@@ -709,6 +709,13 @@ def check_keys():
             entry = decode(bytes.fromhex(case["grant_hex"]))
             expect(f"keys service account refused: {case['name']}: signature",
                    verifies(sa_issuer_pub, entry["sig"], sa_label + bytes.fromhex(case["body_hex"])) == case["signed"])
+    service_write = load_keys("service-write.json")
+    sw_write = decode(bytes.fromhex(service_write["write"]["write_hex"]))
+    sw_message = service_write["label"].encode() + bytes.fromhex(service_write["write"]["body_hex"])
+    for name, valid in (("service", True), ("issuer", False)):
+        expect(f"keys service write: signature by the {name}",
+               verifies(bytes.fromhex(service_write["identities"][name]["ask_pub_hex"]),
+                        sw_write["sig"], sw_message) == valid)
     emergency = load_keys("emergency.json")
     em_ids = emergency["identities"]
     for name in ("owner", "contact", "other"):

@@ -910,18 +910,26 @@ async fn seed_everything(h: &Harness, a: &Person, c: &Bystander) -> Seeded {
         ],
     )
     .await;
+    let token = id();
     exec(
         db,
         "INSERT INTO service_account_grants (token_id, issuer_account, service_account, \
          grant_cbor, request_hash, issued_at, expires_at, created_at) \
          VALUES ($1, $2, $3, $4, $5, 0, 1, 0)",
         vec![
-            bin(&id()),
+            bin(&token),
             bin(&owner),
             bin(&id()),
             cbor_of(&[&owner]),
             hash(),
         ],
+    )
+    .await;
+    exec(
+        db,
+        "INSERT INTO service_account_writes (id, token_id, write_cbor, seq) \
+         VALUES ($1, $2, $3, 1)",
+        vec![bin(&id()), bin(&token), cbor_of(&[&owner])],
     )
     .await;
     let sign_in_device: Vec<u8> =

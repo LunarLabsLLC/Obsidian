@@ -1,5 +1,5 @@
 use obsidian_account::AccountId;
-use obsidian_keys::{ServiceAccountGrant, ServiceTokenId};
+use obsidian_keys::{ServiceAccountGrant, ServiceTokenId, ServiceWrite, ServiceWriteId};
 use sqlx::{Any, Executor, Row};
 
 use super::sync::{Hash, array, int, uint};
@@ -130,4 +130,86 @@ pub async fn mark_revoked<'e>(
     .execute(db)
     .await
     .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn find_write<'e>(
+    db: impl Executor<'e, Database = Any>,
+    id: ServiceWriteId,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    sqlx::query_scalar("SELECT write_cbor FROM service_account_writes WHERE id = $1")
+        .bind(id.0.to_vec())
+        .fetch_optional(db)
+        .await
+}
+
+pub async fn pending_writes<'e>(
+    db: impl Executor<'e, Database = Any>,
+    token_id: ServiceTokenId,
+) -> Result<u64, sqlx::Error> {
+    sqlx::query_scalar("SELECT COUNT(*) FROM service_account_writes WHERE token_id = $1")
+        .bind(token_id.0.to_vec())
+        .fetch_one(db)
+        .await
+        .map(uint)
+}
+
+pub async fn insert_write<'e>(
+    db: impl Executor<'e, Database = Any>,
+    write: &ServiceWrite,
+    write_cbor: &[u8],
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO service_account_writes (id, token_id, write_cbor, seq) \
+         VALUES ($1, $2, $3, (SELECT COALESCE(MAX(seq), 0) + 1 FROM service_account_writes))",
+    )
+    .bind(write.id().0.to_vec())
+    .bind(write.token_id().0.to_vec())
+    .bind(write_cbor.to_vec())
+    .execute(db)
+    .await
+    .map(drop)
+}
+
+pub async fn writes_for_issuer<'e>(
+    db: impl Executor<'e, Database = Any>,
+    issuer: AccountId,
+    limit: usize,
+) -> Result<Vec<(Vec<u8>, Vec<u8>)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT g.grant_cbor, w.write_cbor FROM service_account_writes w \
+         JOIN service_account_grants g ON g.token_id = w.token_id \
+         WHERE g.issuer_account = $1 AND g.revoked_at IS NULL \
+         ORDER BY w.seq LIMIT $2",
+    )
+    .bind(issuer.0.to_vec())
+    .bind(limit as i64)
+    .fetch_all(db)
+    .await
+}
+
+pub async fn remove_write<'e>(
+    db: impl Executor<'e, Database = Any>,
+    issuer: AccountId,
+    id: ServiceWriteId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "DELETE FROM service_account_writes WHERE id = $1 AND token_id IN \
+         (SELECT token_id FROM service_account_grants WHERE issuer_account = $2)",
+    )
+    .bind(id.0.to_vec())
+    .bind(issuer.0.to_vec())
+    .execute(db)
+    .await
+    .map(|result| result.rows_affected() == 1)
+}
+
+pub async fn remove_writes_of<'e>(
+    db: impl Executor<'e, Database = Any>,
+    token_id: ServiceTokenId,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM service_account_writes WHERE token_id = $1")
+        .bind(token_id.0.to_vec())
+        .execute(db)
+        .await
+        .map(drop)
 }

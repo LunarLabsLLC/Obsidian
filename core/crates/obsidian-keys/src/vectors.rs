@@ -1,13 +1,13 @@
 use obsidian_account::AccountId;
 use obsidian_crypto::{CryptoError, KEY_LEN, Nonce, SealedKey, Suite, SymmetricKey};
-use obsidian_model::{ItemId, VaultId};
+use obsidian_model::{Field, FieldKind, Item, ItemId, ItemKind, VaultId};
 use serde_bytes::ByteArray;
 use serde_json::{Value, json};
 
 use crate::cbor::{TEST_SUITE, encode, labelled};
 use crate::emergency::{WireEmergencyGrant, WireSealedVault};
 use crate::org_recovery::{WireOrgRecoveryEnrolment, WireOrgRecoveryRevocation};
-use crate::service_account::{WireServiceAccountGrant, WireVaultScope};
+use crate::service_account::{WRITE_TITLE, WRITE_VERSION, WireServiceAccountGrant, WireVaultScope};
 use crate::{
     DEFAULT_WAITING_PERIOD_SECS, DIRECTORY_CONTINUITY_LABEL, DIRECTORY_LABEL, DirectoryEntry,
     EMERGENCY_GRANT_KIND, EMERGENCY_GRANT_LABEL, EmergencyGrant, EmergencyGrantId, ITEM_KEY_LABEL,
@@ -16,10 +16,10 @@ use crate::{
     MembershipEntry, MembershipHead, MembershipLog, ORG_RECOVERY_ENROLMENT_KIND,
     ORG_RECOVERY_ENROLMENT_LABEL, ORG_RECOVERY_KEY_KIND, ORG_RECOVERY_REVOCATION_KIND,
     ORG_RECOVERY_REVOCATION_LABEL, OrgId, OrgRecoveryEnrolment, OrgRecoveryEnrolmentId,
-    OrgRecoveryKey, OrgRecoveryRevocation, Pin, RekeyJob, Role, SERVICE_ACCOUNT_LABEL, SHARE_LABEL,
-    ServiceAccount, ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope,
-    ServiceTokenId, ShareGrant, VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey,
-    WrappedVaultKey,
+    OrgRecoveryKey, OrgRecoveryRevocation, Pin, RekeyJob, Role, SERVICE_ACCOUNT_LABEL,
+    SERVICE_WRITE_LABEL, SHARE_LABEL, ServiceAccount, ServiceAccountGrant, ServiceAccountSpec,
+    ServiceRole, ServiceScope, ServiceTokenId, ServiceWrite, ServiceWriteId, ShareGrant,
+    VAULT_KEY_LABEL, VaultKey, VerifiedIdentity, WrappedItemKey, WrappedVaultKey,
 };
 
 const ALICE: AccountId = AccountId([0x0a; 16]);
@@ -36,6 +36,7 @@ const SECOND_EPOCH: u64 = 5;
 const USER_EPOCH: u64 = 7;
 const ITEM_VERSION: u64 = 2;
 const SERVICE_TOKEN: ServiceTokenId = ServiceTokenId([0xaa; 16]);
+const SERVICE_WRITE_ID: ServiceWriteId = ServiceWriteId([0xab; 16]);
 const SERVICE_EPOCH: u64 = 1;
 const SERVICE_ISSUED_AT: u64 = 1_700_000_000;
 const SERVICE_VALID_AT: u64 = 1_700_000_500;
@@ -606,6 +607,68 @@ fn service_account() -> Value {
             "grant_hex": valid_raw,
         },
         "refused": refused,
+    })
+}
+
+fn service_write() -> Value {
+    let (issuer_keys, issuer_verified) = signer(ALICE);
+    let (service_keys, service_verified) = signer(SERVICE);
+    let scope = ServiceScope::from_roles([(VAULT, Role::Edit)]).unwrap();
+    let spec = ServiceAccountSpec::new(
+        SERVICE_TOKEN,
+        SERVICE_EPOCH,
+        SERVICE_ISSUED_AT,
+        SERVICE_EXPIRES_AT,
+        scope,
+    )
+    .unwrap();
+    let grant =
+        ServiceAccountGrant::issue(&service_verified, spec, (&issuer_keys, &issuer_verified))
+            .unwrap();
+    let service = ServiceAccount::from_grant(
+        service_keys,
+        service_verified,
+        grant.clone(),
+        &issuer_verified,
+        SERVICE_VALID_AT,
+    )
+    .unwrap();
+    let mut payload = Item::new(ItemKind::Custom, WRITE_TITLE).unwrap();
+    payload
+        .push(Field::text("password", FieldKind::Hidden, "rotated value").unwrap())
+        .unwrap();
+    let plaintext = payload.to_cbor().unwrap();
+    let item_key = ItemKey::from_bytes([0x68; KEY_LEN]);
+    let wrapped = vault_key()
+        .wrap_item_key_with_nonce(ITEM, &item_key, nonce(0x69))
+        .unwrap();
+    let record = item_key
+        .seal_with_nonce(VAULT, ITEM, WRITE_VERSION, &plaintext, nonce(0x6a))
+        .unwrap();
+    let sealed = (wrapped.clone(), record.clone());
+    let write = service.sign_write(SERVICE_WRITE_ID, ITEM, SERVICE_VALID_AT, sealed);
+    json!({
+        "description": "One field written by a service account and waiting for a device of the grant issuer. Canonical CBOR {v, id, sig, item, suite, record, account, created, sig_alg, wrapped, token_id} with v 1, suite 2 and sig_alg 1. wrapped is an item key wrapped by the vault key and record seals an item with that one field at version 0, both as in vault-keys.json. The body is the write without sig, and sig is Ed25519 by the service account's ASK over label || body. The grant must allow edit on the vault at created.",
+        "label": SERVICE_WRITE_LABEL,
+        "identities": {
+            "issuer": identity_json(0x21, ALICE),
+            "service": identity_json(0x51, SERVICE),
+        },
+        "grant_hex": hex::encode(grant.to_cbor()),
+        "vault_key_hex": hex::encode([0x66; KEY_LEN]),
+        "epoch": EPOCH,
+        "write": {
+            "id_hex": hex::encode(SERVICE_WRITE_ID.0),
+            "token_id_hex": hex::encode(SERVICE_TOKEN.0),
+            "vault_id_hex": hex::encode(VAULT.0),
+            "item_id_hex": hex::encode(ITEM.0),
+            "created": SERVICE_VALID_AT,
+            "plaintext_hex": hex::encode(&*plaintext),
+            "wrapped_hex": hex::encode(wrapped.to_cbor()),
+            "record_hex": hex::encode(record.to_cbor()),
+            "body_hex": hex::encode(write.body()),
+            "write_hex": hex::encode(write.to_cbor()),
+        },
     })
 }
 
@@ -1240,7 +1303,7 @@ fn org_recovery() -> Value {
     org_recovery_from_enrolment(&enrolment)
 }
 
-fn build() -> [(&'static str, Value); 9] {
+fn build() -> [(&'static str, Value); 10] {
     let alice = identity(0x21);
     let second = identity(0x23);
     let first = DirectoryEntry::first(ALICE, &alice);
@@ -1341,6 +1404,7 @@ fn build() -> [(&'static str, Value); 9] {
         ("rekey-job.json", rekey),
         ("membership.json", membership()),
         ("service-account.json", service_account()),
+        ("service-write.json", service_write()),
         ("emergency.json", emergency()),
         ("org-recovery.json", org_recovery()),
     ]
@@ -1694,6 +1758,52 @@ fn the_shared_service_account_grant_verifies_and_its_refusals_hold() {
             stage => panic!("unknown stage {stage}"),
         }
     }
+}
+
+#[test]
+fn the_shared_service_write_opens_only_under_its_own_grant_and_keys() {
+    let vectors = load("service-write.json");
+    let write = ServiceWrite::from_cbor(&bytes(&vectors["write"]["write_hex"])).unwrap();
+    let grant = ServiceAccountGrant::from_cbor(&bytes(&vectors["grant_hex"])).unwrap();
+    let (_, issuer) = service_identity("issuer");
+    let (_, service) = service_identity("service");
+    let (_, other) = service_identity("other");
+    let field = write.open(&vault_key(), &grant, &service, &issuer).unwrap();
+    assert_eq!(
+        (field.name(), field.as_text()),
+        ("password", Some("rotated value"))
+    );
+    let open = |write: &ServiceWrite, key: &VaultKey, service: &VerifiedIdentity| {
+        write.open(key, &grant, service, &issuer).err()
+    };
+    assert_eq!(
+        open(&write, &second_vault_key(), &service),
+        Some(KeyError::WrongKey)
+    );
+    assert_eq!(
+        open(&write, &vault_key(), &other),
+        Some(KeyError::WrongRecipient)
+    );
+    let mut value: ciborium::Value = ciborium::from_reader(write.to_cbor().as_slice()).unwrap();
+    for (key, member) in value.as_map_mut().unwrap() {
+        if key.as_text() == Some("created") {
+            *member = (SERVICE_VALID_AT + 1).into();
+        }
+    }
+    let moved = ServiceWrite::from_cbor(&encode(&value)).unwrap();
+    assert_eq!(
+        open(&moved, &vault_key(), &service),
+        Some(KeyError::Crypto(CryptoError::Signature))
+    );
+    let read_only =
+        ServiceAccountGrant::from_cbor(&bytes(&load("service-account.json")["grant"]["grant_hex"]))
+            .unwrap();
+    assert_eq!(
+        write
+            .open(&vault_key(), &read_only, &service, &issuer)
+            .err(),
+        Some(KeyError::ReadOnly)
+    );
 }
 
 #[test]

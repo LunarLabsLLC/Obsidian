@@ -57,6 +57,18 @@ Reads named values from a vault as an Obsidian service account and sets them as 
 - Sets nothing unless every value was read.
 - Deletes the CLI and its copy of the credential when the step ends.
 
+## Write a value back
+
+The action only reads. To store a rotated value, grant the vault with `edit` and call the CLI in your own step. The value goes in on stdin, on the line after the password:
+
+```sh
+printf '%s\n%s' "$OBSIDIAN_PASSWORD" "$NEW_TOKEN" |
+  obsidian --password-stdin service-account write "$GRANT" obsidian://CI/Deploy/password \
+    --issuer-identity .github/obsidian-issuer.identity --issuer-fingerprint "$FINGERPRINT"
+```
+
+The item changes when one of your devices syncs next, so a later job may still read the old value. Give `edit` only to jobs that need it: whoever holds that credential can replace any field in the vault.
+
 ## Limits
 
 - Every later step of the job can read the values, third-party actions included. GitHub hides exact matches in the log, not encoded or partial ones.

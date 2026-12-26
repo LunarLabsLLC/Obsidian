@@ -1573,6 +1573,12 @@ fn session_sync_repulls_only_after_a_maintenance_write_refusal() {
                     ),
                 };
             }
+            if request.url.ends_with("/service-accounts/writes") {
+                return HttpResponse {
+                    status: 404,
+                    body: Vec::new(),
+                };
+            }
             assert!(request.url.ends_with("/heads"));
             reads += 1;
             let proof = RequestProof::from_header(
