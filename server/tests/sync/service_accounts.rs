@@ -705,3 +705,75 @@ fn a_service_write_waits_for_the_issuer_until_it_is_settled_or_the_grant_ends() 
         assert_eq!(count("service-account.write.refused"), 1);
     });
 }
+
+#[test]
+fn the_server_refuses_a_service_write_the_registered_grant_does_not_allow() {
+    both(|h| {
+        let mut session = h.session();
+        let issuer = h.owner();
+        let issuer_dev = first_device(h, &mut session, &issuer);
+        let service = h.owner();
+        let service_dev = first_device(h, &mut session, &service);
+        let issuer_id = Identity::of(issuer.account.id);
+        let service_id = Identity::of(service.account.id);
+        let now = now_secs();
+        let grant = issuer_id.issue(&service_id, now - 10, now + 3_600);
+        assert_eq!(create(&mut session, &issuer_dev, &grant).status, 201);
+
+        let issuer_pair = (&issuer_id.keys, &issuer_id.verified);
+        let vaults = [READ_VAULT, OUTSIDE_VAULT];
+        let scope = ServiceScope::from_roles(vaults.map(|vault| (vault, Role::Edit))).unwrap();
+        let spec =
+            ServiceAccountSpec::new(grant.token_id(), 1, now - 10, now + 3_600, scope).unwrap();
+        let wider = ServiceAccountGrant::issue(&service_id.verified, spec, issuer_pair).unwrap();
+        let client = ServiceAccount::from_grant(
+            service_id.keys,
+            service_id.verified,
+            wider.clone(),
+            &issuer_id.verified,
+            now,
+        )
+        .unwrap();
+        for (vault, expected) in [
+            (READ_VAULT, (403, "forbidden".to_owned())),
+            (OUTSIDE_VAULT, (404, "not-found".to_owned())),
+        ] {
+            let (mut log, _) = MembershipLog::genesis(vault, 1, issuer_pair).unwrap();
+            log.issue(
+                MembershipChange::Add {
+                    member: client.account(),
+                    role: Role::Edit,
+                },
+                issuer_pair,
+            )
+            .unwrap();
+            let share = wider
+                .seal_vault_grant(
+                    &VaultKey::generate(vault, 1).unwrap(),
+                    client.identity(),
+                    issuer_pair,
+                )
+                .unwrap();
+            let key = client
+                .open_vault(&share, &issuer_id.verified, &log, &log.head(), now)
+                .unwrap();
+            let field = Field::text("password", FieldKind::Hidden, "written").unwrap();
+            let write = client
+                .seal_write(&key, ItemId([9; 16]), field, now)
+                .unwrap();
+            let request = service_account::store_write(
+                &service_dev.client,
+                &service_dev.store,
+                &write,
+                stamp(),
+            )
+            .unwrap();
+            assert_eq!(refusal(&send(&mut session, &request)), expected);
+        }
+        assert!(
+            service_events(h)
+                .iter()
+                .all(|event| event != "service-account.write.stored")
+        );
+    });
+}
