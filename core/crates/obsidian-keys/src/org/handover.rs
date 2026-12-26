@@ -104,9 +104,17 @@ impl OrgRoster {
         handover: &OrgOwnerHandover,
     ) -> Result<Self, KeyError> {
         self.admits_policy(policy)?;
-        let mut handovers = self.handovers.clone();
-        handovers.push(handover.entry.clone());
-        let next = Self::chained(self.genesis.clone(), self.owner.clone(), handovers)?;
+        let (mut handovers, mut restarts) = (self.handovers.clone(), self.restarts.clone());
+        restarts
+            .last_mut()
+            .map_or(&mut handovers, |restarted| &mut restarted.handovers)
+            .push(handover.entry.clone());
+        let next = Self::chained(
+            self.genesis.clone(),
+            self.owner.clone(),
+            handovers,
+            restarts,
+        )?;
         next.admits_policy(&handover.policy)?;
         policy.check_next(&handover.policy)?;
         if policy.rules != handover.policy.rules {

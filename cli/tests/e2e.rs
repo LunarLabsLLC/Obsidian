@@ -1720,24 +1720,18 @@ fn a_member_checks_and_withdraws_org_recovery_on_postgres() {
     on_postgres(org_recovery);
 }
 
-fn org_owner_handover(server: &Server) {
-    use obsidian_keys::{
-        DirectoryEntry, OrgCreation, OrgId, OrgPolicy, OrgRecoveryKey, OrgRecoveryKeyStatement,
-        OrgRoster, PolicyRules,
-    };
+fn staffed_org(
+    server: &Server,
+    owner: &Home,
+    member: &Home,
+) -> (obsidian_keys::OrgId, obsidian_keys::DirectoryEntry) {
+    use obsidian_keys::{DirectoryEntry, OrgCreation, OrgId, OrgPolicy, OrgRoster, PolicyRules};
     use obsidian_sync::org;
     use obsidian_sync::session::stamp;
 
-    let [owner, member] = std::array::from_fn(|_| Home::new());
-    let kit = owner.init();
-    member.init();
-    for home in [&owner, &member] {
-        home.with_password(&["server", "signup", &server.url], "");
-    }
-    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
-    let (member_account, member_store, _, _) = linked_client(server, &member);
+    let (member_account, member_store, _, _) = linked_client(server, member);
     drop(member_store);
-    let (account, store, client, http) = linked_client(server, &owner);
+    let (account, store, client, http) = linked_client(server, owner);
     let keys = store.identity_keys().unwrap();
     let entry = DirectoryEntry::first(account, &keys);
     let id = OrgId::generate().unwrap();
@@ -1759,7 +1753,23 @@ fn org_owner_handover(server: &Server) {
     let joined =
         org::add_group_member_request(&client, &store, id, group, member_account, stamp().unwrap());
     assert_eq!(send(&http, joined.unwrap()), 204);
-    drop(store);
+    (id, entry)
+}
+
+fn org_owner_handover(server: &Server) {
+    use obsidian_keys::{DirectoryEntry, OrgId, OrgRecoveryKey, OrgRecoveryKeyStatement};
+    use obsidian_sync::org;
+    use obsidian_sync::session::stamp;
+
+    let [owner, member] = std::array::from_fn(|_| Home::new());
+    let kit = owner.init();
+    member.init();
+    for home in [&owner, &member] {
+        home.with_password(&["server", "signup", &server.url], "");
+    }
+    let recovery_key = kit["recovery_key"].as_str().unwrap().to_owned();
+    let (id, entry) = staffed_org(server, &owner, &member);
+    let account = entry.account();
 
     let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
     let org = hex(&id.0);
@@ -2053,6 +2063,186 @@ fn an_owner_who_replaces_their_keys_keeps_the_organization_on_sqlite() {
 #[test]
 fn an_owner_who_replaces_their_keys_keeps_the_organization_on_postgres() {
     on_postgres(org_owner_handover);
+}
+
+fn org_owner_restart(server: &Server) {
+    let [owner, member] = std::array::from_fn(|_| Home::new());
+    let kit = owner.init();
+    member.init();
+    for home in [&owner, &member] {
+        home.with_password(&["server", "signup", &server.url], "");
+    }
+    let (id, entry) = staffed_org(server, &owner, &member);
+    let hex = |bytes: &[u8]| data_encoding::HEXLOWER.encode(bytes);
+    let (org, first) = (hex(&id.0), hex(&entry.fingerprint().0));
+    let input = format!("{PASSWORD}\n");
+    let run = |home: &Home, command: &[&str], extra: &[&str]| {
+        let command = [&["--json", "--password-stdin", "server", "org"], command].concat();
+        let output = home.run(&[&command[..], &[&org], extra].concat(), &input);
+        let reply = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), reply)
+    };
+    let refused = |home: &Home, command: &[&str], extra: &[&str], reasons: &[&str]| {
+        let command = [&["--password-stdin", "server", "org"], command].concat();
+        let output = home.run(&[&command[..], &[&org], extra].concat(), &input);
+        assert!(!output.status.success(), "{extra:?}");
+        let shown = String::from_utf8_lossy(&output.stderr);
+        for reason in reasons {
+            assert!(shown.contains(reason), "{reason}: {shown}");
+        }
+    };
+    let state = |(ok, reply): &(bool, serde_json::Value), state: &str| {
+        let succeeds = ["current", "restarted", "confirmed"].contains(&state);
+        assert_eq!((*ok, reply["state"].as_str()), (succeeds, Some(state)));
+    };
+    let status = ["recovery", "status"];
+    let (known, _) = run(&member, &status, &["--owner-fingerprint", &first]);
+    assert!(known);
+    state(&run(&owner, &["restart-owner"], &[]), "current");
+    state(&run(&member, &["confirm-owner"], &[]), "confirmed");
+    refused(&member, &["restart-owner"], &[], &["you do not own"]);
+
+    rotate_keys(&owner, kit["recovery_key"].as_str().unwrap());
+    let other_device = signed_in(
+        server,
+        kit["account"].as_str().unwrap(),
+        PASSWORD,
+        kit["secret_key"].as_str().unwrap(),
+    );
+    state(&run(&owner, &["restart-owner"], &[]), "hand-over");
+    refused(&owner, &["restart-owner"], &[], &["org hand-over"]);
+    refused(&other_device, &["hand-over"], &[], &["restart-owner"]);
+
+    let shown = run(&other_device, &["restart-owner"], &[]);
+    state(&shown, "confirm");
+    let shown = shown.1;
+    assert_eq!(shown["owner_fingerprint"], first.as_str());
+    assert_eq!(shown["owner_known"], true);
+    assert_eq!(shown["policy"]["two_step_required"], true);
+    let policy = shown["policy"]["hash"].as_str().unwrap();
+    let new = shown["new_owner_fingerprint"].as_str().unwrap();
+    let command = format!("restart-owner {org} --policy {policy}");
+    refused(
+        &other_device,
+        &["restart-owner"],
+        &["--policy", &first],
+        &[
+            &first,
+            new,
+            "requires two-step sign-in  yes",
+            "cannot be undone",
+            &command,
+        ],
+    );
+    state(&run(&member, &["confirm-owner"], &[]), "confirmed");
+    let restarted = run(&other_device, &["restart-owner"], &["--policy", policy]);
+    state(&restarted, "restarted");
+    assert_eq!(restarted.1["owner_fingerprint"], new);
+    assert_eq!(restarted.1["hand_over_due"], false);
+    let again = run(&other_device, &["restart-owner"], &[]);
+    state(&again, "current");
+    assert_eq!(again.1["owner_fingerprint"], new);
+    assert_eq!(again.1["restarted"], true);
+    let again = [
+        &["--password-stdin", "server", "org", "restart-owner"][..],
+        &[&org],
+    ]
+    .concat();
+    let again = other_device.ok(&again, &input);
+    assert!(again.contains(new), "{again}");
+    assert!(again.contains("confirm-owner"), "{again}");
+    let reasons = [
+        &format!("before: {first}")[..],
+        "you restarted the organization",
+    ];
+    let status_args = [&["--password-stdin", "server", "org"], &status[..], &[&org]].concat();
+    let seen = owner.ok(&status_args, &input);
+    assert!(reasons.iter().all(|reason| seen.contains(reason)), "{seen}");
+    assert!(
+        !seen.contains("signed the change with the old ones"),
+        "{seen}"
+    );
+
+    for command in [&status[..], &["confirm-owner"]] {
+        let asked = run(&member, command, &[]);
+        state(&asked, "owner-restarted");
+        assert_eq!(asked.1["owner_trusted_fingerprint"], first.as_str());
+        assert_eq!(asked.1["owner_shown_fingerprint"], new);
+        assert_eq!(asked.1["policy"]["external_sharing"], false);
+        refused(
+            &member,
+            command,
+            &[],
+            &[
+                &first,
+                new,
+                "requires two-step sign-in  yes",
+                "--owner-fingerprint <HEX>",
+            ],
+        );
+    }
+    let asked = run(&member, &status, &["--owner-fingerprint", new]).1;
+    let rules = asked["policy"]["hash"].as_str().unwrap().to_owned();
+    let confirm = ["confirm-owner"];
+    let stranger = "00".repeat(32);
+    for wrong in [first.as_str(), &stranger] {
+        for extra in [&[][..], &["--policy", &rules]] {
+            let extra = [&["--owner-fingerprint", wrong], extra].concat();
+            refused(&member, &confirm, &extra, &["do not match the fingerprint"]);
+        }
+    }
+    for extra in [&[][..], &["--policy", &stranger]] {
+        let extra = [&["--owner-fingerprint", new], extra].concat();
+        state(&run(&member, &confirm, &extra), "owner-restarted");
+    }
+    refused(&member, &confirm, &["--policy", &rules], &["required"]);
+    let typed = ["--owner-fingerprint", new, "--policy", &rules];
+    let confirmed = run(&member, &confirm, &typed);
+    state(&confirmed, "confirmed");
+    assert_eq!(confirmed.1["owner_replaced_fingerprint"], first.as_str());
+    let (ok, shown) = run(&member, &status, &[]);
+    assert!(ok);
+    assert_eq!(shown["owner_fingerprint"], new);
+    assert_eq!(shown["owner_compared"], true);
+    for command in [&status[..], &confirm] {
+        let ended = ["--owner-fingerprint", first.as_str()];
+        refused(&member, command, &ended, &["do not match the fingerprint"]);
+    }
+
+    let typed = ["--owner-fingerprint", new, "--policy", &stranger];
+    state(&run(&member, &confirm, &typed), "policy-not-confirmed");
+    refused(
+        &member,
+        &confirm,
+        &typed,
+        &["nothing was confirmed", &rules],
+    );
+
+    let rotated = rotate_keys(&other_device, kit["recovery_key"].as_str().unwrap());
+    assert_eq!(rotated["organizations"][0]["state"], "handed-over");
+    let (ok, followed) = run(&member, &confirm, &[]);
+    assert!(ok);
+    assert_eq!(followed["state"], "not-compared");
+    let replaced = ["--owner-fingerprint", new];
+    refused(
+        &member,
+        &confirm,
+        &replaced,
+        &["do not match the fingerprint"],
+    );
+    let newest = followed["owner_fingerprint"].as_str().unwrap();
+    let typed = ["--owner-fingerprint", newest];
+    state(&run(&member, &confirm, &typed), "confirmed");
+}
+
+#[test]
+fn members_confirm_an_owner_who_lost_the_old_keys_on_sqlite() {
+    org_owner_restart(&Server::start(None));
+}
+
+#[test]
+fn members_confirm_an_owner_who_lost_the_old_keys_on_postgres() {
+    on_postgres(org_owner_restart);
 }
 
 #[test]

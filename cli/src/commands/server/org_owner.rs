@@ -86,17 +86,7 @@ pub fn hand_over(
         ))),
         Some(KeyArg::Remove) => Some(RecoveryKeyChoice::Remove),
     };
-    let policy = policy
-        .map(|policy| {
-            HEXLOWER
-                .decode(policy.as_bytes())
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .ok_or_else(|| {
-                    CliError::Invalid("expected a 64-digit lowercase hex policy hash".to_owned())
-                })
-        })
-        .transpose()?;
+    let policy = policy.map(parse_policy).transpose()?;
     let confirmed = Confirmed {
         recovery_key,
         policy,
@@ -104,10 +94,10 @@ pub fn hand_over(
     let report = run(store, wanted, &confirmed)?.ok_or(CliError::ServerOutdated)?;
     let details = json!({"organizations": report.json()});
     if report.orgs.is_none_or(|orgs| orgs.is_empty()) {
-        return Err(CliError::Invalid(match org {
-            Some(org) => format!("you do not own organization {org} on this server"),
-            None => "you own no organization on this server".to_owned(),
-        }));
+        return Err(org.map_or_else(
+            || CliError::Invalid("you own no organization on this server".to_owned()),
+            not_owned,
+        ));
     }
     if report.unfinished {
         return Err(CliError::Undelivered(
@@ -116,6 +106,20 @@ pub fn hand_over(
         ));
     }
     Ok(Reply::new(report.text, details))
+}
+
+pub(super) fn not_owned(org: &str) -> CliError {
+    CliError::Invalid(format!("you do not own organization {org} on this server"))
+}
+
+pub(super) fn parse_policy(policy: &str) -> Result<[u8; 32], CliError> {
+    HEXLOWER
+        .decode(policy.as_bytes())
+        .ok()
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| {
+            CliError::Invalid("expected a 64-digit lowercase hex policy hash".to_owned())
+        })
 }
 
 fn load_recovery_key(file: &Path, org: Option<OrgId>) -> Result<OrgRecoveryPublic, CliError> {
@@ -212,11 +216,11 @@ fn run(
     Ok(Some(report))
 }
 
-fn shown(key: &Fingerprint) -> String {
+pub(super) fn shown(key: &Fingerprint) -> String {
     HEXLOWER.encode(&key.0)
 }
 
-fn rules_shown(rules: PolicyRules) -> String {
+pub(super) fn rules_shown(rules: PolicyRules) -> String {
     let answer = |set: bool| if set { "yes" } else { "no" };
     format!(
         "  requires two-step sign-in  {}\n  sharing outside allowed    {}\n",
