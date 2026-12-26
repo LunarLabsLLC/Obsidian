@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use super::*;
+use obsidian_sync::hosted::{HOSTED_SERVER, is_foreign_hosted};
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, PROOF_HEADER, Session as SyncSession, SessionError, Transport,
 };
@@ -27,6 +28,10 @@ pub struct SyncRequest {
     pub body: Vec<u8>,
     pub proof: Option<String>,
     pub mailbox_read_secret: Option<SecretBytes>,
+    #[uniffi(default = None)]
+    pub ticket: Option<SecretBytes>,
+    #[uniffi(default = false)]
+    pub json: bool,
 }
 
 pub(super) fn sync_method(method: HttpMethod) -> SyncMethod {
@@ -45,6 +50,8 @@ impl From<&ClientRequest> for SyncRequest {
             body: request.body().to_vec(),
             proof: request.proof().map(str::to_owned),
             mailbox_read_secret: None,
+            ticket: None,
+            json: false,
         }
     }
 }
@@ -57,6 +64,8 @@ impl From<&RequestProof> for SyncRequest {
             body: Vec::new(),
             proof: Some(proof.to_header()),
             mailbox_read_secret: None,
+            ticket: None,
+            json: false,
         }
     }
 }
@@ -125,6 +134,16 @@ pub enum SyncSignupMode {
     Invite,
     Open,
     Closed,
+}
+
+impl From<SignupMode> for SyncSignupMode {
+    fn from(mode: SignupMode) -> Self {
+        match mode {
+            SignupMode::Invite => Self::Invite,
+            SignupMode::Open => Self::Open,
+            SignupMode::Closed => Self::Closed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
@@ -289,6 +308,41 @@ enum SenderPairing {
     Confirmed(Box<obsidian_sync::PairingMailbox>, String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct CheckedServer {
+    pub server_url: String,
+    pub built_in: bool,
+    pub signup_mode: SyncSignupMode,
+}
+
+#[uniffi::export]
+pub fn check_server(
+    server_url: String,
+    transport: Arc<dyn SyncTransport>,
+) -> Result<CheckedServer, ObsidianError> {
+    let server_url = server_url.trim().trim_end_matches('/').to_owned();
+    if let Err(error) = validate_server_url(&server_url) {
+        return Err(match server_url.strip_prefix("http://") {
+            Some(rest) if validate_server_url(&format!("https://{rest}")).is_ok() => {
+                ObsidianError::InsecureAddress
+            }
+            _ => error.into(),
+        });
+    }
+    let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))
+        .map_err(|error| match error {
+            ObsidianError::InvalidData
+            | ObsidianError::InvalidInput
+            | ObsidianError::SyncHttp { status: ..500 } => ObsidianError::NotObsidianServer,
+            error => error,
+        })?;
+    Ok(CheckedServer {
+        built_in: server_url == HOSTED_SERVER,
+        server_url,
+        signup_mode: info.signup_mode.into(),
+    })
+}
+
 #[uniffi::export]
 pub fn sync_server_info(
     server_url: String,
@@ -297,11 +351,7 @@ pub fn sync_server_info(
     validate_server_url(&server_url)?;
     let info = fetch_server_info(&server_url, |request| send(transport.as_ref(), request))?;
     Ok(SyncServerInfo {
-        signup_mode: match info.signup_mode {
-            SignupMode::Invite => SyncSignupMode::Invite,
-            SignupMode::Open => SyncSignupMode::Open,
-            SignupMode::Closed => SyncSignupMode::Closed,
-        },
+        signup_mode: info.signup_mode.into(),
         breach_source: info.breach_source.map(|source| match source {
             BreachSource::HaveIBeenPwned => SyncBreachSource::HaveIBeenPwned,
             BreachSource::Mirror(url) => SyncBreachSource::Mirror { url },
@@ -791,6 +841,8 @@ impl Transport for LinkedWire<'_> {
             body: request.body,
             proof,
             mailbox_read_secret: None,
+            ticket: None,
+            json: false,
         };
         match self.store.send_sync(self.transport, request) {
             Ok(response) => Ok(HttpResponse {
@@ -1096,6 +1148,8 @@ fn pairing_bearer(
         body,
         proof: None,
         mailbox_read_secret: Some(SecretBytes::from(read.secret.to_vec())),
+        ticket: None,
+        json: false,
     }
 }
 
@@ -1109,8 +1163,13 @@ pub(super) fn fetch_server_info(
         body: Vec::new(),
         proof: None,
         mailbox_read_secret: None,
+        ticket: None,
+        json: false,
     })?;
     let info = ServerInfo::from_cbor(response.body_for(&[200])?)?;
+    if is_foreign_hosted(server_url, &info) {
+        return Err(ObsidianError::HostedServerRefused);
+    }
     if !info.versions.contains(&WIRE_VERSION) {
         return Err(ObsidianError::Unsupported);
     }

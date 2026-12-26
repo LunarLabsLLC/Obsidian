@@ -30,13 +30,13 @@ pub fn normalize_email(input: &str) -> Option<String> {
     valid.then_some(email)
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostedSignInRequest {
     pub token: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostedSignInResponse {
     pub state: String,
@@ -72,7 +72,7 @@ pub struct RegisterFinishRequest {
     pub recovery_slot: ByteBuf,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterFinishResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]

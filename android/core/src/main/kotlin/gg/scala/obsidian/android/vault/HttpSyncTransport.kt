@@ -59,20 +59,23 @@ class HttpSyncTransport(
     override fun send(request: SyncRequest): SyncResponse {
         val deadlineNanos = System.nanoTime() + MILLISECONDS.toNanos(requestTimeoutMs.toLong())
         try {
+            val mediaType = if (request.json) JSON_MEDIA_TYPE else CBOR_MEDIA_TYPE
             val httpRequest = Request.Builder()
                 .url(validateUrl(request.url))
-                .header("Accept", CBOR_MEDIA_TYPE)
+                .header("Accept", mediaType)
             request.proof?.let { proof ->
                 httpRequest.header(PROOF_HEADER, proof)
             }
             request.mailboxReadSecret?.let { secret ->
-                val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
-                httpRequest.header("Authorization", "Bearer $encoded")
+                httpRequest.header("Authorization", "Bearer ${base64Url(secret)}")
+            }
+            request.ticket?.let { ticket ->
+                httpRequest.header(TICKET_HEADER, base64Url(ticket))
             }
             when (request.method) {
                 SyncMethod.GET -> httpRequest.get()
                 SyncMethod.DELETE -> httpRequest.delete(RequestBody.EMPTY.asOneShot())
-                SyncMethod.POST -> httpRequest.post(request.body.toRequestBody(CBOR_MEDIA_TYPE.toMediaType()).asOneShot())
+                SyncMethod.POST -> httpRequest.post(request.body.toRequestBody(mediaType.toMediaType()).asOneShot())
             }
             return awaitResponse(client.newCall(httpRequest.build()), deadlineNanos)
         } catch (error: SyncTransportException) {
@@ -181,11 +184,16 @@ class HttpSyncTransport(
     companion object {
         private const val MAX_IN_FLIGHT_REQUESTS = 5
         const val PROOF_HEADER = "obsidian-proof"
+        const val TICKET_HEADER = "obsidian-ticket"
         const val CBOR_MEDIA_TYPE = "application/cbor"
+        const val JSON_MEDIA_TYPE = "application/json"
         const val DEFAULT_CONNECT_TIMEOUT_MS = 15_000
         const val DEFAULT_READ_TIMEOUT_MS = 30_000
         const val DEFAULT_REQUEST_TIMEOUT_MS = 30_000
         const val DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+
+        private fun base64Url(secret: ByteArray): String =
+            Base64.getUrlEncoder().withoutPadding().encodeToString(secret)
 
         private fun isLoopbackHost(host: String): Boolean =
             host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]"

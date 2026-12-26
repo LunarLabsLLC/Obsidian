@@ -291,7 +291,7 @@ fn ffi_signup_refuses_stale_recovery_registration(h: Harness) {
     account.unlock();
     let retry = ffi_transport(&h, |_, path, _| {
         assert!(
-            path.starts_with("/v1/auth/opaque/"),
+            path == "/v1/info" || path.starts_with("/v1/auth/opaque/"),
             "request after refusal: {path}"
         );
     });
@@ -334,6 +334,9 @@ fn ffi_auth_stops_after_lock_before_a_successful_reply_is_delivered(h: Harness) 
     let transport = ffi_transport(&h, {
         let store = account.store.clone();
         move |method, path, response| {
+            if path == "/v1/info" {
+                return;
+            }
             assert_eq!(method, HttpMethod::Post);
             assert_eq!(path, "/v1/auth/opaque/register/start");
             assert_eq!(response.status, 200);

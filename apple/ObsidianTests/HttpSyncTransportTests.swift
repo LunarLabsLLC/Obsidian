@@ -122,6 +122,40 @@ final class HttpSyncTransportTests: XCTestCase {
         XCTAssertEqual(observedBody, payload)
     }
 
+    func testTicketAndJsonRequestsUseTheirOwnHeaders() throws {
+        var observedTicket: String?
+        var observedContentType: String?
+        var observedAccept: String?
+        StubSyncURLProtocol.lock.lock()
+        StubSyncURLProtocol.handler = { request in
+            observedTicket = request.value(forHTTPHeaderField: HttpSyncTransport.ticketHeader)
+            observedContentType = request.value(forHTTPHeaderField: "Content-Type")
+            observedAccept = request.value(forHTTPHeaderField: "Accept")
+            return (200, [:], Data())
+        }
+        StubSyncURLProtocol.lock.unlock()
+
+        let transport = HttpSyncTransport(protocolClasses: [StubSyncURLProtocol.self])
+        var request = SyncRequest(
+            method: .post,
+            url: "https://sync.example.com/token",
+            body: Data([1]),
+            proof: nil,
+            mailboxReadSecret: nil,
+            json: true
+        )
+        _ = try transport.send(request: request)
+        XCTAssertEqual(observedContentType, HttpSyncTransport.jsonMediaType)
+        XCTAssertEqual(observedAccept, HttpSyncTransport.jsonMediaType)
+        XCTAssertNil(observedTicket)
+
+        request.json = false
+        request.ticket = Data([0xff, 0xfe, 0xfd, 0xfc])
+        _ = try transport.send(request: request)
+        XCTAssertEqual(observedContentType, HttpSyncTransport.cborMediaType)
+        XCTAssertEqual(observedTicket, "__79_A")
+    }
+
     func testRedirectsAreRefusedWithoutFollowingTarget() {
         var targetReached = false
         StubSyncURLProtocol.lock.lock()

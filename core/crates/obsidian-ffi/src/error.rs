@@ -3,6 +3,7 @@ use obsidian_crypto::{CryptoError, RecoveryKeyError};
 use obsidian_import::ImportError;
 use obsidian_model::ModelError;
 use obsidian_otp::{SecretError, UriError};
+use obsidian_sync::hosted::HandoffError;
 use obsidian_sync::session::SessionError;
 use obsidian_sync::{CounterDrift, SyncError, SyncErrorCode};
 use obsidian_vault::{BackupOpenError, VaultError};
@@ -125,6 +126,30 @@ pub enum ObsidianError {
     SignupKeyMismatch,
     #[error("the Recovery Key must be confirmed on the device that replaced it")]
     RecoveryKeyUnconfirmedElsewhere,
+    #[error("this address starts with http:// and would not be encrypted")]
+    InsecureAddress,
+    #[error("no Obsidian server answers at this address")]
+    NotObsidianServer,
+    #[error("this server says it is the hosted one, but it is not at the built-in address")]
+    HostedServerRefused,
+    #[error("the return address does not belong to this sign-in")]
+    SignInReturnInvalid,
+    #[error("the sign-in was cancelled")]
+    SignInCancelled,
+    #[error("the account service refused the sign-in; start it again")]
+    SignInRefused,
+    #[error("the account service did not answer")]
+    SignInUnavailable,
+    #[error("this sign-in is not at this step or is over; start a new one")]
+    SignInOver,
+    #[error("the sign-in ran out; sign in again in the browser and repeat this step")]
+    SignInExpired,
+    #[error("the account service must confirm a second factor for this server")]
+    SecondFactorRequired,
+    #[error("an Obsidian account already exists for this sign-in; sign in instead")]
+    HostedAccountExists,
+    #[error("this sign-in does not belong to the vault on this device")]
+    HostedAccountMismatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -308,6 +333,17 @@ impl From<SessionError> for ObsidianError {
             } => Self::AccountBlocked,
             SessionError::Refused { status, .. } => Self::SyncHttp { status },
             SessionError::Unreachable => Self::SyncTransport,
+        }
+    }
+}
+
+impl From<HandoffError> for ObsidianError {
+    fn from(error: HandoffError) -> Self {
+        match error {
+            HandoffError::ForeignReturn => Self::SignInReturnInvalid,
+            HandoffError::Cancelled => Self::SignInCancelled,
+            HandoffError::Refused => Self::SignInRefused,
+            HandoffError::Unavailable => Self::SignInUnavailable,
         }
     }
 }

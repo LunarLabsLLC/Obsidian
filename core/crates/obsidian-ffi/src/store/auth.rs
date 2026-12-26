@@ -4,7 +4,7 @@ use obsidian_account::{
 };
 use obsidian_crypto::{Argon2Profile, RecoveryId, SealingPublicKey, SigningKey, SymmetricKey};
 use obsidian_sync::auth::{
-    AccountDeletionStatus, EnrolDeviceRequest, EnrolDeviceResponse, LoginFinishRequest,
+    AccountDeletionStatus, EnrolDeviceRequest, EnrolDeviceResponse, ErrorBody, LoginFinishRequest,
     LoginFinishResponse, LoginStartRequest, LoginStartResponse, RegisterFinishRequest,
     RegisterFinishResponse, RegisterStartRequest, RegisterStartResponse, account_deletion_request,
     cancel_account_deletion_request, normalize_email, schedule_account_deletion_request,
@@ -19,12 +19,15 @@ use obsidian_sync::{
 };
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultError};
 use serde_bytes::{ByteArray, ByteBuf};
+use zeroize::{Zeroize, Zeroizing};
 
+use super::hosted::{Entry, HostedSignIn, Ticket};
 use super::sync::{fetch_server_info, now_ms, sync_method};
 use super::*;
 
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
 const MAX_DELETION_STATUS_LEN: usize = 64 * 1024;
+const MAX_ERROR_LEN: usize = 1024;
 
 enum WireSession<'a> {
     Auth(&'a ObsidianStore, u64),
@@ -78,6 +81,7 @@ impl<'a> PlainWire<'a> {
         &mut self,
         server: &str,
         path: &str,
+        ticket: Option<&Ticket>,
         body: &Req,
     ) -> Result<Res, ObsidianError>
     where
@@ -90,6 +94,8 @@ impl<'a> PlainWire<'a> {
             body: encode(body),
             proof: None,
             mailbox_read_secret: None,
+            ticket: ticket.map(|ticket| SecretBytes::from(ticket.to_vec())),
+            json: false,
         })?;
         let bytes = check_ok(&response)?;
         decode_canonical(bytes, MAX_COMMIT_REQUEST_LEN).map_err(|_| ObsidianError::InvalidData)
@@ -129,6 +135,8 @@ impl Transport for PlainWire<'_> {
             body: request.body,
             proof,
             mailbox_read_secret: None,
+            ticket: None,
+            json: false,
         };
         match self.send_raw(request) {
             Ok(response) => Ok(HttpResponse {
@@ -167,14 +175,23 @@ struct RegistrationInput<'a> {
     recovery: (SealingPublicKey, RecoveryId),
 }
 
+pub(super) fn refusal(status: u16, body: &[u8]) -> ObsidianError {
+    let code = decode_canonical::<ErrorBody>(body, MAX_ERROR_LEN).map(|body| body.error);
+    match (status, code.as_deref()) {
+        (401, Ok("ticket-invalid")) => ObsidianError::SignInExpired,
+        (403, Ok("second-factor-required")) => ObsidianError::SecondFactorRequired,
+        (403, Ok("account-blocked")) => ObsidianError::AccountBlocked,
+        (409, Ok("account-exists")) => ObsidianError::HostedAccountExists,
+        _ => ObsidianError::SyncHttp { status },
+    }
+}
+
 fn check_ok(response: &SyncResponse) -> Result<&[u8], ObsidianError> {
     if response.body.len() > MAX_COMMIT_REQUEST_LEN {
         return Err(ObsidianError::InvalidData);
     }
     if !(200..300).contains(&response.status) {
-        return Err(ObsidianError::SyncHttp {
-            status: response.status,
-        });
+        return Err(refusal(response.status, &response.body));
     }
     Ok(&response.body)
 }
@@ -197,13 +214,15 @@ fn register_opaque(
     registration: &RegistrationInput<'_>,
     secret_key: &SecretKey,
     password: &str,
-) -> Result<(), ObsidianError> {
+    ticket: Option<&Ticket>,
+) -> Result<Option<Ticket>, ObsidianError> {
     let account = registration.account;
     let (client, request) =
         RegistrationClient::start(secret_key, password).map_err(|_| ObsidianError::InvalidInput)?;
     let started: RegisterStartResponse = wire.post_cbor(
         server,
         "/v1/auth/opaque/register/start",
+        ticket,
         &RegisterStartRequest {
             email: registration.email.map(str::to_owned),
             account: Some(ByteArray::new(account.0)),
@@ -232,9 +251,10 @@ fn register_opaque(
         recovery_id,
     )
     .map_err(|_| ObsidianError::Internal)?;
-    let _: RegisterFinishResponse = wire.post_cbor(
+    let mut finished: RegisterFinishResponse = wire.post_cbor(
         server,
         "/v1/auth/opaque/register/finish",
+        ticket,
         &RegisterFinishRequest {
             upload: ByteBuf::from(outcome.upload),
             account: ByteArray::new(account.0),
@@ -243,7 +263,11 @@ fn register_opaque(
             recovery_slot: ByteBuf::from(recovery_slot.to_cbor()),
         },
     )?;
-    Ok(())
+    Ok(finished.ticket.as_mut().map(|ticket| {
+        let kept = Zeroizing::new(**ticket);
+        ticket.zeroize();
+        kept
+    }))
 }
 
 fn login_opaque(
@@ -252,12 +276,14 @@ fn login_opaque(
     account: AccountId,
     secret_key: &SecretKey,
     password: &str,
+    ticket: Option<&Ticket>,
 ) -> Result<OpaqueLogin, ObsidianError> {
     let (client, request) =
         LoginClient::start(secret_key, password).map_err(|_| ObsidianError::WrongCredential)?;
     let started: LoginStartResponse = wire.post_cbor(
         server,
         "/v1/auth/opaque/login/start",
+        ticket,
         &LoginStartRequest {
             account: ByteArray::new(account.0),
             request: ByteBuf::from(request),
@@ -270,6 +296,7 @@ fn login_opaque(
     let finished: LoginFinishResponse = wire.post_cbor(
         server,
         "/v1/auth/opaque/login/finish",
+        None,
         &LoginFinishRequest {
             login: started.login,
             finalization: ByteBuf::from(outcome.finalization),
@@ -301,6 +328,7 @@ fn enrol_device(
     let enrolled: EnrolDeviceResponse = wire.post_cbor(
         server,
         "/v1/auth/devices",
+        None,
         &EnrolDeviceRequest {
             mac: ByteArray::new(mac),
             kind: DeviceKind::Native.name().to_owned(),
@@ -319,13 +347,14 @@ fn stamp_now() -> Result<obsidian_sync::RequestStamp, ObsidianError> {
     })
 }
 
-pub(super) fn sign_up_server(
+pub(super) fn sign_up(
     obsidian: &ObsidianStore,
     server_url: String,
     email: Option<String>,
     secret_key: SecretBytes,
     password: SecretBytes,
     transport: Arc<dyn SyncTransport>,
+    hosted: Option<&HostedSignIn>,
 ) -> Result<AccountSignUpResult, ObsidianError> {
     let server = server_url.trim_end_matches('/').to_owned();
     validate_server_url(&server)?;
@@ -341,6 +370,14 @@ pub(super) fn sign_up_server(
         secret_key: &secret_key,
         password: password_text,
     };
+    let entry = hosted.map(HostedSignIn::entry).transpose()?;
+    if entry
+        .as_ref()
+        .and_then(|entry| entry.account)
+        .is_some_and(|entered| entered != account)
+    {
+        return Err(ObsidianError::HostedAccountMismatch);
+    }
 
     obsidian.release(true, |session, ticket| {
         let store = &mut session.store;
@@ -352,13 +389,29 @@ pub(super) fn sign_up_server(
         }
 
         store.require_confirmed_recovery_key()?;
+        let existing = pinned.as_ref().map(|_| Client::open(store)).transpose()?;
+        let signed_up = existing
+            .as_ref()
+            .is_some_and(|client| client.state().registry_receipt().is_some());
+        let register = match &entry {
+            None => pinned.is_none(),
+            Some(entry) => entry.account.is_none(),
+        };
+        if register && signed_up {
+            return Err(ObsidianError::HostedAccountMismatch);
+        }
         let mut wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
-        if pinned.is_none() {
+        let info = match pinned {
+            Some(_) => None,
+            None => Some(fetch_server_info(&server, |req| wire.send_raw(req))?),
+        };
+        let mut hosted_ticket = entry.map(|Entry { ticket, .. }| ticket);
+        if register {
             let (root_key, epoch) = store.account_root_key(credential)?;
             let recovery = store
                 .recovery_target()
                 .ok_or(ObsidianError::NoRecoveryKey)?;
-            register_opaque(
+            let follow_on = register_opaque(
                 &mut wire,
                 &server,
                 &RegistrationInput {
@@ -370,7 +423,13 @@ pub(super) fn sign_up_server(
                 },
                 credential.secret_key,
                 credential.password,
+                hosted_ticket.as_ref(),
             )?;
+            if let Some(hosted) = hosted {
+                let follow_on = follow_on.ok_or(ObsidianError::InvalidData)?;
+                hosted.registered(account, follow_on.clone());
+                hosted_ticket = Some(follow_on);
+            }
         }
 
         let login = login_opaque(
@@ -379,19 +438,15 @@ pub(super) fn sign_up_server(
             account,
             credential.secret_key,
             credential.password,
+            hosted_ticket.as_ref(),
         )?;
-        let existing = pinned.as_ref().map(|_| Client::open(store)).transpose()?;
-        if login.finished.identity.is_none()
-            || existing
-                .as_ref()
-                .is_none_or(|client| client.state().registry_receipt().is_none())
-        {
+        if login.finished.identity.is_none() || !signed_up {
             store.require_matching_signup_key(&login.root_key()?)?;
         }
         let mut client = match existing {
             Some(client) => client,
             None => {
-                let info = fetch_server_info(&server, |req| wire.send_raw(req))?;
+                let info = info.ok_or(ObsidianError::Internal)?;
                 Client::turn_on_sync(store, &server, info.receipt_key)?
             }
         };
@@ -417,11 +472,17 @@ pub(super) fn sign_up_server(
                     .to_header())
                 })
                 .map_err(|error| {
-                    sync_session
+                    match sync_session
                         .transport
                         .failure
                         .take()
                         .unwrap_or_else(|| error.into())
+                    {
+                        ObsidianError::SyncHttp { status: 401 } if hosted.is_some() => {
+                            ObsidianError::SignInExpired
+                        }
+                        error => error,
+                    }
                 })?;
         }
         sync_session.push(&mut client, store).map_err(|error| {
@@ -489,7 +550,14 @@ pub(super) fn sign_in_server(
             return Err(VaultError::AlreadyExists.into());
         }
         let mut wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
-        let login = login_opaque(&mut wire, &server, account, &secret_key, password_text)?;
+        let login = login_opaque(
+            &mut wire,
+            &server,
+            account,
+            &secret_key,
+            password_text,
+            None,
+        )?;
         let root_key = login.root_key()?;
         let identity = login
             .finished
@@ -630,7 +698,14 @@ pub(super) fn schedule_account_deletion(
 
     let mut wire = PlainWire::for_deletion(transport.as_ref(), obsidian, generation);
     let request = {
-        let login = login_opaque(&mut wire, &server, account, &secret_key, password_text)?;
+        let login = login_opaque(
+            &mut wire,
+            &server,
+            account,
+            &secret_key,
+            password_text,
+            None,
+        )?;
         with_deletion_generation(obsidian, generation, |session| {
             let client = deletion_client(session)?;
             let request = schedule_account_deletion_request(
@@ -895,6 +970,8 @@ mod tests {
             body: Vec::new(),
             proof: None,
             mailbox_read_secret: None,
+            ticket: None,
+            json: false,
         };
 
         assert_eq!(
