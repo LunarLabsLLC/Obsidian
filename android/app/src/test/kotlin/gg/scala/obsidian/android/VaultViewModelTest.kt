@@ -6,6 +6,7 @@ import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.DeviceKeyException
+import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
@@ -436,41 +437,59 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun theListLabelsActiveReusedAndBreachedPasswordsWithoutASecurityCheck() = runTest(dispatcher) {
+    fun theListLabelsFollowTheVaultWithoutASecurityCheck() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
-        val reused = SecurityFindingView(SecurityCheck.REUSED, null, false)
-        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
-        val breached = SecurityFindingView(SecurityCheck.BREACHED, null, false)
-        fun entry(id: String, vararg findings: SecurityFindingView) =
-            SecurityEntryView("v", "Personal", id, id, "", null, true, findings.toList(), emptyList())
-        vault.report = SecurityReportView(5u, listOf(
-            entry("both", breached, reused, weak),
-            entry("breached", breached),
-            entry("dismissed", reused.copy(dismissed = true)),
-            entry("weak", weak),
-        ))
+        vault.flagged = listOf(FlaggedItemView("v", "shop", SecurityCheck.REUSED))
         val model = unlocked(vault)
         advanceUntilIdle()
-        assertEquals(mapOf(("v" to "both") to SecurityCheck.REUSED), model.ui.value.findings)
+        assertEquals(mapOf(("v" to "shop") to SecurityCheck.REUSED), model.ui.value.findings)
 
-        vault.coverage = BreachCoverageView("https://api.pwnedpasswords.com", 0u, 123uL, false)
+        vault.flagged = listOf(FlaggedItemView("v", "shop", SecurityCheck.BREACHED))
         model.openSecurity()
         advanceUntilIdle()
         model.closeSecurity()
-        assertEquals(
-            mapOf(("v" to "both") to SecurityCheck.BREACHED, ("v" to "breached") to SecurityCheck.BREACHED),
-            model.ui.value.findings,
-        )
+        assertEquals(mapOf(("v" to "shop") to SecurityCheck.BREACHED), model.ui.value.findings)
 
-        vault.report = SecurityReportView(5u, emptyList())
+        vault.flagged = emptyList()
         model.newLogin()
         model.draft { it.copy(title = "Shop", password = "replacement") }
         model.saveDraft()
         advanceUntilIdle()
         assertTrue(model.ui.value.findings.isEmpty())
+
+        vault.flagged = listOf(FlaggedItemView("v", "shop", SecurityCheck.REUSED))
+        model.openSecurity()
+        advanceUntilIdle()
+        assertEquals(1, model.ui.value.findings.size)
         model.lock()
         advanceUntilIdle()
         assertTrue(model.ui.value.findings.isEmpty())
+    }
+
+    @Test
+    fun aNewerLabelRequestReplacesTheOnesStillWaiting() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Shop", password = "first") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val item = model.ui.value.items.single()
+        val weak = SecurityFindingView(SecurityCheck.WEAK, 1u, false)
+        vault.report = SecurityReportView(1u, listOf(SecurityEntryView(
+            item.vaultId, "Personal", item.itemId, item.title, "", null, true, listOf(weak), emptyList(),
+        )))
+        model.openSecurity()
+        advanceUntilIdle()
+        model.openFinding(model.ui.value.report!!.entries.single())
+        advanceUntilIdle()
+        val before = vault.flaggedReads
+        vault.flagged = listOf(FlaggedItemView(item.vaultId, item.itemId, SecurityCheck.REUSED))
+        repeat(3) { model.toggleFinding(weak) }
+        advanceUntilIdle()
+        assertEquals(3, vault.findingChanges.size)
+        assertEquals(1, vault.flaggedReads - before)
+        assertEquals(mapOf((item.vaultId to item.itemId) to SecurityCheck.REUSED), model.ui.value.findings)
     }
 
     @Test

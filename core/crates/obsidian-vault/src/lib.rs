@@ -47,7 +47,8 @@ pub use registry::{
     MAX_REGISTRY_ENTRIES, MAX_VAULTS, Via,
 };
 pub use security::{
-    BreachCoverage, BreachFinding, BreachRequest, SecurityEntry, SecurityFinding, SecurityReport,
+    BreachCoverage, BreachFinding, BreachRequest, FlaggedItem, SecurityEntry, SecurityFinding,
+    SecurityReport,
 };
 pub use share_link::{
     LeftOut, MAX_SEALED_SHARE_LEN, MAX_SHARE_CONTENT_LEN, MAX_SHARE_FILES_LEN,
