@@ -26,6 +26,7 @@ public protocol Vault: Sendable {
     func vaults() throws -> [VaultView]
     func personalVaultId() throws -> String
     func items(query: String) throws -> [ItemSummary]
+    func flaggedItems() throws -> [FlaggedItemView]
     func item(vaultId: String, itemId: String) throws -> ItemView
     func value(vaultId: String, itemId: String, field: String) throws -> String
     @discardableResult func saveLogin(_ input: LoginInput) throws -> String

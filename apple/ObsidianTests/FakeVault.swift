@@ -32,6 +32,11 @@ final class FakeVault: Vault, @unchecked Sendable {
     var removalFailure: ObsidianError?
     var passwords: [String] = []
     var queries: [String] = []
+    var flagged: [FlaggedItemView] = []
+    var flagFailure: ObsidianError?
+    var duringFlags: (@Sendable () -> Void)?
+    private var flagReadCount = 0
+    var flagReads: Int { syncGate.withLock { flagReadCount } }
 
     var catalog = [VaultView(id: "vault-1", name: "Personal", personal: true)]
     private var order: [String] = []
@@ -180,6 +185,14 @@ final class FakeVault: Vault, @unchecked Sendable {
                 return summary(id: id, input: input)
             }
         }
+    }
+
+    func flaggedItems() throws -> [FlaggedItemView] {
+        try checkSyncAccess()
+        syncGate.withLock { flagReadCount += 1 }
+        duringFlags?()
+        if let flagFailure { throw flagFailure }
+        return flagged
     }
 
     func item(vaultId: String, itemId: String) throws -> ItemView {

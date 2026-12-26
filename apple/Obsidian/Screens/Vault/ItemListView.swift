@@ -251,7 +251,7 @@ struct ItemListView: View {
             Button {
                 model.leaveEditor { Task { await model.open(item) } }
             } label: {
-                ItemRow(item: item, selected: selected)
+                ItemRow(item: item, selected: selected, flag: model.flags[item.rowID])
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])

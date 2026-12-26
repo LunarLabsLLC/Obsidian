@@ -601,6 +601,7 @@ struct Hairline: View {
 struct ItemRow: View {
     let item: ItemSummary
     var selected = false
+    var flag: SecurityCheck?
     @Environment(\.palette) private var palette
 
     #if os(macOS)
@@ -617,6 +618,17 @@ struct ItemRow: View {
                     .textStyle(.rowTitle, weight: selected ? .bold : nil)
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
+                #if os(iOS)
+                if let flag {
+                    let breached = flag == .breached
+                    HStack(spacing: Space.x4) {
+                        Icon(breached ? .statusDanger : .statusWarning, size: Size.iconSm)
+                        Text(breached ? "Breached" : "Reused")
+                            .textStyle(.bodySmall, weight: .semibold)
+                    }
+                    .foregroundStyle(breached ? palette.danger : palette.warning)
+                }
+                #endif
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
                         .textStyle(.rowDetail)
@@ -627,6 +639,9 @@ struct ItemRow: View {
             Spacer(minLength: Space.x8)
         }
         .padding(.leading, Size.rowInset)
+        #if os(iOS)
+        .padding(.vertical, Space.x12)
+        #endif
         .frame(minHeight: Size.itemRow)
         .contentShape(.rect)
     }
@@ -799,7 +814,7 @@ struct CopiedBar: View {
         HStack(spacing: Space.x8) {
             Icon(.actionConfirm, size: Size.iconRow)
             Text(text)
-                .textStyle(.titleSmall)
+                .textStyle(.support, weight: .semibold)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .foregroundStyle(palette.surface)
