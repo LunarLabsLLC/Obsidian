@@ -5,7 +5,7 @@ mod template;
 use zeroize::Zeroizing;
 
 use crate::codec::{self, MapWriter, Reader, Unknown};
-use crate::{ModelError, is_valid_display_text};
+use crate::{ID_LEN, ModelError, is_valid_display_text};
 
 pub use field::{Field, MAX_LINE_LEN, MAX_MULTILINE_LEN};
 pub use kind::{FieldKind, ItemKind};
@@ -15,10 +15,13 @@ pub const ITEM_VERSION: u64 = 1;
 pub const MAX_ITEM_LEN: usize = 64 * 1024;
 pub const MAX_FIELDS: usize = 128;
 
+const SERVICE_WRITE_KEY: &str = "service_write";
+
 pub struct Item {
     kind: ItemKind,
     title: String,
     fields: Vec<Field>,
+    service_write: Option<[u8; ID_LEN]>,
     unknown: Unknown,
 }
 
@@ -31,8 +34,17 @@ impl Item {
             kind,
             title: title.to_owned(),
             fields: Vec::new(),
+            service_write: None,
             unknown: Unknown::new(),
         })
+    }
+
+    pub fn service_write(&self) -> Option<[u8; ID_LEN]> {
+        self.service_write
+    }
+
+    pub fn mark_service_write(&mut self, id: [u8; ID_LEN]) {
+        self.service_write = Some(id);
     }
 
     pub fn kind(&self) -> &ItemKind {
@@ -90,6 +102,9 @@ impl Item {
         map.entry("title", codec::text(&self.title));
         let fields: Vec<_> = self.fields.iter().map(Field::encode).collect();
         map.entry("fields", codec::array(&fields));
+        if let Some(id) = &self.service_write {
+            map.entry(SERVICE_WRITE_KEY, codec::bytes(id));
+        }
         map.unknown(&self.unknown);
         let encoded = map.finish();
         if encoded.len() > MAX_ITEM_LEN {
@@ -104,6 +119,7 @@ impl Item {
         }
         let item = codec::whole(bytes, |reader| {
             let (mut version, mut kind, mut title, mut fields) = (None, None, None, None);
+            let mut service_write = None;
             let mut unknown = Unknown::new();
             for (key, span) in reader.map()? {
                 match key {
@@ -111,6 +127,13 @@ impl Item {
                     "type" => kind = Some(ItemKind::from_name(codec::whole(span, Reader::text)?)),
                     "title" => title = Some(codec::whole(span, Reader::text)?.to_owned()),
                     "fields" => fields = Some(span),
+                    SERVICE_WRITE_KEY => {
+                        service_write = Some(
+                            codec::whole(span, Reader::bytes)?
+                                .try_into()
+                                .map_err(|_| ModelError::Malformed)?,
+                        );
+                    }
                     _ => codec::keep_unknown(&mut unknown, key, span)?,
                 }
             }
@@ -128,6 +151,7 @@ impl Item {
                 kind: kind.ok_or(ModelError::Malformed)?,
                 title: title.ok_or(ModelError::Malformed)?,
                 fields,
+                service_write,
                 unknown,
             })
         })?;

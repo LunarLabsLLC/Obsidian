@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use obsidian_account::AccountId;
 use obsidian_keys::{
-    DirectoryEntry, Fingerprint, IdentityKeys, KeyError, MembershipEntry, Pin, ServiceAccountGrant,
-    ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant, VaultScope,
-    VerifiedIdentity,
+    DirectoryEntry, Fingerprint, IdentityKeys, KeyError, MembershipEntry, Pin, ScopedVaultKey,
+    ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ShareGrant,
+    VaultScope, VerifiedIdentity,
 };
+use obsidian_model::{Field, ItemKind};
 use obsidian_sync::membership::{
     GrantBatch, MAX_MEMBERSHIP_BATCH_ENTRIES, MembershipBatch, append_request, read_grant_request,
     read_request, store_grants_request,
@@ -18,12 +19,13 @@ use obsidian_sync::membership::{
 use obsidian_sync::service_account::{
     LiveServiceGrant, MAX_SERVICE_GRANT_LIFETIME_SECS, RevokedServiceGrant,
     SERVICE_GRANT_EXPIRED_CODE, SERVICE_GRANT_REVOKED_CODE, create_grant, read_grant,
-    read_registry, read_snapshot, revoke_grant,
+    read_registry, read_snapshot, revoke_grant, store_write,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody};
 use obsidian_vault::{
-    AccountCredential, MAX_SERVICE_PIN_LEN, ServicePin, VaultError, VaultId, VaultStore,
+    AccountCredential, ItemId, MAX_SERVICE_PIN_LEN, Record, ServicePin, ServiceReader, VaultError,
+    VaultId, VaultStore,
 };
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -32,8 +34,8 @@ use super::emergency::{granted_registry, granted_snapshot, released_item};
 use super::init::read_secret_key;
 use super::reference::{self, Reference};
 use super::server::{expect_ok, linked};
-use super::{Reply, date_time, hex, same_name, unix_now, vault};
-use crate::args::ServiceAccountCommand;
+use super::{Reply, Secrets, date_time, hex, same_name, unix_now, vault};
+use crate::args::{GrantedValue, ServiceAccountCommand};
 use crate::error::CliError;
 use crate::net::http::{Http, refusal};
 use crate::paths::{Paths, create_private, write_private};
@@ -41,7 +43,11 @@ use crate::paths::{Paths, create_private, write_private};
 const MAX_IDENTITY_FILE_LEN: usize = 4096;
 const MAX_MEMBERSHIP_ENTRIES: usize = 4096;
 
-pub fn execute(command: &ServiceAccountCommand, store: &VaultStore) -> Result<Reply, CliError> {
+pub fn execute(
+    command: &ServiceAccountCommand,
+    store: &VaultStore,
+    secrets: &mut Secrets,
+) -> Result<Reply, CliError> {
     match command {
         ServiceAccountCommand::Identity { out } => identity(store, out.as_deref()),
         ServiceAccountCommand::Create {
@@ -72,25 +78,11 @@ pub fn execute(command: &ServiceAccountCommand, store: &VaultStore) -> Result<Re
             service_identity.as_deref(),
             service_fingerprint.as_deref(),
         ),
-        ServiceAccountCommand::Read {
-            token,
-            reference,
-            issuer_identity,
-            issuer_fingerprint,
-            pin,
-            new_pin,
-            ..
-        } => read(
+        ServiceAccountCommand::Read { granted, .. } => read(store, granted),
+        ServiceAccountCommand::Write { granted } => write(
             store,
-            token,
-            reference,
-            issuer_identity,
-            issuer_fingerprint,
-            match (pin, new_pin) {
-                (Some(path), _) => Some(PinFile::open(path)?),
-                (None, Some(path)) => Some(PinFile::create(path)?),
-                (None, None) => None,
-            },
+            granted,
+            &secrets.pop_front().ok_or(CliError::NoPassword)?,
         ),
         ServiceAccountCommand::Revoke { .. } => Err(CliError::Invalid(
             "this command does not use the store".to_owned(),
@@ -372,19 +364,92 @@ fn membership(
     }
 }
 
-fn read(
-    store: &VaultStore,
-    token: &str,
-    reference: &str,
-    issuer_identity: &Path,
-    issuer_fingerprint: &str,
+struct GrantedVault {
+    reference: Reference,
+    token_id: ServiceTokenId,
+    client: Client,
+    http: Http,
     pin_file: Option<PinFile>,
-) -> Result<Reply, CliError> {
-    let reference = Reference::parse(reference)?;
-    let token_id = parse_token_id(token)?;
+    reader: ServiceReader,
+    key: ScopedVaultKey,
+    items: Vec<(ItemId, Record)>,
+}
+
+impl GrantedVault {
+    fn save_pin(self) -> Result<(), CliError> {
+        match self.pin_file {
+            Some(file) => file.save(self.reader.pin()),
+            None => Ok(()),
+        }
+    }
+}
+
+fn read(store: &VaultStore, granted: &GrantedValue) -> Result<Reply, CliError> {
+    let vault = open_granted(store, granted)?;
+    let (_, record) = released_item(&vault.items, vault.reference.item())?;
+    let value = reference::value(&vault.reference, record)?;
+    vault.save_pin()?;
+    Ok(reference::reply(&value))
+}
+
+fn write(store: &VaultStore, granted: &GrantedValue, value: &str) -> Result<Reply, CliError> {
+    let vault = open_granted(store, granted)?;
+    if vault.key.require_write().is_err() {
+        return Err(CliError::Invalid(
+            "this grant only allows reading this vault; ask the issuer for one with edit"
+                .to_owned(),
+        ));
+    }
+    let (item, record) = released_item(&vault.items, vault.reference.item())?;
+    if *record.item().kind() == ItemKind::Passkey {
+        return Err(CliError::Invalid(
+            "a passkey cannot be changed by a service account".to_owned(),
+        ));
+    }
+    reference::value(&vault.reference, record)?;
+    let name = vault.reference.field_name();
+    let field = record
+        .item()
+        .field(name)
+        .and_then(|field| Field::text(name, field.kind().clone(), value).ok())
+        .ok_or_else(|| {
+            CliError::Invalid(format!("this value does not fit the type of field {name}"))
+        })?;
+    let write = vault
+        .reader
+        .seal_write(&vault.key, *item, field, unix_now())
+        .map_err(unverified)?;
+    let request = store_write(&vault.client, store, &write, stamp()?)?;
+    let response = vault.http.exchange(HttpRequest::from_client(&request))?;
+    match response.status {
+        404 | 405 => return Err(CliError::ServerOutdated),
+        413 => {
+            return Err(CliError::Server(
+                "the server refused: too many changes with this grant still wait for one of the owner's devices"
+                    .to_owned(),
+            ));
+        }
+        _ => service_account_response(response, vault.token_id)?,
+    };
+    let reply = Reply::new(
+        "Sent. The item changes when one of the owner's devices syncs next.\n".to_owned(),
+        json!({"write_id": hex(write.id().0), "stored": false}),
+    );
+    vault.save_pin()?;
+    Ok(reply)
+}
+
+fn open_granted(store: &VaultStore, granted: &GrantedValue) -> Result<GrantedVault, CliError> {
+    let pin_file = match (&granted.pin, &granted.new_pin) {
+        (Some(path), _) => Some(PinFile::open(path)?),
+        (None, Some(path)) => Some(PinFile::create(path)?),
+        (None, None) => None,
+    };
+    let reference = Reference::parse(&granted.reference)?;
+    let token_id = parse_token_id(&granted.token)?;
     let issuer = load_identity(
-        issuer_identity,
-        Some(parse_fingerprint(issuer_fingerprint)?),
+        &granted.issuer_identity,
+        Some(parse_fingerprint(&granted.issuer_fingerprint)?),
     )?;
     reference.check_account(|| Ok(Some(issuer.account())))?;
     let (client, http) = linked(store)?;
@@ -434,25 +499,28 @@ fn read(
             .open_snapshot(&key, head, &commit, records)
             .map_err(unverified)?;
         if hex(vault.0) == reference.vault() || same_name(meta.name(), reference.vault()) {
-            opened.push(items);
+            opened.push((key, items));
         }
     }
-    let items = match opened.as_slice() {
-        [items] => items,
-        [] => {
-            return Err(CliError::NotFound(format!(
-                "vault {} in the scope of this grant",
-                reference.vault()
-            )));
-        }
-        _ => return Err(CliError::Ambiguous(format!("vault {}", reference.vault()))),
+    if opened.len() > 1 {
+        return Err(CliError::Ambiguous(format!("vault {}", reference.vault())));
+    }
+    let Some((key, items)) = opened.pop() else {
+        return Err(CliError::NotFound(format!(
+            "vault {} in the scope of this grant",
+            reference.vault()
+        )));
     };
-    let (_, record) = released_item(items, reference.item())?;
-    let value = reference::value(&reference, record)?;
-    if let Some(file) = pin_file {
-        file.save(reader.pin())?;
-    }
-    Ok(reference::reply(&value))
+    Ok(GrantedVault {
+        reference,
+        token_id,
+        client,
+        http,
+        pin_file,
+        reader,
+        key,
+        items,
+    })
 }
 
 struct PinFile {

@@ -1662,6 +1662,38 @@ def check_keys_service_account():
                    unhex(identities[case["service"]]["account_id_hex"]) != fields["account"], True)
 
 
+def check_keys_service_write():
+    vectors = load_keys("service-write.json")
+    expect("keys service write: label", vectors["label"], "obsidian/v1/service-write")
+    write, service = vectors["write"], vectors["identities"]["service"]
+    wrapped, record = unhex(write["wrapped_hex"]), unhex(write["record_hex"])
+    body = {
+        "v": 1,
+        "id": unhex(write["id_hex"]),
+        "item": unhex(write["item_id_hex"]),
+        "suite": 2,
+        "record": record,
+        "account": unhex(service["account_id_hex"]),
+        "created": write["created"],
+        "sig_alg": 1,
+        "wrapped": wrapped,
+        "token_id": unhex(write["token_id_hex"]),
+    }
+    expect("keys service write: body", encode(body), unhex(write["body_hex"]))
+    raw = unhex(write["write_hex"])
+    canonical("keys service write: canonical", raw)
+    sig = decode(raw).get("sig", b"")
+    expect("keys service write: signature length", len(sig), 64)
+    expect("keys service write: layout", encode({**body, "sig": sig}), raw)
+    fields = decode(wrapped)
+    expect("keys service write: wrapped vault", fields["vault"], unhex(write["vault_id_hex"]))
+    expect("keys service write: wrapped item", fields["item"], body["item"])
+    expect("keys service write: wrapped epoch", fields["epoch"], vectors["epoch"])
+    grant = decode(unhex(vectors["grant_hex"]))
+    expect("keys service write: grant", grant["token_id"], body["token_id"])
+    expect("keys service write: one field", len(decode(unhex(write["plaintext_hex"]))["fields"]), 1)
+
+
 def emergency_aad(fields, vault, epoch, label):
     return encode({
         "v": fields["v"],
@@ -2014,6 +2046,7 @@ def main():
     check_keys_rekey_job()
     check_keys_membership()
     check_keys_service_account()
+    check_keys_service_write()
     check_keys_emergency()
     check_keys_org_recovery()
     check_import_export()

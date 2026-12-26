@@ -244,6 +244,8 @@ const ACCOUNT_ROWS: &[&str] = &[
     "DELETE FROM org_group_members WHERE account_id = $1",
     "DELETE FROM org_recovery_enrolments WHERE member_account = $1",
     "DELETE FROM emergency_grants WHERE owner_account = $1 OR contact_account = $1",
+    "DELETE FROM service_account_writes WHERE token_id IN \
+     (SELECT token_id FROM service_account_grants WHERE issuer_account = $1 OR service_account = $1)",
     "DELETE FROM service_account_grants WHERE issuer_account = $1 OR service_account = $1",
     "DELETE FROM instance_admin_sessions WHERE account_id = $1 OR device_id IN \
      (SELECT id FROM devices WHERE account_id = $1)",

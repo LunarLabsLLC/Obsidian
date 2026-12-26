@@ -245,6 +245,74 @@ impl Record {
         self.validate()
     }
 
+    pub(crate) fn receive_service_write(
+        &mut self,
+        write: [u8; ID_LEN],
+        field: &Field,
+        created: u64,
+        now: u64,
+    ) -> Result<bool, VaultError> {
+        let name = field.name();
+        let (Some(value), Some(current)) = (
+            field.as_text(),
+            self.item.field(name).and_then(Field::as_text),
+        ) else {
+            return Err(VaultError::InvalidField);
+        };
+        if *self.item.kind() == ItemKind::Passkey {
+            return Err(VaultError::InvalidField);
+        }
+        let mut revisions = self
+            .history
+            .iter()
+            .map(Revision::item)
+            .collect::<Result<Vec<_>, _>>()?;
+        let received = revisions
+            .iter()
+            .chain([&self.item])
+            .any(|item| item.service_write() == Some(write));
+        if received || value == current {
+            return Ok(false);
+        }
+        let since = self
+            .history
+            .iter()
+            .position(|revision| revision.saved > created)
+            .unwrap_or(revisions.len());
+        if since == 0 && !revisions.is_empty() && self.may_have_lost_history()? {
+            return Err(VaultError::InvalidField);
+        }
+        let mut before = Item::from_cbor(&match self.history.get(since) {
+            Some(revision) => revision.item.clone(),
+            None => self.item_bytes()?,
+        })?;
+        let written = |item: &mut Item| {
+            item.field_mut(name)
+                .ok_or(VaultError::InvalidField)?
+                .set_text(value)?;
+            item.mark_service_write(write);
+            Ok::<_, VaultError>(())
+        };
+        if before.field(name).and_then(Field::as_text) == Some(current) {
+            for (revision, item) in self.history.iter_mut().zip(&mut revisions).skip(since) {
+                written(item)?;
+                revision.item = item.to_cbor()?;
+            }
+            written(&mut self.item)?;
+        } else {
+            written(&mut before)?;
+        }
+        self.history.push(Revision::new(before.to_cbor()?, created));
+        self.fit_history()?;
+        self.touch(now);
+        self.validate()?;
+        Ok(true)
+    }
+
+    fn may_have_lost_history(&self) -> Result<bool, VaultError> {
+        Ok(self.history.len() >= MAX_HISTORY || self.encoded()?.len() > MAX_RECORD_LEN / 2)
+    }
+
     pub(crate) fn add_attachment_copy(
         &mut self,
         attachment: Attachment,
@@ -464,4 +532,130 @@ fn valid_dismissals(dismissed: &[Dismissal]) -> bool {
     dismissed
         .windows(2)
         .all(|pair| pair[0].check < pair[1].check)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    const FIRST: [u8; ID_LEN] = [1; ID_LEN];
+    const SECOND: [u8; ID_LEN] = [2; ID_LEN];
+
+    fn text(name: &str, value: &str) -> Field {
+        Field::text(name, FieldKind::Hidden, value).unwrap()
+    }
+
+    fn record(kind: ItemKind) -> Record {
+        let mut item = Item::new(kind, "Deploy").unwrap();
+        item.push(text("password", "one")).unwrap();
+        item.push(text("key", "k1")).unwrap();
+        Record::new(item, 100)
+    }
+
+    fn edit(record: &mut Record, name: &str, value: &str, now: u64) {
+        let mut item = Item::from_cbor(&record.item_bytes().unwrap()).unwrap();
+        item.field_mut(name).unwrap().set_text(value).unwrap();
+        record.apply(RecordEdit::Item(item), now).unwrap();
+    }
+
+    fn value<'a>(item: &'a Item, name: &str) -> &'a str {
+        item.field(name).unwrap().as_text().unwrap()
+    }
+
+    fn passwords(record: &Record) -> Vec<(u64, String)> {
+        record
+            .history()
+            .iter()
+            .map(|revision| {
+                let item = revision.item().unwrap();
+                (revision.saved(), value(&item, "password").to_owned())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_service_write_keeps_the_old_value_and_is_applied_once() {
+        let mut record = record(ItemKind::Login);
+        edit(&mut record, "key", "k2", 210);
+        let write = text("password", "two");
+        assert_eq!(
+            record.receive_service_write(FIRST, &write, 200, 300),
+            Ok(true)
+        );
+        assert_eq!(value(record.item(), "password"), "two");
+        assert_eq!(value(record.item(), "key"), "k2");
+        assert_eq!(
+            passwords(&record),
+            [(200, "one".to_owned()), (210, "two".to_owned())]
+        );
+
+        assert_eq!(
+            record.receive_service_write(SECOND, &text("password", "two again"), 205, 300),
+            Ok(true)
+        );
+        assert_eq!(value(record.item(), "password"), "two again");
+        assert_eq!(value(record.item(), "key"), "k2");
+
+        edit(&mut record, "password", "three", 400);
+        let mut record = Record::from_cbor(&record.to_cbor().unwrap()).unwrap();
+        let revisions = record.history().len();
+        assert_eq!(
+            record.receive_service_write(FIRST, &write, 200, 500),
+            Ok(false)
+        );
+        assert_eq!(value(record.item(), "password"), "three");
+        assert_eq!(record.history().len(), revisions);
+    }
+
+    #[test]
+    fn a_later_change_by_the_owner_stays_and_the_written_value_goes_to_the_history() {
+        let mut record = record(ItemKind::Login);
+        edit(&mut record, "password", "owner", 250);
+        assert_eq!(
+            record.receive_service_write(FIRST, &text("password", "late"), 200, 300),
+            Ok(true)
+        );
+        assert_eq!(value(record.item(), "password"), "owner");
+        assert_eq!(
+            passwords(&record),
+            [(200, "late".to_owned()), (250, "one".to_owned())]
+        );
+        assert_eq!(
+            record.receive_service_write(FIRST, &text("password", "late"), 200, 400),
+            Ok(false)
+        );
+        assert_eq!(
+            record.receive_service_write(SECOND, &text("password", "older"), 150, 400),
+            Ok(true)
+        );
+        assert_eq!(value(record.item(), "password"), "owner");
+    }
+
+    #[test]
+    fn a_service_write_is_refused_when_the_field_or_the_history_does_not_allow_it() {
+        let write = text("password", "two");
+        assert_eq!(
+            record(ItemKind::Passkey).receive_service_write(FIRST, &write, 200, 300),
+            Err(VaultError::InvalidField)
+        );
+        let mut record = record(ItemKind::Login);
+        assert_eq!(
+            record.receive_service_write(FIRST, &text("missing", "two"), 200, 300),
+            Err(VaultError::InvalidField)
+        );
+        record
+            .receive_service_write(FIRST, &write, 200, 201)
+            .unwrap();
+        record
+            .receive_service_write(SECOND, &text("password", "three"), 300, 301)
+            .unwrap();
+        for round in 0..=MAX_HISTORY as u64 {
+            edit(&mut record, "key", &format!("s{round}"), 500 + round);
+        }
+        assert_eq!(
+            record.receive_service_write(FIRST, &write, 200, 600),
+            Err(VaultError::InvalidField)
+        );
+        assert_eq!(value(record.item(), "password"), "three");
+    }
 }

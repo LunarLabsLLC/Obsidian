@@ -1,5 +1,6 @@
 mod grant;
 mod scope;
+mod write;
 
 use std::collections::BTreeMap;
 
@@ -22,6 +23,9 @@ pub use grant::{
 #[cfg(test)]
 pub(crate) use grant::{WireServiceAccountGrant, WireVaultScope};
 pub use scope::{MAX_SCOPE_VAULTS, ServiceRole, ServiceScope, VaultScope};
+pub use write::{MAX_SERVICE_WRITE_LEN, SERVICE_WRITE_LABEL, ServiceWrite, ServiceWriteId};
+#[cfg(test)]
+pub(crate) use write::{WRITE_TITLE, WRITE_VERSION};
 
 const MAX_SERVICE_PIN_LEN: usize = 8192;
 

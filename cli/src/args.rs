@@ -149,6 +149,39 @@ pub enum Command {
 }
 
 #[derive(Args)]
+pub struct GrantedValue {
+    #[arg(help = "Service-account grant token ID in lowercase hex")]
+    pub token: String,
+    #[arg(help = "A secret reference, obsidian://<vault>/<item>[/<field>]")]
+    pub reference: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Pinned signed public identity file of the grant issuer"
+    )]
+    pub issuer_identity: PathBuf,
+    #[arg(
+        long,
+        value_name = "HEX",
+        help = "Expected 64-character lowercase hex fingerprint of the issuer identity"
+    )]
+    pub issuer_fingerprint: String,
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with = "new_pin",
+        help = "Refuse server data older than the last read with this pin, then update the pin"
+    )]
+    pub pin: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "FILE",
+        help = "Create a pin from this read, for later reads with --pin"
+    )]
+    pub new_pin: Option<PathBuf>,
+}
+
+#[derive(Args)]
 pub struct RunArgs {
     #[arg(
         long,
@@ -901,37 +934,17 @@ pub enum ServiceAccountCommand {
         about = "Print one approved value as the service account, for a CI step: a field, or a whole env-file item"
     )]
     Read {
-        #[arg(help = "Service-account grant token ID in lowercase hex")]
-        token: String,
-        #[arg(help = "A secret reference, obsidian://<vault>/<item>[/<field>]")]
-        reference: String,
-        #[arg(
-            long,
-            value_name = "FILE",
-            help = "Pinned signed public identity file of the grant issuer"
-        )]
-        issuer_identity: PathBuf,
-        #[arg(
-            long,
-            value_name = "HEX",
-            help = "Expected 64-character lowercase hex fingerprint of the issuer identity"
-        )]
-        issuer_fingerprint: String,
-        #[arg(
-            long,
-            value_name = "FILE",
-            conflicts_with = "new_pin",
-            help = "Refuse server data older than the last read with this pin, then update the pin"
-        )]
-        pin: Option<PathBuf>,
-        #[arg(
-            long,
-            value_name = "FILE",
-            help = "Create a pin from this read, for later reads with --pin"
-        )]
-        new_pin: Option<PathBuf>,
+        #[command(flatten)]
+        granted: GrantedValue,
         #[arg(long, help = "Print the value even when it would land on the terminal")]
         reveal: bool,
+    },
+    #[command(
+        about = "Change one field of an item in a vault granted with edit, as the service account; one of the owner's devices stores it at its next sync"
+    )]
+    Write {
+        #[command(flatten)]
+        granted: GrantedValue,
     },
     #[command(
         about = "Revoke a service-account grant, remove the service account from its vaults and replace the account keys, which also ends emergency access you gave"
@@ -1093,12 +1106,27 @@ impl Command {
                 owner_identity: out,
                 ..
             }) => *out = directory.join(&*out),
-            Command::ServiceAccount(ServiceAccountCommand::Read {
-                issuer_identity,
-                pin,
-                new_pin,
-                ..
-            }) => {
+            Command::ServiceAccount(
+                ServiceAccountCommand::Read {
+                    granted:
+                        GrantedValue {
+                            issuer_identity,
+                            pin,
+                            new_pin,
+                            ..
+                        },
+                    ..
+                }
+                | ServiceAccountCommand::Write {
+                    granted:
+                        GrantedValue {
+                            issuer_identity,
+                            pin,
+                            new_pin,
+                            ..
+                        },
+                },
+            ) => {
                 for path in [Some(issuer_identity), pin.as_mut(), new_pin.as_mut()]
                     .into_iter()
                     .flatten()
@@ -1157,6 +1185,13 @@ impl Command {
                 Ask::Secret("Text to share: ")
             } else {
                 Ask::Text("the shared text".to_owned())
+            }]);
+        }
+        if let Command::ServiceAccount(ServiceAccountCommand::Write { .. }) = self {
+            return Ok(vec![if interactive {
+                Ask::Secret("New value: ")
+            } else {
+                Ask::Text("the new value".to_owned())
             }]);
         }
         let fields = match self {

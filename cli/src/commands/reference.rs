@@ -63,6 +63,10 @@ impl Reference {
         self.field.as_deref()
     }
 
+    pub fn field_name(&self) -> &str {
+        self.field().unwrap_or(WHOLE_ITEM_FIELD)
+    }
+
     pub fn check_account(
         &self,
         holder: impl FnOnce() -> Result<Option<AccountId>, CliError>,
@@ -110,7 +114,7 @@ pub fn value(reference: &Reference, record: &Record) -> Result<Zeroizing<String>
             reference.item
         )));
     }
-    let name = reference.field().unwrap_or(WHOLE_ITEM_FIELD);
+    let name = reference.field_name();
     record
         .item()
         .field(name)

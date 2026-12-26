@@ -68,6 +68,14 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             "/v1/service-accounts/grants/{id}/revoke",
             post(service_account::revoke),
         )
+        .route(
+            "/v1/service-accounts/grants/{id}/writes",
+            post(service_account::store_write),
+        )
+        .route(
+            "/v1/service-accounts/writes/settled",
+            post(service_account::settle_writes),
+        )
         .route("/v1/vaults/{vault}/membership", post(membership::append))
         .route("/v1/vaults/{vault}/grants", post(membership::store_grants))
         .route(
@@ -149,6 +157,10 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .route(
             "/v1/service-accounts/grants/{id}/vaults/{vault}/snapshot",
             get(service_account::read_snapshot),
+        )
+        .route(
+            "/v1/service-accounts/writes",
+            get(service_account::list_writes),
         )
         .route("/v1/recovery/claims", get(recovery::list))
         .route(

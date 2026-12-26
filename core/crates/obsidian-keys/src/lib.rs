@@ -35,9 +35,10 @@ pub use org_recovery::{
     OrgRecoveryShare, RecoveredUserKey, RecoveryAdminRoster, SealedOrgVaultKey, org_policy_digest,
 };
 pub use service_account::{
-    AccountKind, MAX_SCOPE_VAULTS, SERVICE_ACCOUNT_LABEL, SERVICE_TOKEN_ID_LEN, ScopedVaultKey,
-    ServiceAccount, ServiceAccountGrant, ServiceAccountPin, ServiceAccountSpec, ServiceRole,
-    ServiceScope, ServiceTokenId, VaultScope,
+    AccountKind, MAX_SCOPE_VAULTS, MAX_SERVICE_WRITE_LEN, SERVICE_ACCOUNT_LABEL,
+    SERVICE_TOKEN_ID_LEN, SERVICE_WRITE_LABEL, ScopedVaultKey, ServiceAccount, ServiceAccountGrant,
+    ServiceAccountPin, ServiceAccountSpec, ServiceRole, ServiceScope, ServiceTokenId, ServiceWrite,
+    ServiceWriteId, VaultScope,
 };
 pub use share::{
     IssuerHead, MEMBERSHIP_LABEL, MembershipChange, MembershipEntry, MembershipHead, MembershipLog,

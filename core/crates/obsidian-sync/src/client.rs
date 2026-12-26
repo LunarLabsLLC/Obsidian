@@ -99,6 +99,9 @@ pub(crate) enum Operation {
     ReadServiceRegistry,
     ReadServiceSnapshot,
     RevokeServiceGrant,
+    StoreServiceWrite,
+    ListServiceWrites,
+    SettleServiceWrites,
     AppendMembership,
     ReadMembership,
     StoreVaultGrants,
@@ -652,6 +655,8 @@ impl Client {
             | Operation::RevokeEmergencyGrant
             | Operation::CreateServiceGrant
             | Operation::RevokeServiceGrant
+            | Operation::StoreServiceWrite
+            | Operation::SettleServiceWrites
             | Operation::AppendMembership
             | Operation::StoreVaultGrants
             | Operation::ScheduleAccountDeletion

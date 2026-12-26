@@ -1,6 +1,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use obsidian_crypto::{DeviceWrappingKey, random_bytes};
+use obsidian_keys::ServiceWrite;
 use obsidian_vault::{
     AccountCredential, BackupContents, DeviceId, MAX_VAULTS, RestoreReport, Rotation, SyncState,
     Unlock, VaultId, VaultStore, Via,
@@ -15,6 +16,9 @@ use crate::{
 };
 
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
+use crate::service_account::{
+    PendingServiceWrites, SettledServiceWrites, list_writes, settle_writes,
+};
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
 pub const MAX_SYNC_ATTEMPTS: usize = 5;
@@ -243,10 +247,12 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
     ) -> Result<(), SessionError> {
         self.pull(client, store)?;
+        let settled = self.receive_service_writes(client, store)?;
         if self.push_pending(client, store)? {
             self.pull(client, store)?;
+            return Ok(());
         }
-        Ok(())
+        self.settle_service_writes(client, store, &settled)
     }
 
     pub fn sync_unless_maintenance(
@@ -262,8 +268,12 @@ impl<T: Transport> Session<T> {
                 banner: Some(status.banner).filter(|banner| !banner.trim().is_empty()),
             });
         }
+        let settled = self.receive_service_writes(client, store)?;
         match self.push(client, store) {
-            Ok(()) => Ok(SyncOutcome::Synced),
+            Ok(()) => {
+                self.settle_service_writes(client, store, &settled)?;
+                Ok(SyncOutcome::Synced)
+            }
             Err(SessionError::Refused {
                 status: 503,
                 code: Some(SyncErrorCode::Maintenance),
@@ -286,7 +296,49 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
     ) -> Result<(), SessionError> {
         self.pull(client, store)?;
-        self.push(client, store)
+        let settled = self.receive_service_writes(client, store)?;
+        self.push(client, store)?;
+        self.settle_service_writes(client, store, &settled)
+    }
+
+    fn receive_service_writes(
+        &mut self,
+        client: &Client,
+        store: &mut VaultStore,
+    ) -> Result<SettledServiceWrites, SessionError> {
+        let mut settled = SettledServiceWrites::default();
+        let request = list_writes(client, store, stamp()?)?;
+        let response = self.send(HttpRequest::from_client(&request))?;
+        if response.status != 200 {
+            return Ok(settled);
+        }
+        for pending in PendingServiceWrites::from_cbor(&response.body)?.0 {
+            let (Ok(write), Some(service)) = (
+                ServiceWrite::from_cbor(&pending.write),
+                &pending.live.service,
+            ) else {
+                continue;
+            };
+            match store.receive_service_write(&pending.live.grant, service, &write) {
+                Ok(true) => settled.applied.push(write.id()),
+                Ok(false) => settled.refused.push(write.id()),
+                Err(_) => {}
+            }
+        }
+        Ok(settled)
+    }
+
+    fn settle_service_writes(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+        settled: &SettledServiceWrites,
+    ) -> Result<(), SessionError> {
+        if !settled.is_empty() {
+            let request = settle_writes(client, store, settled, stamp()?)?;
+            self.send(HttpRequest::from_client(&request))?;
+        }
+        Ok(())
     }
 
     pub fn pull(

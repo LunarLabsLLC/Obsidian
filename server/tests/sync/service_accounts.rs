@@ -4,13 +4,15 @@ use obsidian_account::AccountId;
 use obsidian_keys::{
     DirectoryEntry, IdentityKeys, KeyError, MembershipChange, MembershipLog, Pin, Role,
     ServiceAccount, ServiceAccountGrant, ServiceAccountSpec, ServiceRole, ServiceScope,
-    ServiceTokenId, VaultKey, VerifiedIdentity,
+    ServiceTokenId, ServiceWrite, VaultKey, VerifiedIdentity,
 };
-use obsidian_model::VaultId as ModelVaultId;
+use obsidian_model::{Field, FieldKind, ItemId, VaultId as ModelVaultId};
 use obsidian_server::audit::export_json_lines;
 use obsidian_server::state::now_secs;
-use obsidian_sync::service_account::RevokedServiceGrant;
-use obsidian_sync::{RegistryResponse, service_account};
+use obsidian_sync::service_account::{
+    MAX_PENDING_SERVICE_WRITES, PendingServiceWrites, RevokedServiceGrant, SettledServiceWrites,
+};
+use obsidian_sync::{ClientRequest, RegistryResponse, service_account};
 
 const LIFETIME_CAP_SECS: u64 = 366 * 24 * 60 * 60;
 const READ_VAULT: ModelVaultId = ModelVaultId([0x51; 16]);
@@ -576,5 +578,130 @@ fn a_service_account_reads_only_scoped_vaults_while_its_grant_is_live() {
             data_encoding::HEXLOWER.encode(&service_dev.client.state().device().0)
         );
         assert!(!json.contains(&data_encoding::HEXLOWER.encode(&token.0)));
+    });
+}
+
+fn send(session: &mut Session<Wire<'_>>, request: &ClientRequest) -> HttpResponse {
+    session.send(HttpRequest::from_client(request)).unwrap()
+}
+
+#[test]
+fn a_service_write_waits_for_the_issuer_until_it_is_settled_or_the_grant_ends() {
+    both(|h| {
+        let mut session = h.session();
+        let issuer = h.owner();
+        let mut issuer_dev = first_device(h, &mut session, &issuer);
+        let service = h.owner();
+        let service_dev = first_device(h, &mut session, &service);
+        let issuer_id = Identity::of(issuer.account.id);
+        let service_id = Identity::of(service.account.id);
+        let now = now_secs();
+        let grant = issuer_id.issue(&service_id, now - 10, now + 3_600);
+        assert_eq!(create(&mut session, &issuer_dev, &grant).status, 201);
+        let client = ServiceAccount::from_grant(
+            service_id.keys,
+            service_id.verified,
+            grant.clone(),
+            &issuer_id.verified,
+            now,
+        )
+        .unwrap();
+        let issuer_pair = (&issuer_id.keys, &issuer_id.verified);
+        let (mut log, _) = MembershipLog::genesis(WRITE_VAULT, 1, issuer_pair).unwrap();
+        log.issue(
+            MembershipChange::Add {
+                member: client.account(),
+                role: Role::Edit,
+            },
+            issuer_pair,
+        )
+        .unwrap();
+        let share = grant
+            .seal_vault_grant(
+                &VaultKey::generate(WRITE_VAULT, 1).unwrap(),
+                client.identity(),
+                issuer_pair,
+            )
+            .unwrap();
+        let key = client
+            .open_vault(&share, &issuer_id.verified, &log, &log.head(), now)
+            .unwrap();
+        let seal = |at: u64| {
+            let field = Field::text("password", FieldKind::Hidden, "written").unwrap();
+            client.seal_write(&key, ItemId([9; 16]), field, at).unwrap()
+        };
+        let store = |session: &mut Session<Wire<'_>>, device: &Device, write: &ServiceWrite| {
+            let request =
+                service_account::store_write(&device.client, &device.store, write, stamp())
+                    .unwrap();
+            send(session, &request)
+        };
+        let settle = |session: &mut Session<Wire<'_>>, device: &Device, write: &ServiceWrite| {
+            let settled = SettledServiceWrites {
+                applied: vec![write.id()],
+                refused: Vec::new(),
+            };
+            let request =
+                service_account::settle_writes(&device.client, &device.store, &settled, stamp())
+                    .unwrap();
+            assert_eq!(send(session, &request).status, 204);
+        };
+        let list = |session: &mut Session<Wire<'_>>, device: &Device| {
+            let request =
+                service_account::list_writes(&device.client, &device.store, stamp()).unwrap();
+            let reply = send(session, &request);
+            assert_eq!(reply.status, 200);
+            PendingServiceWrites::from_cbor(&reply.body).unwrap().0
+        };
+
+        let write = seal(now);
+        assert_eq!(store(&mut session, &service_dev, &write).status, 201);
+        assert_eq!(store(&mut session, &service_dev, &write).status, 200);
+        let invalid = (400, "invalid-request".to_owned());
+        assert_eq!(refusal(&store(&mut session, &issuer_dev, &write)), invalid);
+        let ahead = seal(now + 3_000);
+        assert_eq!(refusal(&store(&mut session, &service_dev, &ahead)), invalid);
+
+        assert!(list(&mut session, &service_dev).is_empty());
+        let pending = list(&mut session, &issuer_dev);
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].write, write.to_cbor());
+        assert_eq!(pending[0].live.grant, grant);
+        assert!(pending[0].live.service.is_some());
+
+        settle(&mut session, &service_dev, &write);
+        assert_eq!(list(&mut session, &issuer_dev).len(), 1);
+        settle(&mut session, &issuer_dev, &write);
+        settle(&mut session, &issuer_dev, &write);
+        assert!(list(&mut session, &issuer_dev).is_empty());
+
+        assert_eq!(store(&mut session, &service_dev, &seal(now)).status, 201);
+        sync(&mut session, &mut issuer_dev).unwrap();
+        assert!(list(&mut session, &issuer_dev).is_empty());
+
+        for _ in 0..MAX_PENDING_SERVICE_WRITES {
+            assert_eq!(store(&mut session, &service_dev, &seal(now)).status, 201);
+        }
+        assert_eq!(
+            refusal(&store(&mut session, &service_dev, &seal(now))),
+            (413, "quota-exceeded".to_owned())
+        );
+        assert_eq!(
+            revoke(&mut session, &issuer_dev, grant.token_id()).status,
+            200
+        );
+        assert!(list(&mut session, &issuer_dev).is_empty());
+        assert_eq!(
+            refusal(&store(&mut session, &service_dev, &seal(now))),
+            (410, "service-grant-revoked".to_owned())
+        );
+        let events = service_events(h);
+        let count = |event: &str| events.iter().filter(|seen| *seen == event).count();
+        assert_eq!(
+            count("service-account.write.stored"),
+            2 + MAX_PENDING_SERVICE_WRITES
+        );
+        assert_eq!(count("service-account.write.applied"), 1);
+        assert_eq!(count("service-account.write.refused"), 1);
     });
 }
