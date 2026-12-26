@@ -7,6 +7,7 @@ mod epoch;
 mod identity;
 mod import;
 mod linked;
+mod org_pin;
 mod platform;
 mod recent;
 mod recovery;
@@ -25,6 +26,7 @@ pub use emergency::{EmergencyRelease, MAX_EMERGENCY_PINS, ReleasedVault};
 pub use epoch::{PendingEpoch, StagedVault};
 pub use import::{ImportEntry, ImportTarget};
 pub use linked::{PendingIdentity, PreparedVault};
+pub use org_pin::{MAX_ORG_PINS, OrgRecoveryKeyTrust, OrgTrustError, OrgView};
 #[cfg(not(target_arch = "wasm32"))]
 use platform::SystemClock;
 pub use platform::{ByteStore, Clock, Monotonic};
@@ -104,7 +106,8 @@ const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
 const RESEAL_SLOT: &str = "attachment-reseal";
 const EMERGENCY_PINS_SLOT: &str = "emergency-pins";
 const EMERGENCY_KEYS_SLOT: &str = "emergency-keys";
-const BOUND_SLOTS: [&str; 22] = [
+const ORG_PINS_SLOT: &str = "org-pins";
+const BOUND_SLOTS: [&str; 23] = [
     DEVICE_SLOT,
     PASSWORD_SLOT,
     ROOT_KEY_SLOT,
@@ -127,6 +130,7 @@ const BOUND_SLOTS: [&str; 22] = [
     RESEAL_SLOT,
     EMERGENCY_PINS_SLOT,
     EMERGENCY_KEYS_SLOT,
+    ORG_PINS_SLOT,
 ];
 const OUTBOX_DIGEST: &str = "outbox";
 const PERSONAL_NAME: &str = "Personal";
