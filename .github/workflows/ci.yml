@@ -146,21 +146,51 @@ jobs:
     needs: gate
     runs-on: ubuntu-24.04
     timeout-minutes: 70
+    outputs:
+      built: ${{ steps.build.outputs.built }}
     env:
       CONTAINER_CACHES: target:/w/target gradle:/root/.gradle
+      CONTAINER_OUTPUTS: android/app/build/outputs/apk
       CONTAINER_TIMEOUT: 55m
     steps:
       - *checkout
-      - uses: ./.github/actions/ci-job
+      - id: build
+        uses: ./.github/actions/ci-job
         with:
           area: android
           image: RUST_IMAGE
           script: .shipyard/jobs/android.sh
           cache: android
           save: true
+          artifact: android/app/build/outputs/apk/**/app-debug*.apk
+
+  android-device:
+    needs: android
+    if: needs.android.outputs.built
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: android
+          path: android/app/build/outputs/apk
+      - name: Allow the emulator to use KVM
+        run: sudo chmod 0666 /dev/kvm
+      - name: Run the instrumented tests on an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb shell settings put system screen_off_timeout 1800000
+            bash .shipyard/jobs/android-instrumented.sh
 
   ci-ok:
-    needs: [gate, rust, apps, image, scan, android]
+    needs: [gate, rust, apps, image, scan, android, android-device]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -170,4 +200,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq 'map_values(.result)' <<< "$NEEDS"
-          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS"
+          jq -e '
+            if .android.result == "success" and .android.outputs.built != "true" and ."android-device".result == "skipped"
+            then del(."android-device") else . end
+            | all(.[]; .result == "success")' <<< "$NEEDS"

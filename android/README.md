@@ -11,7 +11,7 @@ The Android model uses a null vault selection for All items. A new login uses th
 
 ## Building and testing
 
-Android builds and instrumentation tests run in CI and on Boat VMs (see `.github/workflows/boat-android.yml` and `.shipyard/jobs/android.sh`), not on the maintainer's PC.
+Android builds and instrumentation tests run in CI (see the `android` and `android-device` jobs in `.github/workflows/ci.yml`, and `.shipyard/jobs/android.sh`), not on the maintainer's PC.
 
 ```bash
 cd android
