@@ -46,7 +46,7 @@ class DeviceUnlockTest {
         directory.deleteRecursively()
         directory.mkdirs()
         session = session()
-        session.create(password())
+        session.createLocal(File(path()), password())
         session.confirmRecoveryKey()
     }
 

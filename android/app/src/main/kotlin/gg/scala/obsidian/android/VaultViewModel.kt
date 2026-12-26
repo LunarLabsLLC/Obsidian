@@ -14,6 +14,7 @@ import gg.scala.obsidian.android.backup.RestoreState
 import gg.scala.obsidian.android.backup.RestoreStep
 import gg.scala.obsidian.android.backup.counts
 import gg.scala.obsidian.android.backup.review
+import gg.scala.obsidian.android.signin.ACCOUNT_HAS_VAULT
 import gg.scala.obsidian.android.signin.AccountKit
 import gg.scala.obsidian.android.signin.BrowserStep
 import gg.scala.obsidian.android.signin.MOONSTEAD
@@ -23,12 +24,14 @@ import gg.scala.obsidian.android.signin.SignInState
 import gg.scala.obsidian.android.signin.addressFailure
 import gg.scala.obsidian.android.signin.hostOf
 import gg.scala.obsidian.android.signin.kitFailure
+import gg.scala.obsidian.android.signin.kitOfAnotherServer
 import gg.scala.obsidian.android.signin.signInFailure
 import gg.scala.obsidian.android.signin.signUpClosed
 import gg.scala.obsidian.android.signin.unanswered
 import gg.scala.obsidian.android.vault.RECOVERY_KEY_LENGTH
 import gg.scala.obsidian.android.vault.UnacceptedProtection
 import gg.scala.obsidian.android.vault.Vault
+import gg.scala.obsidian.android.vault.account.SecretKeyLost
 import gg.scala.obsidian.android.vault.recoveryKeyCharacters
 import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachOutcome
@@ -206,6 +209,9 @@ class VaultViewModel(
             }
             if (synchronized(gate) { unregistered != null }) {
                 register(browser = true)
+            } else if (session.exists()) {
+                val closed = closed()
+                update { closed }
             } else if (account is HostedAccount.Existing) {
                 update {
                     it.copy(route = Route.SIGN_IN, signIn = it.signIn.copy(accountId = account.accountId))
@@ -286,14 +292,14 @@ class VaultViewModel(
     private fun Work.register(browser: Boolean) {
         val password = synchronized(gate) { unregistered?.copyOf() } ?: return
         try {
-            password.consumed {
-                if (session.isLocked()) {
-                    session.unlockWithPassword(it)
-                    if (!claim()) return
-                }
-                session.finishSignUp(it)
-            }
+            password.consumed(session::finishSignUp)
         } catch (refused: ObsidianException) {
+            if (refused is ObsidianException.HostedAccountExists || refused is ObsidianException.HostedAccountMismatch) {
+                session.cancelSignIn()
+                showItems()
+                update { it.copy(error = ACCOUNT_HAS_VAULT) }
+                return
+            }
             val over = refused is ObsidianException.SignInExpired || refused is ObsidianException.SignInOver
             when {
                 over && browser -> connect()
@@ -409,6 +415,12 @@ class VaultViewModel(
                 update { it.copy(route = Route.SIGN_IN, error = kitFailure(refused), errorField = null) }
                 return@work
             }
+            if (hostOf(kit.serverUrl) != hostOf(server)) {
+                kit.secretKey.fill(0)
+                val refused = kitOfAnotherServer(serverName(kit.serverUrl))
+                update { it.copy(route = Route.SIGN_IN, error = refused, errorField = null) }
+                return@work
+            }
             val secretKey = kit.secretKey.consumed(ByteArray::decodeToString)
             update {
                 it.copy(
@@ -502,6 +514,10 @@ class VaultViewModel(
 
     fun unlockWithDeviceKey() = work {
         if (!awaitItemWrites()) return@work
+        if (session.signUpPending()) {
+            update { it.copy(biometricOffered = false) }
+            return@work
+        }
         session.unlockWithDeviceKey()
         if (!claim()) return@work
         opened()
@@ -1198,10 +1214,7 @@ class VaultViewModel(
     }
 
     fun leftForeground() {
-        val (left, password) = synchronized(gate) {
-            val left = state.value
-            left to unregistered.also { if (left.route == Route.CONNECT) unregistered = null }
-        }
+        val (left, finishing) = synchronized(gate) { state.value to (unregistered != null) }
         if (left.route !in SIGNING_IN) {
             lock()
             if (left.route == Route.CREATE) {
@@ -1209,11 +1222,11 @@ class VaultViewModel(
             }
             return
         }
-        if (left.busy || password != null) {
+        if (left.busy || finishing) {
             lock()
             synchronized(gate) {
-                if (password == null && state.value.route != Route.WELCOME) return
-                unregistered = password
+                val inBrowser = finishing && !left.busy && left.signIn.step == BrowserStep.WAITING
+                if (!inBrowser && state.value.route != Route.WELCOME) return
                 state.value = left.copy(
                     busy = false,
                     error = null,
@@ -1242,18 +1255,12 @@ class VaultViewModel(
         }
     }
 
-    private fun dropTyped() {
-        if (synchronized(gate) { unregistered != null }) {
-            lock()
-        } else {
-            state.update {
-                if (it.route !in SIGNING_IN) it else it.copy(
-                    password = "",
-                    revealPassword = false,
-                    signIn = it.signIn.copy(secretKey = "", secretKeyShown = false),
-                )
-            }
-        }
+    private fun dropTyped() = state.update {
+        if (it.route !in SIGNING_IN) it else it.copy(
+            password = "",
+            revealPassword = false,
+            signIn = it.signIn.copy(secretKey = "", secretKeyShown = false),
+        )
     }
 
     fun selectVault(vaultId: String?) {
@@ -1953,7 +1960,7 @@ class VaultViewModel(
         val ready = biometricsReady()
         return VaultUiState(
             route = if (exists) Route.UNLOCK else Route.WELCOME,
-            biometricOffered = ready && session.deviceKeyEnrolled(),
+            biometricOffered = ready && !session.signUpPending() && session.deviceKeyEnrolled(),
             biometricStrong = strongBiometrics(),
             screenLockReady = ready,
             recoveryOffered = session.hasRecoveryKey(),
@@ -1961,9 +1968,11 @@ class VaultViewModel(
                 ?: lossReason(ready).takeIf { !lossDismissed && session.deviceKeyLost() },
             resuming = restore != null,
             signIn = if (exists) SignInState() else state.value.signIn.atWelcome(),
-            syncedServer = session.syncedServer()?.let { if (it == session.builtInServer()) MOONSTEAD else hostOf(it) },
+            syncedServer = session.syncedServer()?.let(::serverName),
         )
     }
+
+    private fun serverName(url: String): String = if (url == session.builtInServer()) MOONSTEAD else hostOf(url)
 
     private fun lossReason(screenLockReady: Boolean): String = when {
         session.deviceKeyOutdated() -> DEVICE_KEY_OUTDATED
@@ -2029,6 +2038,8 @@ class VaultViewModel(
                 }
             } catch (failure: DeviceKeyException) {
                 work.update { it.copy(error = deviceKeyMessage(failure), errorField = null) }
+            } catch (_: SecretKeyLost) {
+                work.update { it.copy(error = SECRET_KEY_LOST, errorField = null) }
             } finally {
                 if (!work.update { it.copy(busy = false, draftSaving = !savingDraft && it.draftSaving) }) {
                     work.release()
@@ -2192,6 +2203,7 @@ class VaultViewModel(
     private fun enrolmentMessage(refused: Exception): String =
         when (val reason = (refused as? ObsidianException.DeviceKey)?.reason ?: refused) {
             is UnacceptedProtection -> "Device unlock is not available on this device."
+            is SecretKeyLost -> SECRET_KEY_LOST
             is ObsidianException.WrongCredential -> WRONG_MASTER_PASSWORD
             is ObsidianException -> message(reason)
             is DeviceKeyException.Cancelled -> NOT_CONFIRMED
@@ -2245,6 +2257,8 @@ class VaultViewModel(
         const val HOLD_RESTORE_MILLIS = 300_000L
         const val MISTYPED_RECOVERY_KEY = "This Recovery Key has a mistyped character. Compare each " +
             "group with the copy you saved."
+        const val SECRET_KEY_LOST = "Your Secret Key is no longer on this device. Use your Recovery Key to " +
+            "unlock this vault."
         const val WRONG_MASTER_PASSWORD = "That is not the master password for this vault."
         const val NEW_PASSWORD_NOT_CONFIRMED = "Your master password was not changed. Confirm with " +
             "your fingerprint, face or screen lock to save it."

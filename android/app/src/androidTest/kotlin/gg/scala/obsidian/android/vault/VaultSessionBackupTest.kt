@@ -54,7 +54,7 @@ class VaultSessionBackupTest {
 
     @Test
     fun aBackupNeedsAConfirmedRecoveryKeyAndAnOpenVault() {
-        source.create(PASSWORD.toByteArray())
+        source.createLocal(file("source"), PASSWORD.toByteArray())
         assertThrows(ObsidianException.NotAllowed::class.java) { source.createBackup() }
         source.confirmRecoveryKey()
         assertTrue(source.createBackup().isNotEmpty())
@@ -123,13 +123,16 @@ class VaultSessionBackupTest {
     }
 
     private fun session(name: String) = VaultSession(
-        path = File(directory, "$name.sqlite").path,
+        path = file(name).path,
         keyAlias = "gg.scala.obsidian.backup.test.$name",
         transport = unusedTransport,
     )
 
+    private fun file(name: String) = File(directory, "$name.sqlite")
+
     private fun create(session: VaultSession): ByteArray {
-        val recoveryKey = session.create(PASSWORD.toByteArray()).toByteArray()
+        val file = file(if (session === source) "source" else "target")
+        val recoveryKey = session.createLocal(file, PASSWORD.toByteArray()).toByteArray()
         session.confirmRecoveryKey()
         return recoveryKey
     }

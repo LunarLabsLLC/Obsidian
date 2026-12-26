@@ -1236,7 +1236,7 @@ class VaultViewModelTest {
         assertWiped(vault)
 
         model.lock()
-        assertTrue(model.ui.value.biometricOffered)
+        assertFalse(model.ui.value.biometricOffered)
         assertTrue(!model.ui.value.deviceUnlock)
     }
 

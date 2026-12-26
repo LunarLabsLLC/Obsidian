@@ -68,7 +68,7 @@ class VaultSmokeTest {
 
     @Test
     fun passwordChecksRoundTripThroughTheStoreAndFollowPasswordChanges() {
-        session.create("correct horse battery staple".toByteArray())
+        session.createLocal(file, "correct horse battery staple".toByteArray())
         session.confirmRecoveryKey()
         val vault = session.personalVault()
         val input = LoginInput(vault, null, "Shop", "", "123456".toByteArray(), "", "")
@@ -106,7 +106,7 @@ class VaultSmokeTest {
     @Test
     fun manualLookupsNeedApprovalAndKeepOnlyCurrentAnswers() {
         val password = "correct horse battery staple"
-        session.create(password.toByteArray())
+        session.createLocal(file, password.toByteArray())
         session.confirmRecoveryKey()
         val vault = session.personalVault()
         val login = LoginInput(vault, null, "Shop", "", "password".toByteArray(), "", "")
@@ -211,7 +211,7 @@ class VaultSmokeTest {
     fun createAddLockAndUnlockOnDevice() {
         assertFalse(session.exists())
 
-        session.create("correct horse battery staple".toByteArray())
+        session.createLocal(file, "correct horse battery staple".toByteArray())
         assertTrue(session.exists())
         assertFalse(session.isLocked())
         assertTrue(session.items(null).isEmpty())

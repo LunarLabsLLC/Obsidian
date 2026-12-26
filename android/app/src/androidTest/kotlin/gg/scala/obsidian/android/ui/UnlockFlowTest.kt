@@ -70,8 +70,10 @@ class UnlockFlowTest {
         ) as T
     }
 
+    private fun file() = File(directory, "vault.sqlite")
+
     private fun session() = VaultSession(
-        File(directory, "vault.sqlite").path,
+        file().path,
         ALIAS,
         accepts = { true },
         authorize = KeyPrompt,
@@ -81,7 +83,7 @@ class UnlockFlowTest {
     fun startWithAVault() {
         directory.deleteRecursively()
         directory.mkdirs()
-        recoveryKey = session().seed(PASSWORD)
+        recoveryKey = session().seed(file(), PASSWORD)
         app.registerActivityLifecycleCallbacks(withTestSession)
     }
 

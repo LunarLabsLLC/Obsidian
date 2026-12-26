@@ -18,7 +18,6 @@ import gg.scala.obsidian.ffi.HostedSignIn
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
-import gg.scala.obsidian.ffi.NewProtection
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.ObsidianStore
 import gg.scala.obsidian.ffi.PasswordProfile
@@ -82,13 +81,6 @@ class VaultSession(
 
     override fun strength(password: ByteArray): PasswordStrength = passwordStrength(password)
 
-    override fun create(password: ByteArray): String {
-        store.createWithPendingRecoveryKey(
-            NewProtection.Password(password, PasswordProfile.STANDARD),
-        )
-        return pendingRecoveryKey()
-    }
-
     override fun accountId(): String? = store.accountId()
 
     override fun createAccount(password: ByteArray, serverUrl: String?): AccountCreated {
@@ -109,6 +101,8 @@ class VaultSession(
     override fun secretKey(): ByteArray? = entry()?.let(record::secretKey)
 
     override fun syncedServer(): String? = entry()?.takeIf { it.synced }?.server
+
+    override fun signUpPending(): Boolean = entry()?.run { server != null && !synced } == true
 
     override fun unfinishedSignUp(): String? {
         val entry = entry()?.takeUnless { it.synced } ?: return null
@@ -147,13 +141,11 @@ class VaultSession(
     }
 
     override fun readKit(serverUrl: String, payload: ByteArray): RecoveryKitView {
-        val kit = if (serverUrl == builtInServer()) running().readKit(payload) else parseRecoveryKitQr(payload)
+        val kit = parseRecoveryKitQr(payload)
         kit.recoveryKey.fill(0)
-        if (kit.serverUrl != serverUrl) {
-            kit.secretKey.fill(0)
-            throw ObsidianException.KitForAnotherAccount()
-        }
-        return kit
+        if (serverUrl != builtInServer() || kit.serverUrl != serverUrl) return kit
+        kit.secretKey.fill(0)
+        return running().readKit(payload).also { it.recoveryKey.fill(0) }
     }
 
     override fun pendingRecoveryKey(): String = store.pendingNewRecoveryKey()?.grouped().orEmpty()

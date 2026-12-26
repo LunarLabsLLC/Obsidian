@@ -52,7 +52,7 @@ class AccountRecord(vaultPath: String, private val keyAlias: String) {
     fun markSynced(entry: AccountEntry, server: String): Unit =
         guarded { save(entry.copy(server = server, synced = true)) }
 
-    fun secretKey(entry: AccountEntry): ByteArray = guarded {
+    fun secretKey(entry: AccountEntry): ByteArray = guarded({ SecretKeyLost() }) {
         val sealed = Base64.getDecoder().decode(entry.sealedKey)
         if (sealed.size <= IV_LEN) throw GeneralSecurityException()
         val key = keyStore.getKey(keyAlias, null) ?: throw GeneralSecurityException()
@@ -98,14 +98,14 @@ class AccountRecord(vaultPath: String, private val keyAlias: String) {
         generateKey()
     }
 
-    private inline fun <T> guarded(step: () -> T): T = try {
+    private inline fun <T> guarded(unreadable: () -> Exception = { unavailable() }, step: () -> T): T = try {
         step()
     } catch (_: GeneralSecurityException) {
-        throw unavailable()
+        throw unreadable()
     } catch (_: ProviderException) {
         throw unavailable()
     } catch (_: IllegalArgumentException) {
-        throw unavailable()
+        throw unreadable()
     } catch (_: IOException) {
         throw ObsidianException.Storage()
     }

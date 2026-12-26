@@ -12,6 +12,9 @@ internal data class SignInFailure(val message: String, val field: Field? = null,
 private const val TOO_MANY_REQUESTS = 429
 private const val SERVER_ERROR = 500
 
+internal const val ACCOUNT_HAS_VAULT = "This Moonstead account already has a vault. This vault stays on this " +
+    "device. To sync it, use another account the next time you unlock."
+
 internal fun unanswered(state: SignInState): String = if (state.hosted) {
     "Moonstead did not answer.\nCheck your connection and try again."
 } else {
@@ -48,8 +51,6 @@ internal fun signInFailure(refused: ObsidianException, state: SignInState): Sign
         "An Account ID has 32 characters. Copy it from the Account ID line of your recovery kit.",
         Field.ACCOUNT_ID,
     ).takeUnless { state.hosted }
-    is ObsidianException.HostedAccountExists, is ObsidianException.HostedAccountMismatch ->
-        SignInFailure("This Moonstead account already has a vault.")
     else -> null
 }
 
@@ -57,6 +58,9 @@ internal fun kitFailure(refused: ObsidianException): String = when (refused) {
     is ObsidianException.KitForAnotherAccount -> "This kit belongs to another account."
     else -> "This is not the QR code of an Obsidian recovery kit."
 }
+
+internal fun kitOfAnotherServer(name: String) =
+    "This kit is for $name. Go back and change the instance first."
 
 internal fun addressFailure(refused: ObsidianException, address: String): SignInFailure? {
     val host = hostOf(address)

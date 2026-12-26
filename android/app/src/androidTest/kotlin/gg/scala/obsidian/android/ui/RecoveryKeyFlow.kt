@@ -23,6 +23,7 @@ import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.platform.app.InstrumentationRegistry
 import gg.scala.obsidian.android.ObsidianActivity
 import gg.scala.obsidian.android.vault.VaultSession
+import gg.scala.obsidian.android.vault.createLocal
 import java.io.File
 
 private val groupedRecoveryKey = Regex("[0-9A-Z]{4}(-[0-9A-Z]{4}){13}")
@@ -71,11 +72,12 @@ fun deleteVault() {
 fun seedVault(password: String, recoveryKeySaved: Boolean = true) {
     deleteVault()
     val context: Context = InstrumentationRegistry.getInstrumentation().targetContext
-    VaultSession.open(context) { false }.seed(password, recoveryKeySaved)
+    VaultSession.open(context) { false }
+        .seed(File(context.filesDir, VaultSession.VAULT_FILE), password, recoveryKeySaved)
 }
 
-fun VaultSession.seed(password: String, recoveryKeySaved: Boolean = true): String =
-    create(password.toByteArray()).also {
+fun VaultSession.seed(file: File, password: String, recoveryKeySaved: Boolean = true): String =
+    createLocal(file, password.toByteArray()).also {
         if (recoveryKeySaved) confirmRecoveryKey()
         close()
     }

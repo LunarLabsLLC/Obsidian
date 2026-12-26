@@ -119,14 +119,13 @@ class FakeVault(
         return strength
     }
 
-    override fun create(password: ByteArray): String {
+    private fun create(password: ByteArray) {
         handed += password
         created = true
         locked = false
         createdWith = String(password)
         pending = RECOVERY_KEY
         interrupted()
-        return pending
     }
 
     override fun pendingRecoveryKey(): String = pending
@@ -376,6 +375,8 @@ class FakeVault(
     override fun secretKey(): ByteArray? = if (accountVault) SECRET_KEY.toByteArray() else null
 
     override fun syncedServer(): String? = synced
+
+    override fun signUpPending(): Boolean = unfinished != null
 
     override fun unfinishedSignUp(): String? = unfinished
 

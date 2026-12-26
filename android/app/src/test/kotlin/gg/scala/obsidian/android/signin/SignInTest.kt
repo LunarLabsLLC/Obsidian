@@ -4,6 +4,7 @@ import gg.scala.obsidian.android.FakeVault
 import gg.scala.obsidian.android.Field
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultViewModel
+import gg.scala.obsidian.android.vault.account.SecretKeyLost
 import gg.scala.obsidian.ffi.CheckedServer
 import gg.scala.obsidian.ffi.HostedAccount
 import gg.scala.obsidian.ffi.ObsidianException
@@ -196,7 +197,7 @@ class SignInTest {
     }
 
     @Test
-    fun anExpiredTicketDuringSignUpFinishesAfterTheBrowserWithTheVaultLockedMeanwhile() = runTest(dispatcher) {
+    fun aVaultLockedWhileItsSignUpWaitsInTheBrowserNeedsThePasswordAndNoSecondBrowserStep() = runTest(dispatcher) {
         val vault = FakeVault()
         val model = waiting(vault)
         returned(model)
@@ -213,12 +214,55 @@ class SignInTest {
         assertTrue(vault.locked)
         assertEquals(Route.CONNECT, model.ui.value.route)
         model.cameForeground()
-        vault.hostedAccount = HostedAccount.New
         returned(model)
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertTrue(vault.locked)
+        assertEquals("", model.ui.value.password)
+        assertEquals(1, vault.signUps.size)
+
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
         assertEquals(Route.LIST, model.ui.value.route)
-        assertFalse(vault.locked)
-        assertEquals(2, vault.signUps.size)
+        assertEquals(listOf(PASSWORD, PASSWORD), vault.signUps)
+        assertEquals(HOSTED, vault.synced)
+        assertEquals(2, opened.size)
         assertWiped(vault)
+    }
+
+    @Test
+    fun anAccountThatAlreadyHasAVaultKeepsThisOneLocalAndAsksAgainAtTheNextUnlock() = runTest(dispatcher) {
+        for (refusal in listOf(ObsidianException.HostedAccountExists(), ObsidianException.HostedAccountMismatch())) {
+            val vault = FakeVault()
+            val model = waiting(vault)
+            returned(model)
+            create(model)
+            vault.failSignUpWith = refusal
+            model.recoveryKeySaved()
+            advanceUntilIdle()
+            assertEquals(Route.LIST, model.ui.value.route)
+            assertFalse(vault.locked)
+            assertFalse(vault.signInRunning)
+            assertEquals(
+                "This Moonstead account already has a vault. This vault stays on this device. " +
+                    "To sync it, use another account the next time you unlock.",
+                model.ui.value.error,
+            )
+
+            model.lock()
+            opened.clear()
+            model.password(PASSWORD)
+            model.unlockWithPassword()
+            advanceUntilIdle()
+            assertEquals(Route.CONNECT, model.ui.value.route)
+            assertEquals(BrowserStep.READY, model.ui.value.signIn.step)
+            model.retryConnect()
+            advanceUntilIdle()
+            assertEquals(1, opened.size)
+            returned(model)
+            assertEquals(Route.LIST, model.ui.value.route)
+            assertEquals(HOSTED, vault.synced)
+        }
     }
 
     @Test
@@ -235,23 +279,6 @@ class SignInTest {
         assertEquals(Route.SIGN_IN, model.ui.value.route)
         assertEquals("", model.ui.value.password)
         assertEquals("", model.ui.value.signIn.secretKey)
-    }
-
-    @Test
-    fun aVaultWaitingForTheBrowserAsksForItsPasswordAfterTenMinutesAway() = runTest(dispatcher) {
-        val vault = FakeVault()
-        val model = waiting(vault)
-        returned(model)
-        create(model)
-        vault.failSignUpWith = ObsidianException.SignInExpired()
-        model.recoveryKeySaved()
-        advanceUntilIdle()
-        model.leftForeground()
-        advanceTimeBy(601_000)
-        runCurrent()
-        assertEquals(Route.UNLOCK, model.ui.value.route)
-        assertTrue(vault.locked)
-        assertWiped(vault)
     }
 
     @Test
@@ -373,8 +400,10 @@ class SignInTest {
         val vault = FakeVault(created = true).apply {
             accountVault = true
             unfinished = HOSTED
+            enrolled = true
         }
-        val model = started(vault)
+        val model = started(vault, biometrics = true)
+        assertFalse(model.ui.value.biometricOffered)
         assertNull(model.ui.value.syncedServer)
         model.password(PASSWORD)
         model.unlockWithPassword()
@@ -389,6 +418,64 @@ class SignInTest {
         assertEquals(Route.LIST, model.ui.value.route)
         assertFalse(vault.locked)
         assertWiped(vault)
+    }
+
+    @Test
+    fun deviceUnlockWaitsUntilTheNewAccountIsOnItsServer() = runTest(dispatcher) {
+        val vault = FakeVault()
+        val model = started(vault, biometrics = true)
+        model.continueWithMoonstead()
+        advanceUntilIdle()
+        returned(model)
+        model.deviceUnlock(true)
+        create(model)
+        assertTrue(vault.enrolled)
+        model.leftForeground()
+        model.cameForeground()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertFalse(model.ui.value.biometricOffered)
+        model.unlockWithDeviceKey()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertTrue(vault.locked)
+
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.RECOVERY_KEY, model.ui.value.route)
+        model.recoveryKeySaved()
+        advanceUntilIdle()
+        if (model.ui.value.route == Route.CONNECT) returned(model)
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertEquals(HOSTED, vault.synced)
+        assertEquals(PASSWORD, vault.signUps.last())
+
+        model.lock()
+        assertTrue(model.ui.value.biometricOffered)
+        model.unlockWithDeviceKey()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertWiped(vault)
+    }
+
+    @Test
+    fun aLostSecretKeyPointsToTheRecoveryKey() = runTest(dispatcher) {
+        val vault = FakeVault(created = true).apply {
+            accountVault = true
+            synced = HOSTED
+            failUnlockWith = SecretKeyLost()
+        }
+        val model = started(vault)
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+        advanceUntilIdle()
+        assertEquals(Route.UNLOCK, model.ui.value.route)
+        assertFalse(model.ui.value.busy)
+        assertEquals(
+            "Your Secret Key is no longer on this device. Use your Recovery Key to unlock this vault.",
+            model.ui.value.error,
+        )
+        assertTrue(model.ui.value.recoveryOffered)
     }
 
     @Test
@@ -475,6 +562,18 @@ class SignInTest {
         assertEquals(Route.SIGN_IN, model.ui.value.route)
         assertEquals("This kit belongs to another account.", model.ui.value.error)
 
+        for ((server, name) in listOf(HOSTED to "Moonstead", "https://other.example.com" to "other.example.com")) {
+            val foreign = SECRET_KEY.toByteArray()
+            vault.kit = { RecoveryKitView(ACCOUNT, server, foreign, ByteArray(4)) }
+            model.scanKit()
+            model.kitScanned("kit".toByteArray())
+            advanceUntilIdle()
+            assertEquals(Route.SIGN_IN, model.ui.value.route)
+            assertEquals("This kit is for $name. Go back and change the instance first.", model.ui.value.error)
+            assertEquals("", model.ui.value.signIn.secretKey)
+            assertTrue(foreign.all { it == 0.toByte() })
+        }
+
         val secretKey = SECRET_KEY.toByteArray()
         vault.kit = { RecoveryKitView(ACCOUNT, SERVER, secretKey, ByteArray(4)) }
         model.scanKit()
@@ -523,10 +622,10 @@ class SignInTest {
         assertWiped(vault)
     }
 
-    private fun TestScope.started(vault: FakeVault): VaultViewModel {
+    private fun TestScope.started(vault: FakeVault, biometrics: Boolean = false): VaultViewModel {
         val model = VaultViewModel(
             session = vault,
-            biometricsReady = { false },
+            biometricsReady = { biometrics },
             copyToClipboard = { _, _ -> error("nothing is copied while signing in") },
             worker = dispatcher,
             elapsedMillis = { testScheduler.currentTime },

@@ -45,8 +45,6 @@ interface Vault {
 
     fun strength(password: ByteArray): PasswordStrength
 
-    fun create(password: ByteArray): String
-
     fun accountId(): String?
 
     fun createAccount(password: ByteArray, serverUrl: String? = null): AccountCreated
@@ -56,6 +54,8 @@ interface Vault {
     fun secretKey(): ByteArray?
 
     fun syncedServer(): String?
+
+    fun signUpPending(): Boolean
 
     fun unfinishedSignUp(): String?
 
