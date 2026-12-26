@@ -27,6 +27,7 @@ pub fn router(state: AppState) -> Router {
         if state.hosted.is_some() {
             reads = reads
                 .route("/operator/v1/identity/deletions", get(identity::deletions))
+                .route("/operator/v1/identity/notices", get(identity::notices))
                 .route("/operator/v1/identity/blockers", get(identity::blockers));
             writes = writes.route("/operator/v1/identity/delete", post(identity::delete));
         }

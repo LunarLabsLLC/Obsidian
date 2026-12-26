@@ -118,6 +118,7 @@ fn self_hosted_servers_never_expose_operator_identity_routes() {
         for (method, path) in [
             (Method::POST, "/operator/v1/identity/delete"),
             (Method::GET, "/operator/v1/identity/deletions"),
+            (Method::GET, "/operator/v1/identity/notices"),
             (
                 Method::GET,
                 "/operator/v1/identity/blockers?owner_ref=01010101010101010101010101010101",

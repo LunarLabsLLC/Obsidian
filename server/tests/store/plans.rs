@@ -149,7 +149,7 @@ async fn plan_grants_accept_only_the_first_revocation() {
 }
 
 #[tokio::test]
-async fn migration_0045_adds_plan_scopes_and_keeps_credentials_and_their_rows() {
+async fn operator_scope_migrations_keep_credentials_and_their_rows() {
     let mut urls = vec![super::sqlite_url()];
     match super::common::postgres_url().await {
         Some(url) => urls.push(url),
@@ -193,13 +193,13 @@ async fn migration_0045_adds_plan_scopes_and_keeps_credentials_and_their_rows() 
         assert_eq!(stored.unwrap().response, b"reply");
         let grant = plans::grant(&pool, [7; 16]).await.unwrap().unwrap();
         assert_eq!(grant.credential_id, Some(kept));
-        for scope in ["plans:read", "plans:write"] {
+        for scope in ["plans:read", "plans:write", "notices:read"] {
             add_credential(&pool, random_bytes().unwrap(), scope)
                 .await
                 .unwrap();
         }
         assert!(
-            add_credential(&pool, random_bytes().unwrap(), "plans")
+            add_credential(&pool, random_bytes().unwrap(), "notices")
                 .await
                 .is_err()
         );

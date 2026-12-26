@@ -16,7 +16,7 @@ use crate::audit::Event;
 use crate::state::now_secs;
 use crate::store::deletion::{self as deletion_db, ImmediateErased};
 use crate::store::hosted::{self as hosted_db, OwnerRef};
-use crate::store::operator::{self as db, MAX_DELETIONS_PAGE};
+use crate::store::operator::{self as db, MAX_FEED_PAGE};
 use crate::store::{Dialect, begin_read, sync};
 use crate::sync::receipt::{cbor, cursor, route_id};
 
@@ -59,6 +59,23 @@ pub struct OperatorIdentityDeletion {
 #[serde(deny_unknown_fields)]
 pub struct OperatorIdentityDeletionsResponse {
     pub entries: Vec<OperatorIdentityDeletion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_after: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorIdentityNotice {
+    pub at: u64,
+    pub seq: u64,
+    pub kind: String,
+    pub owner_ref: ByteArray<16>,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperatorIdentityNoticesResponse {
+    pub entries: Vec<OperatorIdentityNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_after: Option<u64>,
 }
@@ -137,7 +154,7 @@ pub async fn deletions(
     if !body.is_empty() {
         return Err(ApiError::InvalidRequest);
     }
-    let (after, limit) = parse_deletions_query(query.as_deref())?;
+    let (after, limit) = parse_feed_query(query.as_deref())?;
     let mut tx = begin_read(&state.db).await?;
     let rows = db::hosted_deletions(&mut *tx, after, limit).await?;
     tx.commit().await?;
@@ -153,6 +170,37 @@ pub async fn deletions(
     Ok(cbor(
         StatusCode::OK,
         encode(&OperatorIdentityDeletionsResponse {
+            entries,
+            next_after,
+        }),
+    ))
+}
+
+pub async fn notices(
+    State(state): State<AppState>,
+    Extension(principal): Extension<OperatorPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    require_scope(&state, principal, principal.scope.allows_notices_read()).await?;
+    if !body.is_empty() {
+        return Err(ApiError::InvalidRequest);
+    }
+    let (after, limit) = parse_feed_query(query.as_deref())?;
+    let rows = hosted_db::notices(&state.db, after, limit).await?;
+    let next_after = rows.last().map(|notice| notice.seq);
+    let entries = rows
+        .into_iter()
+        .map(|notice| OperatorIdentityNotice {
+            at: notice.at,
+            seq: notice.seq,
+            kind: notice.kind,
+            owner_ref: ByteArray::new(notice.owner_ref),
+        })
+        .collect();
+    Ok(cbor(
+        StatusCode::OK,
+        encode(&OperatorIdentityNoticesResponse {
             entries,
             next_after,
         }),
@@ -190,7 +238,7 @@ pub async fn blockers(
     ))
 }
 
-fn parse_deletions_query(query: Option<&str>) -> Result<(u64, usize), ApiError> {
+fn parse_feed_query(query: Option<&str>) -> Result<(u64, usize), ApiError> {
     let mut after: Option<u64> = None;
     let mut limit: Option<usize> = None;
     if let Some(query) = query {
@@ -206,7 +254,7 @@ fn parse_deletions_query(query: Option<&str>) -> Result<(u64, usize), ApiError> 
                 "limit" if limit.is_none() => {
                     let parsed = cursor(value).map_err(|_| ApiError::InvalidRequest)?;
                     let parsed = usize::try_from(parsed).map_err(|_| ApiError::InvalidRequest)?;
-                    if !(1..=MAX_DELETIONS_PAGE).contains(&parsed) {
+                    if !(1..=MAX_FEED_PAGE).contains(&parsed) {
                         return Err(ApiError::InvalidRequest);
                     }
                     limit = Some(parsed);
@@ -215,7 +263,7 @@ fn parse_deletions_query(query: Option<&str>) -> Result<(u64, usize), ApiError> 
             }
         }
     }
-    Ok((after.unwrap_or(0), limit.unwrap_or(MAX_DELETIONS_PAGE)))
+    Ok((after.unwrap_or(0), limit.unwrap_or(MAX_FEED_PAGE)))
 }
 
 fn parse_owner_ref_query(query: Option<&str>) -> Result<OwnerRef, ApiError> {
@@ -256,6 +304,15 @@ mod tests {
             }],
             next_after: Some(1),
         };
+        let notices = OperatorIdentityNoticesResponse {
+            entries: vec![OperatorIdentityNotice {
+                at: 1_700_000_000,
+                seq: 1,
+                kind: "recovery-started".to_owned(),
+                owner_ref: ByteArray::new([3; 16]),
+            }],
+            next_after: Some(1),
+        };
         let blockers = OperatorIdentityBlockersResponse {
             blocked: true,
             reasons: vec![BLOCKER_ORGANIZATION_OWNER.to_owned()],
@@ -265,6 +322,7 @@ mod tests {
             encode(&delete_res),
             encode(&blocked),
             encode(&deletions),
+            encode(&notices),
             encode(&blockers),
         ] {
             assert!(validate_canonical(&encoded, MAX_OPERATOR_BODY_LEN).is_ok());

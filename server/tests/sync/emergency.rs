@@ -27,20 +27,20 @@ fn both(check: impl Fn(&Harness)) {
     }
 }
 
-struct Identity {
+pub(super) struct Identity {
     keys: IdentityKeys,
     verified: VerifiedIdentity,
 }
 
 impl Identity {
-    fn of(account: AccountId) -> Self {
+    pub(super) fn of(account: AccountId) -> Self {
         let keys = IdentityKeys::generate().unwrap();
         let entry = DirectoryEntry::first(account, &keys);
         let (_, verified, _) = Pin::trust_on_first_use(&entry).unwrap();
         Self { keys, verified }
     }
 
-    fn seal(
+    pub(super) fn seal(
         &self,
         id: EmergencyGrantId,
         vaults: &[&VaultKey],
@@ -62,7 +62,7 @@ impl Identity {
     }
 }
 
-fn create(
+pub(super) fn create(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     grant: &EmergencyGrant,
@@ -71,7 +71,7 @@ fn create(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn request_access(
+pub(super) fn request_access(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: EmergencyGrantId,
@@ -89,7 +89,7 @@ fn deny_access(
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn release_grant(
+pub(super) fn release_grant(
     session: &mut Session<Wire<'_>>,
     device: &Device,
     id: EmergencyGrantId,
@@ -156,7 +156,7 @@ fn emergency_events(h: &Harness) -> Vec<String> {
     .unwrap()
 }
 
-fn rewind_requested_at(h: &Harness, id: EmergencyGrantId, delta_secs: i64) {
+pub(super) fn rewind_requested_at(h: &Harness, id: EmergencyGrantId, delta_secs: i64) {
     h.rt.block_on(
         sqlx::query(
             "UPDATE emergency_grants SET requested_at = requested_at - $1 WHERE grant_id = $2",

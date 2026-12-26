@@ -9,30 +9,30 @@ use super::sessions::{change_with, console_with, delete_with, enrol_with};
 use super::*;
 use crate::registry_changes::{recovery_request, release_path, store_identity, with_recovery_key};
 
-const START: &str = "/v1/recovery/claims";
+pub(super) const START: &str = "/v1/recovery/claims";
 const CLAIMS: &str = "SELECT COUNT(*) FROM recovery_claims WHERE account_id = $1";
 const TICKETS: &str = "SELECT COUNT(*) FROM hosted_tickets WHERE owner_ref = $1";
 
-struct Person<'h> {
-    sub: [u8; 16],
-    owner: Owner,
-    device: Device,
-    key: RecoveryKey,
-    session: Session<Wire<'h>>,
+pub(super) struct Person<'h> {
+    pub(super) sub: [u8; 16],
+    pub(super) owner: Owner,
+    pub(super) device: Device,
+    pub(super) key: RecoveryKey,
+    pub(super) session: Session<Wire<'h>>,
 }
 
 impl Person<'_> {
-    fn account(&self) -> [u8; 16] {
+    pub(super) fn account(&self) -> [u8; 16] {
         self.device.client.state().account().0
     }
 
-    fn claims(&mut self) -> Vec<RecoveryClaim> {
+    pub(super) fn claims(&mut self) -> Vec<RecoveryClaim> {
         self.session
             .recovery_claims(&self.device.client, &self.device.store)
             .unwrap()
     }
 
-    fn cancel(&mut self, claim: [u8; 16]) -> u16 {
+    pub(super) fn cancel(&mut self, claim: [u8; 16]) -> u16 {
         let device = &self.device;
         let request = cancel_request(&device.client, &device.store, claim, stamp()).unwrap();
         self.session
@@ -78,7 +78,7 @@ fn error(status: u16, code: &str) -> (u16, Result<Vec<u8>, String>) {
     (status, Err(code.to_owned()))
 }
 
-fn ready_at(h: &Harness, claim: [u8; 16], at: u64) {
+pub(super) fn ready_at(h: &Harness, claim: [u8; 16], at: u64) {
     h.rt.block_on(
         sqlx::query("UPDATE recovery_claims SET started_at = 0, ready_at = $1 WHERE id = $2")
             .bind(i64::try_from(at).unwrap())
@@ -99,7 +99,7 @@ fn released_session(body: &[u8]) -> LogIn {
 }
 
 impl Hosted {
-    fn recoverable(&self) -> Person<'_> {
+    pub(super) fn recoverable(&self) -> Person<'_> {
         let sub = person();
         let owner = self.unfinished(sub);
         let (session, device, key) = with_recovery_key(&self.h, &owner);
@@ -113,11 +113,11 @@ impl Hosted {
         }
     }
 
-    fn ticket(&self, person: &Person<'_>, act: &str) -> Ticket {
+    pub(super) fn ticket(&self, person: &Person<'_>, act: &str) -> Ticket {
         self.login_ticket(person.sub, act, person.owner.account.id)
     }
 
-    fn recover(
+    pub(super) fn recover(
         &self,
         person: &Person<'_>,
         key: &RecoveryKey,
@@ -128,13 +128,13 @@ impl Hosted {
         self.h.rt.block_on(send(&self.h.server, request))
     }
 
-    fn started(&self, person: &Person<'_>) -> RecoveryClaim {
+    pub(super) fn started(&self, person: &Person<'_>) -> RecoveryClaim {
         let ticket = self.ticket(person, "enter");
         let (_, body) = self.recover(person, &person.key, Some(&ticket), START);
         RecoveryClaims::from_cbor(&body.unwrap()).unwrap().claims[0]
     }
 
-    fn released(&self, person: &Person<'_>, claim: [u8; 16]) -> LogIn {
+    pub(super) fn released(&self, person: &Person<'_>, claim: [u8; 16]) -> LogIn {
         let ticket = self.ticket(person, "confirm");
         let path = release_path(claim);
         let (_, body) = self.recover(person, &person.key, Some(&ticket), &path);
@@ -381,6 +381,13 @@ fn a_self_hosted_recovery_needs_only_the_recovery_key_and_ignores_tickets() {
         for ticket in [None, Some([7; 32])] {
             assert_eq!(recover(ticket.as_ref(), &path).0, 200);
         }
+        let notices: i64 =
+            h.rt.block_on(
+                sqlx::query_scalar("SELECT COUNT(*) FROM hosted_notices")
+                    .fetch_one(&h.server.state.db),
+            )
+            .unwrap();
+        assert_eq!(notices, 0);
     };
     check(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {

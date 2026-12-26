@@ -182,7 +182,7 @@ impl HostedOperator {
     }
 }
 
-fn on_both_operator(check: impl Fn(&HostedOperator)) {
+pub(super) fn on_both_operator(check: impl Fn(&HostedOperator)) {
     on_both_operator_with(|_| {}, check);
 }
 
@@ -210,7 +210,7 @@ fn deletion_payload(owner: &Owner, device: &Device, login: &LogIn) -> Vec<u8> {
     })
 }
 
-fn send_signed_sync(
+pub(super) fn send_signed_sync(
     hosted: &Hosted,
     device: &Device,
     method: HttpMethod,

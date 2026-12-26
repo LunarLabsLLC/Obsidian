@@ -7,13 +7,14 @@ pub type CredentialId = [u8; 16];
 pub type RequestId = [u8; 16];
 
 pub const OPERATOR_REQUEST_KEPT_SECS: u64 = 30 * 24 * 3600;
-pub const MAX_DELETIONS_PAGE: usize = 100;
+pub const MAX_FEED_PAGE: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperatorScope {
     Identity,
     IdentityRead,
     IdentityWrite,
+    NoticesRead,
     PlansRead,
     PlansWrite,
 }
@@ -24,6 +25,7 @@ impl OperatorScope {
             Self::Identity => "identity",
             Self::IdentityRead => "identity:read",
             Self::IdentityWrite => "identity:write",
+            Self::NoticesRead => "notices:read",
             Self::PlansRead => "plans:read",
             Self::PlansWrite => "plans:write",
         }
@@ -34,6 +36,7 @@ impl OperatorScope {
             "identity" => Some(Self::Identity),
             "identity:read" => Some(Self::IdentityRead),
             "identity:write" => Some(Self::IdentityWrite),
+            "notices:read" => Some(Self::NoticesRead),
             "plans:read" => Some(Self::PlansRead),
             "plans:write" => Some(Self::PlansWrite),
             _ => None,
@@ -46,6 +49,10 @@ impl OperatorScope {
 
     pub const fn allows_identity_write(self) -> bool {
         matches!(self, Self::Identity | Self::IdentityWrite)
+    }
+
+    pub const fn allows_notices_read(self) -> bool {
+        matches!(self, Self::NoticesRead)
     }
 
     pub const fn allows_plans_read(self) -> bool {

@@ -163,6 +163,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             get(service_account::list_writes),
         )
         .route("/v1/recovery/claims", get(recovery::list))
+        .route("/v1/recovery/releases", get(recovery::released))
         .route(
             "/v1/account/recovery-confirmation",
             get(crate::account::recovery_confirmation::read),
