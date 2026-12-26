@@ -96,6 +96,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var vaults: [VaultView] = []
     @Published private(set) var selectedVaultId: String?
     @Published var items: [ItemSummary] = []
+    @Published private(set) var flags: [[String]: SecurityCheck] = [:]
     @Published var query = "" {
         didSet {
             if query != oldValue { itemsRequest += 1 }
@@ -155,6 +156,7 @@ final class AppModel: ObservableObject {
     private var locking: AnyCancellable?
     private var biometricChangeError: String?
     private var itemsRequest = 0
+    private var flagsWork: Task<Void, Never>?
     private var detailRequest = 0
     private var rowCopyRequest = 0
     private var pendingWork = 0
@@ -537,6 +539,8 @@ final class AppModel: ObservableObject {
         vaults = []
         selectedVaultId = nil
         items = []
+        flagsWork?.cancel()
+        flags = [:]
         selected = nil
         query = ""
         editing = nil
@@ -595,10 +599,36 @@ final class AppModel: ObservableObject {
             if let selected, !items.contains(where: { $0.matchesDestination(of: selected) }) {
                 self.selected = nil
             }
+            #if os(iOS)
+            refreshFlags()
+            #endif
         } whileCurrent: {
             self.itemsRequest == request && !Task.isCancelled
         }
     }
+
+    #if os(iOS)
+    private func refreshFlags() {
+        let era = generation
+        let previous = flagsWork
+        previous?.cancel()
+        flagsWork = Task { [weak self, session] in
+            await previous?.value
+            guard let self, !Task.isCancelled else { return }
+            await work(era, tracksBusy: false) {
+                try session.flaggedItems()
+            } then: { [weak self] flagged in
+                self?.flags = Dictionary(
+                    flagged.map { ([$0.vaultId, $0.itemId], $0.check) }, uniquingKeysWith: { first, _ in first }
+                )
+            } failed: { [weak self] _ in
+                self?.flags = [:]
+            } whileCurrent: {
+                !Task.isCancelled
+            }
+        }
+    }
+    #endif
 
     func open(_ item: ItemSummary) async {
         guard phase == .open, items.contains(where: { $0.matchesDestination(of: item) }) else { return }

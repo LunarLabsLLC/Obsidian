@@ -660,6 +660,7 @@ final class ObsidianUITests: XCTestCase {
         )
         backToList()
         openSettings()
+        XCTAssertTrue(app.switches["biometric-unlock"].firstMatch.exists, "the switch lost its role")
         tap("encrypted-backup")
         tap("save-backup")
         cancelFiles()
@@ -908,12 +909,17 @@ final class ObsidianUITests: XCTestCase {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         createVault(biometrics: false)
         addLogin(title: "Example Bank", username: "4471-demo", website: "https://bank.example.com")
-        addLogin(title: "Shop Example", username: "mara@example.com", website: "https://shop.example.com")
+        addLogin(
+            title: "Shop Example",
+            username: "mara@example.com",
+            secret: "a long mail password",
+            website: "https://shop.example.com"
+        )
         addLogin(
             title: "Example Mail",
             username: "mara@example.com",
             secret: "a long mail password",
-            website: "https://mail.example.com"
+            website: "https://mail.example.com/login"
         )
         if tablet { XCUIDevice.shared.orientation = .landscapeLeft }
         for scheme in ["light", "dark"] {
@@ -1127,8 +1133,12 @@ private struct Tour {
     let scheme: String
 
     func shot(_ name: String) {
+        #if os(iOS)
+        screen(name)
+        #else
         Thread.sleep(forTimeInterval: 0.8)
         keep(name, app.screenshot())
+        #endif
     }
 
     func screen(_ name: String) {

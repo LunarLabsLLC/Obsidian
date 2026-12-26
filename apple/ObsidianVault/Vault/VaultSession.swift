@@ -181,6 +181,10 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try store.items(query: query.isEmpty ? nil : query)
     }
 
+    public func flaggedItems() throws -> [FlaggedItemView] {
+        try store.flaggedItems()
+    }
+
     public func item(vaultId: String, itemId: String) throws -> ItemView {
         try store.item(vaultId: vaultId, itemId: itemId)
     }

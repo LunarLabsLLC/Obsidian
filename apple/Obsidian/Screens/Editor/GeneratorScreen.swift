@@ -139,8 +139,12 @@ struct GeneratorScreen: View {
             Spacer(minLength: 0)
             Toggle(label, isOn: binding(path))
                 .labelsHidden()
+                #if os(iOS)
+                .toggleStyle(SwitchStyle())
+                #else
                 .toggleStyle(.switch)
                 .tint(palette.accent)
+                #endif
         }
         .frame(minHeight: Size.row - 1)
     }

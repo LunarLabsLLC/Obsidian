@@ -151,7 +151,7 @@ if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
     -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordOnABiometricVaultAsksForFaceID \
     -only-testing:ObsidianUITests/ObsidianUITests/testANewPasswordAfterFaceIDWasResetTurnsItOff
   [ -z "$bound" ] || bound="${bound% *} 1500"
-  xcrun simctl ui "$phone_udid" content_size medium
+  xcrun simctl ui "$phone_udid" content_size large
   if [ -z "$tablet_udid" ]; then
     xcrun simctl shutdown "$phone_udid"
     tablet_ready

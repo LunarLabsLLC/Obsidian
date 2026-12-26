@@ -208,8 +208,12 @@ struct VaultSettingsScreen: View {
                 }
             ))
             .labelsHidden()
+            #if os(iOS)
+            .toggleStyle(SwitchStyle())
+            #else
             .toggleStyle(.switch)
             .tint(palette.accent)
+            #endif
             .disabled(requested != nil || model.changingBiometricUnlock
                 || (!model.biometricUnlockConfigured && model.biometry == nil))
             .accessibilityIdentifier("biometric-unlock")
@@ -327,30 +331,31 @@ struct SettingRow<Control: View>: View {
 
     var body: some View {
         #if os(macOS)
-        row(gap: Space.x16, titleStyle: .rowTitle, detailStyle: .rowDetail) {
+        row(gap: Space.x16, lead: Space.x4, titleStyle: .rowTitle, detailStyle: .rowDetail) {
             Icon(glyph)
                 .foregroundStyle(palette.textPrimary)
         }
         .padding(.top, Space.x32 + Space.x4)
         .padding(.bottom, Space.x16)
         #else
-        row(gap: Space.x12, titleStyle: .settingTitle, detailStyle: .support) {
+        row(gap: Space.x12, lead: Space.x8, titleStyle: .settingTitle, detailStyle: .support) {
             Icon(glyph, size: Size.iconRow)
                 .foregroundStyle(palette.textSecondary)
                 .padding(.leading, Space.x4)
         }
-        .padding(.vertical, Space.x8)
+        .padding(.vertical, Space.x12)
         .frame(minHeight: Size.settingsRow - 1)
         #endif
     }
 
     private func row(
-        gap: CGFloat, titleStyle: TypeStyle, detailStyle: TypeStyle, @ViewBuilder icon: () -> some View
+        gap: CGFloat, lead: CGFloat, titleStyle: TypeStyle, detailStyle: TypeStyle,
+        @ViewBuilder icon: () -> some View
     ) -> some View {
         layout {
             HStack(spacing: gap) {
                 icon()
-                VStack(alignment: .leading, spacing: Space.x4) {
+                VStack(alignment: .leading, spacing: lead) {
                     Text(title)
                         .textStyle(titleStyle)
                         .foregroundStyle(palette.textPrimary)
