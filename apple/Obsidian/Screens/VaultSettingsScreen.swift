@@ -84,6 +84,12 @@ struct VaultSettingsScreen: View {
 
     private var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let name = model.accountName {
+                AccountRow(name: name)
+                    .padding(.top, Space.x8)
+                    .padding(.bottom, Space.x32)
+                    .accessibilityHidden(covered)
+            }
             NavigationLink {
                 AppearanceScreen()
             } label: {
@@ -143,22 +149,29 @@ struct VaultSettingsScreen: View {
                 biometrics
                 Hairline()
             }
-            if let state = model.syncState, let link = model.syncLink {
+            if model.accountName != nil || model.syncLink != nil {
                 section("Account") {
-                    syncRow(state, title: link.host)
-                    Hairline()
-                    SettingRow(
-                        glyph: .fieldUsername,
-                        title: "Account ID",
-                        detail: "\(link.groupedAccount)\nNeeded with your master password and your Secret Key to sign in on another device."
-                    ) {
-                        Button("Copy") { model.copyAccount() }
-                            .buttonStyle(QuietKeyStyle())
-                            .accessibilityLabel("Copy Account ID")
-                            .accessibilityIdentifier("copy-account-id")
+                    if let name = model.accountName {
+                        SettingRow(glyph: .itemIdentity, title: "Name", detail: name) { EmptyView() }
+                            .accessibilityHidden(covered)
+                        Hairline()
                     }
-                    .accessibilityHidden(covered)
-                    Hairline()
+                    if let state = model.syncState, let link = model.syncLink {
+                        syncRow(state, title: link.host)
+                        Hairline()
+                        SettingRow(
+                            glyph: .fieldUsername,
+                            title: "Account ID",
+                            detail: "\(link.groupedAccount)\nNeeded with your master password and your Secret Key to sign in on another device."
+                        ) {
+                            Button("Copy") { model.copyAccount() }
+                                .buttonStyle(QuietKeyStyle())
+                                .accessibilityLabel("Copy Account ID")
+                                .accessibilityIdentifier("copy-account-id")
+                        }
+                        .accessibilityHidden(covered)
+                        Hairline()
+                    }
                 }
             }
             section("Backup") {

@@ -46,6 +46,10 @@ final class MacTourTests: XCTestCase {
         try await shot("01-onboarding", of: window, into: folder)
         await model.createVault(password: password, withBiometrics: false)
         await model.finishRecoveryKey()
+        model.lock()
+        try chooseIconsAndName(in: directory)
+        await model.unlock(password: password)
+        XCTAssertEqual(model.accountName, "Mara Demo")
         for (title, username, website) in [
             ("Example Mail", "mara@example.com", "https://mail.example.com"),
             ("Git Forge", "mara", "https://git.example.org"),
@@ -77,6 +81,19 @@ final class MacTourTests: XCTestCase {
         try await shot("07-settings", of: window, into: folder)
         model.lock()
         try await shot("08-unlock", of: window, into: folder)
+    }
+
+    private func chooseIconsAndName(in directory: URL) throws {
+        let store = ObsidianStore(path: directory.appendingPathComponent("vault.sqlite").path)
+        try store.unlock(credential: .password(password: Data(password.utf8)))
+        defer { store.lock() }
+        let choices: [(String, VaultIcon)] = [
+            ("Example Works", .briefcase), ("Household", .people), ("Homelab", .server), ("Travel", .plane),
+        ]
+        for (name, icon) in choices {
+            try store.editVault(vaultId: store.createVault(name: name, transport: nil), name: name, icon: icon)
+        }
+        try store.setAccountName(name: "Mara Demo")
     }
 
     private func element(_ identifier: String, in parent: NSAccessibilityProtocol) -> NSAccessibilityProtocol? {

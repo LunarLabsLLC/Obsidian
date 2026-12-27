@@ -619,15 +619,7 @@ struct ItemRow: View {
                     .foregroundStyle(palette.textPrimary)
                     .lineLimit(1)
                 #if os(iOS)
-                if let flag {
-                    let breached = flag == .breached
-                    HStack(spacing: Space.x4) {
-                        Icon(breached ? .statusDanger : .statusWarning, size: Size.iconSm)
-                        Text(breached ? "Breached" : "Reused")
-                            .textStyle(.bodySmall, weight: .semibold)
-                    }
-                    .foregroundStyle(breached ? palette.danger : palette.warning)
-                }
+                label(gap: Space.x4, weight: .semibold)
                 #endif
                 if !item.subtitle.isEmpty {
                     Text(item.subtitle)
@@ -637,6 +629,10 @@ struct ItemRow: View {
                 }
             }
             Spacer(minLength: Space.x8)
+            #if os(macOS)
+            label(gap: Space.x4 + Space.x2, weight: .medium)
+                .fixedSize()
+            #endif
         }
         .padding(.leading, Size.rowInset)
         #if os(iOS)
@@ -644,6 +640,19 @@ struct ItemRow: View {
         #endif
         .frame(minHeight: Size.itemRow)
         .contentShape(.rect)
+    }
+
+    @ViewBuilder
+    private func label(gap: CGFloat, weight: Font.Weight) -> some View {
+        if let flag {
+            let breached = flag == .breached
+            HStack(spacing: gap) {
+                Icon(breached ? .statusDanger : .statusWarning, size: Size.iconSm)
+                Text(breached ? "Breached" : "Reused")
+                    .textStyle(.bodySmall, weight: weight)
+            }
+            .foregroundStyle(breached ? palette.danger : palette.warning)
+        }
     }
 }
 

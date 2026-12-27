@@ -49,6 +49,12 @@ struct VaultSidebar: View {
                 if rail {
                     row("Expand vault sidebar", glyph: .chevronRight, action: toggle)
                         .accessibilityIdentifier("toggle-vault-sidebar")
+                } else if let name = model.accountName {
+                    Hairline()
+                        .padding(.vertical, Space.x8)
+                    AccountRow(name: name)
+                        .padding(.top, Space.x4)
+                        .padding(.horizontal, Space.x4)
                 }
             }
             .padding(.horizontal, inset)

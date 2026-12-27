@@ -29,6 +29,10 @@ enum IconGlyph: String {
     case navBackup = "nav.backup"
     case navVault = "nav.vault"
     case vaultHome = "vault.home"
+    case vaultWork = "vault.work"
+    case vaultFamily = "vault.family"
+    case vaultServers = "vault.servers"
+    case vaultTravel = "vault.travel"
     case statusInfo = "status.info"
     case statusWarning = "status.warning"
     case statusDanger = "status.danger"
@@ -490,6 +494,80 @@ enum IconGlyph: String {
                     path.addCurve(to: CGPoint(x: 19, y: 21), control1: CGPoint(x: 21, y: 20.1046), control2: CGPoint(x: 20.1046, y: 21))
                     path.addLine(to: CGPoint(x: 5, y: 21))
                     path.addCurve(to: CGPoint(x: 3, y: 19), control1: CGPoint(x: 3.89543, y: 21), control2: CGPoint(x: 3, y: 20.1046))
+                    path.closeSubpath()
+                })
+            }
+        case .vaultWork:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 12, y: 12))
+                    path.addLine(to: CGPoint(x: 12.01, y: 12))
+                    path.move(to: CGPoint(x: 16, y: 6))
+                    path.addLine(to: CGPoint(x: 16, y: 4))
+                    path.addCurve(to: CGPoint(x: 14, y: 2), control1: CGPoint(x: 16, y: 2.89543), control2: CGPoint(x: 15.1046, y: 2))
+                    path.addLine(to: CGPoint(x: 10, y: 2))
+                    path.addCurve(to: CGPoint(x: 8, y: 4), control1: CGPoint(x: 8.89543, y: 2), control2: CGPoint(x: 8, y: 2.89543))
+                    path.addLine(to: CGPoint(x: 8, y: 6))
+                    path.move(to: CGPoint(x: 22, y: 13))
+                    path.addCurve(to: CGPoint(x: 2, y: 13), control1: CGPoint(x: 15.9347, y: 17.0044), control2: CGPoint(x: 8.06535, y: 17.0044))
+                    path.addRoundedRect(in: CGRect(x: 2, y: 6, width: 20, height: 14), cornerSize: CGSize(width: 2, height: 2), style: .circular)
+                })
+            }
+        case .vaultFamily:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 16, y: 21))
+                    path.addLine(to: CGPoint(x: 16, y: 19))
+                    path.addCurve(to: CGPoint(x: 12, y: 15), control1: CGPoint(x: 16, y: 16.7909), control2: CGPoint(x: 14.2091, y: 15))
+                    path.addLine(to: CGPoint(x: 6, y: 15))
+                    path.addCurve(to: CGPoint(x: 2, y: 19), control1: CGPoint(x: 3.79086, y: 15), control2: CGPoint(x: 2, y: 16.7909))
+                    path.addLine(to: CGPoint(x: 2, y: 21))
+                    path.move(to: CGPoint(x: 16, y: 3.128))
+                    path.addCurve(to: CGPoint(x: 18.9962, y: 7), control1: CGPoint(x: 17.7642, y: 3.58536), control2: CGPoint(x: 18.9962, y: 5.17747))
+                    path.addCurve(to: CGPoint(x: 16, y: 10.872), control1: CGPoint(x: 18.9962, y: 8.82253), control2: CGPoint(x: 17.7642, y: 10.4146))
+                    path.move(to: CGPoint(x: 22, y: 21))
+                    path.addLine(to: CGPoint(x: 22, y: 19))
+                    path.addCurve(to: CGPoint(x: 19, y: 15.13), control1: CGPoint(x: 21.9986, y: 17.1771), control2: CGPoint(x: 20.765, y: 15.5857))
+                    path.addEllipse(in: CGRect(x: 5, y: 3, width: 8, height: 8))
+                })
+            }
+        case .vaultServers:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.addRoundedRect(in: CGRect(x: 2, y: 2, width: 20, height: 8), cornerSize: CGSize(width: 2, height: 2), style: .circular)
+                    path.addRoundedRect(in: CGRect(x: 2, y: 14, width: 20, height: 8), cornerSize: CGSize(width: 2, height: 2), style: .circular)
+                    path.move(to: CGPoint(x: 6, y: 6))
+                    path.addLine(to: CGPoint(x: 6.01, y: 6))
+                    path.move(to: CGPoint(x: 6, y: 18))
+                    path.addLine(to: CGPoint(x: 6.01, y: 18))
+                })
+            }
+        case .vaultTravel:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 17.8, y: 19.2))
+                    path.addLine(to: CGPoint(x: 16, y: 11))
+                    path.addLine(to: CGPoint(x: 19.5, y: 7.5))
+                    path.addCurve(to: CGPoint(x: 21, y: 3), control1: CGPoint(x: 21, y: 6), control2: CGPoint(x: 21.5, y: 4))
+                    path.addCurve(to: CGPoint(x: 16.5, y: 4.5), control1: CGPoint(x: 20, y: 2.5), control2: CGPoint(x: 18, y: 3))
+                    path.addLine(to: CGPoint(x: 13, y: 8))
+                    path.addLine(to: CGPoint(x: 4.8, y: 6.2))
+                    path.addCurve(to: CGPoint(x: 3.7, y: 6.7), control1: CGPoint(x: 4.3, y: 6.1), control2: CGPoint(x: 3.9, y: 6.3))
+                    path.addLine(to: CGPoint(x: 3.4, y: 7.2))
+                    path.addCurve(to: CGPoint(x: 3.7, y: 8.5), control1: CGPoint(x: 3.2, y: 7.7), control2: CGPoint(x: 3.3, y: 8.2))
+                    path.addLine(to: CGPoint(x: 9, y: 12))
+                    path.addLine(to: CGPoint(x: 7, y: 15))
+                    path.addLine(to: CGPoint(x: 4, y: 15))
+                    path.addLine(to: CGPoint(x: 3, y: 16))
+                    path.addLine(to: CGPoint(x: 6, y: 18))
+                    path.addLine(to: CGPoint(x: 8, y: 21))
+                    path.addLine(to: CGPoint(x: 9, y: 20))
+                    path.addLine(to: CGPoint(x: 9, y: 17))
+                    path.addLine(to: CGPoint(x: 12, y: 15))
+                    path.addLine(to: CGPoint(x: 15.5, y: 20.3))
+                    path.addCurve(to: CGPoint(x: 16.8, y: 20.6), control1: CGPoint(x: 15.8, y: 20.7), control2: CGPoint(x: 16.3, y: 20.8))
+                    path.addLine(to: CGPoint(x: 17.3, y: 20.4))
+                    path.addCurve(to: CGPoint(x: 17.8, y: 19.2), control1: CGPoint(x: 17.7, y: 20.1), control2: CGPoint(x: 17.9, y: 19.7))
                     path.closeSubpath()
                 })
             }

@@ -52,6 +52,46 @@ final class VaultScopeTests: XCTestCase {
         XCTAssertEqual(Set(model.items.map(\.title)), ["Personal mail", "Work mail", "Work calendar"])
     }
 
+    func testVaultIconsAndTheAccountNameFollowTheVaultAndLeaveWithTheLock() async {
+        let fake = FakeVault(created: true)
+        let icons: [(VaultIcon?, IconGlyph)] = [
+            (.home, .vaultHome), (.briefcase, .vaultWork), (.people, .vaultFamily), (.server, .vaultServers),
+            (.plane, .vaultTravel), (.vault, .navVault), (nil, .navVault),
+        ]
+        fake.catalog += icons.enumerated().map { index, choice in
+            VaultView(id: "chosen-\(index)", name: "Vault \(index)", personal: false, icon: choice.0)
+        }
+        fake.savedName = "Mara Demo"
+        let model = await openModel(fake)
+        for (index, choice) in icons.enumerated() {
+            XCTAssertEqual(model.glyph(for: "chosen-\(index)"), choice.1)
+        }
+        XCTAssertEqual(model.glyph(for: "vault-1"), .vaultHome)
+        XCTAssertEqual(model.accountName, "Mara Demo")
+
+        fake.catalog[0] = VaultView(id: "vault-1", name: "Personal", personal: true, icon: .plane)
+        fake.savedName = nil
+        await model.refresh()
+        XCTAssertEqual(model.glyph(for: "vault-1"), .vaultTravel)
+        XCTAssertNil(model.accountName)
+
+        fake.savedName = "Mara"
+        await model.refresh()
+        XCTAssertEqual(model.accountName, "Mara")
+        model.lock()
+        XCTAssertNil(model.accountName)
+        XCTAssertTrue(model.vaults.isEmpty)
+    }
+
+    func testInitialsComeFromTheFirstTwoWords() {
+        for (name, initials) in [
+            ("Mara Demo", "MD"), ("mara.demo@example.com", "MD"), ("Mara", "M"), ("mara van demo", "MV"),
+            ("\u{1F98A} Ines", "\u{1F98A}I"), ("--", "?"),
+        ] {
+            XCTAssertEqual(AccountRow.initials(of: name), initials)
+        }
+    }
+
     func testAnEditFromAllItemsSavesBackToTheOriginalVault() async throws {
         let fake = FakeVault(created: true)
         fake.seed(["Work mail"], vaultId: workVault.id)
