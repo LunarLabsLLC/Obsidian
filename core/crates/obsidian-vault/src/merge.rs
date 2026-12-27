@@ -8,7 +8,8 @@ use crate::cbor::{SecretBytes, decode_prefix, encode_secret};
 use crate::hlc::Hlc;
 use crate::model::attachment::{Attachment, WireAttachment};
 use crate::model::record::{MAX_HISTORY, Record, Revision};
-use crate::{ID_LEN, ItemId, Vault, VaultError};
+use crate::store::WireSyncRecord;
+use crate::{ID_LEN, ItemId, SyncRecord, Vault, VaultError};
 use obsidian_model::UnknownFields;
 use obsidian_security::{Check, Dismissal, FINGERPRINT_LEN};
 
@@ -568,6 +569,16 @@ pub(crate) struct VaultOutbox {
     pub(crate) items: BTreeMap<ItemId, OutboxItem>,
     pub(crate) meta: Option<MetaDelta>,
     pub(crate) delete_vault: bool,
+    pub(crate) sent_push: Option<SentPush>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SentPush {
+    pub(crate) hash: crate::Hash,
+    pub(crate) records: Vec<SyncRecord>,
+    pub(crate) since: u64,
+    pub(crate) until: u64,
+    pub(crate) refused: bool,
 }
 
 pub(crate) const OUTBOX_LIMIT: usize = 128 * 1024 * 1024;
@@ -640,6 +651,9 @@ fn outbox_within(outbox: &VaultOutbox, limit: usize) -> Result<Zeroizing<Vec<u8>
         }
         bytes = encode_secret(&wire, 0);
     }
+    if bytes.len() > limit && wire.sent_push.take().is_some() {
+        bytes = encode_secret(&wire, 0);
+    }
     if bytes.len() > limit {
         return Err(VaultError::TooLarge);
     }
@@ -657,6 +671,17 @@ struct WireVaultOutbox {
     items: Vec<WireItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     meta: Option<WireMetaDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_push: Option<WireSentPush>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct WireSentPush {
+    hash: ByteArray<32>,
+    records: Vec<WireSyncRecord>,
+    refused: bool,
+    since: u64,
+    until: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -774,6 +799,7 @@ impl WireVaultOutbox {
                 .map(|(item, slot)| WireItem::from_item(*item, slot))
                 .collect(),
             meta: outbox.meta.as_ref().map(WireMetaDelta::from_delta),
+            sent_push: outbox.sent_push.as_ref().map(WireSentPush::from_sent),
         }
     }
 
@@ -789,7 +815,30 @@ impl WireVaultOutbox {
             items,
             meta: self.meta.map(WireMetaDelta::into_delta).transpose()?,
             delete_vault: self.delete_vault,
+            sent_push: self.sent_push.map(WireSentPush::into_sent),
         })
+    }
+}
+
+impl WireSentPush {
+    fn from_sent(sent: &SentPush) -> Self {
+        Self {
+            hash: ByteArray::new(sent.hash),
+            records: sent.records.iter().map(WireSyncRecord::from).collect(),
+            refused: sent.refused,
+            since: sent.since,
+            until: sent.until,
+        }
+    }
+
+    fn into_sent(self) -> SentPush {
+        SentPush {
+            hash: self.hash.into_array(),
+            records: self.records.into_iter().map(SyncRecord::from).collect(),
+            since: self.since,
+            until: self.until,
+            refused: self.refused,
+        }
     }
 }
 
@@ -980,6 +1029,7 @@ impl WireMetaDelta {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::SyncRecordState;
     use crate::{DeviceId, ID_LEN};
     use obsidian_model::{Item, ItemKind};
     use proptest::prelude::*;
@@ -1327,6 +1377,7 @@ mod tests {
             )]),
             meta: None,
             delete_vault: false,
+            sent_push: None,
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
@@ -1444,6 +1495,7 @@ mod tests {
             )]),
             meta: None,
             delete_vault: false,
+            sent_push: None,
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         let read = vault_outbox_from_cbor(&bytes).unwrap();
@@ -1537,13 +1589,14 @@ mod tests {
                 local: meta("Renamed", 1, hlc(2, 1)),
             }),
             delete_vault: false,
+            sent_push: None,
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
     }
 
     #[test]
-    fn the_outbox_gives_up_sent_copies_before_it_refuses_an_edit() {
+    fn the_outbox_gives_up_what_was_sent_before_it_refuses_an_edit() {
         let mut sent = entry("Sent", hlc(20, 1));
         sent.version = 2;
         let mut later = entry("Later", hlc(30, 1));
@@ -1562,6 +1615,27 @@ mod tests {
             )]),
             meta: None,
             delete_vault: false,
+            sent_push: Some(SentPush {
+                hash: [7; 32],
+                records: vec![
+                    SyncRecord {
+                        item: FIRST,
+                        version: 2,
+                        state: SyncRecordState::Live {
+                            envelope: vec![1; 40],
+                            wrapped_key: vec![2; 40],
+                        },
+                    },
+                    SyncRecord {
+                        item: SECOND,
+                        version: 3,
+                        state: SyncRecordState::Deleted,
+                    },
+                ],
+                since: 8,
+                until: 9,
+                refused: true,
+            }),
         };
         let full = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&full).unwrap(), outbox);
@@ -1571,7 +1645,11 @@ mod tests {
         assert_eq!(vault_outbox_from_cbor(&reduced).unwrap(), outbox);
         assert_eq!(vault_outbox_to_cbor(&outbox).unwrap(), reduced);
         assert!(full.len() < 2 * reduced.len());
-        assert!(outbox_within(&outbox, reduced.len()).is_ok());
+        assert_eq!(outbox_within(&outbox, reduced.len()).unwrap(), reduced);
+        let reduced = outbox_within(&outbox, reduced.len() - 1).unwrap();
+        outbox.sent_push = None;
+        assert_eq!(vault_outbox_from_cbor(&reduced).unwrap(), outbox);
+        assert_eq!(outbox_within(&outbox, reduced.len()).unwrap(), reduced);
         assert_eq!(
             outbox_within(&outbox, reduced.len() - 1),
             Err(VaultError::TooLarge)

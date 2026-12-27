@@ -6,16 +6,17 @@ use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_keys::ServiceWrite;
 use obsidian_vault::{
     AccountCredential, BackupContents, DeviceId, MAX_VAULTS, PendingEpoch, RestoreReport, Rotation,
-    SyncState, Unlock, VaultId, VaultStore, Via,
+    SyncState, UnansweredPush, Unlock, VaultId, VaultStore, Via,
 };
 use serde::Serialize;
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PairingBootstrap, PairingRead, PendingPairing, Pull,
-    PushOutcome, RegistryResponse, RequestProof, RequestStamp, SnapshotPageResponse, SyncError,
-    SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval, VerifiedPairing, buffer_history,
-    ensure_history_span, ensure_snapshot_capacity, latest_landing_secs,
+    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PROOF_CLOCK_WINDOW_SECS, PairingBootstrap,
+    PairingRead, PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof, RequestStamp,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
+    VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
+    latest_landing_secs,
 };
 
 use crate::account_keys::NextCredential;
@@ -28,6 +29,7 @@ use crate::service_account::{
 
 pub const PROOF_HEADER: &str = "obsidian-proof";
 pub const MAX_SYNC_ATTEMPTS: usize = 5;
+const PUSH_REPEAT_SECS: u64 = 10 * 60;
 pub const MAILBOX_HEADER: &str = "authorization";
 const CBOR_MEDIA_TYPE: &str = "application/cbor";
 
@@ -597,43 +599,66 @@ impl<T: Transport> Session<T> {
             if synced(client, &local, vault) {
                 return Ok(false);
             }
+            let unanswered = unanswered_push(client, store, vault)?;
+            let earlier = unanswered.as_ref().map(|sent| sent.until);
             let signer = store.sync_signer()?;
-            let mut push = match client.push_vault(&signer, &local, vault, stamp()?) {
-                Err(SyncError::StaleResponse) => {
-                    self.pull(client, store)?;
-                    continue;
-                }
-                push => push?,
+            let (mut push, repeated) = match client.push_vault(&signer, &local, vault, stamp()?) {
+                Err(SyncError::StaleResponse) => match unanswered {
+                    Some(sent)
+                        if !sent.refused && stamp()?.now_secs < sent.since + PUSH_REPEAT_SECS =>
+                    {
+                        (client.repeat_push(&signer, vault, sent, stamp()?)?, true)
+                    }
+                    held => {
+                        self.pull(client, store)?;
+                        if held.is_some() && unanswered_push(client, store, vault)?.is_some() {
+                            return Err(SessionError::Contended);
+                        }
+                        continue;
+                    }
+                },
+                push => (push?, false),
             };
             while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
                 let response = self.send(HttpRequest::from_client(&request))?;
                 if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
                     return Ok(true);
                 }
-                if request.starts_upload() && matches!(response.status, 404 | 405) {
-                    return Err(SyncError::UploadTooLarge.into());
-                }
                 if !matches!(response.status, 200 | 201) {
+                    if turned_down(response.status) {
+                        store.mark_refused(vault, earlier)?;
+                    }
+                    if request.starts_upload() && matches!(response.status, 404 | 405) {
+                        return Err(SyncError::UploadTooLarge.into());
+                    }
                     return Err(refused(&response));
                 }
                 client.accept_upload(&mut push, &request, &response.body)?;
             }
-            store.mark_sent(vault)?;
+            let until = stamp()?.now_secs + 2 * PROOF_CLOCK_WINDOW_SECS;
+            let sent = push.repeatable();
+            store.mark_sent(
+                vault,
+                sent.map(|(commit, records)| (commit, records, until)),
+            )?;
             let request = push.request().ok_or(SyncError::InvalidField)?;
             let response = self.send(HttpRequest::from_client(request))?;
             if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
                 return Ok(true);
             }
-            if !matches!(response.status, 200 | 201 | 409) {
+            if !matches!(response.status, 200 | 201) && !head_moved(&response) {
+                if turned_down(response.status) {
+                    store.mark_refused(vault, earlier)?;
+                }
                 return Err(refused(&response));
             }
-            match client.accept_push(store, push, response.status, &response.body) {
-                Ok(PushOutcome::Accepted) => return Ok(false),
-                Ok(PushOutcome::HeadMoved) => self.pull(client, store)?,
-                Err(SyncError::InvalidField) if response.status == 409 => {
-                    return Err(refused(&response));
-                }
-                Err(error) => return Err(error.into()),
+            if repeated {
+                self.pull(client, store)?;
+                continue;
+            }
+            match client.accept_push(store, push, response.status, &response.body)? {
+                PushOutcome::Accepted => return Ok(false),
+                PushOutcome::HeadMoved => self.pull(client, store)?,
             }
         }
         Err(SessionError::Contended)
@@ -986,6 +1011,21 @@ impl<T: Transport> Session<T> {
 fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
     client.latest_receipt(vault).is_some()
         && local.vault_head(vault) == client.state().vault_head(vault)
+}
+
+fn unanswered_push(
+    client: &Client,
+    store: &VaultStore,
+    vault: VaultId,
+) -> Result<Option<UnansweredPush>, SessionError> {
+    Ok(match client.state().vault_head(vault) {
+        Some((base, ..)) => store.unanswered_push(vault, base)?,
+        None => None,
+    })
+}
+
+fn turned_down(status: u16) -> bool {
+    matches!(status, 400..=499) && !matches!(status, 401 | 408 | 425 | 429)
 }
 
 fn head_moved(response: &HttpResponse) -> bool {
