@@ -238,11 +238,13 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
     } else {
         base.clone()
     };
-    let take_remote = remote_hlc_accepted(remote.hlc, authenticated_ms)
-        && remote.unknown != base.unknown
-        && (local.unknown == base.unknown || remote.hlc > local.hlc);
-    let side = if take_remote { remote } else { local };
-    merged.unknown = side.unknown.clone();
+    let newer = remote.hlc > local.hlc;
+    merged.unknown = if remote_hlc_accepted(remote.hlc, authenticated_ms) {
+        UnknownFields::merged(&base.unknown, &local.unknown, &remote.unknown, newer)
+            .unwrap_or_else(|_| if newer { remote } else { local }.unknown.clone())
+    } else {
+        local.unknown.clone()
+    };
     merged
 }
 

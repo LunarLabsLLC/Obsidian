@@ -37,6 +37,8 @@ const COMMANDS: &[&str] = &[
     "delete_forever",
     "set_favourite",
     "create_vault",
+    "edit_vault",
+    "set_account_name",
     "generate",
     "strength",
     "sign_in",

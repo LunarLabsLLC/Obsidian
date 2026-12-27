@@ -1211,12 +1211,14 @@ class VaultViewModel(
                 draftDirty = it.draftDirty || edited(draft, next),
             )
         }
+        if (state.value.draft?.keepPassword == false) concealReveal()
     }
 
     fun cancelDraft() = synchronized(gate) {
         val current = state.value
         if (current.route != Route.EDIT || (current.draftSaving && draftWriteFrozen)) return@synchronized
         editorRequest++
+        concealReveal()
         state.update {
             it.copy(
                 route = Route.LIST,
@@ -1332,12 +1334,12 @@ class VaultViewModel(
     fun reveal(name: String) = synchronized(gate) {
         val shown = state.value
         val view = shown.detail ?: return@synchronized
-        if (shown.route != Route.LIST) return@synchronized
+        if (!shown.canReveal(name)) return@synchronized
         concealReveal()
         if (shown.revealedField == name) return@synchronized
         val request = revealRequest
         val wanted: (VaultUiState) -> Boolean = {
-            request == revealRequest && it.route == Route.LIST && it.detail === view
+            request == revealRequest && it.canReveal(name) && it.detail === view
         }
         state.update { it.copy(error = null, errorField = null) }
         read(wanted) {
@@ -1371,6 +1373,10 @@ class VaultViewModel(
             }
         }
     }
+
+    private fun VaultUiState.canReveal(name: String): Boolean = route == Route.LIST ||
+        (route == Route.EDIT && name == "password" && draft?.keepPassword == true &&
+            draft.itemId == detail?.summary?.itemId)
 
     private fun readField(view: ItemView, name: String): ByteArray {
         val item = view.summary

@@ -260,6 +260,15 @@ impl Place {
         accepted.map(|()| phone)
     }
 
+    fn keep_login_window_open(&self) {
+        let kept = self.h.rt.block_on(
+            sqlx::query("UPDATE rate_windows SET expires_at = $1 WHERE scope = 'login'")
+                .bind(i64::MAX)
+                .execute(&self.h.server.state.db),
+        );
+        assert_ne!(kept.unwrap().rows_affected(), 0);
+    }
+
     fn info(&self) -> ServerInfo {
         let answer = Session::new(Raw(self.wire.clone()))
             .send(HttpRequest {
@@ -1278,7 +1287,9 @@ fn password_guesses_on_the_new_device_are_limited() {
         let offer = place.approved();
         let guess = || {
             let guess = b"not the master password".to_vec().into();
-            offer.approved_account(guess, place.wire.clone()).err()
+            let answer = offer.approved_account(guess, place.wire.clone()).err();
+            place.keep_login_window_open();
+            answer
         };
         let limited = Some(ObsidianError::SyncHttp { status: 429 });
         let guesses = std::iter::repeat_with(guess)

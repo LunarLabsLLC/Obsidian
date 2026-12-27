@@ -191,10 +191,13 @@ private fun EditableText(
     saved: Boolean = false,
     decoration: @Composable (@Composable () -> Unit) -> Unit = { it() },
 ) {
-    var edited by remember { mutableStateOf(TextFieldValue(value)) }
+    val masked = saved && !revealed
+    var edited by remember(masked) {
+        mutableStateOf(TextFieldValue(value, TextRange(if (secret) value.length else 0)))
+    }
     var sent by remember(value) { mutableStateOf(value) }
     BasicTextField(
-        value = if (saved) TextFieldValue(value, TextRange(value.length)) else edited.copy(text = value),
+        value = if (masked) TextFieldValue(value, TextRange(value.length)) else edited.copy(text = value),
         onValueChange = { next ->
             edited = next
             if (next.text != sent) {
@@ -206,12 +209,14 @@ private fun EditableText(
             .fillMaxWidth()
             .focusRequester(focus)
             .semantics {
-                if (label != null) contentDescription = if (saved) "$label, saved" else label
+                if (label != null) contentDescription = if (masked) "$label, saved" else label
                 if (error != null) invalidField(error)
                 if (saved) {
-                    editableText = AnnotatedString("")
                     inputText = AnnotatedString("")
                     FillableData.createFromText("")?.let { fillableData = it }
+                }
+                if (masked) {
+                    editableText = AnnotatedString("")
                     textSelectionRange = TextRange.Zero
                 }
             },
@@ -255,9 +260,8 @@ fun LineInput(
     imeAction: ImeAction = ImeAction.Next,
     actions: @Composable () -> Unit = {},
 ) = Column(modifier.fillMaxWidth()) {
-    val shown = revealed && !saved
     val style = when {
-        secret && shown -> text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp)
+        secret && revealed -> text.secret.copy(fontSize = 16.sp, lineHeight = 24.sp)
         secret -> text.hiddenValue
         singleLine -> text.fieldValue
         else -> text.bodyLarge
@@ -275,7 +279,7 @@ fun LineInput(
             modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
             label = label,
             secret = secret,
-            revealed = shown,
+            revealed = revealed,
             singleLine = singleLine,
             readOnly = readOnly,
             keyboard = keyboard,

@@ -901,28 +901,36 @@ impl Server {
     }
 
     fn launch(database_url: Option<String>, traced: bool, env: &[(&str, String)]) -> Self {
-        let free = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        Self::launch_on(&free.to_string(), database_url, traced, env)
+        Self::launch_on(&Self::free_address(), database_url, traced, env)
     }
 
     fn behind(public_url: &str, database_url: Option<String>) -> Self {
-        let listen = TcpListener::bind("127.0.0.1:0")
+        Self::open(
+            &Self::free_address(),
+            Some(public_url),
+            database_url,
+            false,
+            &[],
+        )
+    }
+
+    fn free_address() -> String {
+        TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
-            .unwrap();
-        Self::open(&listen.to_string(), public_url, database_url, false, &[])
+            .unwrap()
+            .to_string()
     }
 
     fn older_behind(public_url: &str, database_url: Option<String>) -> Self {
-        let listen = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
         let older = [("OBSIDIAN_DEBUG_OLDER_ROUTES", "1".to_owned())];
-        Self::open(&listen.to_string(), public_url, database_url, false, &older)
+        Self::open(
+            &Self::free_address(),
+            Some(public_url),
+            database_url,
+            false,
+            &older,
+        )
     }
 
     fn launch_on(
@@ -931,18 +939,12 @@ impl Server {
         traced: bool,
         env: &[(&str, String)],
     ) -> Self {
-        Self::open(
-            address,
-            &format!("http://{address}"),
-            database_url,
-            traced,
-            env,
-        )
+        Self::open(address, None, database_url, traced, env)
     }
 
     fn open(
         listen: &str,
-        public_url: &str,
+        public_url: Option<&str>,
         database_url: Option<String>,
         traced: bool,
         env: &[(&str, String)],
@@ -955,7 +957,7 @@ impl Server {
         );
         let dir = Home::new().root.clone();
         std::fs::create_dir_all(&dir).unwrap();
-        let url = public_url.to_owned();
+        let url = public_url.map_or_else(|| format!("http://{listen}"), str::to_owned);
         let mut command = Command::new(binary);
         command
             .env_clear()
@@ -1006,7 +1008,13 @@ impl Server {
                 break;
             }
             if exited && log.contains("Address already in use") {
-                return Self::launch(server.database_url.take(), traced, env);
+                return Self::open(
+                    &Self::free_address(),
+                    public_url,
+                    server.database_url.take(),
+                    traced,
+                    env,
+                );
             }
             assert!(!exited, "obsidian-server exited: {log}");
             assert!(
@@ -1059,6 +1067,15 @@ fn a_server_whose_port_is_taken_moves_to_its_own() {
     first.child.wait().unwrap();
     assert!(!first.healthy());
     assert!(second.healthy());
+}
+
+#[test]
+fn a_server_behind_a_proxy_keeps_the_proxy_url_when_its_port_is_taken() {
+    let first = Server::start(None);
+    let proxied = "http://127.0.0.1:9";
+    let second = Server::open(first.address(), Some(proxied), None, false, &[]);
+    assert_ne!(second.address(), first.address());
+    assert_eq!(second.url, proxied);
 }
 
 #[test]

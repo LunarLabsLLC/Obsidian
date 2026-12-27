@@ -437,6 +437,11 @@ function ppTab(page: PpPage): Tab {
   };
 }
 
+async function rendered(tab: Tab): Promise<Tab> {
+  await tab.waitForSelector("main:not(:empty)", OPEN_MS);
+  return tab;
+}
+
 function launchChromium(dir: string, attempt: number, extension: string, args: string[]): Promise<BrowserContext> {
   return chromium.launchPersistentContext(profileDir(dir, attempt), {
     executablePath: process.env.CHROMIUM_PATH ?? "/usr/bin/chromium",
@@ -479,7 +484,7 @@ export async function chromiumDriver(dir: string, extension: string, args: strin
     async extension(page) {
       const tab = await bounded(context.newPage(), "new page");
       await bounded(tab.goto(`${base}/${page}`), `goto ${page}`);
-      return pwTab(tab);
+      return rendered(pwTab(tab));
     },
     async stopWorker() {
       const page = context.pages()[0] ?? (await context.newPage());
@@ -565,7 +570,7 @@ export async function firefoxDriver(dir: string, extension: string): Promise<Dri
         OPEN_MS,
         () => `the ${page} tab stayed on ${href} instead of ${wanted}`,
       );
-      return ppTab(tab);
+      return rendered(ppTab(tab));
     },
     async close() {
       const child = browser.process();

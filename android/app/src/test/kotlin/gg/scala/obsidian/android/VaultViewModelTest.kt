@@ -203,6 +203,109 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun showingTheSavedPasswordIsNotAnEdit() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+        assertTrue(vault.revealReads.isEmpty())
+
+        model.reveal("password")
+        runCurrent()
+        assertEquals(listOf("password"), vault.revealReads)
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+        model.draft { it.withPassword("revealed-password", "revealed-password") }
+        assertEquals("", model.ui.value.draft!!.password)
+        assertFalse(model.ui.value.draftDirty)
+
+        val handed = vault.handed.size
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals("Changes saved", model.ui.value.notice)
+        assertEquals(handed, vault.handed.size)
+        assertEquals("first", vault.savedPassword(item))
+        assertNull(model.ui.value.revealedValue)
+    }
+
+    @Test
+    fun typingInAShownPasswordChangesTheRealText() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+        model.reveal("password")
+        runCurrent()
+        val shown = model.ui.value.revealedValue!!
+
+        model.draft { it.withPassword(shown + "1", shown) }
+        model.draft { it.withPassword(shown, shown) }
+        model.draft { it.withPassword(shown + "2", shown) }
+        assertNull(model.ui.value.revealedValue)
+        assertTrue(model.ui.value.draft!!.revealPassword)
+        assertTrue(model.ui.value.draftDirty)
+        model.reveal("password")
+        runCurrent()
+        assertNull(model.ui.value.revealedValue)
+
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals("revealed-password2", vault.savedPassword(item))
+    }
+
+    @Test
+    fun aShownPasswordIsDroppedWhenItIsHiddenOrLeft() = runTest(dispatcher) {
+        val leave = mapOf<String, (VaultViewModel) -> Unit>(
+            "hide" to { it.reveal("password") },
+            "cancel" to { it.cancelDraft() },
+            "generator" to { it.openGenerator() },
+            "lock" to { it.lock() },
+            "background" to { it.leftForeground() },
+        )
+        for ((name, step) in leave) for (loaded in listOf(true, false)) {
+            if (name == "hide" && !loaded) continue
+            val model = unlocked(FakeVault(created = true))
+            addLogin(model, "first")
+            model.editDetail()
+            model.reveal("password")
+            if (loaded) {
+                runCurrent()
+                assertEquals("revealed-password", model.ui.value.revealedValue, name)
+            }
+            step(model)
+            assertNull(model.ui.value.revealedValue, name)
+            advanceUntilIdle()
+            assertNull(model.ui.value.revealedValue, "$name, loaded: $loaded")
+            if (name == "hide") {
+                assertEquals(SAVED_PASSWORD, model.ui.value.draft!!.passwordField)
+                assertFalse(model.ui.value.draftDirty)
+            }
+        }
+    }
+
+    @Test
+    fun aFailedReadKeepsTheDotsAndALoginWithoutAPasswordReadsNothing() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        addLogin(model, "first")
+        model.editDetail()
+        vault.during = { throw ObsidianException.InvalidInput() }
+        model.reveal("password")
+        runCurrent()
+        assertNull(model.ui.value.revealedValue)
+        assertEquals("Check the values you entered.", model.ui.value.error)
+        assertEquals(SAVED_PASSWORD, model.ui.value.draft!!.passwordField)
+        model.cancelDraft()
+
+        vault.revealReads.clear()
+        addLogin(model, "")
+        model.editDetail()
+        assertFalse(model.ui.value.draft!!.keepPassword)
+        model.reveal("password")
+        advanceUntilIdle()
+        assertTrue(vault.revealReads.isEmpty())
+    }
+
+    @Test
     fun typingReplacesTheSavedPasswordAndTheDotsAreNeverSaved() = runTest(dispatcher) {
         val vault = FakeVault(created = true)
         val model = unlocked(vault)
