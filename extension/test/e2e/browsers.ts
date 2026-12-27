@@ -167,6 +167,33 @@ export async function pickFills(
   }
 }
 
+const IGNORED = "Press ignored. Try again.";
+
+export async function pressPrompt(prompt: Frame, selector: string, tries = 3): Promise<void> {
+  const before = await prompt.evaluate<string>("document.getElementById('title').textContent");
+  for (let attempt = 1; ; attempt++) {
+    await prompt.evaluate("document.querySelector('#refused span')?.setAttribute('data-earlier', '')");
+    await prompt.click(selector);
+    const answer = await reached(
+      () =>
+        prompt.evaluate<string>(`(() => {
+          const title = document.getElementById("title")?.textContent;
+          if (title && title !== ${JSON.stringify(before)}) return title;
+          const refusal = document.querySelector(".inpage__refusal");
+          const now = document.querySelector("#refused span:not([aria-hidden], [data-earlier])");
+          return now && refusal && getComputedStyle(refusal).visibility === "visible" ? refusal.textContent : "";
+        })()`),
+      (text): text is string => text !== "",
+      WAIT_MS,
+      () => `the press on ${selector} changed nothing and the prompt did not say why`,
+    );
+    if (answer !== IGNORED) return;
+    console.log(`the prompt answered a press on ${selector} with "${IGNORED}" (try ${attempt} of ${tries})`);
+    if (attempt >= tries) throw new Error(`the prompt ignored ${tries} presses on ${selector}`);
+    await sleep(600);
+  }
+}
+
 export function vaultAdded(tab: Tab): Promise<void> {
   return tab.waitForSelector(".status--success", STEP_MS);
 }
