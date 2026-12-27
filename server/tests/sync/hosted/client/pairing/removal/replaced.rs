@@ -230,17 +230,71 @@ fn a_resumed_key_change_tells_about_an_identity_replaced_meanwhile() {
 }
 
 #[test]
-fn a_removal_resumed_after_an_honest_key_change_needs_no_other_confirmation() {
+fn a_removal_that_landed_before_tells_about_an_identity_replaced_since() {
     for older in [false, true] {
+        on(older, |place| {
+            let (_, device) = place.paired();
+            let (stolen, _) = place.paired();
+            let cut = place.stopped_at(new_keys(older), true);
+            let lost = Some(ObsidianError::SyncTransport);
+            assert_eq!(place.remove_over(&place.phone, &device, cut).err(), lost);
+            assert!(!place.is_active(&device));
+            assert_eq!(place.warning(), None);
+            let own = place.rotates_and_names(&stolen, None);
+            let phone = place.restarted();
+            if place.hosted {
+                let asked = place.remove(&phone, &device).err();
+                assert_eq!(asked, Some(ObsidianError::SignInExpired));
+            }
+            let asked = place.remove(&phone, &device).err();
+            assert_eq!(asked, Some(ObsidianError::DeviceAlreadyRemoved));
+            phone.store.lock();
+            let own = HEXLOWER.encode(&own.0);
+            let left = place.warning().unwrap();
+            assert_eq!(left.len(), 1);
+            assert_ne!(left[0], own);
+            assert_ne!(left[0], device_of(&place.stored_identity()));
+            place.change_keys().unwrap();
+            place.told_until_dismissed(&left[0], &[&own]);
+        });
+    }
+}
+
+#[test]
+fn a_removal_sent_again_tells_about_an_identity_replaced_meanwhile() {
+    for older in [false, true] {
+        on(older, |place| {
+            let (_, device) = place.paired();
+            let cut = place.stopped_at(new_keys(older), false);
+            let lost = Some(ObsidianError::SyncTransport);
+            assert_eq!(place.remove_over(&place.phone, &device, cut).err(), lost);
+            let genuine = place.stored_identity();
+            let own = HEXLOWER.decode(device.as_bytes()).unwrap();
+            place.store_identity(naming(&genuine, own.try_into().unwrap()));
+            place.remove(&place.phone, &device).unwrap();
+            assert!(!place.is_active(&device));
+            assert!(place.warning().is_some());
+            place.fresh_sign_in().unwrap();
+        });
+    }
+}
+
+#[test]
+fn a_removal_resumed_after_an_honest_key_change_needs_no_other_confirmation() {
+    for (older, reached) in [(false, false), (false, true), (true, false), (true, true)] {
         on(older, |place| {
             let (_, first) = place.paired();
             let (_, second) = place.paired();
             let (other, _) = place.paired();
-            let cut = place.stopped_at(new_keys(older), false);
+            let cut = place.stopped_at(new_keys(older), reached);
             let lost = Some(ObsidianError::SyncTransport);
             assert_eq!(place.remove_over(&place.phone, &first, cut).err(), lost);
             place.remove(&other, &second).unwrap();
-            place.remove(&place.phone, &first).unwrap();
+            let again = place.remove(&place.phone, &first).err();
+            assert_eq!(
+                again,
+                reached.then_some(ObsidianError::DeviceAlreadyRemoved)
+            );
             assert!(!place.is_active(&first));
             assert_eq!(place.warning(), None);
             place.fresh_sign_in().unwrap();

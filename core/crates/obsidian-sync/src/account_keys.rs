@@ -325,12 +325,12 @@ impl<T: Transport> Session<T> {
                 stored: false,
             };
             let mut with = at_once.then_some(&mut next);
-            match self.check_sign_in_identity(client, store, &login, &mut with) {
+            let unchecked = match self.check_sign_in_identity(client, store, &login, &mut with) {
                 Err(SessionError::Contended | SessionError::Sync(SyncError::WrongCredential)) => {
                     continue;
                 }
                 checked => checked?,
-            }
+            };
             let sign_in = login.sign_in_device()?;
             let removing = change.removes(store);
             let landed = if pending || change.wanted(store, server_epoch) {
@@ -373,6 +373,11 @@ impl<T: Transport> Session<T> {
                 self.complete_key_rotation(client, store, rotation)?;
             }
             removed |= removing && landed && !change.removes(store);
+            if let Some(stored) = unchecked
+                && !store.holds_sign_in_identity(stored)?
+            {
+                continue;
+            }
             let settled = match (change.revoke, change.recovery) {
                 (None, RotationRecovery::Entered(_) | RotationRecovery::None) => true,
                 _ => !change.wanted(store, server_epoch),

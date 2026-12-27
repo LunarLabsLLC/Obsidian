@@ -98,28 +98,37 @@ impl SignInSetup {
 }
 
 impl<T: Transport> Session<T> {
-    pub(crate) fn check_sign_in_identity(
+    pub(crate) fn check_sign_in_identity<'a>(
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
-        login: &AccountLogin,
+        login: &'a AccountLogin,
         with: &mut Option<&mut NextCredential<'_>>,
-    ) -> Result<(), SessionError> {
+    ) -> Result<Option<&'a [u8]>, SessionError> {
         let Some(stored) = login.finished.identity.as_deref() else {
-            return Ok(());
+            return Ok(None);
         };
-        if self.resume_landing(client, store, with)? || store.holds_sign_in_identity(stored)? {
-            return Ok(());
+        if let Some(pending) = store.pending_linked_epoch()?
+            && self.keys_landed(client, &pending)?
+        {
+            return Ok(Some(stored));
         }
-        let known = store.epoch();
-        self.pull(client, store)?;
+        let resent = self.resume_landing(client, store, with)?;
         if store.holds_sign_in_identity(stored)? {
-            return Ok(());
+            return Ok(None);
         }
-        if store.epoch() != known {
-            return Err(SessionError::Contended);
+        if !resent {
+            let known = store.epoch();
+            self.pull(client, store)?;
+            if store.holds_sign_in_identity(stored)? {
+                return Ok(None);
+            }
+            if store.epoch() != known {
+                return Err(SessionError::Contended);
+            }
         }
-        Ok(store.raise_sign_in_replaced(stored)?)
+        store.raise_sign_in_replaced(stored)?;
+        Ok(None)
     }
 }
 
