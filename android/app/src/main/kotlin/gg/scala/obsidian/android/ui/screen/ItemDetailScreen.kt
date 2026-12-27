@@ -79,6 +79,7 @@ import gg.scala.obsidian.android.ui.component.ItemTile
 import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.kindName
 import gg.scala.obsidian.android.ui.component.throughNavigationBar
+import gg.scala.obsidian.android.ui.component.vaultGlyph
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
@@ -327,8 +328,7 @@ private fun Crumb(vault: VaultView?, kind: String) = Row(
     verticalAlignment = Alignment.CenterVertically,
 ) {
     if (vault != null) {
-        val icon = if (vault.personal) R.drawable.ic_vault_home else R.drawable.ic_nav_vault
-        Glyph(icon, null, size = Sizes.iconSmall, tint = colors.textSecondary)
+        Glyph(vaultGlyph(vault), null, size = Sizes.iconSmall, tint = colors.textSecondary)
         Label(vault.name, style = text.fieldLabel, color = colors.textSecondary)
         Glyph(R.drawable.ic_chevron_right, null, size = Sizes.iconSmall, tint = colors.textSecondary)
     }

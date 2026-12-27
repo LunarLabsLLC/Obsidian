@@ -108,6 +108,7 @@ data class VaultUiState(
     val itemsLoading: Boolean = false,
     val findings: Map<Pair<String, String>, SecurityCheck> = emptyMap(),
     val vaults: List<VaultView> = emptyList(),
+    val accountName: String? = null,
     val selectedVaultId: String? = null,
     val securityOpen: Boolean = false,
     val securityLoading: Boolean = false,

@@ -20,7 +20,8 @@ val iconNames = listOf(
     "field.email", "item.api-credential", "item.card", "item.certificate", "item.crypto-phrase",
     "item.custom", "item.database", "item.document", "item.env", "item.identity",
     "item.licence", "item.note", "item.passkey", "item.recovery-codes", "item.server",
-    "item.ssh-key", "item.wifi", "nav.vault", "theme.dark", "theme.light", "theme.system", "vault.home",
+    "item.ssh-key", "item.wifi", "nav.vault", "theme.dark", "theme.light", "theme.system", "vault.family",
+    "vault.home", "vault.servers", "vault.travel", "vault.work",
 )
 
 android {

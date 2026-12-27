@@ -98,7 +98,7 @@ impl Vault {
         self.order
     }
 
-    pub(crate) fn icon(&self) -> Option<VaultIcon> {
+    pub fn icon(&self) -> Option<VaultIcon> {
         self.unknown.text(ICON).and_then(VaultIcon::from_name)
     }
 

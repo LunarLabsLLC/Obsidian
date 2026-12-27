@@ -4,7 +4,7 @@ use std::sync::Arc;
 use data_encoding::{BASE32_NOPAD, HEXLOWER};
 use obsidian_ffi::{
     Credential, LoginInput, NewProtection, ObsidianError, ObsidianStore, PasswordProfile,
-    SecretBytes, password_strength,
+    SecretBytes, VaultIcon, password_strength,
 };
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_vault::{Unlock, VaultStore};
@@ -125,6 +125,51 @@ fn passkey_signing_material_is_omitted_from_item_bindings() {
             .reveal_field(vault_id, ssh_key_id, "private-key".to_owned())
             .is_ok()
     );
+}
+
+#[test]
+fn a_chosen_vault_icon_and_account_name_are_read_and_hidden_once_locked() {
+    let directory = TempDir::new();
+    let path = directory.0.join("vault.sqlite");
+    let store = opened(&directory);
+    let work = store.create_vault("Work".to_owned(), None).unwrap();
+    assert!(store.vaults().unwrap().iter().all(|it| it.icon.is_none()));
+    assert_eq!(store.account_name().unwrap(), None);
+    store.lock();
+
+    let icons = [
+        Some(VaultIcon::Home),
+        Some(VaultIcon::Briefcase),
+        Some(VaultIcon::People),
+        Some(VaultIcon::Server),
+        Some(VaultIcon::Plane),
+        None,
+    ];
+    for (chosen, shown) in obsidian_vault::VaultIcon::ALL.into_iter().zip(icons) {
+        let mut vault =
+            VaultStore::unlock(&path, Unlock::Password(b"long master password")).unwrap();
+        let id = vault
+            .vaults()
+            .into_iter()
+            .find(|(_, vault)| vault.name() == "Work")
+            .unwrap()
+            .0;
+        vault.edit_vault(id, None, Some(chosen)).unwrap();
+        vault.set_account_name(Some("Mara Demo")).unwrap();
+        drop(vault);
+
+        store
+            .unlock(Credential::Password {
+                password: password(),
+            })
+            .unwrap();
+        for view in store.vaults().unwrap() {
+            assert_eq!(view.icon, shown.filter(|_| view.id == work));
+        }
+        assert_eq!(store.account_name().unwrap().as_deref(), Some("Mara Demo"));
+        store.lock();
+        assert_eq!(store.account_name(), Err(ObsidianError::Locked));
+    }
 }
 
 #[test]
