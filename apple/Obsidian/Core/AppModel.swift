@@ -116,6 +116,7 @@ final class AppModel: ObservableObject {
 
     @Published var phase: Phase = .welcome
     @Published private(set) var vaults: [VaultView] = []
+    @Published private(set) var accountName: String?
     @Published private(set) var selectedVaultId: String?
     @Published var items: [ItemSummary] = []
     @Published private(set) var flags: [[String]: SecurityCheck] = [:]
@@ -561,6 +562,7 @@ final class AppModel: ObservableObject {
         holder = -1
         offered = false
         vaults = []
+        accountName = nil
         selectedVaultId = nil
         items = []
         flagsWork?.cancel()
@@ -612,26 +614,25 @@ final class AppModel: ObservableObject {
         let vaultId = selectedVaultId
         await work(generation, tracksBusy: !loaded) { [session] in
             let vaults = try session.vaults()
+            let accountName = try session.accountName()
             let matches = try session.items(query: query)
             let items = vaultId.map { id in matches.filter { $0.vaultId == id } } ?? matches
-            return (vaults: vaults, items: items)
+            return (vaults: vaults, accountName: accountName, items: items)
         } then: { [weak self] result in
             guard let self else { return }
             if vaults != result.vaults { vaults = result.vaults }
+            if accountName != result.accountName { accountName = result.accountName }
             items = result.items
             loaded = true
             if let selected, !items.contains(where: { $0.matchesDestination(of: selected) }) {
                 self.selected = nil
             }
-            #if os(iOS)
             refreshFlags()
-            #endif
         } whileCurrent: {
             self.itemsRequest == request && !Task.isCancelled
         }
     }
 
-    #if os(iOS)
     private func refreshFlags() {
         let era = generation
         let previous = flagsWork
@@ -652,7 +653,6 @@ final class AppModel: ObservableObject {
             }
         }
     }
-    #endif
 
     func open(_ item: ItemSummary) async {
         guard phase == .open, items.contains(where: { $0.matchesDestination(of: item) }) else { return }

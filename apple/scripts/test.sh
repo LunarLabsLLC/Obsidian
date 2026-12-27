@@ -161,10 +161,10 @@ if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
     shoot "$tablet_udid" dark tablet-dark
   done
   part=design
-  shoot "$tablet_udid" light tablet-design
+  shoot "$tablet_udid" light tablet-design -only-testing:ObsidianTests/VaultAppearanceTests
   xcrun simctl shutdown "$tablet_udid"
   xcrun simctl bootstatus "$phone_udid" -b >/dev/null
-  shoot "$phone_udid" light phone-design
+  shoot "$phone_udid" light phone-design -only-testing:ObsidianTests/VaultAppearanceTests
 fi
 
 if [ -n "$failed" ]; then

@@ -7,7 +7,7 @@ use obsidian_ffi::{
     SecretBytes, VaultIcon, password_strength,
 };
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
-use obsidian_vault::{Unlock, VaultStore};
+use obsidian_vault::{Unlock, VaultError, VaultStore};
 
 struct TempDir(PathBuf);
 
@@ -170,6 +170,138 @@ fn a_chosen_vault_icon_and_account_name_are_read_and_hidden_once_locked() {
         store.lock();
         assert_eq!(store.account_name(), Err(ObsidianError::Locked));
     }
+}
+
+fn view(store: &ObsidianStore, id: &str) -> (String, Option<VaultIcon>) {
+    let view = store
+        .vaults()
+        .unwrap()
+        .into_iter()
+        .find(|it| it.id == id)
+        .unwrap();
+    (view.name, view.icon)
+}
+
+fn reopen(store: &ObsidianStore) {
+    store.lock();
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+}
+
+fn files(directory: &TempDir) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(&directory.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), std::fs::read(path).unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_vault_name_and_icon_are_saved_together_and_an_untouched_icon_stays() {
+    let directory = TempDir::new();
+    let store = opened(&directory);
+    let work = store.create_vault("Work".to_owned(), None).unwrap();
+    let icons = [
+        VaultIcon::Home,
+        VaultIcon::Briefcase,
+        VaultIcon::People,
+        VaultIcon::Server,
+        VaultIcon::Plane,
+    ];
+    for icon in icons {
+        store
+            .edit_vault(work.clone(), " Homelab ".to_owned(), Some(icon))
+            .unwrap();
+        reopen(&store);
+        assert_eq!(view(&store, &work), ("Homelab".to_owned(), Some(icon)));
+        store
+            .edit_vault(work.clone(), "Lab".to_owned(), None)
+            .unwrap();
+        assert_eq!(view(&store, &work), ("Lab".to_owned(), Some(icon)));
+    }
+    store
+        .edit_vault(work.clone(), "Work".to_owned(), Some(VaultIcon::Vault))
+        .unwrap();
+    assert_eq!(view(&store, &work), ("Work".to_owned(), None));
+}
+
+#[test]
+fn the_account_name_is_set_changed_and_removed() {
+    let directory = TempDir::new();
+    let store = opened(&directory);
+    for (typed, saved) in [
+        (Some(" Mara Demo "), Some("Mara Demo")),
+        (Some("Mara"), Some("Mara")),
+        (Some("  "), None),
+        (Some("Mara"), Some("Mara")),
+        (None, None),
+    ] {
+        store.set_account_name(typed.map(str::to_owned)).unwrap();
+        reopen(&store);
+        assert_eq!(store.account_name().unwrap().as_deref(), saved);
+    }
+}
+
+#[test]
+fn refused_names_say_why_and_save_nothing() {
+    let directory = TempDir::new();
+    let store = opened(&directory);
+    let work = store.create_vault("Work".to_owned(), None).unwrap();
+    store
+        .edit_vault(work.clone(), "\u{e9}".repeat(128), Some(VaultIcon::Server))
+        .unwrap();
+    store.set_account_name(Some("x".repeat(256))).unwrap();
+    let before = files(&directory);
+    for (name, reason) in [
+        ("x".repeat(257), ObsidianError::NameTooLong),
+        ("\u{e9}".repeat(129), ObsidianError::NameTooLong),
+        ("La\u{202e}b".to_owned(), ObsidianError::NameNotAllowed),
+        ("La\u{200b}b".to_owned(), ObsidianError::NameNotAllowed),
+        ("La\nb".to_owned(), ObsidianError::NameNotAllowed),
+    ] {
+        assert_eq!(
+            store.edit_vault(work.clone(), name.clone(), Some(VaultIcon::Plane)),
+            Err(reason),
+            "{name:?}"
+        );
+        assert_eq!(
+            store.set_account_name(Some(name.clone())),
+            Err(reason),
+            "{name:?}"
+        );
+    }
+    assert_eq!(
+        store.edit_vault(work.clone(), " ".to_owned(), Some(VaultIcon::Plane)),
+        Err(ObsidianError::InvalidInput)
+    );
+    assert_eq!(
+        store.edit_vault("0".repeat(32), "Lab".to_owned(), None),
+        Err(ObsidianError::NotFound)
+    );
+    assert_eq!(
+        view(&store, &work),
+        ("\u{e9}".repeat(128), Some(VaultIcon::Server))
+    );
+    assert_eq!(store.account_name(), Ok(Some("x".repeat(256))));
+    assert_eq!(files(&directory), before);
+
+    store.lock();
+    assert_eq!(
+        store.edit_vault(work, "Lab".to_owned(), None),
+        Err(ObsidianError::Locked)
+    );
+    assert_eq!(store.set_account_name(None), Err(ObsidianError::Locked));
+}
+
+#[test]
+fn a_vault_the_user_may_not_edit_is_refused_as_not_allowed() {
+    assert_eq!(
+        ObsidianError::from(VaultError::OrganisationVault),
+        ObsidianError::NotAllowed
+    );
 }
 
 #[test]

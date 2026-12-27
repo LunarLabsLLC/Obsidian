@@ -34,6 +34,8 @@ use sync::sync_status_of;
 use data_encoding::HEXLOWER;
 use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
+use obsidian_model::is_valid_display_text;
+use obsidian_otp::MAX_TEXT_LEN;
 use obsidian_sync::KeyChange;
 use obsidian_vault::{
     AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
@@ -48,7 +50,7 @@ use crate::{
     DeviceKey, EmergencyRequestView, FolderView, NewProtection, ObsidianError, PasswordProfile,
     PasswordStrength, ProtectionLevel, RecoveryClaimView, RecoveryKeyDisplay, RestoreItemView,
     RestoreOutcome, RestorePreview, RestoreSummary, SecretBytes, SignInBehind, SignInReplaced,
-    UnlockMethods, VaultView,
+    UnlockMethods, VaultIcon, VaultView,
 };
 
 struct Session {
@@ -766,6 +768,15 @@ impl ObsidianStore {
         )
     }
 
+    pub fn set_account_name(&self, name: Option<String>) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            let name = name.as_deref().map(str::trim).filter(|it| !it.is_empty());
+            Ok(session
+                .store
+                .set_account_name(name.map(display_name).transpose()?)?)
+        })
+    }
+
     pub fn create_vault(
         &self,
         name: String,
@@ -789,6 +800,20 @@ impl ObsidianStore {
 
     pub fn rename_vault(&self, vault_id: String, name: String) -> Result<(), ObsidianError> {
         self.with(|session| Ok(session.store.rename_vault(vault(&vault_id)?, &name)?))
+    }
+
+    pub fn edit_vault(
+        &self,
+        vault_id: String,
+        name: String,
+        icon: Option<VaultIcon>,
+    ) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            let name = display_name(name.trim())?;
+            Ok(session
+                .store
+                .edit_vault(vault(&vault_id)?, Some(name), icon.map(Into::into))?)
+        })
     }
 
     pub fn reorder_vault(&self, vault_id: String, index: u32) -> Result<(), ObsidianError> {
@@ -1479,6 +1504,18 @@ fn position(index: u32) -> usize {
 
 fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+fn display_name(name: &str) -> Result<&str, ObsidianError> {
+    if is_valid_display_text(name) {
+        Ok(name)
+    } else if name.is_empty() {
+        Err(ObsidianError::InvalidInput)
+    } else if name.len() > MAX_TEXT_LEN {
+        Err(ObsidianError::NameTooLong)
+    } else {
+        Err(ObsidianError::NameNotAllowed)
+    }
 }
 
 struct NewStore(Option<VaultStore>);

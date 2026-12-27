@@ -24,6 +24,7 @@ public protocol Vault: Sendable {
     func forgetBiometrics()
     func lock()
     func vaults() throws -> [VaultView]
+    func accountName() throws -> String?
     func personalVaultId() throws -> String
     func items(query: String) throws -> [ItemSummary]
     func flaggedItems() throws -> [FlaggedItemView]

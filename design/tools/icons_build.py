@@ -15,6 +15,7 @@ APPLE_ICONS = (
     "action.reveal", "action.conceal", "action.copy", "action.add", "action.lock", "action.close",
     "action.settings", "action.search", "action.sort", "action.filter", "action.open", "action.confirm",
     "action.restore", "action.generate", "action.regenerate", "theme.system", "theme.light", "theme.dark", "key.enter", "state.biometric", "state.synced", "nav.all-items", "nav.backup", "nav.vault", "vault.home",
+    "vault.work", "vault.family", "vault.servers", "vault.travel",
     "status.info", "status.warning", "status.danger", "field.email", "field.password", "field.username", "item.api-credential", "item.card", "item.certificate",
     "item.crypto-phrase", "item.custom", "item.database", "item.document", "item.env",
     "item.identity", "item.licence", "item.note", "item.passkey", "item.recovery-codes",

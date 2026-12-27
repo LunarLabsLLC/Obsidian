@@ -40,6 +40,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var flagReads: Int { syncGate.withLock { flagReadCount } }
 
     var catalog = [VaultView(id: "vault-1", name: "Personal", personal: true)]
+    var savedName: String?
     private var order: [String] = []
     private var stored: [String: LoginInput] = [:]
     private var next = 1
@@ -168,6 +169,11 @@ final class FakeVault: Vault, @unchecked Sendable {
     func vaults() throws -> [VaultView] {
         guard !locked else { throw ObsidianError.Locked }
         return catalog
+    }
+
+    func accountName() throws -> String? {
+        guard !locked else { throw ObsidianError.Locked }
+        return savedName
     }
 
     func personalVaultId() throws -> String {
