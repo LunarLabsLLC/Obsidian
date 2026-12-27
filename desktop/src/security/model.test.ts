@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import type { ItemSummary, SecurityEntry, VaultView } from '../api';
 import { byItem, type Finding, findingsOf, label, reuseGroups, sentence, subjects } from './model';
 
-const VAULTS: VaultView[] = [{ id: 'personal', name: 'Personal', personal: true }];
+const VAULTS: VaultView[] = [{ id: 'personal', name: 'Personal', icon: 'home', personal: true }];
 
 const item = (handle: number, title: string, sub = ''): ItemSummary => ({
   handle,

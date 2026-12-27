@@ -34,13 +34,15 @@ struct LoginDraft: Equatable, Identifiable {
 
     var passwordField: String {
         get { keepsPassword ? Self.savedDots : password }
-        set {
-            guard newValue != passwordField else { return }
-            keepsPassword = false
-            password = savedPassword
-                ? newValue.trimmingCharacters(in: CharacterSet(charactersIn: Self.savedDot))
-                : newValue
-        }
+        set { typePassword(newValue) }
+    }
+
+    mutating func typePassword(_ typed: String, over shown: String? = nil) {
+        guard typed != passwordField, !keepsPassword || typed != shown else { return }
+        keepsPassword = false
+        password = savedPassword && shown == nil
+            ? typed.trimmingCharacters(in: CharacterSet(charactersIn: Self.savedDot))
+            : typed
     }
 
     static func from(_ detail: ItemView) -> LoginDraft {
@@ -126,7 +128,7 @@ final class AppModel: ObservableObject {
         didSet {
             detailRequest += 1
             detail = nil
-            revealed = [:]
+            conceal()
             copied = nil
         }
     }
@@ -135,6 +137,7 @@ final class AppModel: ObservableObject {
     @Published var editing: LoginDraft? {
         didSet {
             editorRevision += 1
+            if editing?.keepsPassword != oldValue?.keepsPassword { conceal() }
             guard editing?.id != oldValue?.id else { return }
             savedDraft = editing
             generator = nil
@@ -178,6 +181,7 @@ final class AppModel: ObservableObject {
     private var itemsRequest = 0
     private var flagsWork: Task<Void, Never>?
     private var detailRequest = 0
+    private var revealRequest = 0
     private var rowCopyRequest = 0
     private var pendingWork = 0
     @Published private(set) var savingLogin = false
@@ -711,16 +715,30 @@ final class AppModel: ObservableObject {
     }
 
     func toggleReveal(field: String, of item: ItemSummary) async {
-        guard phase == .open, item.matchesDestination(of: detail?.summary) else { return }
-        if revealed.removeValue(forKey: field) != nil { return }
-        let request = detailRequest
+        guard item.matchesDestination(of: detail?.summary) else { return }
+        await toggleReveal(field, vaultId: item.vaultId, itemId: item.itemId)
+    }
+
+    func toggleSavedPassword() async {
+        guard let draft = editing, draft.keepsPassword, let itemId = draft.itemId else { return }
+        await toggleReveal("password", vaultId: draft.vaultId, itemId: itemId)
+    }
+
+    private func toggleReveal(_ field: String, vaultId: String, itemId: String) async {
+        guard phase == .open, revealed.removeValue(forKey: field) == nil else { return }
+        let request = revealRequest
         await work(generation) { [session] in
-            try session.value(vaultId: item.vaultId, itemId: item.itemId, field: field)
+            try session.value(vaultId: vaultId, itemId: itemId, field: field)
         } then: { [weak self] value in
             self?.revealed[field] = value
         } whileCurrent: {
-            self.detailRequest == request
+            self.revealRequest == request
         }
+    }
+
+    func conceal() {
+        revealRequest += 1
+        revealed = [:]
     }
 
     func newLogin() {
@@ -729,13 +747,11 @@ final class AppModel: ObservableObject {
             selectedVaultId.map { vault.id == $0 } ?? vault.personal
         }
         guard let destination else { return }
-        revealed = [:]
         editing = LoginDraft(vaultId: destination.id, itemId: nil)
     }
 
     func editSelected() {
         guard phase == .open, editing == nil, !savingLogin, let detail else { return }
-        revealed = [:]
         editing = LoginDraft.from(detail)
     }
 
@@ -764,6 +780,7 @@ final class AppModel: ObservableObject {
 
     func generatePassword(_ options: PasswordGenerator.Options = PasswordGenerator.Options()) {
         guard phase == .open, editing != nil, !savingLogin else { return }
+        conceal()
         var made = (try? session.makePassword(
             length: options.length, uppercase: options.uppercase, digits: options.digits, symbols: options.symbols
         )) ?? Data()

@@ -531,6 +531,9 @@ private fun VaultPanes(
                     },
                     restorePasswordFocus = returnToPassword,
                     onPasswordFocusRestored = { returnToPassword = false },
+                    shownPassword = state.revealedValue.takeIf { current.keepPassword },
+                    revealStartedAtNanos = state.revealStartedAtNanos.takeIf { current.keepPassword },
+                    onRevealSaved = { actions.reveal("password") },
                 )
             }
         }

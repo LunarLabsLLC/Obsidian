@@ -333,8 +333,29 @@ pub async fn set_favourite(app: AppHandle, handle: u32, favourite: bool) -> AppR
 }
 
 #[tauri::command]
-pub async fn create_vault(app: AppHandle, name: String) -> AppResult<String> {
-    run(app, move |_, session| session.create_vault(&name)).await
+pub async fn create_vault(app: AppHandle, name: String, icon: Option<String>) -> AppResult<String> {
+    run(app, move |_, session| {
+        session.create_vault(&name, icon.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn edit_vault(
+    app: AppHandle,
+    vault: String,
+    name: Option<String>,
+    icon: Option<String>,
+) -> AppResult<()> {
+    run(app, move |_, session| {
+        session.edit_vault(&vault, name.as_deref(), icon.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_account_name(app: AppHandle, name: String) -> AppResult<()> {
+    run(app, move |_, session| session.set_account_name(&name)).await
 }
 
 #[derive(Deserialize)]

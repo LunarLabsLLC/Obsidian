@@ -99,6 +99,23 @@ final class EditorRenderingTests: XCTestCase {
         try await assertShows(["Saving removes the saved password"], in: window, model, "removed password")
     }
 
+    func testTheSavedPasswordCanBeShownAndHidden() async throws {
+        let model = await openedVault()
+        try await openItem(in: model)
+        let window = try phone(model)
+        model.editSelected()
+        try await assertShows(["Save changes"], hides: ["password of"], in: window, model, "dots")
+
+        await model.toggleSavedPassword()
+        try await assertShows(["password of"], hides: ["Saving removes"], in: window, model, "shown password")
+        XCTAssertFalse(model.draftChanged)
+
+        await model.toggleSavedPassword()
+        try await assertShows(["Save changes"], hides: ["password of"], in: window, model, "hidden password")
+        XCTAssertEqual(secureField(in: window)?.text, LoginDraft.savedDots)
+        XCTAssertFalse(model.draftChanged)
+    }
+
     private func secureField(in view: UIView) -> UITextField? {
         if let field = view as? UITextField, field.isSecureTextEntry { return field }
         for child in view.subviews {

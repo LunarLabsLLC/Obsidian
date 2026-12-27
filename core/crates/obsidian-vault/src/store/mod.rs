@@ -80,7 +80,7 @@ pub use crate::store::reseal::{MAX_RESEAL_ATTEMPTS, ResealPlan, ResealSwap};
 pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
 use crate::{
     AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,
-    RecordEdit, StoreId, Vault, VaultError, VaultId, VaultKind, WrapContext, WrappedKey,
+    RecordEdit, StoreId, Vault, VaultError, VaultIcon, VaultId, VaultKind, WrapContext, WrappedKey,
 };
 use obsidian_keys::{IdentityKeys, ItemKey, VaultKey, WrappedVaultKey};
 use obsidian_model::Item;
@@ -1815,8 +1815,54 @@ impl VaultStore {
     }
 
     pub fn rename_vault(&mut self, vault: VaultId, name: &str) -> Result<(), VaultError> {
+        self.edit_vault(vault, Some(name), None)
+    }
+
+    pub fn edit_vault(
+        &mut self,
+        vault: VaultId,
+        name: Option<&str>,
+        icon: Option<VaultIcon>,
+    ) -> Result<(), VaultError> {
         let mut updated = self.personal_state(vault)?.vault.clone();
-        updated.set_name(name.to_owned())?;
+        if let Some(name) = name {
+            updated.set_name(name.to_owned())?;
+        }
+        if let Some(icon) = icon {
+            updated.set_icon((icon != self.default_icon(vault)).then_some(icon))?;
+        }
+        self.replace_vault(vault, updated)
+    }
+
+    pub fn vault_icon(&self, vault: VaultId) -> VaultIcon {
+        self.vault(vault)
+            .and_then(Vault::icon)
+            .unwrap_or_else(|| self.default_icon(vault))
+    }
+
+    fn default_icon(&self, vault: VaultId) -> VaultIcon {
+        if vault == self.personal_vault() {
+            VaultIcon::Home
+        } else {
+            VaultIcon::Vault
+        }
+    }
+
+    pub fn account_name(&self) -> Option<&str> {
+        self.vault(self.personal_vault())?.account_name()
+    }
+
+    pub fn set_account_name(&mut self, name: Option<&str>) -> Result<(), VaultError> {
+        let personal = self.personal_vault();
+        let mut updated = self.personal_state(personal)?.vault.clone();
+        updated.set_account_name(name)?;
+        self.replace_vault(personal, updated)
+    }
+
+    fn replace_vault(&mut self, vault: VaultId, updated: Vault) -> Result<(), VaultError> {
+        if self.state(vault)?.vault == updated {
+            return Ok(());
+        }
         self.apply(vec![Change::Vault(vault, updated)])
     }
 

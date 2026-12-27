@@ -31,6 +31,25 @@ struct LoginEditorScreen: View {
         )
     }
 
+    private var savedPassword: String? {
+        draft.keepsPassword ? model.revealed["password"] : nil
+    }
+
+    private var showsPassword: Bool {
+        draft.keepsPassword ? savedPassword != nil : revealed
+    }
+
+    private var password: Binding<String> {
+        let shown = savedPassword
+        return Binding(
+            get: { savedPassword ?? draft.passwordField },
+            set: { typed in
+                editor.wrappedValue.typePassword(typed, over: shown)
+                if shown != nil, !draft.keepsPassword { revealed = true }
+            }
+        )
+    }
+
     private var editing: Bool {
         draft.itemId != nil
     }
@@ -88,9 +107,9 @@ struct LoginEditorScreen: View {
                     .keyboard(.email)
             }
             row("Password", .password) {
-                SecretInput(label: "Password", text: editor.passwordField, revealed: revealed)
-                    .textStyle(revealed && !draft.keepsPassword ? .secret : .dots)
-                    .accessibilityValue("Saved", isEnabled: draft.keepsPassword)
+                SecretInput(label: "Password", text: password, revealed: showsPassword)
+                    .textStyle(showsPassword ? .secret : .dots)
+                    .accessibilityValue("Saved", isEnabled: draft.keepsPassword && !showsPassword)
             } buttons: {
                 passwordButtons
             }
@@ -120,7 +139,10 @@ struct LoginEditorScreen: View {
             .accessibilityIdentifier("save-login")
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { revealed = false }
+            if phase != .active {
+                revealed = false
+                model.conceal()
+            }
         }
     }
 
@@ -172,13 +194,18 @@ struct LoginEditorScreen: View {
         .accessibilityIdentifier("generate-password")
         .help("Generate password")
         Button {
-            revealed.toggle()
+            if draft.keepsPassword {
+                revealed = false
+                Task { await model.toggleSavedPassword() }
+            } else {
+                revealed.toggle()
+            }
         } label: {
-            Icon(revealed ? .actionConceal : .actionReveal)
+            Icon(showsPassword ? .actionConceal : .actionReveal)
         }
         .buttonStyle(IconButtonStyle(strong: true))
-        .accessibilityLabel(revealed ? "Hide password" : "Show password")
-        .help(revealed ? "Hide password" : "Show password")
+        .accessibilityLabel(showsPassword ? "Hide password" : "Show password")
+        .help(showsPassword ? "Hide password" : "Show password")
     }
 
     private var notes: some View {

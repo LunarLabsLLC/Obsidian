@@ -88,6 +88,98 @@ final class EditorTests: XCTestCase {
         XCTAssertEqual(model.editing?.removesPassword, false)
     }
 
+    private func editing(_ fake: FakeVault) async throws -> (model: AppModel, itemId: String) {
+        let model = await opened(fake)
+        let item = try XCTUnwrap(model.items.first { $0.title == "Example Mail" })
+        await model.open(item)
+        model.editSelected()
+        return (model, item.itemId)
+    }
+
+    func testShowingTheSavedPasswordIsNotAnEdit() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        XCTAssertTrue(model.revealed.isEmpty)
+
+        await model.toggleSavedPassword()
+        let shown = try XCTUnwrap(model.revealed["password"])
+        XCTAssertEqual(shown, "password of \(itemId)")
+        model.editing?.typePassword(shown, over: shown)
+        model.editing?.typePassword(LoginDraft.savedDots, over: shown)
+        XCTAssertEqual(model.editing?.password, "")
+        XCTAssertFalse(model.draftChanged)
+
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertEqual(fake.savedPassword(itemId), "secret of Example Mail")
+        XCTAssertTrue(model.revealed.isEmpty)
+    }
+
+    func testTypingInAShownPasswordChangesTheRealText() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        await model.toggleSavedPassword()
+        let shown = try XCTUnwrap(model.revealed["password"])
+
+        model.editing?.typePassword(shown + "1", over: shown)
+        model.editing?.typePassword(shown, over: shown)
+        model.editing?.typePassword(shown + "2", over: shown)
+        XCTAssertTrue(model.revealed.isEmpty)
+        XCTAssertTrue(model.draftChanged)
+        await model.toggleSavedPassword()
+        XCTAssertTrue(model.revealed.isEmpty)
+
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertEqual(fake.savedPassword(itemId), "password of \(itemId)2")
+    }
+
+    func testAShownPasswordIsDroppedWhenItIsHiddenOrLeft() async throws {
+        let leave: [@MainActor (AppModel) async -> Void] = [
+            { await $0.toggleSavedPassword() },
+            { $0.leaveEditor() },
+            { $0.generatePassword() },
+            { $0.lock() },
+            { $0.sceneLeftForeground() },
+        ]
+        for (step, close) in leave.enumerated() {
+            let (model, _) = try await editing(FakeVault(created: true))
+            await model.toggleSavedPassword()
+            XCTAssertNotNil(model.revealed["password"])
+            await close(model)
+            XCTAssertTrue(model.revealed.isEmpty, "step \(step) kept the password")
+        }
+    }
+
+    func testAPasswordReadAfterTheEditorClosedIsDropped() async throws {
+        let fake = FakeVault(created: true)
+        let (model, _) = try await editing(fake)
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.leaveEditor() }
+            }
+        }
+        await model.toggleSavedPassword()
+        XCTAssertNil(model.editing)
+        XCTAssertTrue(model.revealed.isEmpty)
+    }
+
+    func testAFailedReadKeepsTheDotsAndALoginWithoutAPasswordReadsNothing() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        fake.valueFailure = .InvalidInput
+        await model.toggleSavedPassword()
+        XCTAssertTrue(model.revealed.isEmpty)
+        XCTAssertNotNil(model.toast)
+        XCTAssertEqual(model.editing?.passwordField, LoginDraft.savedDots)
+
+        fake.valueFailure = nil
+        model.editing?.passwordField = ""
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertNil(fake.savedPassword(itemId))
+        model.editSelected()
+        await model.toggleSavedPassword()
+        XCTAssertTrue(model.revealed.isEmpty)
+    }
+
     func testAFailedGenerationLeavesTheDraftAloneAndCanBeRetried() async {
         let fake = FakeVault(created: true)
         let model = await opened(fake)

@@ -62,8 +62,9 @@ data class LoginDraft(
     val passwordField: String get() = if (keepPassword) SAVED_PASSWORD else password
     val removesPassword: Boolean get() = savedPassword && !keepPassword && password.isEmpty()
 
-    fun withPassword(typed: String): LoginDraft = when {
-        typed == passwordField -> this
+    fun withPassword(typed: String, shown: String? = null): LoginDraft = when {
+        typed == passwordField || (keepPassword && typed == shown) -> this
+        shown != null -> copy(password = typed, keepPassword = false, revealPassword = true)
         savedPassword -> copy(password = typed.trim(SAVED_PASSWORD_DOT), keepPassword = false)
         else -> copy(password = typed)
     }

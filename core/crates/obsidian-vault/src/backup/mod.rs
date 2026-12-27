@@ -139,7 +139,9 @@ impl RestorePreview {
             return Err(VaultError::PreviewOutdated);
         }
         Ok(self.changes.iter().find_map(|change| match change {
-            Change::Vault(vault, meta) => Some((*vault, meta.clone())),
+            Change::Vault(vault, meta) if !store.vaults.contains_key(vault) => {
+                Some((*vault, meta.clone()))
+            }
             _ => None,
         }))
     }
@@ -685,6 +687,13 @@ impl VaultStore {
                 next_vault_order = next_position(next_vault_order)?;
                 changes.push(Change::Vault(target, vault));
                 report.vaults_created += 1;
+            } else if backup.id == contents.personal
+                && let Some(state) = existing
+            {
+                let filled = state.vault.clone().filled_from(&backup.vault);
+                if filled != state.vault {
+                    changes.push(Change::Vault(target, filled));
+                }
             }
             if !mapped {
                 changes.push(Change::RestoredVault(backup.id, target));
