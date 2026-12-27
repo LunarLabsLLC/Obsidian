@@ -434,3 +434,40 @@ fn a_peer_revert_after_a_rebase_without_a_push_is_not_undone_by_the_next_pull() 
     assert!(record.tags().is_empty());
     assert!(record.favourite().is_some());
 }
+
+#[test]
+fn an_item_that_returns_after_a_sent_removal_stays_when_another_clock_runs_ahead() {
+    for confirmed_first in [false, true] {
+        let fixture = fixture();
+        let (mut synced, ctx) = synced(&fixture.path);
+        let (id, entry) = (ctx.id, ctx.entry);
+        let ahead = Hlc::at(unix_now_ms().unwrap() + 240_000, synced.remote.device);
+        synced.remote.clock.set(Some(ahead));
+        let edit = RecordEdit::Tags(vec!["peer".into()]);
+        synced.remote.edit_item(id, entry, edit).unwrap();
+        pull(&mut synced, id, 0).unwrap();
+
+        let record = synced.store.item(id, entry).unwrap().duplicate().unwrap();
+        synced.store.apply(vec![Change::Delete(id, entry)]).unwrap();
+        let path = fixture.path.with_file_name("landed.sqlite");
+        std::fs::copy(&fixture.path, &path).unwrap();
+        let mut peer = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+        peer.device = synced.remote.device;
+        peer.identity = None;
+        std::mem::swap(&mut peer.signer, &mut synced.remote.signer);
+        synced.remote = peer;
+
+        let back = Change::Item(id, entry, Box::new(record));
+        synced.store.apply(vec![back]).unwrap();
+        let more = Item::new(ItemKind::Login, "More").unwrap();
+        synced.store.add_item(id, more).unwrap();
+        if confirmed_first {
+            pull(&mut synced, id, 1).unwrap();
+        }
+        let peer = Item::new(ItemKind::Login, "Peer").unwrap();
+        synced.remote.add_item(id, peer).unwrap();
+        pull(&mut synced, id, 2).unwrap();
+        let kept = synced.store.item(id, entry);
+        assert!(kept.is_ok(), "confirmed first {confirmed_first}");
+    }
+}

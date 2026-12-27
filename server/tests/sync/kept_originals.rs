@@ -279,6 +279,61 @@ fn an_edit_elsewhere_of_an_item_never_confirmed_merges_with_the_later_change() {
     on_both(|h| edits_on_top_merge(h, false, true));
 }
 
+type Same = fn(&Device, ItemId) -> bool;
+
+const UNDONE_THERE: [(&str, Step, Step, Same); 4] = [
+    (
+        "favourite removed there",
+        |device, item| favour(device, item, true),
+        |device, item| favour(device, item, false),
+        |device, item| !favourite(device, item),
+    ),
+    (
+        "title changed back there",
+        |device, item| rename(device, item, "sent"),
+        |device, item| rename(device, item, "first"),
+        |device, item| title(device, item) == "first",
+    ),
+    (
+        "restored there",
+        |device, item| device.store.trash_item(device.vault, item).unwrap(),
+        |device, item| device.store.restore_item(device.vault, item).unwrap(),
+        |device, item| {
+            let record = device.store.item(device.vault, item).unwrap();
+            record.trashed().is_none()
+        },
+    ),
+    (
+        "deleted there",
+        |device, item| rename(device, item, "sent"),
+        delete,
+        |device, item| device.store.item(device.vault, item).is_err(),
+    ),
+];
+
+fn undone_there_stays_undone(h: &Harness) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    for (name, sent, undone, check) in UNDONE_THERE {
+        let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+        sync(&mut session, &mut a).unwrap();
+        sent(&mut a, item);
+        push_without_reply(&mut session, &mut a);
+        add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+        sync(&mut session, &mut b).unwrap();
+        undone(&mut b, item);
+        sync(&mut session, &mut b).unwrap();
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(everything(&a), everything(&b), "{name}");
+        assert!(check(&a, item), "{name}");
+    }
+}
+
+#[test]
+fn a_sent_edit_undone_elsewhere_stays_undone_while_other_items_wait() {
+    on_both(undone_there_stays_undone);
+}
+
 fn items_moved_back_stay(h: &Harness) {
     let (mut session, mut a, mut b) = two_devices(h);
     let work = second_vault(&mut session, &mut a, &mut b);
@@ -330,4 +385,31 @@ fn items_moved_back_stay(h: &Harness) {
 #[test]
 fn an_item_moved_back_after_a_lost_answer_stays() {
     on_both(items_moved_back_stay);
+}
+
+fn moved_back_elsewhere_stays(h: &Harness) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let work = second_vault(&mut session, &mut a, &mut b);
+    let (home, away) = (a.vault.max(work), a.vault.min(work));
+    (a.vault, b.vault) = (home, home);
+    let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    a.store.move_item_to_vault(home, item, away, None).unwrap();
+    for _ in [away, home] {
+        push_without_reply(&mut session, &mut a);
+    }
+    add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut b).unwrap();
+    b.store.move_item_to_vault(away, item, home, None).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b));
+    assert!(a.store.item(home, item).is_ok());
+    assert!(a.store.item(away, item).is_err());
+}
+
+#[test]
+fn an_item_moved_back_elsewhere_after_a_lost_answer_stays() {
+    on_both(moved_back_elsewhere_stays);
 }

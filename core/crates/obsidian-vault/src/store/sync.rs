@@ -1774,6 +1774,7 @@ impl VaultStore {
             let before = base.records.get(item);
             if version(base, item) == Some(record.version)
                 || remote.records.get(item) == Some(record)
+                || landed.get(item) == Some(&record.version)
             {
                 outbox.items.remove(item);
                 continue;
@@ -1896,6 +1897,11 @@ impl VaultStore {
         }
         let mut superseded = BTreeMap::new();
         for (item, version) in landed {
+            if target.tombstones.get(item) == Some(version)
+                && let Some(edited) = outbox.items.get_mut(item)
+            {
+                edited.base = None;
+            }
             if target.entries.get(item).map(|row| row.version) == Some(*version)
                 && let Some(edited) = outbox.items.get_mut(item)
             {
