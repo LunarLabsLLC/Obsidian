@@ -114,4 +114,4 @@ Subsequent decisions:
 
 - Obsidian remains self-hosted first. Scala Studios has no public managed instance planned. [#60](https://github.com/ScalaStudios/Obsidian/issues/60)
 - Keep the name Obsidian. Scala Studios does not claim a trademark on the name. [#63](https://github.com/ScalaStudios/Obsidian/issues/63)
-- The repository is licensed under GPL-3.0. [#62](https://github.com/ScalaStudios/Obsidian/issues/62) · [License](LICENSE)
+- The repository is licensed under the LunarLabs Open Source License (LOSL) 1.0, which replaced GPL-3.0. [#62](https://github.com/ScalaStudios/Obsidian/issues/62) · [License](LICENSE)
