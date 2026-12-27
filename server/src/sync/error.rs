@@ -186,7 +186,8 @@ impl From<ApiError> for SyncFailure {
             ApiError::Maintenance => {
                 Self::new(StatusCode::SERVICE_UNAVAILABLE, SyncErrorCode::Maintenance)
             }
-            ApiError::TicketInvalid => Self::new(
+            ApiError::Malformed | ApiError::InvalidRequest => Self::invalid(),
+            ApiError::Unauthorized | ApiError::TicketInvalid => Self::new(
                 error.status(),
                 SyncErrorCode::Other(error.code().to_owned()),
             ),

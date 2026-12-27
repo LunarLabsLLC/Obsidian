@@ -21,12 +21,13 @@ use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{delete, get, post, put};
-use obsidian_sync::{MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN};
+use obsidian_sync::MAX_COMMIT_REQUEST_LEN;
+use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 
 use crate::AppState;
 use crate::auth::proof::require_account_proof;
 
-pub fn routes(state: &AppState) -> Router<AppState> {
+pub fn routes(state: &AppState, key_changes: bool) -> Router<AppState> {
     let signed_writes = Router::new()
         .route("/v1/registry", post(registry::append))
         .route("/v1/mailboxes", post(mailbox::create))
@@ -212,13 +213,16 @@ pub fn routes(state: &AppState) -> Router<AppState> {
             proof::require_deletion_proof,
         ))
         .layer(DefaultBodyLimit::max(MAX_COMMIT_REQUEST_LEN));
-    let rotation = Router::new()
-        .route("/v1/epochs", post(epoch::write))
+    let mut rotation = Router::new().route("/v1/epochs", post(epoch::write));
+    if key_changes {
+        rotation = rotation.route("/v1/key-changes", post(epoch::write_with_credential));
+    }
+    let rotation = rotation
         .route_layer(from_fn_with_state(
             state.clone(),
             proof::require_epoch_proof,
         ))
-        .layer(DefaultBodyLimit::max(MAX_EPOCH_REQUEST_LEN));
+        .layer(DefaultBodyLimit::max(MAX_KEY_CHANGE_REQUEST_LEN));
     let enrolled = Router::new()
         .route("/v1/accounts", post(account::create))
         .route_layer(from_fn_with_state(

@@ -286,7 +286,7 @@ mod tests {
         add_login(&source.session, "Example Travel");
         let trashed = add_login(&source.session, "Example Shop");
         source.session.trash_items(&[trashed]).unwrap();
-        source.session.create_vault("Work").unwrap();
+        source.session.create_vault("Work", None).unwrap();
         let file = source.session.dir.join("a backup without an extension");
         write_backup(&source.session, &file);
         Backup {

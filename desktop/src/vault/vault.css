@@ -719,3 +719,128 @@
     opacity: 1;
   }
 }
+
+.dialog:has(.name-form) {
+  width: min(480px, calc(100vw - 32px));
+  border-color: transparent;
+  border-radius: 20px;
+  background: var(--color-bg-surface);
+}
+
+:is([data-theme="obsidian"], [data-theme="high-contrast"]) .dialog:has(.name-form) {
+  border-color: var(--color-border-strong);
+}
+
+.dialog:has(.name-form)::backdrop {
+  background: rgb(18 18 36 / 0.33);
+}
+
+[data-theme="obsidian"] .dialog:has(.name-form)::backdrop {
+  background: rgb(24 15 40 / 0.72);
+}
+
+[data-theme="high-contrast"] .dialog:has(.name-form)::backdrop {
+  background: var(--scrim);
+}
+
+.dialog:has(.name-form) .dialog__head {
+  padding: 23px 23px 0;
+}
+
+.dialog:has(.name-form) .dialog__head .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+.dialog:has(.name-form) .dialog__head .icon {
+  scale: 1.25;
+}
+
+.dialog:has(.name-form) .dialog__head h2 {
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: -0.04em;
+}
+
+.dialog:has(.name-form) .dialog__body {
+  padding: 20px 23px 8px;
+}
+
+.dialog:has(.name-form) .dialog__foot {
+  padding: 8px 23px 23px;
+  border: 0;
+}
+
+.dialog:has(.name-form) .copy-key {
+  min-width: 0;
+  padding-right: 12px;
+}
+
+.name-form .field {
+  gap: 8px;
+}
+
+.name-form .field__label {
+  color: var(--color-text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.017em;
+}
+
+.name-form .input {
+  height: 44px;
+  border-radius: 12px;
+  background: var(--color-bg-surface);
+  font-size: 15px;
+  letter-spacing: -0.016em;
+}
+
+.icon-picker {
+  display: flex;
+  gap: 4px;
+}
+
+.icon-picker label {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  color: var(--color-text-secondary);
+}
+
+.icon-picker input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.icon-picker label:hover {
+  background: var(--color-bg-hover);
+}
+
+.icon-picker label:has(input:checked) {
+  background: var(--color-bg-selected);
+  color: var(--color-text-link);
+}
+
+.icon-picker label:has(input:focus-visible) {
+  outline: 2px solid var(--color-border-focus);
+  outline-offset: 2px;
+}
+
+[data-theme="high-contrast"] .icon-picker label:has(input:checked) {
+  box-shadow: inset 0 0 0 2px var(--color-border-selected);
+}
+
+@media (forced-colors: active) {
+  .icon-picker label:has(input:checked) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

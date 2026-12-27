@@ -354,5 +354,6 @@ export function vaultColor(id: string) {
 export function initials(text: string) {
   const name = text.split('@')[0];
   const parts = name.split(/[.\-_\s]+/).filter(Boolean);
-  return ((parts[0]?.[0] ?? '?') + (parts[1]?.[0] ?? '')).toUpperCase();
+  const first = (part = '') => [...part][0] ?? '';
+  return ((first(parts[0]) || '?') + first(parts[1])).toUpperCase();
 }

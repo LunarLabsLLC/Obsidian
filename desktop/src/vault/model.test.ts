@@ -67,6 +67,8 @@ describe('labels', () => {
   test('initials come from the name part of an email', () => {
     expect(initials('mara.demo@example.com')).toBe('MD');
     expect(initials('')).toBe('?');
+    expect(initials('Mara Demo')).toBe('MD');
+    expect(initials('🦊 Ines')).toBe('🦊I');
   });
 });
 

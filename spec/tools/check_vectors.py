@@ -1127,6 +1127,18 @@ def rebuild_api_message(kind, fields):
         if "account_recovery_hex" in fields:
             obj["account_recovery"] = unhex(fields["account_recovery_hex"])
         return encode(obj)
+    if kind == "key_change_request":
+        credential = fields["credential"]
+        return encode({
+            "epoch": unhex(fields["epoch_hex"]),
+            "credential": {
+                "mac": unhex(credential["mac_hex"]),
+                "login": unhex(credential["login_hex"]),
+                "upload": unhex(credential["upload_hex"]),
+                "profile": credential["profile"],
+                "server_slot": unhex(credential["server_slot_hex"]),
+            },
+        })
     if kind == "recovery_start_request":
         return encode({"v": fields["v"], "account": unhex(fields["account_hex"])})
     if kind == "recovery_claims":

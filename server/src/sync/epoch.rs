@@ -7,6 +7,10 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use obsidian_account::{RootKeySlot, SlotKind};
 use obsidian_crypto::sha256;
+use obsidian_sync::auth::{
+    CredentialChangeFinishRequest, KeyChangeRequest, MAX_KEY_CHANGE_REQUEST_LEN,
+};
+use obsidian_sync::cbor::decode_canonical;
 use obsidian_sync::{EpochBlobResponse, EpochWriteRequest, EpochWriteResponse};
 use obsidian_vault::relay::{CommitWrite, RelayError, RelayRegistry};
 use obsidian_vault::{DeviceId, sign_in_identity_device};
@@ -16,6 +20,7 @@ use super::proof::SyncPrincipal;
 use super::receipt::{cbor, cursor, require_cbor, require_empty, sign_for};
 use crate::AppState;
 use crate::audit::Event;
+use crate::auth::opaque::{change_credential_with_keys, spend_credential_change};
 use crate::state::{now_ms, timestamp};
 use crate::store::accounts;
 use crate::store::epochs;
@@ -28,17 +33,49 @@ pub async fn write(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SyncFailure> {
+    admit(&state, &principal, query, &headers).await?;
+    let request = EpochWriteRequest::from_cbor(&body)?;
+    replace(&state, &principal, request, None).await
+}
+
+pub async fn write_with_credential(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    admit(&state, &principal, query, &headers).await?;
+    let KeyChangeRequest { epoch, credential } =
+        decode_canonical(&body, MAX_KEY_CHANGE_REQUEST_LEN)?;
+    let request = EpochWriteRequest::from_cbor(&epoch)?;
+    replace(&state, &principal, request, Some(&credential)).await
+}
+
+async fn admit(
+    state: &AppState,
+    principal: &SyncPrincipal,
+    query: Option<String>,
+    headers: &HeaderMap,
+) -> Result<(), SyncFailure> {
     if query.is_some() {
         return Err(SyncFailure::invalid());
     }
-    require_cbor(&headers)?;
+    require_cbor(headers)?;
     let mut limiter_key = principal.account.to_vec();
     limiter_key.extend_from_slice(&principal.device);
-    if !state.commit_limiter.allow_for(&state, limiter_key).await? {
+    if !state.commit_limiter.allow_for(state, limiter_key).await? {
         return Err(SyncFailure::rate_limited());
     }
-    crate::instance::require_writable(&state.db).await?;
-    let request = EpochWriteRequest::from_cbor(&body)?;
+    Ok(crate::instance::require_writable(&state.db).await?)
+}
+
+async fn replace(
+    state: &AppState,
+    principal: &SyncPrincipal,
+    request: EpochWriteRequest,
+    credential: Option<&CredentialChangeFinishRequest>,
+) -> Result<Response, SyncFailure> {
     let removal = RelayRegistry::removes(&request.entries)?;
     state
         .registry_cache
@@ -224,8 +261,23 @@ pub async fn write(
             Some(principal.device),
         )
         .await?;
-    let receipt = sign_for(&state, &principal, registry.head(), &heads)?;
+    let receipt = sign_for(state, principal, registry.head(), &heads)?;
+    if let Some(credential) = credential {
+        let keys = (principal.owner, rotated.epoch);
+        if let Err(refused) =
+            change_credential_with_keys(state, &mut ledger, keys, credential).await
+        {
+            ledger.tx.rollback().await?;
+            spend_credential_change(state, credential).await?;
+            return Err(refused.into());
+        }
+    }
     ledger.commit().await?;
+    if let Some(credential) = credential {
+        state
+            .credential_changes
+            .take(&credential.login.into_array());
+    }
     state.registry_cache.store(principal.account, &registry);
     let body = EpochWriteResponse { receipt }.to_cbor()?;
     Ok(cbor(StatusCode::OK, body))

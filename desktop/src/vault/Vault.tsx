@@ -21,7 +21,8 @@ import {
   type SecurityReport,
   type Snapshot,
   serverHost,
-  type Status as VaultStatus
+  type Status as VaultStatus,
+  type VaultView
 } from '../api';
 import { ImportFlow } from '../flows/Import';
 import { RestoreBackup } from '../flows/RestoreBackup';
@@ -814,33 +815,33 @@ export function Vault({
           onSelect: () => goScope({ kind: 'vault', id: vault.id })
         })),
         { sep: true },
+        ...vaults
+          .filter(vault => vault.personal && same(scope, { kind: 'vault', id: vault.id }))
+          .map(vault => ({ label: 'Rename vault', icon: 'action.edit', onSelect: () => vaultDialog(vault) })),
         { label: 'New vault', icon: 'action.new-vault', onSelect: () => vaultDialog() }
       ],
       { label: 'Show items from' }
     );
 
-  const vaultDialog = () =>
+  const vaultDialog = (vault?: VaultView) =>
     openDialog({
-      title: 'New vault',
+      title: vault ? 'Rename vault' : 'New vault',
       body: close => (
         <VaultForm
+          vault={vault}
           close={close}
-          onCreated={async id => {
+          onSaved={async id => {
             await changed();
-            goScope({ kind: 'vault', id });
-            announce('Vault created');
+            if (!vault) goScope({ kind: 'vault', id });
+            announce(vault ? 'Vault saved' : 'Vault created');
           }}
         />
       ),
-      actions: close => (
-        <>
-          <button type="button" className="btn" onClick={close}>
-            Cancel
-          </button>
-          <button type="submit" form="vault-form" className="btn btn--primary">
-            Create vault
-          </button>
-        </>
+      actions: () => (
+        <button type="submit" form="vault-form" className="btn btn--primary copy-key">
+          <Icon name="action.confirm" size={20} />
+          {vault ? 'Save' : 'Create vault'}
+        </button>
       )
     });
 
@@ -850,7 +851,9 @@ export function Vault({
       [
         {
           heading:
-            [status.email, status.server && serverHost(status.server)].filter(Boolean).join(' · ') || 'This device only'
+            [status.email, status.server && serverHost(status.server), emailShown && syncLabel]
+              .filter(Boolean)
+              .join(' · ') || 'This device only'
         },
         !status.server && { label: 'Connect to a server', icon: 'state.synced', onSelect: connect },
         linked && { label: 'Sync now', icon: 'state.synced', onSelect: () => void runSync() },
@@ -1079,7 +1082,9 @@ export function Vault({
   const vaultOf = (id: string) => vaults.find(vault => vault.id === id);
   const label = scopeLabel(scope);
   const syncLabel = SYNC_LABEL[sync];
-  const who = accountName(status);
+  const displayName = snapshot?.accountName ?? null;
+  const who = displayName ?? accountName(status);
+  const emailShown = displayName && ['syncing', 'synced'].includes(sync) ? status.email : null;
 
   const emptyState = () => {
     if (!snapshot) return <div role="status" aria-label="Loading items" />;
@@ -1392,12 +1397,12 @@ export function Vault({
               className="account__who"
               aria-haspopup="menu"
               aria-expanded="false"
-              aria-label={`Account: ${who ?? 'local vault'}, ${syncLabel.toLowerCase()}`}
+              aria-label={`Account: ${[who ?? 'local vault', emailShown, syncLabel.toLowerCase()].filter(Boolean).join(', ')}`}
               onClick={event => accountMenu(event.currentTarget)}
             >
               <span className="avatar" aria-hidden="true">
-                {status.email ? (
-                  initials(status.email)
+                {displayName || status.email ? (
+                  initials(displayName ?? status.email ?? '')
                 ) : (
                   <Icon name={status.server ? 'state.synced' : 'device.laptop'} size={14} />
                 )}
@@ -1405,7 +1410,7 @@ export function Vault({
               <span className="account__text">
                 <span className="account__name">{who ?? 'Local vault'}</span>
                 <span className="account__sync">
-                  {sync !== 'local' && (
+                  {sync !== 'local' && !emailShown && (
                     <Icon
                       name={
                         sync === 'maintenance' || sync === 'account-gone'
@@ -1417,7 +1422,7 @@ export function Vault({
                       size={12}
                     />
                   )}
-                  {syncLabel}
+                  <span className="truncate">{emailShown ?? syncLabel}</span>
                 </span>
               </span>
             </button>
@@ -1761,6 +1766,8 @@ export function Vault({
             <Settings
               tab={page.tab}
               status={status}
+              accountName={displayName}
+              onChanged={() => void changed()}
               syncLabel={syncLabel}
               maintenance={sync === 'maintenance'}
               deletion={deletion}
