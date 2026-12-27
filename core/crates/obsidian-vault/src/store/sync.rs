@@ -1676,15 +1676,26 @@ impl VaultStore {
         let mut remote_records = BTreeMap::new();
         let pin = pinned.head.header().seq;
         let local = &local.vaults[&id];
-        self.verify_received_rekeys((pinned, local, vault), commits, &remote, previous)?;
+        let unsent = &history[prefix.len()..];
+        let landed = commits
+            .iter()
+            .zip(unsent)
+            .take_while(|(incoming, held)| incoming.hash() == held.hash())
+            .count();
+        let landed_versions = commits[..landed]
+            .iter()
+            .flat_map(|commit| &commit.header().changes)
+            .map(|change| (change.item, change.version))
+            .collect();
+        self.verify_received_rekeys(
+            (pinned, local, vault),
+            commits,
+            &landed_versions,
+            &remote,
+            previous,
+        )?;
         if local.head != pinned.head {
             let previous = previous.ok_or(VaultError::NotFound)?;
-            let unsent = &history[prefix.len()..];
-            let landed = commits
-                .iter()
-                .zip(unsent)
-                .take_while(|(incoming, held)| incoming.hash() == held.hash())
-                .count();
             if commits[landed..]
                 .iter()
                 .any(|commit| commit.header().device == self.device)
@@ -1696,6 +1707,7 @@ impl VaultStore {
                     (pinned, local, vault),
                     (previous, &remote),
                     (prefix, commits),
+                    &landed_versions,
                     authenticated,
                 )?;
             }
@@ -1725,6 +1737,7 @@ impl VaultStore {
         snapshots: (&SyncVault, &SyncVault, &SyncVault),
         opened: (&VaultState, &VaultState),
         history: (&[Commit], &[Commit]),
+        landed: &BTreeMap<ItemId, u64>,
         authenticated: u64,
     ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
@@ -1847,6 +1860,15 @@ impl VaultStore {
                 snapshot.insert(*item, Presence::Deleted);
             }
         }
+        let mut superseded = BTreeMap::new();
+        for (item, version) in landed {
+            if target.entries.get(item).map(|row| row.version) == Some(*version)
+                && let Some(edited) = outbox.items.get_mut(item)
+            {
+                edited.base = None;
+                superseded.extend(snapshot.remove_entry(item));
+            }
+        }
         let meta = |state: &VaultState| VaultMeta::of(&state.vault, state.head.header().hlc);
         let remote_meta = meta(target);
         let local_meta = meta(previous);
@@ -1862,6 +1884,7 @@ impl VaultStore {
             },
             Some(authenticated),
         );
+        snapshot.append(&mut superseded);
         let merged = Vault::new(target.vault.kind(), rebased.meta.name, rebased.meta.order)?
             .with_unknown(rebased.meta.unknown);
         if target.vault != merged {

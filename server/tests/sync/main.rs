@@ -3,6 +3,7 @@ mod account_deletion;
 mod aliases;
 #[path = "../common/mod.rs"]
 mod common;
+mod crossing_changes;
 mod deletion_operations;
 mod devices;
 mod emergency;

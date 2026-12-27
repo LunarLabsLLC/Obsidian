@@ -272,7 +272,7 @@ fn a_rotation_the_server_accepted_is_completed_after_a_crash() {
     assert_eq!(snapshot(&a), snapshot(&b));
 }
 
-fn lose_key_change_answer(session: &mut Session<Wire<'_>>, device: &mut Device) {
+pub fn lose_key_change_answer(session: &mut Session<Wire<'_>>, device: &mut Device) {
     let prepared = EpochRotation::prepare(
         &device.client,
         &mut device.store,

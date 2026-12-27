@@ -1072,6 +1072,7 @@ impl VaultStore {
         &self,
         (base, local, remote): (&SyncVault, &SyncVault, &SyncVault),
         commits: &[Commit],
+        landed: &BTreeMap<ItemId, u64>,
         target: &VaultState,
         previous: Option<&VaultState>,
     ) -> Result<(), VaultError> {
@@ -1089,16 +1090,38 @@ impl VaultStore {
         let previous = previous.ok_or(VaultError::NotFound)?;
         let min_suite = remote.head.header().min_suite;
         let vault = remote.head.header().vault;
-        let held = if local.head.header().epoch == base.head.header().epoch {
-            base
-        } else {
-            local
-        };
-        for (item, record) in &base.records {
-            let Some(after) = remote.records.get(item) else {
+        let epoch = local.head.header().epoch;
+        let chain = || std::iter::once(&base.head).chain(commits);
+        if chain().zip(commits).any(|(before, commit)| {
+            commit.header().rekey && commit.header().hlc != before.header().hlc
+        }) {
+            return Err(VaultError::Tampered);
+        }
+        let known = chain()
+            .rfind(|commit| commit.header().epoch == epoch)
+            .ok_or(VaultError::Tampered)?;
+        if known.header().hlc == remote.head.header().hlc
+            && known.open_meta(&previous.key)? != target.vault
+        {
+            return Err(VaultError::Tampered);
+        }
+        for (item, after) in &remote.records {
+            let version = landed
+                .get(item)
+                .copied()
+                .or(base.records.get(item).map(|record| record.version));
+            if version != Some(after.version) {
                 continue;
-            };
-            if after == record || after.version != record.version {
+            }
+            let held = [local, base]
+                .into_iter()
+                .filter(|side| side.head.header().epoch == epoch)
+                .filter_map(|side| side.records.get(item))
+                .find(|held| held.version == after.version);
+            if base.records.get(item) == Some(after)
+                || held == Some(after)
+                || (held.is_none() && landed.contains_key(item))
+            {
                 continue;
             }
             let opened = |record: &SyncRecord, key: &VaultKey| -> Result<Vec<u8>, VaultError> {
@@ -1119,11 +1142,7 @@ impl VaultStore {
                     SyncRecordState::Deleted => Err(VaultError::Tampered),
                 }
             };
-            let unedited = held
-                .records
-                .get(item)
-                .filter(|held| held.version == record.version);
-            let same = match unedited {
+            let same = match held {
                 Some(held) => opened(held, &previous.key)? == opened(after, &target.key)?,
                 None => {
                     let before = self
