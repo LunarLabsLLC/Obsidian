@@ -19,7 +19,7 @@ use crate::auth::{
 use crate::cbor::decode_canonical;
 use crate::pairing_session::pairing_credential_error;
 use crate::session::{HttpRequest, HttpResponse, Session, SessionError, Transport, refused};
-use crate::{Client, HttpMethod, SyncError, SyncErrorCode};
+use crate::{Client, HttpMethod, SyncError, SyncErrorBody, SyncErrorCode};
 
 const PROFILE: Argon2Profile = Argon2Profile::Standard;
 const MAX_AUTH_RESPONSE_LEN: usize = 64 * 1024;
@@ -260,7 +260,11 @@ impl<T: Transport> Session<T> {
             headers: Vec::new(),
             body: Vec::new(),
         })?;
-        Ok(!matches!(response.status, 404 | 405))
+        Ok(match response.status {
+            404 | 405 | 501 => false,
+            429 | 500.. => return Err(refused(&response)),
+            _ => SyncErrorBody::from_cbor(&response.body).is_ok(),
+        })
     }
 
     pub fn change_account_keys(
