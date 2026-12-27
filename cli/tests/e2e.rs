@@ -3759,6 +3759,308 @@ fn a_removal_dropped_by_a_password_change_is_reported_on_postgres() {
     }
 }
 
+fn stored_identity(server: &Server) -> Vec<u8> {
+    let url = server
+        .database_url
+        .clone()
+        .unwrap_or_else(|| format!("sqlite://{}", server.dir.join("obsidian.db").display()));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    runtime.unwrap().block_on(async {
+        sqlx::any::install_default_drivers();
+        let pool = sqlx::AnyPool::connect(&url).await.unwrap();
+        let identity = sqlx::query_scalar("SELECT sign_in_identity FROM accounts")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        identity
+    })
+}
+
+fn replaced_sign_in_data(database_url: Option<String>) {
+    let server = &Server::start(database_url);
+    let (a, _b, secret_key, account) = linked_pair(server);
+    let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
+    a.with_password(&["sync"], "");
+    let input = format!("{PASSWORD}\n");
+    let list = || a.json(&["--password-stdin", "device", "list"], &input);
+    let sync = || a.json(&["--password-stdin", "sync"], &input);
+    assert_eq!(sync()["sign_in_replaced"], serde_json::Value::Null);
+
+    let mut stored = stored_identity(server);
+    let (_, genuine) = obsidian_vault::sign_in_identity_device(&stored).unwrap();
+    let at = stored
+        .windows(16)
+        .position(|part| part == genuine.0)
+        .unwrap();
+    let own = data_encoding::HEXLOWER.decode(stolen.as_bytes()).unwrap();
+    stored[at..at + 16].copy_from_slice(&own);
+    overwrite(
+        server,
+        "UPDATE accounts SET sign_in_identity = $1",
+        &[&stored],
+    );
+    let genuine = data_encoding::HEXLOWER.encode(&genuine.0);
+    let (_, refused) = sign_in(server, &account, PASSWORD, &secret_key);
+    assert!(!refused.status.success());
+    let refused = shown(&refused);
+    assert!(
+        refused.contains("does not fit its keys, so someone may have replaced it"),
+        "{refused}"
+    );
+    execute(server, "DELETE FROM rate_windows", &[]);
+
+    let revoked = a.run(
+        &["--json", "--password-stdin", "device", "revoke", &stolen],
+        &input,
+    );
+    let revoked: serde_json::Value = serde_json::from_slice(&revoked.stdout).unwrap();
+    assert_eq!(revoked["revoked"], stolen.as_str(), "{revoked}");
+    let named = serde_json::json!({"devices": [genuine], "removed": [stolen]});
+    assert_eq!(revoked["sign_in_replaced"], named);
+    assert_eq!(sync()["sign_in_replaced"], named);
+    let listed = list();
+    let suspicious: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|device| device["suspicious"] == true)
+        .map(|device| device["device"].as_str().unwrap())
+        .collect();
+    assert_eq!(suspicious, [genuine.as_str()]);
+    let told = format!("Look first at {genuine}. This is only a hint");
+    let gone = format!("That data named {stolen}, which is removed now: if you still have it,");
+    for command in [&["sync"][..], &["device", "list"]] {
+        let mut args = vec!["--password-stdin"];
+        args.extend(command);
+        let text = shown(&a.run(&args, &input));
+        assert!(text.contains(&told) && text.contains(&gone), "{text}");
+        assert!(
+            text.contains("run `obsidian device revoke <DEVICE>` for every device you do not know or no longer have"),
+            "{text}"
+        );
+    }
+
+    execute(server, "DELETE FROM rate_windows", &[]);
+    let done = shown(&a.run(&["--password-stdin", "device", "revoke", &genuine], &input));
+    assert!(
+        done.contains(&format!("revoked device {genuine}")),
+        "{done}"
+    );
+    assert!(done.contains("someone may have replaced it"), "{done}");
+    assert!(!done.contains("Look first"), "{done}");
+    let dismiss = || a.json(&["--password-stdin", "device", "dismiss-warning"], &input);
+    assert_eq!(dismiss()["dismissed"], true);
+    assert_eq!(dismiss()["dismissed"], false);
+    assert_eq!(sync()["sign_in_replaced"], serde_json::Value::Null);
+    signed_in(server, &account, PASSWORD, &secret_key);
+}
+
+fn failed_key_change_after_replaced_sign_in_data(database_url: Option<String>) {
+    let server = &Server::start(database_url);
+    let (a, _b, secret_key, account) = linked_pair(server);
+    let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
+    a.with_password(&["sync"], "");
+    let stored = stored_identity(server);
+    let store = |identity: &[u8]| {
+        let update = "UPDATE accounts SET sign_in_identity = $1";
+        overwrite(server, update, &[identity]);
+        execute(server, "DELETE FROM rate_windows", &[]);
+    };
+    let args = ["--json", "--password-stdin", "device", "revoke", &stolen];
+    let revoke = || {
+        let revoked = a.run(&args, &format!("{PASSWORD}\n"));
+        let revoked: serde_json::Value = serde_json::from_slice(&revoked.stdout).unwrap();
+        assert!(revoked["sign_in_replaced"].is_object(), "{revoked}");
+        revoked
+    };
+    let both = |failed: serde_json::Value| {
+        let text = failed["error"].as_str().unwrap();
+        let (why, warning) = text.split_once('\n').unwrap();
+        assert!(warning.starts_with("warning: the sign-in data"), "{text}");
+        why.to_owned()
+    };
+    store(b"garbage");
+    let why = both(revoke());
+    assert!(!why.is_empty() && !why.contains("warning"), "{why}");
+    store(&stored);
+    assert_eq!(revoke()["revoked"], stolen.as_str());
+    let why = both(revoke());
+    assert!(why.contains("already removed"), "{why}");
+}
+
+#[test]
+fn a_failed_key_change_still_tells_about_replaced_sign_in_data_on_sqlite() {
+    failed_key_change_after_replaced_sign_in_data(None);
+}
+
+#[test]
+fn a_failed_key_change_still_tells_about_replaced_sign_in_data_on_postgres() {
+    if let Some(url) = postgres_url() {
+        failed_key_change_after_replaced_sign_in_data(Some(url));
+    }
+}
+
+fn removed_before_another_device_changed_the_keys(terminal: bool) {
+    let proxy = CommitDrop::start(KEYS_AT_ONCE);
+    let server = &Server::behind(&proxy.url, None);
+    proxy.front(server);
+    let (a, b, secret_key, account) = linked_pair(server);
+    let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
+    a.with_password(&["item", "rm", TITLE], "");
+    a.with_password(&["item", "rm", TITLE, "--forever"], "");
+    a.with_password(&["sync"], "");
+    let mut revoke = vec!["--password-stdin", "device", "revoke", &stolen];
+    if !terminal {
+        revoke.insert(0, "--json");
+    }
+    let input = format!("{PASSWORD}\n");
+    proxy.drop_nth_commit(1);
+    let lost = a.run(&revoke, &input);
+    assert!(!lost.status.success(), "{}", shown(&lost));
+    proxy.pass();
+    execute(server, "DELETE FROM rate_windows", &[]);
+    b.with_password(&["sync"], "");
+    replace_recovery_key(&b);
+    let mut stored = stored_identity(server);
+    let (_, genuine) = obsidian_vault::sign_in_identity_device(&stored).unwrap();
+    let at = stored
+        .windows(16)
+        .position(|part| part == genuine.0)
+        .unwrap();
+    let own = data_encoding::HEXLOWER.decode(stolen.as_bytes()).unwrap();
+    stored[at..at + 16].copy_from_slice(&own);
+    overwrite(
+        server,
+        "UPDATE accounts SET sign_in_identity = $1",
+        &[&stored],
+    );
+    execute(server, "DELETE FROM rate_windows", &[]);
+    let genuine = data_encoding::HEXLOWER.encode(&genuine.0);
+    if terminal {
+        let done = shown(&a.on_a_terminal(&revoke, &input));
+        let expected = [
+            &format!("Revoked device {stolen}"),
+            "Another device replaced the account keys after that",
+            "someone may have replaced it",
+            &format!("Look first at {genuine}"),
+        ];
+        for expected in expected {
+            assert!(done.contains(expected), "{expected}: {done}");
+        }
+        assert!(!done.contains("New Recovery Key"), "{done}");
+    } else {
+        let done = a.run(&revoke, &input);
+        assert!(done.status.success(), "{}", shown(&done));
+        let done: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
+        assert_eq!(done["revoked"], stolen.as_str(), "{done}");
+        assert_eq!(done["recovery_key_replaced_elsewhere"], true, "{done}");
+        assert_eq!(
+            done["sign_in_replaced"],
+            serde_json::json!({"devices": [genuine], "removed": []})
+        );
+    }
+}
+
+#[test]
+fn a_removal_before_another_key_change_is_told_on_a_terminal() {
+    removed_before_another_device_changed_the_keys(true);
+}
+
+#[test]
+fn a_removal_before_another_key_change_is_told_without_a_terminal() {
+    removed_before_another_device_changed_the_keys(false);
+}
+
+#[test]
+fn a_service_account_revocation_tells_about_replaced_sign_in_data() {
+    let server = &Server::start(None);
+    let (owner, member) = (Home::new(), Home::new());
+    let kit = owner.init();
+    let recovery_key = kit["recovery_key"].as_str().unwrap();
+    let signup = ["server", "signup", &server.url, "--email", &server.email];
+    owner.with_password(&signup, "");
+    owner.with_password(&["sync"], "");
+    let stored = stored_identity(server);
+    member.init();
+    member.with_password(
+        &["server", "signup", &server.url, "--email", "b@example.com"],
+        "",
+    );
+    let input = format!("{PASSWORD}\n");
+    let file = member.root.join("service.identity");
+    let file = file.to_str().unwrap();
+    let identity = [
+        "--password-stdin",
+        "service-account",
+        "identity",
+        "--out",
+        file,
+    ];
+    let service = member.json(&identity, &input);
+    let granted = owner.json(
+        &[
+            "--password-stdin",
+            "service-account",
+            "create",
+            "--service-identity",
+            file,
+            "--service-fingerprint",
+            service["fingerprint"].as_str().unwrap(),
+            "--vault",
+            "Personal:view",
+            "--expires",
+            "7d",
+        ],
+        &input,
+    );
+    let id = data_encoding::HEXLOWER
+        .decode(kit["account"].as_str().unwrap().as_bytes())
+        .unwrap();
+    let store = |identity: &[u8]| {
+        let update = "UPDATE accounts SET sign_in_identity = $1 WHERE id = $2";
+        overwrite(server, update, &[identity, &id]);
+        execute(server, "DELETE FROM rate_windows", &[]);
+    };
+    let token = granted["token_id"].as_str().unwrap();
+    let revoke = || {
+        let args = [
+            "--json",
+            "--password-stdin",
+            "service-account",
+            "revoke",
+            token,
+        ];
+        let revoked = owner.run(&args, &format!("{PASSWORD}\n{recovery_key}\n"));
+        serde_json::from_slice::<serde_json::Value>(&revoked.stdout).unwrap()
+    };
+    store(b"garbage");
+    let failed = revoke();
+    assert_eq!(failed["finished"], false, "{failed}");
+    assert!(failed["sign_in_replaced"].is_object(), "{failed}");
+    let text = failed["error"].as_str().unwrap();
+    assert!(text.contains("ends this warning. Run"), "{text}");
+    store(&stored);
+    let done = revoke();
+    assert_eq!(done["finished"], true, "{done}");
+    assert_eq!(done["keys_replaced"], true, "{done}");
+    assert!(done["sign_in_replaced"].is_object(), "{done}");
+}
+
+#[test]
+fn replaced_sign_in_data_is_told_until_dismissed_on_sqlite() {
+    replaced_sign_in_data(None);
+}
+
+#[test]
+fn replaced_sign_in_data_is_told_until_dismissed_on_postgres() {
+    if let Some(url) = postgres_url() {
+        replaced_sign_in_data(Some(url));
+    }
+}
+
 fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/epochs");
     let server = Server::older_behind(&proxy.url, database_url);
@@ -3813,6 +4115,10 @@ fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) 
         &format!("{NEW_PASSWORD}\n{recovery_key}\n"),
     );
     assert_eq!(rotated["rotated"], true, "{rotated}");
+    assert_eq!(
+        rotated.get("sign_in_replaced"),
+        Some(&serde_json::Value::Null)
+    );
     signed_in(&server, &account, NEW_PASSWORD, &secret_key);
 }
 
@@ -6398,6 +6704,10 @@ fn revoked_off_a_terminal(home: &Home, output: &Output) -> (serde_json::Value, S
         "{reply}"
     );
     assert!(reply["recovery_key"].is_null());
+    assert_eq!(
+        reply.get("sign_in_replaced"),
+        Some(&serde_json::Value::Null)
+    );
     let replacement = home.shown_kit()["recovery_key"]
         .as_str()
         .unwrap()
@@ -7172,6 +7482,10 @@ fn a_recovery_with_a_leftover_secret_key_file_is_refused_and_keeps_its_claim() {
     std::fs::remove_file(&leftover).unwrap();
     let recovered = stdout_json(&recover(&r, &server, &account, &recovery_key, NEW_PASSWORD));
     assert!(recovered["secret_key"].is_null());
+    assert_eq!(
+        recovered.get("sign_in_replaced"),
+        Some(&serde_json::Value::Null)
+    );
     assert!(
         read_kit(&recovered_kit_file(&r))["secret_key"]
             .as_str()

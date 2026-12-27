@@ -427,11 +427,11 @@ fn blocked_account_enforcement(h: &Harness) {
     ));
     assert_eq!(sign_in_finished.status, 200);
     let sign_in_body: obsidian_server::api::wire::LoginFinishResponse = sign_in_finished.decode();
-    let (vault_root_key, _) = person.device.store.account_root_key(credential()).unwrap();
+    let vault_root = person.device.store.account_root_key(credential()).unwrap();
     let sign_in_flow = SignIn::new(
         PUBLIC_URL.to_owned(),
         person.device.client.state().account(),
-        vault_root_key,
+        vault_root,
         sign_in_body.identity.as_deref().unwrap(),
         sign_in_body.recovery.map(|buf| buf.into_vec()),
         now_ms(),

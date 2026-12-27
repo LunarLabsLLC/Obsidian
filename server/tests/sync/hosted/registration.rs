@@ -324,23 +324,19 @@ fn a_replacing_sign_up_and_the_old_device_never_both_win() {
             let creation = account_creation(&hosted.h, &old);
             let ip = next_ip();
             let headers = presented(&ticket);
-            let wait = |late: bool| {
-                tokio::time::sleep(std::time::Duration::from_millis(u64::from(late) * 300))
-            };
+            let create = send_over_http(&hosted.h.server.app, &creation);
+            let finish = hosted
+                .second
+                .post_with(REGISTER_FINISH, &ip, &headers, &started.finish);
             let (created, finished) = hosted.h.rt.block_on(async {
-                tokio::join!(
-                    async {
-                        wait(round == 1).await;
-                        send_over_http(&hosted.h.server.app, &creation).await
-                    },
-                    async {
-                        wait(round == 0).await;
-                        hosted
-                            .second
-                            .post_with(REGISTER_FINISH, &ip, &headers, &started.finish)
-                            .await
-                    },
-                )
+                match round {
+                    0 => (create.await, finish.await),
+                    1 => {
+                        let finished = finish.await;
+                        (create.await, finished)
+                    }
+                    _ => tokio::join!(create, finish),
+                }
             });
             let created = created.unwrap();
             let (old_id, new_id) = (old.account.id.0, started.account.id.0);

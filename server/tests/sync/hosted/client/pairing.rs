@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use obsidian_account::SecretKey;
@@ -33,6 +35,7 @@ struct Place {
     hosted: bool,
     person: [u8; 16],
     before: i64,
+    posed: AtomicBool,
     _second: Option<TestServer>,
 }
 
@@ -126,6 +129,7 @@ impl Place {
             hosted: second.is_some(),
             person: person(),
             before: 0,
+            posed: AtomicBool::new(false),
             _second: second,
         };
         place.sign_up(&place.phone, &place.created, place.person);
@@ -288,6 +292,16 @@ impl Place {
 
     fn added(&self) -> i64 {
         self.count("SELECT COUNT(*) FROM sync_devices WHERE active = 1") - self.before
+    }
+
+    fn active(&self) -> BTreeSet<String> {
+        let ids: Vec<Vec<u8>> = self.h.rt.block_on(async {
+            sqlx::query_scalar("SELECT device_id FROM sync_devices WHERE active = 1")
+                .fetch_all(&self.h.server.state.db)
+                .await
+                .unwrap()
+        });
+        ids.iter().map(|id| HEXLOWER.encode(id)).collect()
     }
 
     fn is_active(&self, device: &str) -> bool {

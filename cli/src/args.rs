@@ -490,6 +490,8 @@ pub enum DeviceCommand {
     },
     #[command(about = "Revoke a device and replace the account keys and the Recovery Key")]
     Revoke { device: String },
+    #[command(about = "End the warning about replaced sign-in data after checking the devices")]
+    DismissWarning,
 }
 
 #[derive(Subcommand)]

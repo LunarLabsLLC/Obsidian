@@ -172,6 +172,10 @@ pub enum ObsidianError {
         "the password of this account was changed on another device, so the device was not removed; repeat the removal on the device with the new password"
     )]
     PasswordOutdated,
+    #[error(
+        "the sign-in data the server keeps for this account does not fit its keys, so someone may have replaced it; on a device you already use, replace the account keys and remove every device you do not know"
+    )]
+    SignInReplaced,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -393,6 +397,7 @@ impl From<SyncError> for ObsidianError {
             SyncError::AlreadyRemoved => Self::DeviceAlreadyRemoved,
             SyncError::PasswordChangedElsewhere => Self::PasswordChangedElsewhere,
             SyncError::PasswordOutdated => Self::PasswordOutdated,
+            SyncError::SignInReplaced => Self::SignInReplaced,
             SyncError::Tampered
             | SyncError::MissingVault
             | SyncError::Vault(
