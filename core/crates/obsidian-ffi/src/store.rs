@@ -320,6 +320,26 @@ impl ObsidianStore {
         })
     }
 
+    pub fn confirm_new_recovery_kit(
+        &self,
+        recovery_key: SecretBytes,
+        secret_key: SecretBytes,
+        password: SecretBytes,
+    ) -> Result<(), ObsidianError> {
+        self.with(|session| {
+            let typed = recovery(&recovery_key)?;
+            let credential = Credential::Account {
+                secret_key,
+                password,
+            };
+            with_credential(&self.path, credential, |unlock| {
+                session.store.confirm_typed_recovery_key(&typed, unlock)
+            })?;
+            session.new_recovery_key = None;
+            Ok(())
+        })
+    }
+
     pub fn take_new_recovery_key(&self) -> Result<Option<Arc<RecoveryKeyDisplay>>, ObsidianError> {
         self.with(|session| {
             let Some(recovery_key) = session.new_recovery_key.take() else {

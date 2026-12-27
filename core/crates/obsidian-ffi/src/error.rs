@@ -184,6 +184,8 @@ pub enum ObsidianError {
         "the sign-in data the server keeps for this account does not fit its keys, so someone may have replaced it; on a device you already use, replace the account keys and remove every device you do not know"
     )]
     SignInReplaced,
+    #[error("this is not the Recovery Key that waits to be confirmed")]
+    RecoveryKeyMismatch,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -271,6 +273,7 @@ impl From<VaultError> for ObsidianError {
             | VaultError::RecoveryKeyPending
             | VaultError::StaleGrant => Self::NotAllowed,
             VaultError::RecoveryKeyUnconfirmedElsewhere => Self::RecoveryKeyUnconfirmedElsewhere,
+            VaultError::RecoveryKeyMismatch => Self::RecoveryKeyMismatch,
             VaultError::WeakPassword => Self::PasswordTooWeak,
             VaultError::PasswordChangeRequired => Self::NewPasswordRequired,
             VaultError::Damaged => Self::Damaged,

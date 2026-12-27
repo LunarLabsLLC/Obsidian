@@ -562,6 +562,89 @@ fn a_store_with_only_a_device_key_confirms_a_new_recovery_key_by_typing_it_back(
 }
 
 #[test]
+fn a_new_recovery_kit_needs_the_typed_key_the_secret_key_and_the_master_password() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let account = |store: &ObsidianStore| {
+        let created = store
+            .create_account(master_password(), PasswordProfile::Constrained)
+            .unwrap();
+        let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+        (created.secret_key.bytes().to_vec(), shown.into_bytes())
+    };
+    let (secret_key, shown) = account(&store);
+    let (other_secret_key, other_key) = account(&directory.store("other.sqlite"));
+    let confirm = |typed: &[u8], secret_key: &[u8], password: &[u8]| {
+        store.confirm_new_recovery_kit(
+            typed.to_vec().into(),
+            secret_key.to_vec().into(),
+            password.to_vec().into(),
+        )
+    };
+    let mut mistyped = shown.clone();
+    let last = mistyped.last_mut().unwrap();
+    *last = if *last == b'0' { b'1' } else { b'0' };
+    for (typed, secret_key, password, refused) in [
+        (
+            &mistyped,
+            &secret_key,
+            MASTER_PASSWORD,
+            ObsidianError::RecoveryKeyMistyped,
+        ),
+        (
+            &other_key,
+            &secret_key,
+            MASTER_PASSWORD,
+            ObsidianError::RecoveryKeyMismatch,
+        ),
+        (
+            &shown,
+            &other_secret_key,
+            MASTER_PASSWORD,
+            ObsidianError::WrongCredential,
+        ),
+        (
+            &shown,
+            &secret_key,
+            b"wrong horse battery",
+            ObsidianError::WrongCredential,
+        ),
+    ] {
+        assert_eq!(confirm(typed, secret_key, password), Err(refused));
+        assert!(store.pending_new_recovery_key().unwrap().is_some());
+        assert!(!store.recovery_key_displayed().unwrap());
+    }
+    confirm(&shown, &secret_key, MASTER_PASSWORD).unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.take_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+    assert_eq!(
+        confirm(&shown, &secret_key, MASTER_PASSWORD),
+        Err(ObsidianError::NotFound)
+    );
+    store.lock();
+    assert_eq!(
+        confirm(&shown, &secret_key, MASTER_PASSWORD),
+        Err(ObsidianError::Locked)
+    );
+
+    let local = directory.store("local.sqlite");
+    local
+        .create_with_pending_recovery_key(master_protection())
+        .unwrap();
+    let waiting = local.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_eq!(
+        local.confirm_new_recovery_kit(
+            waiting.into_bytes().into(),
+            secret_key.into(),
+            master_password()
+        ),
+        Err(ObsidianError::WrongCredential)
+    );
+    assert!(local.pending_new_recovery_key().unwrap().is_some());
+}
+
+#[test]
 fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");

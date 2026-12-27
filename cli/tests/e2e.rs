@@ -327,7 +327,17 @@ fn init_shows_the_kit_until_it_is_confirmed_and_keeps_the_secret_key_private() {
         .as_str()
         .unwrap()
         .to_owned();
-    assert!(!home.confirm_kit(&other_key).status.success());
+    for (typed, told) in [
+        (
+            other_key.as_str(),
+            "that is not the Recovery Key in your kit; run `obsidian account recovery-kit` to see it again",
+        ),
+        ("not a key", "that is not a Recovery Key"),
+    ] {
+        let refused = home.confirm_kit(typed);
+        assert!(!refused.status.success());
+        assert!(String::from_utf8_lossy(&refused.stderr).contains(told));
+    }
     let unconfirmed = home.ok(
         &[
             "--password-stdin",
