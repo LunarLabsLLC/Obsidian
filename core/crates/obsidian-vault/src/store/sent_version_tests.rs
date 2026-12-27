@@ -200,7 +200,8 @@ fn a_restored_backup_holds_no_sent_copy() {
 #[test]
 fn a_file_with_a_pending_edit_from_1_1_0_opens_and_starts_keeping_sent_copies() {
     let fixture = fixture();
-    std::fs::create_dir_all(fixture.path.parent().unwrap()).unwrap();
+    let empty = Protection::Password(PASSWORD, Argon2Profile::Constrained);
+    drop(VaultStore::create(&fixture.path, empty).unwrap());
     std::fs::write(&fixture.path, PENDING_IN_1_1_0).unwrap();
     let unlocked = || VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
     let mut store = unlocked();

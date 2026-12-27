@@ -514,6 +514,7 @@ impl ObsidianStore {
             }
             push
         };
+        store.mark_sent(vault)?;
         let request = push.request().ok_or(ObsidianError::Internal)?;
         let response = self.send_sync(transport, request.into())?;
         if SyncErrorBody::is_maintenance_response(response.status, &response.body) {

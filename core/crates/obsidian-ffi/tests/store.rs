@@ -4848,3 +4848,59 @@ fn recoveries_and_emergency_requests_end_only_when_the_server_confirms() {
         Err(ObsidianError::Locked)
     );
 }
+
+#[test]
+fn a_change_after_a_lost_answer_survives_an_edit_on_another_device() {
+    use obsidian_ffi::{SyncMethod, SyncRequest};
+    use obsidian_vault::{Unlock, VaultStore};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (local, _) = linked_store(&directory, &relay, master_protection());
+    let (remote, ..) = paired_store(
+        &directory,
+        &relay,
+        &local,
+        password_credential(),
+        "remote.sqlite",
+    );
+    let vault = personal_vault(&local);
+    let titled = |title: &str, item_id: Option<String>| LoginInput {
+        item_id,
+        ..login(&vault, title, "user", "password")
+    };
+    let item = local.save_login(titled("first", None)).unwrap();
+    local.sync_now(relay.transport()).unwrap();
+    local
+        .save_login(titled("sent", Some(item.clone())))
+        .unwrap();
+    let transport = relay.transport();
+    let losing = Arc::new(SyncCallback(move |request: SyncRequest| {
+        let push = matches!(request.method, SyncMethod::Post) && request.url.ends_with("/commits");
+        let response = transport.send(request)?;
+        if push {
+            assert_eq!(response.status, 200);
+            return Ok(relay_response(504, Vec::new()));
+        }
+        Ok(response)
+    }));
+    assert_eq!(
+        local.sync_now(losing),
+        Err(ObsidianError::SyncHttp { status: 504 })
+    );
+    local
+        .save_login(titled("first", Some(item.clone())))
+        .unwrap();
+    remote.sync_now(relay.transport()).unwrap();
+    remote.lock();
+    let path = directory.0.join("remote.sqlite");
+    let mut peer = VaultStore::unlock(&path, Unlock::Password(MASTER_PASSWORD)).unwrap();
+    let personal = peer.personal_vault();
+    let id = peer.items(personal).unwrap()[0].0;
+    peer.set_favourite(personal, id, true).unwrap();
+    drop(peer);
+    remote.unlock(password_credential()).unwrap();
+    remote.sync_now(relay.transport()).unwrap();
+    local.sync_now(relay.transport()).unwrap();
+    assert_eq!(local.item(vault, item).unwrap().summary.title, "first");
+}
