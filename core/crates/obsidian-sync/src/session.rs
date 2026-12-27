@@ -516,6 +516,9 @@ impl<T: Transport> Session<T> {
                 if response.status == 413 && pull.page_vault(&request)? {
                     continue;
                 }
+                if head_moved(&response) {
+                    return Err(SyncError::HeadAdvanced.into());
+                }
                 if !matches!(response.status, 200 | 201) {
                     return Err(refused(&response));
                 }
@@ -539,7 +542,7 @@ impl<T: Transport> Session<T> {
         Ok(())
     }
 
-    fn push_pending(
+    pub fn push_pending(
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
@@ -583,7 +586,7 @@ impl<T: Transport> Session<T> {
         Ok(())
     }
 
-    fn push_vault(
+    pub fn push_vault(
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
@@ -983,6 +986,16 @@ impl<T: Transport> Session<T> {
 fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
     client.latest_receipt(vault).is_some()
         && local.vault_head(vault) == client.state().vault_head(vault)
+}
+
+fn head_moved(response: &HttpResponse) -> bool {
+    response.status == 409
+        && SyncErrorBody::from_cbor(&response.body).is_ok_and(|body| {
+            matches!(
+                body.error,
+                SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired
+            )
+        })
 }
 
 fn credential_refused(response: &HttpResponse) -> bool {
