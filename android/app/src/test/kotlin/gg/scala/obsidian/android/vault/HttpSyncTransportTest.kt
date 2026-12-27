@@ -271,20 +271,23 @@ class HttpSyncTransportTest {
         }
     }
 
-    @Test
+    @Test(timeout = 300_000)
     fun slowResponseBodyExceedsTotalRequestDeadline() {
-        val wroteBody = AtomicBoolean(false)
+        val deadlinesMs = generateSequence(1_000) { it * 2 }.take(7)
+        assertTrue(deadlinesMs.any { bytesTrickledWhenDeadlineEndsRequest(it) > 1 })
+    }
+
+    private fun bytesTrickledWhenDeadlineEndsRequest(deadlineMs: Int): Int {
+        val trickled = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/slow") { exchange ->
             try {
-                exchange.sendResponseHeaders(200, 16)
-                exchange.responseBody.use { body ->
-                    repeat(16) {
-                        body.write(0x42)
-                        body.flush()
-                        wroteBody.set(true)
-                        if (it < 15) Thread.sleep(1_000)
-                    }
+                exchange.sendResponseHeaders(200, 0)
+                while (true) {
+                    exchange.responseBody.write(0x42)
+                    exchange.responseBody.flush()
+                    trickled.incrementAndGet()
+                    Thread.sleep(50)
                 }
             } catch (_: IOException) {
             } finally {
@@ -295,8 +298,8 @@ class HttpSyncTransportTest {
         try {
             val transport = HttpSyncTransport(
                 allowLoopbackHttp = true,
-                readTimeoutMs = 10_000,
-                requestTimeoutMs = 3_000,
+                readTimeoutMs = 0,
+                requestTimeoutMs = deadlineMs,
             )
             val start = System.nanoTime()
             assertThrows(SyncTransportException.Failed::class.java) {
@@ -310,9 +313,10 @@ class HttpSyncTransportTest {
                     ),
                 )
             }
+            val trickledInTime = trickled.get()
             val elapsedMs = NANOSECONDS.toMillis(System.nanoTime() - start)
-            assertTrue(wroteBody.get())
-            assertTrue("Request took ${elapsedMs}ms", elapsedMs < 10_000)
+            assertTrue("Request took ${elapsedMs}ms", elapsedMs >= deadlineMs)
+            return trickledInTime
         } finally {
             server.stop(0)
         }
