@@ -446,7 +446,7 @@ impl VaultStore {
         let staged = self.stage_epoch(&seals, epoch, &revoked, replacement);
         let _ = self.connection.execute_batch("ROLLBACK");
         let (state, mut artifacts) = staged?;
-        if let (Some(_), Some(recovery_key)) = (revoke, replacement) {
+        if let Some(recovery_key) = replacement {
             artifacts.pending_recovery =
                 Some(sealed_pending_recovery(&state.user_key, recovery_key)?);
         }
@@ -730,9 +730,17 @@ impl VaultStore {
         if db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() {
             return Ok(true);
         }
-        Ok(self
-            .pending_linked_epoch()?
-            .is_some_and(|pending| pending.pending_recovery.is_some()))
+        Ok(self.pending_revocation()?.is_some())
+    }
+
+    pub fn next_recovery_key(&self) -> Result<RecoveryKey, VaultError> {
+        let staged = self
+            .open_linked_epoch()?
+            .and_then(|next| Some((next.user_key, next.pending.pending_recovery?)));
+        match staged {
+            Some((user_key, sealed)) => opened_pending_recovery(&user_key, &sealed),
+            None => Ok(RecoveryKey::generate()?),
+        }
     }
 
     pub fn pending_linked_epoch(&self) -> Result<Option<PendingEpoch>, VaultError> {

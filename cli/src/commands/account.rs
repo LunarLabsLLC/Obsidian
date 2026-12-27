@@ -234,7 +234,7 @@ const KEY_REPLACED_ELSEWHERE: &str = " Another device replaced the Recovery Key,
 
 const KEY_NEVER_SHOWN: &str = " The Recovery Key was replaced too, and the old one no longer opens this account. The new one was never shown: run `obsidian account replace-recovery-key` to get one you can save.";
 
-const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
+const NEW_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
 pub const ROTATE_KEYS: &str = "obsidian account rotate-keys";
 const REPLACE_RECOVERY_KEY: &str = "obsidian account replace-recovery-key";
@@ -359,7 +359,7 @@ pub fn rotate_keys(
             ),
             details,
         )
-        .with_hint(REVOKED_KEY_HINT));
+        .with_hint(NEW_KEY_HINT));
     }
     let done = match linked {
         true => "Replaced the account keys. Your other devices switch to them on their next sync.",
@@ -554,7 +554,12 @@ pub fn recovery_kit(
             kit_file,
             None,
         )
-        .map(|reply| reply.with_hint(super::init::CONFIRM_HINT));
+        .map(|reply| {
+            reply.with_hint(match store.linked_server() {
+                Some(_) => NEW_KEY_HINT,
+                None => super::init::CONFIRM_HINT,
+            })
+        });
     };
     let entered = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
@@ -593,7 +598,7 @@ pub fn replace_recovery_key(
         password,
     };
     let mut store = unlock(paths, credential)?;
-    let recovery_key = RecoveryKey::generate()?;
+    let recovery_key = store.next_recovery_key()?;
     let rotation = Rotation {
         recovery: RotationRecovery::Replace(&recovery_key),
         device_key: None,
@@ -621,6 +626,10 @@ pub fn replace_recovery_key(
         Some(REPLACE_RECOVERY_KEY),
     )
     .map_err(|why| orgs.with_failure(why))?;
+    let reply = match store.pending_recovery_key()? {
+        Some(_) => reply.with_hint(NEW_KEY_HINT),
+        None => reply,
+    };
     let Some((why, mut details)) = unfinished else {
         return Ok(reply.with_orgs(&orgs));
     };

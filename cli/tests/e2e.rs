@@ -4336,6 +4336,8 @@ fn key_change_repeated(database_url: Option<String>, at_once: bool, change: &str
     assert!(!file.exists());
     let repeated = shown(&a.on_a_terminal(&args, &both));
     assert!(repeated.contains(done), "{repeated}");
+    let confirm = repeated.contains("recovery-kit --confirm");
+    assert_eq!(confirm, change != "rotate-keys", "{repeated}");
     assert_eq!(file.exists(), change == "replace-recovery-key");
     a.with_password(&["sync"], "");
     assert_eq!(titles(&a), [TITLE]);
@@ -4373,9 +4375,8 @@ fn told_about_the_recovery_key(database_url: Option<String>, waiting: &str, term
 
     let rotate = ["--password-stdin", "account", "rotate-keys"];
     let told = match waiting {
-        "revoke" => "run `obsidian account recovery-kit` here to see the new one",
         "rotate-keys" => "Another device replaced the Recovery Key",
-        _ => "The new one was never shown: run `obsidian account replace-recovery-key`",
+        _ => "run `obsidian account recovery-kit` here to see the new one",
     };
     let finished = match terminal {
         true => a.on_a_terminal(&rotate, &both),
@@ -7172,6 +7173,10 @@ fn linked_recovery_key_replacement(server: &Server) {
     let c = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(titles(&c), titles(&a));
     refused_rotation(&c, &first);
+
+    assert!(!a.confirm_kit(&first).status.success());
+    assert!(a.confirm_kit(&synced).status.success());
+    assert!(!a.confirm_kit(&synced).status.success());
 }
 
 #[test]
