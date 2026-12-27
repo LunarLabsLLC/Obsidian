@@ -55,6 +55,12 @@ impl Report {
         }
     }
 
+    fn with_sign_in(mut self, store: &VaultStore) -> Result<Self, CliError> {
+        self.sign_in = store.sign_in_replaced()?;
+        self.text.push_str(&sign_in_warning(self.sign_in.as_ref()));
+        Ok(self)
+    }
+
     pub fn json(&self) -> Value {
         json!(self.orgs)
     }
@@ -152,7 +158,7 @@ fn load_recovery_key(file: &Path, org: Option<OrgId>) -> Result<OrgRecoveryPubli
 }
 
 pub fn after_rotation(store: &mut VaultStore) -> Result<Report, CliError> {
-    let mut report = match run(store, None, &Confirmed::default()) {
+    let report = match run(store, None, &Confirmed::default()) {
         Ok(Some(report)) => report,
         Ok(None) => Report::unchecked(
             "This server is too old to hand organizations over. This device keeps your replaced keys. If you own an organization, run `obsidian server org hand-over` here after the server is updated; until then members keep your replaced keys as the owner's and the policy cannot change.\n"
@@ -162,11 +168,15 @@ pub fn after_rotation(store: &mut VaultStore) -> Result<Report, CliError> {
             "Could not check whether you own an organization: {why}. If you do, run `obsidian server org hand-over` to give it your new keys.\n"
         )),
     };
-    report.sign_in = store.sign_in_replaced()?;
-    report
-        .text
-        .push_str(&sign_in_warning(report.sign_in.as_ref()));
-    Ok(report)
+    report.with_sign_in(store)
+}
+
+pub fn after_failure(store: &VaultStore, why: CliError) -> Result<CliError, CliError> {
+    let report = Report {
+        orgs: None,
+        ..Report::default()
+    };
+    Ok(report.with_sign_in(store)?.with_failure(why))
 }
 
 fn run(

@@ -3821,7 +3821,7 @@ fn replaced_sign_in_data(database_url: Option<String>) {
         let text = shown(&a.run(&args, &input));
         assert!(text.contains(&told) && text.contains(&gone), "{text}");
         assert!(
-            text.contains("run `obsidian device revoke <DEVICE>` for every device you do not know"),
+            text.contains("run `obsidian device revoke <DEVICE>` for every device you do not know or no longer have"),
             "{text}"
         );
     }
@@ -3839,6 +3839,51 @@ fn replaced_sign_in_data(database_url: Option<String>) {
     assert_eq!(dismiss()["dismissed"], false);
     assert_eq!(sync()["sign_in_replaced"], serde_json::Value::Null);
     signed_in(server, &account, PASSWORD, &secret_key);
+}
+
+fn failed_key_change_after_replaced_sign_in_data(database_url: Option<String>) {
+    let server = &Server::start(database_url);
+    let (a, _b, secret_key, account) = linked_pair(server);
+    let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
+    a.with_password(&["sync"], "");
+    let stored = stored_identity(server);
+    let store = |identity: &[u8]| {
+        let update = "UPDATE accounts SET sign_in_identity = $1";
+        overwrite(server, update, &[identity]);
+        execute(server, "DELETE FROM rate_windows", &[]);
+    };
+    let args = ["--json", "--password-stdin", "device", "revoke", &stolen];
+    let revoke = || {
+        let revoked = a.run(&args, &format!("{PASSWORD}\n"));
+        let revoked: serde_json::Value = serde_json::from_slice(&revoked.stdout).unwrap();
+        assert!(revoked["sign_in_replaced"].is_object(), "{revoked}");
+        revoked
+    };
+    let both = |failed: serde_json::Value| {
+        let text = failed["error"].as_str().unwrap();
+        let (why, warning) = text.split_once('\n').unwrap();
+        assert!(warning.starts_with("warning: the sign-in data"), "{text}");
+        why.to_owned()
+    };
+    store(b"garbage");
+    let why = both(revoke());
+    assert!(!why.is_empty() && !why.contains("warning"), "{why}");
+    store(&stored);
+    assert_eq!(revoke()["revoked"], stolen.as_str());
+    let why = both(revoke());
+    assert!(why.contains("already removed"), "{why}");
+}
+
+#[test]
+fn a_failed_key_change_still_tells_about_replaced_sign_in_data_on_sqlite() {
+    failed_key_change_after_replaced_sign_in_data(None);
+}
+
+#[test]
+fn a_failed_key_change_still_tells_about_replaced_sign_in_data_on_postgres() {
+    if let Some(url) = postgres_url() {
+        failed_key_change_after_replaced_sign_in_data(Some(url));
+    }
 }
 
 #[test]

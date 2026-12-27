@@ -38,7 +38,7 @@ pub fn sign_in_warning(replaced: Option<&SignInReplaced>) -> String {
         ),
     };
     format!(
-        "warning: the sign-in data the server kept for this account did not fit its keys, so someone may have replaced it. Check `obsidian device list` and run `obsidian device revoke <DEVICE>` for every device you do not know.{named}{removed} `obsidian device dismiss-warning` ends this warning.\n"
+        "warning: the sign-in data the server kept for this account did not fit its keys, so someone may have replaced it. Check `obsidian device list` and run `obsidian device revoke <DEVICE>` for every device you do not know or no longer have.{named}{removed} `obsidian device dismiss-warning` ends this warning.\n"
     )
 }
 

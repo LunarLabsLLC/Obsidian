@@ -17,7 +17,7 @@ use obsidian_vault::{
 use serde_json::json;
 
 use super::init::{kit, read_secret_key};
-use super::server::org_owner::{Report, after_rotation};
+use super::server::org_owner::{Report, after_failure, after_rotation};
 use super::{Reply, date_time, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE};
@@ -362,20 +362,21 @@ fn rotate_on_server(
         revoke,
         ticket: None,
     };
-    match session.change_account_keys(&mut client, store, &change) {
-        Ok(()) => after_rotation(store),
-        Err(SessionError::Sync(SyncError::AlreadyRemoved)) => Err(CliError::Invalid(
-            "that device was already removed from this account".to_owned(),
-        )),
+    let why = match session.change_account_keys(&mut client, store, &change) {
+        Ok(()) => return after_rotation(store),
+        Err(SessionError::Sync(SyncError::AlreadyRemoved)) => {
+            CliError::Invalid("that device was already removed from this account".to_owned())
+        }
         Err(SessionError::Sync(SyncError::PasswordChangedElsewhere)) => {
             let why = password_changed_elsewhere(store, recovery)?;
-            Err(after_rotation(store)?.with_failure(why))
+            return Err(after_rotation(store)?.with_failure(why));
         }
         Err(SessionError::Sync(SyncError::PasswordOutdated)) => {
-            Err(password_outdated(store, recovery, revoke)?)
+            password_outdated(store, recovery, revoke)?
         }
-        Err(error) => Err(failed(&mut session, error)),
-    }
+        Err(error) => failed(&mut session, error),
+    };
+    Err(after_failure(store, why)?)
 }
 
 fn password_outdated(
