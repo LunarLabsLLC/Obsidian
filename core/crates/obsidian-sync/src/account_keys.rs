@@ -262,7 +262,7 @@ impl<T: Transport> Session<T> {
         })?;
         Ok(match response.status {
             404 | 405 | 501 => false,
-            429 | 500.. => true,
+            429 | 500.. => return Err(refused(&response)),
             _ => SyncErrorBody::from_cbor(&response.body).is_ok(),
         })
     }

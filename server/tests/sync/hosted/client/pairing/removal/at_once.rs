@@ -393,22 +393,79 @@ fn withheld_keys_and_a_forged_refusal_on_an_older_server_never_cost_them() {
     withheld_keys_are_never_given_up(true);
 }
 
+fn proxy_page(status: u16) -> Sent {
+    Ok(SyncResponse {
+        status,
+        body: b"<html>not from the server</html>".to_vec(),
+    })
+}
+
+impl Place {
+    fn unclear(&self, status: u16) -> Arc<dyn SyncTransport> {
+        self.between(move |wire, request| match path(wire, &request).as_str() {
+            ASKS => proxy_page(status),
+            _ => wire.send(request),
+        })
+    }
+
+    fn refused_without_a_change(&self, device: &str, status: u16) {
+        let before = self.stored();
+        self.wire.paths();
+        assert_eq!(
+            self.remove_over(&self.phone, device, self.unclear(status))
+                .err(),
+            Some(ObsidianError::SyncHttp { status })
+        );
+        let paths = self.wire.paths();
+        for never in [CHANGE_START, KEYS_AT_ONCE, EPOCHS, CHANGE_FINISH] {
+            assert!(!paths.iter().any(|sent| sent == never), "{status} {never}");
+        }
+        assert_eq!(self.stored(), before);
+    }
+}
+
 #[test]
-fn an_unclear_answer_about_the_route_never_leads_to_the_old_order() {
+fn an_unclear_answer_about_the_route_stops_before_anything_is_staged() {
     everywhere(|place| {
+        let (_, device) = place.paired();
+        let phone = &place.phone.store;
         for status in [429, 500, 502, 503] {
+            place.refused_without_a_change(&device, status);
+            assert_eq!(phone.revocation_unfinished(), Ok(false));
+            assert_eq!(phone.sign_in_behind(), Ok(None));
+            assert!(phone.pending_new_recovery_key().unwrap().is_none());
+            place.item(&place.phone, &status.to_string());
+            phone.sync_now(place.unclear(status)).unwrap();
+        }
+        place.remove(&place.phone, &device).unwrap();
+        assert!(!place.is_active(&device));
+        assert_eq!(
+            place.titles(&place.fresh_sign_in().unwrap()),
+            ["429", "500", "502", "503"]
+        );
+    });
+}
+
+#[test]
+fn an_unclear_answer_leaves_waiting_keys_as_they_are() {
+    everywhere(|place| {
+        let phone = &place.phone.store;
+        for reached in [false, true] {
             let (_, device) = place.paired();
-            place.wire.paths();
-            let unclear = place.between(move |wire, request| match path(wire, &request).as_str() {
-                ASKS => answered(status, "unclear"),
-                _ => wire.send(request),
-            });
-            place.remove_over(&place.phone, &device, unclear).unwrap();
-            let paths = place.wire.paths();
-            assert!(paths.iter().any(|sent| sent == KEYS_AT_ONCE), "{status}");
-            for old in [EPOCHS, CHANGE_FINISH] {
-                assert!(!paths.iter().any(|sent| sent == old), "{status} {old}");
+            let failing = place.stopped_at(KEYS_AT_ONCE, reached);
+            assert_eq!(
+                place.remove_over(&place.phone, &device, failing).err(),
+                Some(ObsidianError::SyncTransport)
+            );
+            for status in [429, 503] {
+                place.refused_without_a_change(&device, status);
+                assert_eq!(phone.revocation_unfinished(), Ok(true));
             }
+            place.remove(&place.phone, &device).unwrap();
+            assert!(!place.is_active(&device));
+            assert_eq!(phone.revocation_unfinished(), Ok(false));
+            place.item(&place.phone, "after");
+            place.fresh_sign_in().unwrap();
         }
     });
 }
@@ -435,7 +492,7 @@ fn a_server_that_only_refuses_the_request_itself_gets_the_old_order() {
                 ASKS => Ok(SyncResponse {
                     status: 401,
                     body: SyncErrorBody {
-                        error: SyncErrorCode::parse("unauthorized").unwrap(),
+                        error: SyncErrorCode::Proof,
                         head: None,
                         retry_after: None,
                     }
@@ -467,10 +524,7 @@ fn a_proxy_answering_unknown_paths_gets_the_old_order(older: bool) {
             let (_, device) = place.paired();
             place.wire.paths();
             let strict = place.between(move |wire, request| match path(wire, &request).as_str() {
-                ASKS => Ok(SyncResponse {
-                    status,
-                    body: b"<html>unknown path</html>".to_vec(),
-                }),
+                ASKS => proxy_page(status),
                 KEYS_AT_ONCE => panic!("{status} looked like a new server"),
                 _ => wire.send(request),
             });
