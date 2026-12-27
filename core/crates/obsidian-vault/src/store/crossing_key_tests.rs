@@ -1,5 +1,5 @@
 use super::epoch::{Artifacts, StagedVault};
-use super::rebase_folder_tests::{Folders, Synced, receipt, synced};
+use super::rebase_folder_tests::{Folders, Synced, receipt, reopen, synced};
 use super::tests::{Fixture, fixture};
 use super::*;
 use obsidian_model::{AttachmentId, Item, ItemKind};
@@ -619,4 +619,37 @@ fn a_folder_renamed_again_keeps_the_later_name() {
         assert_eq!(crossing.receive(&replaced), Ok(()));
         assert_eq!(contents(&crossing), kept);
     }
+}
+
+#[test]
+fn the_time_a_key_change_went_out_alone_belongs_to_that_change() {
+    let fixture = fixture();
+    let (mut synced, _) = synced(&fixture.path);
+    let state = synced.store.sync_checkpoint().unwrap();
+    let store = &mut synced.store;
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(None));
+    assert_eq!(
+        store.note_linked_epoch_sent_alone(100),
+        Err(VaultError::NotFound)
+    );
+    store
+        .prepare_linked_epoch(&state, rotation(), None, None)
+        .unwrap();
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(Some(0)));
+    for (now, latest) in [(100, 100), (50, 100), (120, 120)] {
+        store.note_linked_epoch_sent_alone(now).unwrap();
+        assert_eq!(store.linked_epoch_sent_alone(), Ok(Some(latest)));
+    }
+    reopen(&mut synced, &fixture.path);
+    let store = &mut synced.store;
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(Some(120)));
+    let sent = db::slot(&store.connection, ROTATION_SENT_SLOT).unwrap();
+    store.discard_linked_epoch().unwrap();
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(None));
+    store
+        .prepare_linked_epoch(&state, rotation(), None, None)
+        .unwrap();
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(Some(0)));
+    db::put_slot(&store.connection, ROTATION_SENT_SLOT, &sent.unwrap()).unwrap();
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(None));
 }

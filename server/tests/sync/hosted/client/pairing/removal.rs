@@ -10,6 +10,7 @@ mod at_once;
 mod elsewhere;
 mod organization;
 mod posing;
+mod refused;
 mod replaced;
 
 const EPOCHS: &str = "/v1/epochs";

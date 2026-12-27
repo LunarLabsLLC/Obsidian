@@ -12,10 +12,10 @@ use serde::Serialize;
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PairingBootstrap, PairingRead, PendingPairing, Pull,
-    PushOutcome, RegistryResponse, RequestProof, RequestStamp, SnapshotPageResponse, SyncError,
-    SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval, VerifiedPairing, buffer_history,
-    ensure_history_span, ensure_snapshot_capacity,
+    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PROOF_CLOCK_WINDOW_SECS, PairingBootstrap,
+    PairingRead, PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof, RequestStamp,
+    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
+    VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
 };
 
 use crate::account_keys::NextCredential;
@@ -860,18 +860,25 @@ impl<T: Transport> Session<T> {
         if self.keys_landed(client, &pending)? {
             return Ok(true);
         }
+        let mut refused_whole = false;
         for _ in 0..MAX_SYNC_ATTEMPTS {
-            if pending.superseded_in(&self.verified_state(client, store)?)? {
+            let state = self.verified_state(client, store)?;
+            let unmoved = state.registry_head().0 == pending.after();
+            if pending.superseded_in(&state)? || (refused_whole && unmoved) {
                 store.discard_linked_epoch()?;
                 return Ok(false);
             }
             let (resent, response) = self.send_epoch(client, store, with)?;
+            refused_whole = with.is_some()
+                && refused_as_invalid(&response)
+                && !may_land_without_credential(store)?;
             match response.status {
                 200 | 201 => {
                     resent.accept(client, &response.body)?;
                     return Ok(true);
                 }
                 409 => {}
+                _ if refused_whole => {}
                 _ => return Err(refused(&response)),
             }
         }
@@ -913,6 +920,14 @@ impl<T: Transport> Session<T> {
             match response.status {
                 200 | 201 => return Ok(prepared.accept(client, &response.body)?),
                 status if status >= 500 => return Err(refused(&response)),
+                _ if refused_as_invalid(&response) => {
+                    let pending = store
+                        .pending_linked_epoch()?
+                        .ok_or(SyncError::InvalidField)?;
+                    if !pending.superseded_in(&self.verified_state(client, store)?)? {
+                        return Err(refused(&response));
+                    }
+                }
                 _ => {}
             }
         }
@@ -922,7 +937,7 @@ impl<T: Transport> Session<T> {
     fn send_epoch(
         &mut self,
         client: &Client,
-        store: &VaultStore,
+        store: &mut VaultStore,
         with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<(EpochRotation, HttpResponse), SessionError> {
         if let Some(next) = with {
@@ -939,7 +954,9 @@ impl<T: Transport> Session<T> {
             }
             *with = None;
         }
-        let rotation = EpochRotation::resume(client, store, None, stamp()?)?;
+        let stamp = stamp()?;
+        store.note_linked_epoch_sent_alone(stamp.now_secs)?;
+        let rotation = EpochRotation::resume(client, store, None, stamp)?;
         let response = self.send(HttpRequest::from_client(rotation.request()))?;
         Ok((rotation, response))
     }
@@ -970,6 +987,21 @@ fn credential_refused(response: &HttpResponse) -> bool {
     response.status == 401
         && SyncErrorBody::from_cbor(&response.body)
             .is_ok_and(|body| body.error.as_str() == "unauthorized")
+}
+
+fn may_land_without_credential(store: &mut VaultStore) -> Result<bool, SessionError> {
+    let now = stamp()?.now_secs;
+    let Some(sent) = store.linked_epoch_sent_alone()? else {
+        store.note_linked_epoch_sent_alone(now)?;
+        return Ok(true);
+    };
+    Ok(now <= sent.saturating_add(2 * PROOF_CLOCK_WINDOW_SECS))
+}
+
+fn refused_as_invalid(response: &HttpResponse) -> bool {
+    response.status == 400
+        && SyncErrorBody::from_cbor(&response.body)
+            .is_ok_and(|body| body.error == SyncErrorCode::InvalidRequest)
 }
 
 pub(crate) fn refused(response: &HttpResponse) -> SessionError {

@@ -18,7 +18,7 @@ impl Place {
         });
     }
 
-    fn stored_identity(&self) -> Vec<u8> {
+    pub(super) fn stored_identity(&self) -> Vec<u8> {
         let old = std::str::from_utf8(MASTER_PASSWORD).unwrap();
         self.log_in(old)
             .unwrap()
@@ -28,11 +28,23 @@ impl Place {
             .into_vec()
     }
 
-    fn change_keys(&self) -> Result<(), SessionError> {
+    pub(super) fn change_keys(&self) -> Result<(), SessionError> {
         self.change_keys_over(self.wire.clone())
     }
 
-    fn change_keys_over(&self, wire: Arc<dyn SyncTransport>) -> Result<(), SessionError> {
+    pub(super) fn change_keys_over(
+        &self,
+        wire: Arc<dyn SyncTransport>,
+    ) -> Result<(), SessionError> {
+        let recovery = RecoveryKey::generate().unwrap();
+        self.change_keys_with(wire, RotationRecovery::Replace(&recovery))
+    }
+
+    pub(super) fn change_keys_with(
+        &self,
+        wire: Arc<dyn SyncTransport>,
+        recovery: RotationRecovery<'_>,
+    ) -> Result<(), SessionError> {
         self.rest();
         self.phone.store.lock();
         let mut store = self.opened(&self.phone);
@@ -46,7 +58,7 @@ impl Place {
                     secret_key: &self.secret_key(),
                     password: std::str::from_utf8(MASTER_PASSWORD).unwrap(),
                 },
-                recovery: RotationRecovery::Replace(&RecoveryKey::generate().unwrap()),
+                recovery,
                 device_key: None,
                 revoke: None,
                 ticket: ticket.as_ref(),
@@ -54,7 +66,7 @@ impl Place {
         )
     }
 
-    fn warning(&self) -> Option<Vec<String>> {
+    pub(super) fn warning(&self) -> Option<Vec<String>> {
         let replaced = self.restarted().store.sign_in_replaced().unwrap();
         replaced.map(|replaced| replaced.devices)
     }
@@ -63,6 +75,13 @@ impl Place {
         &self,
         identity: impl Fn(&[u8]) -> Vec<u8> + Send + 'static,
     ) -> Arc<dyn SyncTransport> {
+        self.logs_in_with(move |stored| stored.map(|stored| identity(&stored)))
+    }
+
+    pub(super) fn logs_in_with(
+        &self,
+        identity: impl Fn(Option<Vec<u8>>) -> Option<Vec<u8>> + Send + 'static,
+    ) -> Arc<dyn SyncTransport> {
         self.posed.store(true, Ordering::SeqCst);
         self.between(move |wire, request| {
             let finishing = path(wire, &request) == LOGIN_FINISH;
@@ -70,9 +89,7 @@ impl Place {
             if finishing && answer.status == 200 {
                 let mut login: LoginFinishResponse =
                     obsidian_sync::cbor::decode_canonical(&answer.body, 64 * 1024).unwrap();
-                login.identity = login
-                    .identity
-                    .map(|stored| ByteBuf::from(identity(&stored)));
+                login.identity = identity(login.identity.map(ByteBuf::into_vec)).map(ByteBuf::from);
                 answer.body = encode(&login);
             }
             Ok(answer)
@@ -114,7 +131,7 @@ fn flipped(stored: &[u8]) -> Vec<u8> {
     garbage
 }
 
-fn device_of(identity: &[u8]) -> String {
+pub(super) fn device_of(identity: &[u8]) -> String {
     let (_, device) = obsidian_vault::sign_in_identity_device(identity).unwrap();
     HEXLOWER.encode(&device.0)
 }

@@ -1134,6 +1134,13 @@ impl Registry {
             .is_some_and(|adder| self.password_adder(adder).is_none())
     }
 
+    pub(crate) fn signed_in_with_an_identity(&self) -> bool {
+        self.devices.keys().any(|device| {
+            self.password_adder(*device)
+                .is_some_and(|adder| self.password_adder(adder).is_some())
+        })
+    }
+
     pub(crate) fn listed_devices(&self) -> Vec<ListedDevice> {
         self.devices
             .iter()
@@ -4223,10 +4230,18 @@ mod tests {
                 .collect()
         };
         assert_eq!(found(&registry), []);
+        let mut rotated = registry.clone();
+        join(&mut rotated, 0x50, FIRST, &keys.first);
+        replace(&mut rotated, (FIRST, 0x50), &keys.first);
+        join(&mut rotated, 0x51, id(0x50), &key(0x50));
+        assert_eq!(found(&rotated), [id(0x51)]);
+        assert!(!rotated.signed_in_with_an_identity());
         join(&mut registry, 0x51, FIRST, &keys.first);
         assert_eq!(found(&registry), [id(0x51)]);
+        assert!(!registry.signed_in_with_an_identity());
         join(&mut registry, 0x52, id(0x51), &key(0x51));
         assert_eq!(found(&registry), [id(0x51)]);
+        assert!(registry.signed_in_with_an_identity());
         join(&mut registry, 0x53, id(0x52), &key(0x52));
         assert_eq!(found(&registry), [id(0x51)]);
         join(&mut registry, 0x54, id(0x52), &key(0x52));
@@ -4250,6 +4265,7 @@ mod tests {
                 &[&keys.second],
             )
             .unwrap();
+        assert!(registry.signed_in_with_an_identity());
         assert_eq!(found(&registry), [id(0x55)]);
     }
 

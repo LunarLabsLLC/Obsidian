@@ -6,10 +6,8 @@ use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, SyncOutcome, Transport, stamp,
 };
-use obsidian_sync::{
-    Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup, SyncError,
-};
-use obsidian_vault::{AccountCredential, Protection, SyncState, Unlock, VaultError, VaultStore};
+use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SyncError};
+use obsidian_vault::{AccountCredential, Protection, SyncState, VaultError, VaultStore};
 use serde::Serialize;
 
 use crate::error::{AppError, AppResult};
@@ -178,26 +176,9 @@ pub fn signup(
     }
     session.push(&mut client, store).map_err(sync_error)?;
     if login.finished.identity.is_none() {
-        let setup = SignInSetup::prepare(
-            &client,
-            store,
-            Unlock::Account(credential),
-            stamp().map_err(sync_error)?,
-        )
-        .map_err(sync_error)?;
-        let appended = expect_ok(
-            session
-                .send(HttpRequest::from_client(setup.request()))
-                .map_err(sync_error)?,
-        )?;
-        let upload = setup
-            .accept(&mut client, store, &appended, stamp().map_err(sync_error)?)
-            .map_err(sync_error)?;
-        expect_ok(
-            session
-                .send(HttpRequest::from_client(&upload))
-                .map_err(sync_error)?,
-        )?;
+        session
+            .store_sign_in_identity(&mut client, store, credential)
+            .map_err(|error| session_error(&http.server, error))?;
     }
     Ok((http.server.clone(), email))
 }
