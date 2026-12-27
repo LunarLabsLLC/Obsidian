@@ -1,0 +1,88 @@
+name: CI job
+description: Run one .shipyard job script in its pinned container
+
+inputs:
+  area:
+    description: Area that .shipyard/bin/changed.sh checks, or always
+    required: true
+  image:
+    description: Image variable from .shipyard/versions
+    required: true
+  script:
+    description: Script to run
+    required: true
+  cache:
+    description: Cache name, shared by jobs that build the same files
+    default: ""
+  save:
+    description: Whether this job writes the cache on main
+    default: "false"
+  artifact:
+    description: Files to upload
+    default: ""
+
+outputs:
+  built:
+    description: Whether the job produced its output files
+    value: ${{ steps.job.outputs.built }}
+
+runs:
+  using: composite
+  steps:
+    - id: week
+      shell: bash
+      run: date -u +week=%G-%V >> "$GITHUB_OUTPUT"
+    - id: cache
+      if: inputs.cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ runner.temp }}/ci-cache.tar.zst
+        key: ci-${{ inputs.cache }}-${{ hashFiles('rust-toolchain.toml', '.shipyard/versions') }}-${{ steps.week.outputs.week }}
+        restore-keys: ci-${{ inputs.cache }}-${{ hashFiles('rust-toolchain.toml', '.shipyard/versions') }}-
+    - name: Load the cache volumes
+      if: steps.cache.outputs.cache-matched-key
+      shell: bash
+      run: .shipyard/bin/github-cache.sh load
+    - id: job
+      name: Run the job script
+      shell: bash
+      env:
+        AREA: ${{ inputs.area }}
+        IMAGE: ${{ inputs.image }}
+        SCRIPT: ${{ inputs.script }}
+        OBSIDIAN_CI_FULL: ${{ github.event_name == 'push' && inputs.cache && steps.cache.outputs.cache-hit != 'true' && '1' || '' }}
+        SHIPYARD_JOB_NAME: ${{ inputs.cache || github.job }}
+        SHIPYARD_WORKSPACE: ${{ github.workspace }}
+      run: |
+        if [ -n "$SHIPYARD_PR_BASE_SHA" ] &&
+          ! git diff --quiet "$SHIPYARD_PR_BASE_SHA...HEAD" -- .github/workflows/ci.yml .github/actions/ci-job; then
+          export OBSIDIAN_CI_FULL=1
+        fi
+        for output in ${CONTAINER_OUTPUTS:-}; do
+          mkdir -p "$(dirname "$output")"
+        done
+        .shipyard/bin/container.sh "$AREA" "$IMAGE" "$SCRIPT"
+        for output in ${CONTAINER_OUTPUTS:-}; do
+          if [ -d "$output" ] || [ -s "$output" ]; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+          fi
+        done
+    - id: pack
+      name: Pack the cache volumes
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.save == 'true' && steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        SHIPYARD_JOB_NAME: ${{ inputs.cache }}
+      run: .shipyard/bin/github-cache.sh save
+    - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      if: steps.pack.outcome == 'success'
+      with:
+        path: ${{ runner.temp }}/ci-cache.tar.zst
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: steps.job.outputs.built
+      with:
+        name: ${{ github.job }}
+        path: ${{ inputs.artifact }}
+        if-no-files-found: error
+        retention-days: 7

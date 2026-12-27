@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SHIPYARD_EVENT: ${{ github.event_name }}
+  SHIPYARD_GIT_REF: ${{ github.ref }}
+  SHIPYARD_GIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  SHIPYARD_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+  SHIPYARD_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  SHIPYARD_PR_NUMBER: ${{ github.event.pull_request.number }}
+
+jobs:
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CONTAINER_TIMEOUT: 10m
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/ci-job
+        with:
+          area: always
+          image: RUST_IMAGE
+          script: .shipyard/jobs/secrets.sh
+
+  rust:
+    needs: secrets
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: rust-lint, part: lint, shard: 1/1, timeout: 30m, cache: rust-lint, save: true }
+          - { name: rust-1, part: test, shard: 1/3, timeout: 60m, cache: rust-test, save: true, services: 1 }
+          - { name: rust-2, part: test, shard: 2/3, timeout: 60m, cache: rust-test, save: false, services: 1 }
+          - { name: rust-3, part: test, shard: 3/3, timeout: 60m, cache: rust-test, save: false, services: 1 }
+          - { name: rust-release, part: release, shard: 1/1, timeout: 40m, cache: rust-release, save: true }
+    env:
+      CONTAINER_CACHES: target:/w/target
+      CONTAINER_DOCKER: ${{ matrix.services }}
+      CONTAINER_ENV: OBSIDIAN_RUST_PART OBSIDIAN_RUST_SHARD
+      CONTAINER_POSTGRES: ${{ matrix.services }}
+      CONTAINER_TIMEOUT: ${{ matrix.timeout }}
+      OBSIDIAN_RUST_PART: ${{ matrix.part }}
+      OBSIDIAN_RUST_SHARD: ${{ matrix.shard }}
+    steps:
+      - *checkout
+      - uses: ./.github/actions/ci-job
+        with:
+          area: rust
+          image: RUST_IMAGE
+          script: .shipyard/jobs/rust.sh
+          cache: ${{ matrix.cache }}
+          save: ${{ matrix.save }}
+
+  apps:
+    needs: secrets
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: wasm, timeout: 30m, target: /w/target }
+          - { name: extension, timeout: 45m, target: /w/target }
+          - { name: desktop, timeout: 45m, target: /w/desktop/src-tauri/target }
+    env:
+      CONTAINER_CACHES: target:${{ matrix.target }}
+      CONTAINER_TIMEOUT: ${{ matrix.timeout }}
+    steps:
+      - *checkout
+      - uses: ./.github/actions/ci-job
+        with:
+          area: ${{ matrix.name }}
+          image: RUST_IMAGE
+          script: .shipyard/jobs/${{ matrix.name }}.sh
+          cache: ${{ matrix.name }}
+          save: true
+
+  image:
+    needs: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CONTAINER_DOCKER: 1
+      CONTAINER_OUTPUTS: image-sbom.cdx.json image-sbom.spdx.json
+      CONTAINER_TIMEOUT: 30m
+    steps:
+      - *checkout
+      - uses: ./.github/actions/ci-job
+        with:
+          area: image
+          image: RUST_IMAGE
+          script: .shipyard/jobs/image.sh
+          artifact: image-sbom.*.json
+
+  scan:
+    needs: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CONTAINER_OUTPUTS: sbom.cdx.json sbom.spdx.json
+      CONTAINER_TIMEOUT: 15m
+    steps:
+      - *checkout
+      - uses: ./.github/actions/ci-job
+        with:
+          area: always
+          image: RUST_IMAGE
+          script: .shipyard/jobs/scan.sh
+          artifact: sbom.*.json
+
+  android:
+    needs: secrets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    outputs:
+      built: ${{ steps.build.outputs.built }}
+    env:
+      CONTAINER_CACHES: target:/w/target gradle:/root/.gradle
+      CONTAINER_OUTPUTS: android/app/build/outputs/apk
+      CONTAINER_TIMEOUT: 55m
+    steps:
+      - *checkout
+      - id: build
+        uses: ./.github/actions/ci-job
+        with:
+          area: android
+          image: RUST_IMAGE
+          script: .shipyard/jobs/android.sh
+          cache: android
+          save: true
+          artifact: android/app/build/outputs/apk/**/app-debug*.apk
+
+  android-device:
+    needs: android
+    if: needs.android.outputs.built
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/2, 2/2]
+    env:
+      OBSIDIAN_TEST_SHARD: ${{ matrix.shard }}
+    steps:
+      - *checkout
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: android
+          path: android/app/build/outputs/apk
+      - name: Allow the emulator to use KVM
+        run: sudo chmod 0666 /dev/kvm
+      - name: Run the instrumented tests on an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: default
+          arch: x86_64
+          profile: pixel_6
+          emulator-build: 16970787
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: |
+            adb shell settings put system screen_off_timeout 1800000
+            bash .shipyard/jobs/android-instrumented.sh
+
+  ci-ok:
+    needs: [secrets, rust, apps, image, scan, android, android-device]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq 'map_values(.result)' <<< "$NEEDS"
+          jq -e '
+            if .android.result == "success" and .android.outputs.built != "true" and ."android-device".result == "skipped"
+            then del(."android-device") else . end
+            | all(.[]; .result == "success")' <<< "$NEEDS"

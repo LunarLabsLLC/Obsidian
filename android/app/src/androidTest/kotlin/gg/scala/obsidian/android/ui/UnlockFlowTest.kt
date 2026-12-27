@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isOn
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -103,7 +104,8 @@ class UnlockFlowTest {
         confirmUntil("Search all items")
 
         compose.openFromMenu("Settings")
-        await("Unlock with screen lock")
+        compose.waitUntil(WAIT) { compose.onAllNodes(isToggleable() and isOn()).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Unlock with screen lock").assertExists()
         compose.onNode(isToggleable()).assertIsOn().performClick()
         await("Turn off device unlock")
         compose.onNode(hasSetTextAction()).performTextInput(PASSWORD)
