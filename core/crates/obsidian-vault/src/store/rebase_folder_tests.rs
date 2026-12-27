@@ -11,20 +11,25 @@ const URL: &str = "https://example.test";
 pub(super) struct Synced {
     pub(super) store: VaultStore,
     pub(super) remote: VaultStore,
-    key: SigningKey,
-    now: u64,
+    pub(super) key: SigningKey,
+    pub(super) now: u64,
 }
 
 pub(super) struct Folders {
     pub(super) id: VaultId,
-    entry: ItemId,
-    spare: ItemId,
-    work: ItemId,
-    play: ItemId,
-    solo: ItemId,
+    pub(super) entry: ItemId,
+    pub(super) spare: ItemId,
+    pub(super) work: ItemId,
+    pub(super) play: ItemId,
+    pub(super) solo: ItemId,
 }
 
-fn receipt(key: &SigningKey, state: &SyncState, time: u64, vaults: &[VaultId]) -> Vec<u8> {
+pub(super) fn receipt(
+    key: &SigningKey,
+    state: &SyncState,
+    time: u64,
+    vaults: &[VaultId],
+) -> Vec<u8> {
     Receipt::sign(
         key,
         URL,

@@ -2554,6 +2554,26 @@ impl VaultStore {
         if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
             return Err(VaultError::Stale);
         }
+        let refiled: BTreeSet<VaultId> = changes
+            .iter()
+            .filter_map(|change| match change {
+                Change::Folder(vault, item, _) | Change::Delete(vault, item) => self
+                    .vaults
+                    .get(vault)
+                    .is_some_and(|state| state.folders.contains_key(item))
+                    .then_some(*vault),
+                _ => None,
+            })
+            .collect();
+        for vault in refiled {
+            #[cfg(test)]
+            if UNGUARDED.get() {
+                continue;
+            }
+            if self.rekeyed_since_sync(&tx, vault)? {
+                return Err(VaultError::RotationRequired);
+            }
+        }
         let mut registry = self.registry.clone();
         let mut entries = self.pending.clone();
         for change in &changes {
@@ -3882,6 +3902,14 @@ fn password_identity_slot(
         )?,
     ))
 }
+
+#[cfg(test)]
+thread_local! {
+    static UNGUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod crossing_key_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod outbox_binding_tests;
