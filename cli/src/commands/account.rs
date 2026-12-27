@@ -43,7 +43,10 @@ fn change_on_server(
     current: AccountCredential<'_>,
     new: AccountCredential<'_>,
 ) -> Result<(), CliError> {
-    let (mut client, http) = super::server::linked(store)?;
+    let (mut client, http) = match store.pending_identity_rotation()? {
+        Some(_) => super::server::connect(store)?,
+        None => super::server::linked(store)?,
+    };
     Session::new(&http).rotate_identity(&mut client, store, current, None)?;
     let (root_key, epoch) = store.account_root_key(current)?;
     let (login, outdated) = match auth::login(&http, account, current.secret_key, current.password)
@@ -229,6 +232,9 @@ const REPLACED_ELSEWHERE: &str = "Another device replaced the account keys after
 
 const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
+pub const ROTATE_KEYS: &str = "obsidian account rotate-keys";
+const REPLACE_RECOVERY_KEY: &str = "obsidian account replace-recovery-key";
+
 pub struct Replaced {
     store: VaultStore,
     revoked: Option<DeviceId>,
@@ -361,7 +367,10 @@ fn rotate_on_server(
     recovery: RotationRecovery<'_>,
     revoke: Option<DeviceId>,
 ) -> Result<Report, CliError> {
-    let (mut client, http) = super::server::linked(store)?;
+    let (mut client, http) = match store.pending_linked_epoch()? {
+        Some(_) => super::server::connect(store)?,
+        None => super::server::linked(store)?,
+    };
     let mut session = over(&http);
     let change = KeyChange {
         credential,
@@ -426,12 +435,26 @@ fn replaced_recovery_key(store: &VaultStore) -> Result<&'static str, CliError> {
 
 fn replacement(store: &VaultStore, recovery: RotationRecovery<'_>) -> String {
     match recovery {
-        RotationRecovery::Replace(key) if !shows_active_key(store, key) => {
-            "obsidian account replace-recovery-key"
-        }
-        _ => "obsidian account rotate-keys",
+        RotationRecovery::Replace(key) if !shows_active_key(store, key) => REPLACE_RECOVERY_KEY,
+        _ => ROTATE_KEYS,
     }
     .to_owned()
+}
+
+pub fn finishing(store: &VaultStore) -> Result<String, CliError> {
+    if store.pending_identity_rotation()?.is_some() {
+        return Ok(
+            "obsidian account change-password` or `obsidian account rotate-secret-key".to_owned(),
+        );
+    }
+    if let Some(device) = store.pending_revocation()? {
+        return Ok(format!("obsidian device revoke {}", hex(device.0)));
+    }
+    Ok(match store.pending_epoch_replaces_recovery_key()? {
+        true => REPLACE_RECOVERY_KEY,
+        false => ROTATE_KEYS,
+    }
+    .to_owned())
 }
 
 fn shows_active_key(store: &VaultStore, key: &RecoveryKey) -> bool {
@@ -568,7 +591,7 @@ pub fn replace_recovery_key(
         &secret_key.encode(account),
         Some(&recovery_key.encode()),
         kit_file,
-        Some("obsidian account replace-recovery-key"),
+        Some(REPLACE_RECOVERY_KEY),
     )
     .map_err(|why| orgs.with_failure(why))?;
     let Some((why, mut details)) = unfinished else {
