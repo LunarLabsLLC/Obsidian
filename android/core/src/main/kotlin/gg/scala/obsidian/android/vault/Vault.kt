@@ -77,6 +77,8 @@ interface Vault {
 
     fun vaults(): List<VaultView>
 
+    fun accountName(): String?
+
     fun items(query: String?): List<ItemSummary>
 
     fun item(vaultId: String, itemId: String): ItemView

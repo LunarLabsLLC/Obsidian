@@ -15,6 +15,7 @@ import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -2033,6 +2034,35 @@ class VaultViewModelTest {
         assertTrue(added in model.ui.value.vaults)
         assertFalse(original in model.ui.value.vaults)
         assertEquals(original.id, model.ui.value.draft?.vaultId)
+    }
+
+    @Test
+    fun theAccountNameAndVaultIconsFollowSyncAndLeaveWithTheLock() = runTest(dispatcher) {
+        val vault = linkedVault().apply { name = "Mara Demo" }
+        val model = unlocked(vault)
+        assertEquals("Mara Demo", model.ui.value.accountName)
+        val personal = vault.catalog.single()
+
+        vault.syncResponse = {
+            vault.name = null
+            vault.catalog = listOf(personal.copy(icon = VaultIcon.PLANE))
+            SyncNowOutcome.Synced
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertNull(model.ui.value.accountName)
+        assertEquals(VaultIcon.PLANE, model.ui.value.vaults.single().icon)
+
+        vault.syncResponse = {
+            vault.name = "Mara"
+            SyncNowOutcome.Synced
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertEquals("Mara", model.ui.value.accountName)
+        model.lock()
+        assertNull(model.ui.value.accountName)
+        assertTrue(model.ui.value.vaults.isEmpty())
     }
 
     @Test

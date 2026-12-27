@@ -5,6 +5,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.ffi.VaultIcon
+import gg.scala.obsidian.ffi.VaultView
 
 class LoginTileTest {
     @Test
@@ -27,5 +29,24 @@ class LoginTileTest {
         )
         assertEquals(pictures.values.toList(), pictures.keys.map(::loginPicture))
         listOf(null, "", "example.com", "mailbox.example", "bankruptcy.example").forEach { assertNull(loginPicture(it)) }
+    }
+
+    @Test
+    fun aVaultShowsItsChosenIconAndOtherwiseItsDefault() {
+        val glyphs = mapOf(
+            VaultIcon.HOME to R.drawable.ic_vault_home,
+            VaultIcon.BRIEFCASE to R.drawable.ic_vault_work,
+            VaultIcon.PEOPLE to R.drawable.ic_vault_family,
+            VaultIcon.SERVER to R.drawable.ic_vault_servers,
+            VaultIcon.PLANE to R.drawable.ic_vault_travel,
+            VaultIcon.VAULT to R.drawable.ic_nav_vault,
+        )
+        assertEquals(VaultIcon.entries.toSet(), glyphs.keys)
+        for (personal in listOf(true, false)) {
+            val vault = VaultView("vault", "Vault", personal)
+            assertEquals(glyphs.values.toList(), glyphs.keys.map { vaultGlyph(vault.copy(icon = it)) })
+        }
+        assertEquals(R.drawable.ic_vault_home, vaultGlyph(VaultView("vault", "Personal", true)))
+        assertEquals(R.drawable.ic_nav_vault, vaultGlyph(VaultView("work", "Work", false)))
     }
 }

@@ -141,6 +141,31 @@ pub struct VaultView {
     pub id: String,
     pub name: String,
     pub personal: bool,
+    #[uniffi(default = None)]
+    pub icon: Option<VaultIcon>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum VaultIcon {
+    Home,
+    Briefcase,
+    People,
+    Server,
+    Plane,
+    Vault,
+}
+
+impl From<obsidian_vault::VaultIcon> for VaultIcon {
+    fn from(icon: obsidian_vault::VaultIcon) -> Self {
+        match icon {
+            obsidian_vault::VaultIcon::Home => Self::Home,
+            obsidian_vault::VaultIcon::Briefcase => Self::Briefcase,
+            obsidian_vault::VaultIcon::People => Self::People,
+            obsidian_vault::VaultIcon::Server => Self::Server,
+            obsidian_vault::VaultIcon::Plane => Self::Plane,
+            obsidian_vault::VaultIcon::Vault => Self::Vault,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

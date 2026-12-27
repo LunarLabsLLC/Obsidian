@@ -808,6 +808,7 @@ class VaultViewModel(
 
     fun finishRestore() = work {
         val vaults = session.vaults()
+        val accountName = session.accountName()
         val items = session.items(null)
         synchronized(gate) {
             if (restore?.step != RestoreStep.DONE || !isCurrent()) return@synchronized
@@ -818,6 +819,7 @@ class VaultViewModel(
                     route = Route.LIST,
                     restore = null,
                     vaults = vaults,
+                    accountName = accountName,
                     selectedVaultId = null,
                     query = "",
                     items = items,
@@ -1525,6 +1527,7 @@ class VaultViewModel(
     private fun Work.showItems(notice: String? = null) {
         val nativeGeneration = session.unlockGeneration()
         val vaults = session.vaults()
+        val accountName = session.accountName()
         val items = session.items(null)
         val shown = update {
             nativeUnlockGeneration = nativeGeneration
@@ -1538,6 +1541,7 @@ class VaultViewModel(
                 repeat = "",
                 strength = null,
                 vaults = vaults,
+                accountName = accountName,
                 selectedVaultId = null,
                 query = "",
                 items = items,
@@ -1679,8 +1683,8 @@ class VaultViewModel(
         }
 
         fun refreshVaultCatalog(request: Long) {
-            val vaults = try {
-                session.vaults()
+            val (vaults, accountName) = try {
+                session.vaults() to session.accountName()
             } catch (failure: ObsidianException) {
                 update {
                     if (isCurrentSync(request)) it.copy(error = message(failure), errorField = null) else it
@@ -1698,6 +1702,7 @@ class VaultViewModel(
                 update {
                     it.copy(
                         vaults = vaults,
+                        accountName = accountName,
                         selectedVaultId = selected,
                         detail = if (clearDetail) null else it.detail,
                         editableVaultId = if (clearDetail) null else it.editableVaultId,

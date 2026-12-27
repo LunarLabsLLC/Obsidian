@@ -22,6 +22,8 @@ import androidx.compose.ui.unit.Dp
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.colors
+import gg.scala.obsidian.ffi.VaultIcon
+import gg.scala.obsidian.ffi.VaultView
 import java.util.Locale
 
 private const val CORNER_PERCENT = 28
@@ -78,6 +80,17 @@ internal fun kindName(kind: String): String =
 @DrawableRes
 internal fun kindGlyph(kind: String): Int =
     if (kind == "login") R.drawable.ic_item_login else glyphs[kind] ?: R.drawable.ic_item_custom
+
+@DrawableRes
+internal fun vaultGlyph(vault: VaultView): Int = when (vault.icon) {
+    VaultIcon.HOME -> R.drawable.ic_vault_home
+    VaultIcon.BRIEFCASE -> R.drawable.ic_vault_work
+    VaultIcon.PEOPLE -> R.drawable.ic_vault_family
+    VaultIcon.SERVER -> R.drawable.ic_vault_servers
+    VaultIcon.PLANE -> R.drawable.ic_vault_travel
+    VaultIcon.VAULT -> R.drawable.ic_nav_vault
+    null -> if (vault.personal) R.drawable.ic_vault_home else R.drawable.ic_nav_vault
+}
 
 @DrawableRes
 internal fun loginPicture(host: String?): Int? {
