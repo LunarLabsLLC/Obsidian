@@ -181,11 +181,11 @@ fn a_key_change_tells_about_an_identity_that_names_this_device() {
 }
 
 fn an_identity_replaced_during_an_interrupted_change_is_told(removing: bool) {
-    for names_the_phone in [false, true] {
-        everywhere(|place| {
+    for (older, names_the_phone) in [(false, false), (false, true), (true, false), (true, true)] {
+        on(older, |place| {
             let (_, device) = place.paired();
             let (stolen, _) = place.paired();
-            let cut = place.cut_off(EPOCHS);
+            let cut = place.stopped_at(new_keys(older), false);
             if removing {
                 assert_eq!(
                     place.remove_over(&place.phone, &device, cut).err(),
@@ -231,19 +231,21 @@ fn a_resumed_key_change_tells_about_an_identity_replaced_meanwhile() {
 
 #[test]
 fn a_removal_resumed_after_an_honest_key_change_needs_no_other_confirmation() {
-    everywhere(|place| {
-        let (_, first) = place.paired();
-        let (_, second) = place.paired();
-        let (other, _) = place.paired();
-        let cut = place.cut_off(EPOCHS);
-        let lost = Some(ObsidianError::SyncTransport);
-        assert_eq!(place.remove_over(&place.phone, &first, cut).err(), lost);
-        place.remove(&other, &second).unwrap();
-        place.remove(&place.phone, &first).unwrap();
-        assert!(!place.is_active(&first));
-        assert_eq!(place.warning(), None);
-        place.fresh_sign_in().unwrap();
-    });
+    for older in [false, true] {
+        on(older, |place| {
+            let (_, first) = place.paired();
+            let (_, second) = place.paired();
+            let (other, _) = place.paired();
+            let cut = place.stopped_at(new_keys(older), false);
+            let lost = Some(ObsidianError::SyncTransport);
+            assert_eq!(place.remove_over(&place.phone, &first, cut).err(), lost);
+            place.remove(&other, &second).unwrap();
+            place.remove(&place.phone, &first).unwrap();
+            assert!(!place.is_active(&first));
+            assert_eq!(place.warning(), None);
+            place.fresh_sign_in().unwrap();
+        });
+    }
 }
 
 #[test]
@@ -326,23 +328,44 @@ fn an_unreadable_identity_is_told_and_a_newer_one_is_not() {
 #[test]
 fn an_interrupted_key_change_is_no_replaced_identity() {
     for step in [CHANGE_START, CHANGE_FINISH] {
-        everywhere(|place| {
-            let cut = place.cut_off(step);
+        on(true, |place| {
+            let cut = place.stopped_at(step, false);
             assert_eq!(place.change_keys_over(cut), Err(SessionError::Unreachable));
             assert_eq!(
                 place.fresh_sign_in().err(),
                 Some(ObsidianError::SyncIntegrity),
                 "{step}"
             );
-            assert_eq!(place.warning(), None);
-            let finished = place.change_keys();
-            assert_eq!(finished.is_err(), place.hosted);
-            assert_eq!(place.warning(), None);
-            place.change_keys().unwrap();
-            assert_eq!(place.warning(), None);
-            place.fresh_sign_in().unwrap();
+            finishes_without_a_warning(place);
         });
     }
+}
+
+#[test]
+fn an_interrupted_change_of_keys_and_credential_is_no_replaced_identity() {
+    for reached in [false, true] {
+        everywhere(|place| {
+            let cut = place.stopped_at(KEYS_AT_ONCE, reached);
+            assert_eq!(place.change_keys_over(cut), Err(SessionError::Unreachable));
+            if reached {
+                place.fresh_sign_in().unwrap();
+            }
+            place.wire.paths();
+            finishes_without_a_warning(place);
+            let apart = [EPOCHS, CHANGE_FINISH];
+            let paths = place.wire.paths();
+            assert!(!paths.iter().any(|sent| apart.contains(&sent.as_str())));
+        });
+    }
+}
+
+fn finishes_without_a_warning(place: &Place) {
+    assert_eq!(place.warning(), None);
+    assert_eq!(place.change_keys().is_err(), place.hosted);
+    assert_eq!(place.warning(), None);
+    place.change_keys().unwrap();
+    assert_eq!(place.warning(), None);
+    place.fresh_sign_in().unwrap();
 }
 
 #[test]

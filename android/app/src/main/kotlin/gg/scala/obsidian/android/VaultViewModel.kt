@@ -347,7 +347,7 @@ class VaultViewModel(
             if (visibleGenerator() == null || state.value.draftSaving) return
             val result = generated ?: return
             val password = result.decodeToString()
-            draft { it.copy(password = password, keepPassword = false, revealPassword = false) }
+            draft { it.withPassword(password).copy(revealPassword = false) }
             state.update { it.copy(draftDirty = true) }
             closeGenerator()
         }
@@ -1191,7 +1191,7 @@ class VaultViewModel(
                     vaultId = view.summary.vaultId,
                     title = view.summary.title,
                     username = field("username"),
-                    keepPassword = view.fields.any { stored -> stored.name == "password" },
+                    savedPassword = view.fields.any { stored -> stored.name == "password" },
                     website = field("url"),
                     note = field("note"),
                 ),
@@ -1260,7 +1260,7 @@ class VaultViewModel(
                 }
             }
             if (!isCurrent { it.activeDraft(editor) === draft }) return@work
-            val typed = draft.password.takeIf(String::isNotEmpty)?.toByteArray()
+            val typed = draft.password.takeIf { it.isNotEmpty() || draft.removesPassword }?.toByteArray()
             val saved = try {
                 session.saveLogin(
                     LoginInput(

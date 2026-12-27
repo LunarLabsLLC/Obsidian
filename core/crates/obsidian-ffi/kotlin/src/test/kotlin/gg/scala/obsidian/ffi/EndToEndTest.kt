@@ -169,11 +169,13 @@ class EndToEndTest {
         assertEquals(null, store.signInBehind())
         store.dismissSignInBehind()
         store.dismissUnfinishedDeviceRemoval()
+        assertEquals(emptyList(), store.unfinishedOrganizationHandovers(transport))
         store.lock()
         assertFailsWith<ObsidianException.Locked> { store.signInReplaced() }
         assertFailsWith<ObsidianException.Locked> { remove() }
         assertFailsWith<ObsidianException.Locked> { store.unfinishedDeviceRemoval() }
         assertFailsWith<ObsidianException.Locked> { store.signInBehind() }
+        assertFailsWith<ObsidianException.Locked> { store.unfinishedOrganizationHandovers(transport) }
     }
 
     @Test

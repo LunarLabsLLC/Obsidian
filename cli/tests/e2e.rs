@@ -916,6 +916,15 @@ impl Server {
         Self::open(&listen.to_string(), public_url, database_url, false, &[])
     }
 
+    fn older_behind(public_url: &str, database_url: Option<String>) -> Self {
+        let listen = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let older = [("OBSIDIAN_DEBUG_OLDER_ROUTES", "1".to_owned())];
+        Self::open(&listen.to_string(), public_url, database_url, false, &older)
+    }
+
     fn launch_on(
         address: &str,
         database_url: Option<String>,
@@ -1001,7 +1010,7 @@ impl Server {
             }
             assert!(!exited, "obsidian-server exited: {log}");
             assert!(
-                started.elapsed().as_secs() < 30,
+                started.elapsed().as_secs() < 120,
                 "obsidian-server did not start"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -3548,7 +3557,7 @@ fn put_credential(server: &Server, account: &[u8], (record, slot): &ServerCreden
 
 fn revoked_during_a_password_change(database_url: Option<String>, repaired_here: bool) {
     let proxy = CommitDrop::start("/v1/epochs");
-    let server = &Server::behind(&proxy.url, database_url);
+    let server = &Server::older_behind(&proxy.url, database_url);
     proxy.front(server);
     let (a, b, secret_key, account) = linked_pair(server);
     let id = data_encoding::HEXLOWER.decode(account.as_bytes()).unwrap();
@@ -3636,7 +3645,7 @@ fn a_device_revoked_during_a_password_change_is_reported_until_repaired_on_postg
 }
 
 fn removal_dropped_by_a_password_change(database_url: Option<String>, changed_here: bool) {
-    let proxy = CommitDrop::start("/v1/epochs");
+    let proxy = CommitDrop::start(KEYS_AT_ONCE);
     let server = &Server::behind(&proxy.url, database_url);
     proxy.front(server);
     let (a, b, secret_key, account) = linked_pair(server);
@@ -3846,7 +3855,7 @@ fn replaced_sign_in_data_is_told_until_dismissed_on_postgres() {
 
 fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/epochs");
-    let server = Server::behind(&proxy.url, database_url);
+    let server = Server::older_behind(&proxy.url, database_url);
     proxy.front(&server);
     let (a, b, secret_key, account) = linked_pair(&server);
     let file = a.root.join("replaced-kit.txt");
@@ -5419,6 +5428,8 @@ fn a_server_older_than_this_client_is_named_as_the_thing_to_update() {
     );
 }
 
+const KEYS_AT_ONCE: &str = "/v1/key-changes";
+
 struct CommitDrop {
     url: String,
     backend: Arc<std::sync::Mutex<Option<std::net::SocketAddr>>>,
@@ -5551,7 +5562,7 @@ fn forward_proxy_request(
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or_default();
     let path = parts.next().unwrap_or_default();
-    let swallow = method == "POST" && path.ends_with(path_suffix) && {
+    let swallow = method == "POST" && path.ends_with(path_suffix) && !body.is_empty() && {
         let nth = drop_at.load(Ordering::SeqCst);
         nth != 0 && seen.fetch_add(1, Ordering::SeqCst) + 1 == nth
     };

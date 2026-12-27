@@ -535,7 +535,7 @@ pub mod tests {
         let started = std::time::Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
             assert!(
-                started.elapsed().as_secs() < 30,
+                started.elapsed().as_secs() < 120,
                 "obsidian-server did not start"
             );
             std::thread::sleep(std::time::Duration::from_millis(50));

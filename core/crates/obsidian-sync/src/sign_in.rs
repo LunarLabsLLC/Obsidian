@@ -5,7 +5,7 @@ use obsidian_vault::{
 };
 use serde_bytes::ByteBuf;
 
-use crate::account_keys::AccountLogin;
+use crate::account_keys::{AccountLogin, NextCredential};
 use crate::auth::SignInIdentityRequest;
 use crate::cbor::encode;
 use crate::client::{Operation, exact_head};
@@ -103,11 +103,12 @@ impl<T: Transport> Session<T> {
         client: &mut Client,
         store: &mut VaultStore,
         login: &AccountLogin,
+        with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<(), SessionError> {
         let Some(stored) = login.finished.identity.as_deref() else {
             return Ok(());
         };
-        if self.resume_landing(client, store)? || store.holds_sign_in_identity(stored)? {
+        if self.resume_landing(client, store, with)? || store.holds_sign_in_identity(stored)? {
             return Ok(());
         }
         let known = store.epoch();

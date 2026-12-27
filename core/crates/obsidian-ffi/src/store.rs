@@ -1,6 +1,7 @@
 mod auth;
 mod hosted;
 mod items;
+mod organizations;
 mod pairing;
 mod releases;
 mod removal;
@@ -9,6 +10,7 @@ mod sync;
 
 pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
+pub use organizations::{HandoverState, OrganizationHandover};
 pub use pairing::{PairedAccount, PairingOffer, PairingScan, pairing_accept, pairing_offer};
 pub use security::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
@@ -639,6 +641,9 @@ impl ObsidianStore {
                 });
             let store = &mut session.store;
             let resumed = match (store.pending_linked_epoch()?, transport.as_deref()) {
+                (Some(_), _) if VaultStore::account_id(&self.path)?.is_some() => {
+                    Err(ObsidianError::MasterPasswordRequired)
+                }
                 (Some(_), Some(transport)) => self
                     .over_sync(store, transport, |sync, client, store| {
                         sync.resume_key_rotation(

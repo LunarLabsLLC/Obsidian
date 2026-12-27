@@ -47,6 +47,10 @@ final class FakeVault: Vault, @unchecked Sendable {
         self.created = created
     }
 
+    func savedPassword(_ itemId: String) -> String? {
+        syncGate.withLock { stored[itemId]?.password.map { String(decoding: $0, as: UTF8.self) } }
+    }
+
     func seed(_ titles: [String], vaultId: String = "vault-1") {
         for title in titles {
             _ = try? storeLogin(
@@ -201,13 +205,11 @@ final class FakeVault: Vault, @unchecked Sendable {
         guard let input = syncGate.withLock({ stored[itemId] }), input.vaultId == vaultId else {
             throw VaultSessionError.noValue
         }
-        return ItemView(
-            summary: summary(id: itemId, input: input),
-            fields: [
-                ItemFieldView(name: "username", kind: "text", concealed: false, value: input.username),
-                ItemFieldView(name: "password", kind: "password", concealed: true, value: nil),
-            ]
-        )
+        var fields = [ItemFieldView(name: "username", kind: "text", concealed: false, value: input.username)]
+        if input.password != nil {
+            fields.append(ItemFieldView(name: "password", kind: "password", concealed: true, value: nil))
+        }
+        return ItemView(summary: summary(id: itemId, input: input), fields: fields)
     }
 
     func value(vaultId: String, itemId: String, field: String) throws -> String {
@@ -252,7 +254,7 @@ final class FakeVault: Vault, @unchecked Sendable {
                 itemId: id,
                 title: input.title,
                 username: input.username,
-                password: input.password,
+                password: (input.password ?? stored[id]?.password).flatMap { $0.isEmpty ? nil : $0 },
                 website: input.website,
                 note: input.note
             )

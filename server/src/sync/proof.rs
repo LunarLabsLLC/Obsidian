@@ -3,7 +3,8 @@ use axum::extract::{Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use obsidian_account::AccountId;
-use obsidian_sync::{JTI_LEN, MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN};
+use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
+use obsidian_sync::{JTI_LEN, MAX_COMMIT_REQUEST_LEN};
 
 use super::error::SyncFailure;
 use crate::AppState;
@@ -41,7 +42,7 @@ pub async fn require_epoch_proof(
     request: Request,
     next: Next,
 ) -> Result<Response, SyncFailure> {
-    verified(state, request, next, MAX_EPOCH_REQUEST_LEN, true).await
+    verified(state, request, next, MAX_KEY_CHANGE_REQUEST_LEN, true).await
 }
 
 async fn verified(

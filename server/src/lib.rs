@@ -16,6 +16,8 @@ pub mod sync;
 
 pub const VERSION: &str = env!("OBSIDIAN_BUILD_VERSION");
 
+#[cfg(debug_assertions)]
+pub use api::older_router;
 pub use api::router;
 pub use config::{Config, ConfigError, OperatorApiConfig, SignupMode};
 pub use operator::router as operator_router;

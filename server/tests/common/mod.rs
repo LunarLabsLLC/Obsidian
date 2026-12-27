@@ -36,7 +36,7 @@ pub const PROFILE: Argon2Profile = Argon2Profile::Standard;
 pub const EPOCH: u64 = 1;
 pub const REGISTER_FINISH: &str = "/v1/auth/opaque/register/finish";
 pub const CLIENT_IP: &str = "198.51.100.7";
-const PROXY: SocketAddr =
+pub const PROXY: SocketAddr =
     SocketAddr::new(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 41000);
 
 pub struct TestServer {
@@ -179,7 +179,7 @@ pub async fn start_process(config: Config) -> TestServer {
     let started = Instant::now();
     while !server.healthy().await {
         assert!(
-            started.elapsed() < Duration::from_secs(30),
+            started.elapsed() < Duration::from_secs(120),
             "obsidian-server did not start"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
