@@ -1,5 +1,5 @@
 use super::crossing_changes::{everything, second_vault};
-use super::epochs::reopen;
+use super::epochs::{reopen, rotate_keys};
 use super::lost_replies::push_without_reply;
 use super::*;
 
@@ -165,7 +165,7 @@ fn a_folder_deleted_on_both_devices_stays_deleted() {
     assert_eq!(everything(&a), everything(&b));
 }
 
-const ON_TOP: [(&str, Step, Step, Step, Check); 5] = [
+const ON_TOP: [(&str, Step, Step, Step, Check); 6] = [
     (
         "title changed back",
         |device, item| rename(device, item, "sent"),
@@ -213,31 +213,70 @@ const ON_TOP: [(&str, Step, Step, Step, Check); 5] = [
             assert!(favourite(device, item), "{case}");
         },
     ),
+    (
+        "deleted here and changed back there",
+        |device, item| rename(device, item, "sent"),
+        delete,
+        |device, item| {
+            favour(device, item, true);
+            favour(device, item, false);
+        },
+        |device, item, case| assert!(device.store.item(device.vault, item).is_err(), "{case}"),
+    ),
 ];
 
-fn edits_on_top_merge(h: &Harness) {
+type Ending = fn(&mut Session<Wire<'_>>, &mut Device, &mut Device);
+
+const ENDINGS: [(&str, Ending); 4] = [
+    ("synced", |_, _, _| {}),
+    ("reopened", |_, a, _| reopen(a)),
+    ("keys changed there", |session, _, b| {
+        rotate_keys(session, b)
+    }),
+    ("keys changed here", |session, a, _| rotate_keys(session, a)),
+];
+
+fn edits_on_top_merge(h: &Harness, pulled: bool, new: bool) {
     let (mut session, mut a, mut b) = two_devices(h);
-    for (name, sent, later, peer, check) in ON_TOP {
-        let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
-        sync(&mut session, &mut a).unwrap();
-        sent(&mut a, item);
-        push_without_reply(&mut session, &mut a);
-        later(&mut a, item);
-        add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
-        session.pull(&mut a.client, &mut a.store).unwrap();
-        sync(&mut session, &mut b).unwrap();
-        peer(&mut b, item);
-        sync(&mut session, &mut b).unwrap();
-        sync(&mut session, &mut a).unwrap();
-        sync(&mut session, &mut b).unwrap();
-        assert_eq!(everything(&a), everything(&b), "{name}");
-        check(&a, item, name);
+    for (ending, end) in ENDINGS {
+        for (name, sent, later, peer, check) in ON_TOP {
+            let context = format!("{name}, {ending}, pulled {pulled}, new {new}");
+            let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+            if !new {
+                sync(&mut session, &mut a).unwrap();
+            }
+            sent(&mut a, item);
+            push_without_reply(&mut session, &mut a);
+            later(&mut a, item);
+            add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+            if pulled {
+                session.pull(&mut a.client, &mut a.store).unwrap();
+            }
+            sync(&mut session, &mut b).unwrap();
+            peer(&mut b, item);
+            sync(&mut session, &mut b).unwrap();
+            end(&mut session, &mut a, &mut b);
+            sync(&mut session, &mut a).unwrap();
+            sync(&mut session, &mut b).unwrap();
+            assert_eq!(everything(&a), everything(&b), "{context}");
+            check(&a, item, &context);
+        }
     }
 }
 
 #[test]
 fn an_edit_elsewhere_on_top_of_a_sent_one_merges_with_the_later_change() {
-    on_both(edits_on_top_merge);
+    on_both(|h| edits_on_top_merge(h, true, false));
+}
+
+#[test]
+fn an_edit_elsewhere_that_arrives_with_the_sent_one_merges_with_the_later_change() {
+    on_both(|h| edits_on_top_merge(h, false, false));
+}
+
+#[test]
+fn an_edit_elsewhere_of_an_item_never_confirmed_merges_with_the_later_change() {
+    on_both(|h| edits_on_top_merge(h, false, true));
 }
 
 fn items_moved_back_stay(h: &Harness) {

@@ -119,6 +119,28 @@ impl VaultMeta {
 pub(crate) struct OutboxItem {
     pub(crate) base: Option<LiveRecord>,
     pub(crate) local: Presence,
+    pub(crate) sent: Sent,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct Sent {
+    pub(crate) version: Option<u64>,
+    pub(crate) copy: Option<LiveRecord>,
+}
+
+impl OutboxItem {
+    pub(crate) fn sent_before_edit(&self) -> Sent {
+        let copy = match &self.local {
+            Presence::Live(local) if Some(local.version) == self.sent.version => {
+                Some((**local).clone())
+            }
+            _ => self.sent.copy.clone(),
+        };
+        Sent {
+            version: self.sent.version,
+            copy,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -605,8 +627,20 @@ pub(crate) fn stamp_edit(
 }
 
 pub(crate) fn vault_outbox_to_cbor(outbox: &VaultOutbox) -> Result<Zeroizing<Vec<u8>>, VaultError> {
-    let bytes = encode_secret(&WireVaultOutbox::from_outbox(outbox), 0);
-    if bytes.len() > OUTBOX_LIMIT {
+    outbox_within(outbox, OUTBOX_LIMIT)
+}
+
+fn outbox_within(outbox: &VaultOutbox, limit: usize) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let mut wire = WireVaultOutbox::from_outbox(outbox);
+    let mut bytes = encode_secret(&wire, 0);
+    if bytes.len() > limit {
+        for item in &mut wire.items {
+            item.sent = None;
+            item.sent_version = None;
+        }
+        bytes = encode_secret(&wire, 0);
+    }
+    if bytes.len() > limit {
         return Err(VaultError::TooLarge);
     }
     Ok(bytes)
@@ -633,6 +667,10 @@ struct WireItem {
     item: ByteArray<ID_LEN>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local: Option<WireLive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent: Option<WireLive>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_version: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -766,6 +804,8 @@ impl WireItem {
             deleted: local.is_none(),
             item: ByteArray::new(item.0),
             local,
+            sent: slot.sent.copy.as_ref().map(WireLive::from_live),
+            sent_version: slot.sent.version,
         }
     }
 
@@ -780,6 +820,10 @@ impl WireItem {
             OutboxItem {
                 base: self.base.map(WireLive::into_live).transpose()?,
                 local,
+                sent: Sent {
+                    version: self.sent_version,
+                    copy: self.sent.map(WireLive::into_live).transpose()?,
+                },
             },
         ))
     }
@@ -1062,6 +1106,7 @@ mod tests {
                 OutboxItem {
                     base: base.cloned(),
                     local: local.clone(),
+                    sent: Sent::default(),
                 },
             )]),
             &remote
@@ -1277,6 +1322,7 @@ mod tests {
                 OutboxItem {
                     base: None,
                     local: Presence::Live(Box::new(live)),
+                    sent: Sent::default(),
                 },
             )]),
             meta: None,
@@ -1393,6 +1439,7 @@ mod tests {
                 OutboxItem {
                     base: Some(local.clone()),
                     local: Presence::Live(Box::new(local.clone())),
+                    sent: Sent::default(),
                 },
             )]),
             meta: None,
@@ -1473,6 +1520,7 @@ mod tests {
                     OutboxItem {
                         base: Some(entry("GitHub", hlc(10, 1))),
                         local: Presence::Live(Box::new(edited)),
+                        sent: Sent::default(),
                     },
                 ),
                 (
@@ -1480,6 +1528,7 @@ mod tests {
                     OutboxItem {
                         base: None,
                         local: Presence::Deleted,
+                        sent: Sent::default(),
                     },
                 ),
             ]),
@@ -1491,6 +1540,42 @@ mod tests {
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
+    }
+
+    #[test]
+    fn the_outbox_gives_up_sent_copies_before_it_refuses_an_edit() {
+        let mut sent = entry("Sent", hlc(20, 1));
+        sent.version = 2;
+        let mut later = entry("Later", hlc(30, 1));
+        later.version = 3;
+        let mut outbox = VaultOutbox {
+            items: BTreeMap::from([(
+                FIRST,
+                OutboxItem {
+                    base: Some(entry("Base", hlc(10, 1))),
+                    local: Presence::Live(Box::new(later)),
+                    sent: Sent {
+                        version: Some(2),
+                        copy: Some(sent),
+                    },
+                },
+            )]),
+            meta: None,
+            delete_vault: false,
+        };
+        let full = vault_outbox_to_cbor(&outbox).unwrap();
+        assert_eq!(vault_outbox_from_cbor(&full).unwrap(), outbox);
+        assert_eq!(outbox_within(&outbox, full.len()).unwrap(), full);
+        let reduced = outbox_within(&outbox, full.len() - 1).unwrap();
+        outbox.items.get_mut(&FIRST).unwrap().sent = Sent::default();
+        assert_eq!(vault_outbox_from_cbor(&reduced).unwrap(), outbox);
+        assert_eq!(vault_outbox_to_cbor(&outbox).unwrap(), reduced);
+        assert!(full.len() < 2 * reduced.len());
+        assert!(outbox_within(&outbox, reduced.len()).is_ok());
+        assert_eq!(
+            outbox_within(&outbox, reduced.len() - 1),
+            Err(VaultError::TooLarge)
+        );
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -1636,6 +1721,7 @@ mod tests {
                     OutboxItem {
                         base: base_entry,
                         local,
+                        sent: Sent::default(),
                     },
                 )
             })

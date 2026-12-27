@@ -614,6 +614,7 @@ impl<T: Transport> Session<T> {
                 }
                 client.accept_upload(&mut push, &request, &response.body)?;
             }
+            store.mark_sent(vault)?;
             let request = push.request().ok_or(SyncError::InvalidField)?;
             let response = self.send(HttpRequest::from_client(request))?;
             if SyncErrorBody::is_maintenance_response(response.status, &response.body) {

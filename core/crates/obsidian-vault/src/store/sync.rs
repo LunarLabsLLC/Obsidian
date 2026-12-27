@@ -1593,15 +1593,7 @@ impl VaultStore {
         }
         db::put_slot(&tx, SYNC_SLOT, bytes)?;
         db::put_authenticated_time(&tx, authenticated)?;
-        account.generation = next_position(account.generation)?;
-        account.slots = slot_digests(&tx)?;
-        let sealed = account.seal(&self.user_key, self.store)?;
-        db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
-        self.announce_anchor(
-            self.anchored_position(),
-            account.generation,
-            &sha256(&sealed),
-        )?;
+        let sealed = self.put_account(&tx, &mut account)?;
         tx.commit()?;
         self.account = account;
         self.account_slot = Some(sealed);
@@ -1794,6 +1786,15 @@ impl VaultStore {
                 && outbox.items.contains_key(item)
             {
                 let edited = outbox.items.get_mut(item).ok_or(VaultError::NotFound)?;
+                let confirmed = landed.get(item).copied();
+                if let Some(sent) = edited
+                    .sent
+                    .copy
+                    .take_if(|sent| confirmed == Some(sent.version))
+                {
+                    edited.base = Some(sent);
+                    continue;
+                }
                 let kept = edited.base.as_ref().map(|kept| kept.version);
                 match before.map(|record| record.row(id)).transpose()?.flatten() {
                     None => edited.base = None,
