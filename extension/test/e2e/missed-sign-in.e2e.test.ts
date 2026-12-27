@@ -235,9 +235,14 @@ for (const name of browsers) {
       await page.click("#plain");
       const settings = await driver.extension("settings.html");
       await settings.waitForSelector("#offer");
-      await settings.click("#offer");
+      const switched = async (announced: string) => {
+        await settings.click("#offer");
+        const live = () => settings.evaluate<string>("document.getElementById('live')?.textContent ?? ''");
+        expect(await until(live, (text) => text === announced)).toBe(announced);
+      };
+      await switched("Save prompts off");
       expect(await said(page)).toBeNull();
-      await settings.click("#offer");
+      await switched("Save prompts on");
       expect(await said(page)).toBe(MISSED);
       await settings.close();
       await page.close();
