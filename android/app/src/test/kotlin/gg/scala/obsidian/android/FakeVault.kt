@@ -45,6 +45,7 @@ class FakeVault(
             field = value
         }
     var catalog = listOf(VaultView(VAULT, "Personal", true))
+    var name: String? = null
     var readOnlyVaults = emptySet<String>()
     var queries = mutableListOf<String?>()
     val itemReads = mutableListOf<String>()
@@ -182,6 +183,8 @@ class FakeVault(
     override fun personalVault(): String = VAULT
 
     override fun vaults(): List<VaultView> = catalog
+
+    override fun accountName(): String? = name
 
     override fun items(query: String?): List<ItemSummary> {
         queries += query

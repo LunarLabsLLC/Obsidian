@@ -768,6 +768,23 @@ for (const name of browsers) {
       const child = await page.frame(`evil.test:${server.port}/login`);
       await child.waitForSelector("#u");
       const popup = await popupOn(page);
+      await popup.evaluate<void>(
+        `(() => {
+          const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+          chrome.runtime.sendMessage = async (message) => {
+            const answer = await send(message);
+            if (message.kind !== "popup:list") return answer;
+            chrome.runtime.sendMessage = send;
+            await new Promise((release) => { window.releaseList = release; });
+            return answer;
+          };
+          document.querySelector("[role=searchbox]").dispatchEvent(new Event("input", { bubbles: true }));
+        })()`,
+      );
+      await until(
+        () => popup.evaluate<string>("typeof window.releaseList"),
+        (type) => type === "function",
+      );
       await popup.evaluate(
         `[...document.querySelectorAll(".popup-row")].find((el) => el.querySelector(".row__title").textContent === ${JSON.stringify(BANK.title)}).querySelector("button[aria-label='Open details']").click()`,
       );
@@ -775,6 +792,7 @@ for (const name of browsers) {
       expect(await popup.evaluate<number>("document.querySelectorAll('#unfilled').length")).toBe(0);
       await popup.evaluate("(() => { const fill = document.querySelector('.popup__fill .btn--primary'); fill.focus(); fill.click(); })()");
       await popup.waitForSelector("#unfilled");
+      await popup.evaluate<void>("window.releaseList()");
       expect(
         await popup.evaluate<{ text: string; after: boolean; focus: boolean }>(
           `(() => { const note = document.getElementById("unfilled"); const fill = document.querySelector(".popup__fill .btn--primary"); return { text: note.textContent, after: fill.nextElementSibling === note, focus: document.activeElement === fill }; })()`,

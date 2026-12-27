@@ -159,6 +159,7 @@ async function fill(item: Candidate): Promise<boolean> {
   const done = await ask<boolean>({ kind: "popup:fill", vault: item.vault, id: item.id });
   if (done) window.close();
   else {
+    document.getElementById("unfilled")?.remove();
     S.unfilled = item;
     announce(unfilledNote(item));
   }
@@ -166,7 +167,6 @@ async function fill(item: Candidate): Promise<boolean> {
 }
 
 function unfilledNotice(item: Candidate, listed: boolean): HTMLElement {
-  document.getElementById("unfilled")?.remove();
   return h(
     "div",
     { id: "unfilled", class: `banner status--warning${listed ? " popup__notice" : ""}`, role: "note" },

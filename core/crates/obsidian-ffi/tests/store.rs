@@ -3844,6 +3844,7 @@ fn reads_during_a_released_write_are_served_from_the_snapshot() {
                 .rename_vault(probed.clone(), "Renamed".to_owned())
                 .err(),
             probe.create_backup().err(),
+            probe.account_name(),
         ));
         Err(SyncTransportError::Failed)
     }));
@@ -3852,7 +3853,9 @@ fn reads_during_a_released_write_are_served_from_the_snapshot() {
             .turn_on_sync(SYNC_SERVER.to_owned(), None, transport)
             .is_err()
     );
-    let (vaults, folders, status, missing, rename, backup) = during.lock().unwrap().take().unwrap();
+    let (vaults, folders, status, missing, rename, backup, account_name) =
+        during.lock().unwrap().take().unwrap();
+    assert_eq!(account_name, Ok(None));
     assert_eq!(vaults.unwrap(), expected_vaults);
     assert_eq!(folders.unwrap(), expected_folders);
     assert_eq!(status.unwrap().account_id, expected_account);

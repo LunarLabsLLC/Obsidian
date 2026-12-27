@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RESTORE_LINKED
+import gg.scala.obsidian.android.ui.component.AccountRow
 import gg.scala.obsidian.android.ui.component.Divider
 import gg.scala.obsidian.android.ui.component.Heading
 import gg.scala.obsidian.android.ui.component.Label
@@ -80,6 +81,7 @@ fun SettingsScreen(
         onBack = onBack,
         note = "This vault is on this device only.".takeIf { state.restoreOffered == true },
     ) {
+        state.accountName?.let { AccountRow(it) }
         NavRow(R.drawable.ic_theme_system, "Appearance", { choosingAppearance = true })
         NavRow(R.drawable.ic_nav_security, "Security check", onSecurity, divided = true)
         Divider()
