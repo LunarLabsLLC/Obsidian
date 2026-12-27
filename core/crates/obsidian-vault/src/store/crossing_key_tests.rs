@@ -1,0 +1,219 @@
+use super::epoch::Artifacts;
+use super::rebase_folder_tests::{Folders, Synced, receipt, synced};
+use super::tests::{Fixture, fixture};
+use super::*;
+
+const PASSWORD: &[u8] = b"correct horse battery";
+
+struct Crossing {
+    store: VaultStore,
+    peer: VaultStore,
+    own: Artifacts,
+    key: obsidian_crypto::SigningKey,
+    now: u64,
+    folders: Folders,
+    _fixture: Fixture,
+}
+
+fn rotation() -> Rotation<'static> {
+    Rotation {
+        recovery: RotationRecovery::None,
+        device_key: None,
+        password: Some(RotationPassword::Current(PASSWORD)),
+    }
+}
+
+fn own_change_finished() -> Crossing {
+    let fixture = fixture();
+    let (
+        Synced {
+            mut store,
+            mut remote,
+            key,
+            now,
+        },
+        folders,
+    ) = synced(&fixture.path);
+    let state = store.sync_checkpoint().unwrap();
+    store
+        .prepare_linked_epoch(&state, rotation(), None, None)
+        .unwrap();
+    let pending = store.pending_linked_epoch().unwrap().unwrap();
+    let own = Artifacts {
+        entries: pending.entries().to_vec(),
+        blobs: Vec::new(),
+        recovery: None,
+        sign_in: None,
+        vaults: pending
+            .vaults()
+            .iter()
+            .map(|staged| super::epoch::StagedVault {
+                vault: staged.vault,
+                commit: staged.commit.clone(),
+                records: staged.records.clone(),
+            })
+            .collect(),
+        pending_recovery: None,
+    };
+    store.complete_linked_epoch(rotation()).unwrap();
+    let path = fixture.path.with_file_name("replacing.sqlite");
+    std::fs::copy(&fixture.path, &path).unwrap();
+    let mut peer = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    peer.device = remote.device;
+    peer.identity = None;
+    std::mem::swap(&mut peer.signer, &mut remote.signer);
+    Crossing {
+        store,
+        peer,
+        own,
+        key,
+        now,
+        folders,
+        _fixture: fixture,
+    }
+}
+
+impl Crossing {
+    fn replaced_keys(&self, altered: Option<ItemId>) -> Artifacts {
+        let (peer, id) = (&self.peer, self.folders.id);
+        let state = &peer.vaults[&id];
+        peer.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
+        if let Some(item) = altered {
+            let (bytes, version, key) = match state.folders.get(&item) {
+                Some(folder) => {
+                    let mut value = folder.value.clone();
+                    value.set_name("Altered".into()).unwrap();
+                    (value.to_cbor(), folder.version, &folder.key)
+                }
+                None => {
+                    let entry = &state.entries[&item];
+                    let mut value = entry.value.duplicate().unwrap();
+                    value
+                        .apply(RecordEdit::Tags(vec!["altered".into()]), value.updated())
+                        .unwrap();
+                    (value.to_cbor().unwrap().to_vec(), entry.version, &entry.key)
+                }
+            };
+            db::put_record(
+                &peer.connection,
+                &RecordContext {
+                    vault_id: id,
+                    item_id: item,
+                    item_version: version,
+                },
+                &state.key,
+                key,
+                &bytes,
+            )
+            .unwrap();
+        }
+        let seals = peer.rotation_seals(&rotation()).unwrap();
+        let staged = peer.stage_epoch(&seals, peer.epoch() + 1, &BTreeSet::new(), None);
+        peer.connection.execute_batch("ROLLBACK").unwrap();
+        staged.unwrap().1
+    }
+
+    fn receive(&mut self, replaced: &Artifacts) -> Result<(), VaultError> {
+        let id = self.folders.id;
+        let mut candidate = self.store.sync_checkpoint()?;
+        candidate.receive_registry(&[&self.own.entries[..], &replaced.entries[..]].concat())?;
+        let (_, blob) = replaced
+            .blobs
+            .iter()
+            .find(|(device, _)| *device == self.store.device)
+            .unwrap();
+        candidate.receive_epoch_blob(blob.clone(), None)?;
+        let staged = |keys: &Artifacts| {
+            let staged = keys
+                .vaults
+                .iter()
+                .find(|staged| staged.vault == id)
+                .unwrap();
+            (staged.commit.clone(), staged.records.clone())
+        };
+        let (commit, records) = staged(replaced);
+        candidate.receive_vault(id, &[staged(&self.own).0, commit], records)?;
+        self.now += 1;
+        let pulled = receipt(&self.key, &candidate, self.now, &[id]);
+        self.store
+            .persist_sync(&mut candidate, &pulled, SyncScope::Pull)
+    }
+
+    fn tags(&self, item: ItemId) -> Option<Vec<String>> {
+        let entry = self.store.item(self.folders.id, item).ok()?;
+        Some(entry.tags().to_vec())
+    }
+}
+
+fn tagged(crossing: &mut Crossing, item: ItemId) {
+    crossing
+        .store
+        .edit_item(
+            crossing.folders.id,
+            item,
+            RecordEdit::Tags(vec!["local".into()]),
+        )
+        .unwrap();
+}
+
+fn deleted(crossing: &mut Crossing, item: ItemId) {
+    let id = crossing.folders.id;
+    crossing.store.trash_item(id, item).unwrap();
+    crossing.store.delete_forever(id, item).unwrap();
+}
+
+type Local = fn(&mut Crossing, ItemId);
+
+#[test]
+fn a_key_change_that_alters_an_item_after_an_own_one_is_refused_and_the_honest_one_still_lands() {
+    let cases: [(Local, Option<Vec<String>>); 3] = [
+        (|_, _| {}, Some(Vec::new())),
+        (tagged, Some(vec!["local".into()])),
+        (deleted, None),
+    ];
+    for (case, (change, expected)) in cases.into_iter().enumerate() {
+        for altered_elsewhere in [false, true] {
+            let mut crossing = own_change_finished();
+            let (entry, spare) = (crossing.folders.entry, crossing.folders.spare);
+            change(&mut crossing, entry);
+            let altered = if altered_elsewhere { spare } else { entry };
+            let forged = crossing.replaced_keys(Some(altered));
+            let before = std::fs::read(&crossing._fixture.path).unwrap();
+            assert_eq!(
+                crossing.receive(&forged),
+                Err(VaultError::Tampered),
+                "{case} {altered_elsewhere}"
+            );
+            assert_eq!(std::fs::read(&crossing._fixture.path).unwrap(), before);
+            assert_eq!(crossing.tags(entry), expected);
+
+            let honest = crossing.replaced_keys(None);
+            assert_eq!(crossing.receive(&honest), Ok(()), "{case}");
+            assert_eq!(crossing.store.epoch(), crossing.peer.epoch() + 1);
+            assert_eq!(crossing.tags(entry), expected);
+            assert_eq!(crossing.tags(spare), Some(Vec::new()));
+        }
+    }
+}
+
+#[test]
+fn a_key_change_that_alters_a_folder_after_an_own_one_is_refused() {
+    let cases: [Local; 3] = [
+        |_, _| {},
+        |crossing, folder| {
+            let id = crossing.folders.id;
+            crossing.store.rename_folder(id, folder, "Local").unwrap();
+        },
+        |crossing, folder| {
+            let id = crossing.folders.id;
+            crossing.store.delete_folder(id, folder).unwrap();
+        },
+    ];
+    for change in cases {
+        let mut crossing = own_change_finished();
+        let folder = crossing.folders.work;
+        change(&mut crossing, folder);
+        let forged = crossing.replaced_keys(Some(folder));
+        assert_eq!(crossing.receive(&forged), Err(VaultError::Tampered));
+    }
+}

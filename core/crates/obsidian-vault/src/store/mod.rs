@@ -3884,6 +3884,9 @@ fn password_identity_slot(
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod crossing_key_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod outbox_binding_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

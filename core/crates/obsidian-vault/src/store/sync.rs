@@ -1639,9 +1639,6 @@ impl VaultStore {
                 }
             }
         }
-        if let Some(pinned) = base.vaults.get(&id) {
-            self.verify_received_rekeys(pinned, vault, commits, &remote.key, previous)?;
-        }
         let Some(pinned) = base.vaults.get(&id) else {
             return Ok(SyncInstall {
                 base: None,
@@ -1656,6 +1653,7 @@ impl VaultStore {
         let mut remote_records = BTreeMap::new();
         let pin = pinned.head.header().seq;
         let local = &local.vaults[&id];
+        self.verify_received_rekeys((pinned, local, vault), commits, &remote, previous)?;
         if local.head != pinned.head {
             let previous = previous.ok_or(VaultError::NotFound)?;
             let unsent = &history[prefix.len()..];
@@ -1712,12 +1710,16 @@ impl VaultStore {
         let mut changes = Vec::new();
         let mut folders: BTreeSet<_> = target.folders.keys().copied().collect();
         let mut outbox = self.outbox.get(&id).cloned().unwrap_or_default();
+        let version =
+            |vault: &SyncVault, item: &ItemId| vault.records.get(item).map(|record| record.version);
         outbox
             .items
-            .retain(|item, _| base.records.get(item) != local.records.get(item));
+            .retain(|item, _| version(base, item) != version(local, item));
         for (item, record) in &local.records {
             let before = base.records.get(item);
-            if before == Some(record) || remote.records.get(item) == Some(record) {
+            if version(base, item) == Some(record.version)
+                || remote.records.get(item) == Some(record)
+            {
                 outbox.items.remove(item);
                 continue;
             }
