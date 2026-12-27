@@ -474,7 +474,7 @@ impl VaultStore {
             _ if account_store => return Err(VaultError::CredentialRequired),
             Some(RotationPassword::Account(_)) => return Err(VaultError::NotFound),
             Some(RotationPassword::Current(password)) => {
-                self.check_password(password)?;
+                self.reauthenticated(&Unlock::Password(password))?;
                 (Some(password), false, self.argon2, None)
             }
             Some(RotationPassword::New(password, profile)) => {
@@ -523,18 +523,6 @@ impl VaultStore {
             Ok(())
         } else {
             Err(VaultError::UnknownSigner)
-        }
-    }
-
-    fn check_password(&self, password: &[u8]) -> Result<(), VaultError> {
-        let slot = db::slot(&self.connection, PASSWORD_SLOT)?
-            .ok_or(VaultError::Crypto(CryptoError::Decrypt))?;
-        let (user_key, _) =
-            PasswordSlot::from_cbor(&slot)?.open_deriving(password, PasswordTarget::UserKey)?;
-        if user_key.user_key_id() == self.user_key.user_key_id() {
-            Ok(())
-        } else {
-            Err(VaultError::Crypto(CryptoError::Decrypt))
         }
     }
 
