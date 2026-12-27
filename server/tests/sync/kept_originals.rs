@@ -1,6 +1,6 @@
 use super::crossing_changes::{everything, second_vault};
 use super::epochs::{reopen, rotate_keys};
-use super::late_pushes::hold_push;
+use super::late_pushes::{arrive, hold_push};
 use super::lost_replies::push_without_reply;
 use super::*;
 
@@ -272,7 +272,7 @@ fn edits_on_top_merge(h: &Harness, arrival: Arrival, pulled: bool, new: bool) {
                 session.pull(&mut a.client, &mut a.store).unwrap();
             }
             if let Some(held) = held {
-                assert_eq!(session.send(held).unwrap().status, 200, "{context}");
+                assert_eq!(arrive(&mut session, &a, &held), 200, "{context}");
             }
             sync(&mut session, &mut b).unwrap();
             peer(&mut b, item);
@@ -353,7 +353,7 @@ fn undone_there_stays_undone(h: &Harness, arrival: Arrival) {
         add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
         if let Some(held) = held {
             session.pull(&mut a.client, &mut a.store).unwrap();
-            assert_eq!(session.send(held).unwrap().status, 200, "{name}");
+            assert_eq!(arrive(&mut session, &a, &held), 200, "{name}");
         }
         sync(&mut session, &mut b).unwrap();
         undone(&mut b, item);

@@ -1,5 +1,5 @@
 use super::epochs::{lose_key_change_answer, reopen, rotate_keys, rotation};
-use super::late_pushes::hold_push;
+use super::late_pushes::{arrive, hold_push};
 use super::lost_replies::push_without_reply;
 use super::*;
 use obsidian_vault::VaultIcon;
@@ -286,7 +286,7 @@ fn cross(h: &Harness, seed: u64, actions: usize) {
             }
             (20 | 21, Some(item)) => {
                 rename(device, item, &format!("sent{step}"));
-                late.push(hold_push(&mut session, device));
+                late.push((side, hold_push(&mut session, device)));
                 if dice.roll(2) == 0 {
                     rename(device, item, &format!("later{step}"));
                     add_entry(device, &format!("more{step}"), "JBSWY3DPEHPK3PXP");
@@ -301,8 +301,9 @@ fn cross(h: &Harness, seed: u64, actions: usize) {
                 }
             }
             (22 | 23, _) if !late.is_empty() => {
-                let held = late.swap_remove(dice.roll(late.len()));
-                assert!(session.send(held).unwrap().status < 500, "{context}");
+                let (from, held) = late.swap_remove(dice.roll(late.len()));
+                let from = if from == side { &*device } else { &*other };
+                assert!(arrive(&mut session, from, &held) < 500, "{context}");
             }
             _ => sync(&mut session, device).expect(&context),
         }
@@ -311,8 +312,11 @@ fn cross(h: &Harness, seed: u64, actions: usize) {
         }
     }
     let context = format!("seed {seed} {log:?}");
-    for held in late {
-        assert!(session.send(held).unwrap().status < 500, "{context}");
+    for (from, held) in late {
+        assert!(
+            arrive(&mut session, &devices[from], &held) < 500,
+            "{context}"
+        );
     }
     for side in [0, 1, 0, 1] {
         let device = &mut devices[side];

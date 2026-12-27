@@ -51,8 +51,22 @@ pub fn hold_push(session: &mut Session<Wire<'_>>, device: &mut Device) -> HttpRe
     held
 }
 
-fn arrive(session: &mut Session<Wire<'_>>, held: &HttpRequest) -> u16 {
-    session.send(held.clone()).unwrap().status
+pub fn arrive(session: &mut Session<Wire<'_>>, device: &Device, held: &HttpRequest) -> u16 {
+    let (_, header) = held
+        .headers
+        .iter()
+        .find(|(n, _)| *n == PROOF_HEADER)
+        .unwrap();
+    let signed_by = RequestProof::from_header(header).unwrap().device();
+    if signed_by != device.store.device_id() {
+        let status = session.send(held.clone()).unwrap().status;
+        assert_eq!(status, 401);
+        return status;
+    }
+    session
+        .send(signed_again(&device.store, held))
+        .unwrap()
+        .status
 }
 
 fn titled(device: &Device, title: &str) -> Option<ItemId> {
@@ -152,14 +166,14 @@ fn late_pushes_merge(h: &Harness, arrives: Arrives) {
             }
             match arrives {
                 Arrives::BeforeThePull | Arrives::AfterThePull => {
-                    assert_eq!(arrive(&mut session, &held), 200, "{context}");
+                    assert_eq!(arrive(&mut session, &a, &held), 200, "{context}");
                 }
                 Arrives::AfterALostRepeat => {
                     let repeat = hold_push(&mut session, &mut a);
                     step(&mut a);
                     assert_eq!(commit(&repeat), commit(&held), "{context}");
-                    assert_eq!(arrive(&mut session, &repeat), 200, "{context}");
-                    assert_ne!(arrive(&mut session, &held), 200, "{context}");
+                    assert_eq!(arrive(&mut session, &a, &repeat), 200, "{context}");
+                    assert_ne!(arrive(&mut session, &a, &held), 200, "{context}");
                 }
                 Arrives::AfterTheRepeat => {}
             }
@@ -170,7 +184,7 @@ fn late_pushes_merge(h: &Harness, arrives: Arrives) {
             }
             assert_eq!(sync(&mut session, &mut a), Ok(()), "{context}");
             if arrives == Arrives::AfterTheRepeat {
-                assert_ne!(arrive(&mut session, &held), 200, "{context}");
+                assert_ne!(arrive(&mut session, &a, &held), 200, "{context}");
             }
             step(&mut a);
             assert_eq!(sync(&mut session, &mut a), Ok(()), "{context}");
@@ -218,7 +232,7 @@ fn many_edits_without_a_connection_wait_behind_the_first_push() {
         for repeat in &pushes {
             assert_eq!(commit(repeat), commit(&pushes[0]));
         }
-        assert_eq!(arrive(&mut session, &pushes[2]), 200);
+        assert_eq!(arrive(&mut session, &a, &pushes[2]), 200);
         sync(&mut session, &mut a).unwrap();
         sync(&mut session, &mut b).unwrap();
         assert_eq!(everything(&a), everything(&b));
@@ -337,7 +351,7 @@ fn an_answer_that_settles_nothing_leads_to_the_same_push_again() {
             reopen(&mut devices[0]);
         }
         session.transport.intercept = None;
-        assert_eq!(arrive(&mut session, &held), 200, "{status}");
+        assert_eq!(arrive(&mut session, &devices[0], &held), 200, "{status}");
         assert_later(&mut session, &mut devices, item);
     }
 }
@@ -376,7 +390,7 @@ fn a_push_whose_repeat_was_refused_is_still_recognized_when_it_arrives() {
         let h = Harness::sqlite();
         let (mut session, mut devices, item, held) = sent_and_changed(&h);
         refuse_the_repeat(&mut session, &mut devices[0], &held, answer);
-        assert_eq!(arrive(&mut session, &held), 200);
+        assert_eq!(arrive(&mut session, &devices[0], &held), 200);
         assert_later(&mut session, &mut devices, item);
     }
 }
@@ -406,7 +420,7 @@ fn a_large_push_is_awaited_as_long_as_the_server_may_still_accept_it() {
         sent_at(device, &sent, &[sent.until - ago]);
         let answer = (400, Some(SyncErrorCode::InvalidRequest));
         refuse_the_repeat(&mut session, device, &held, answer);
-        assert_eq!(arrive(&mut session, &held), 200, "{ago}");
+        assert_eq!(arrive(&mut session, device, &held), 200, "{ago}");
         assert_later(&mut session, &mut devices, item);
     }
 }
@@ -432,7 +446,7 @@ fn a_refused_repeat_blocks_later_edits_only_until_the_push_has_expired() {
         let device = &mut devices[0];
         device.store.mark_refused(device.vault, Some(0)).unwrap();
         assert_later(&mut session, &mut devices, item);
-        assert_ne!(arrive(&mut session, &held), 200);
+        assert_ne!(arrive(&mut session, &devices[0], &held), 200);
         assert_later(&mut session, &mut devices, item);
     }
 }
@@ -453,7 +467,7 @@ fn a_push_that_is_never_answered_is_not_repeated_for_ever() {
     assert_eq!(sync(&mut session, device), Err(SessionError::Contended));
     device.store.mark_refused(device.vault, Some(0)).unwrap();
     assert_later(&mut session, &mut devices, item);
-    assert_ne!(arrive(&mut session, &held), 200);
+    assert_ne!(arrive(&mut session, &devices[0], &held), 200);
 }
 
 #[test]
@@ -505,7 +519,7 @@ fn a_vault_deleted_elsewhere_ends_the_wait_for_its_push() {
             .delete_vault(&mut b.client, &mut b.store, work, false)
             .unwrap();
         sync(&mut session, &mut a).unwrap();
-        assert_ne!(arrive(&mut session, &held), 200);
+        assert_ne!(arrive(&mut session, &a, &held), 200);
         a.vault = personal;
         assert!(titled(&a, "later").is_some());
         sync(&mut session, &mut a).unwrap();
@@ -564,7 +578,7 @@ fn an_own_key_change_waits_for_the_sent_push() {
     on_both(|h| {
         let (mut session, mut devices, item, held) = sent_and_changed(h);
         rotate_keys(&mut session, &mut devices[0]);
-        assert_ne!(arrive(&mut session, &held), 200);
+        assert_ne!(arrive(&mut session, &devices[0], &held), 200);
         assert_later(&mut session, &mut devices, item);
     });
 }
