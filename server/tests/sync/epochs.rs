@@ -256,6 +256,45 @@ fn keys_replaced_elsewhere_after_a_lost_answer_reach_the_device_that_finishes_it
 }
 
 #[test]
+fn a_folder_changes_only_after_the_sync_that_follows_a_lost_answer() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b) = two_devices(&h);
+    let (vault, shared) = (a.vault, folder(&a));
+    let id = add_entry(&mut a, "filed@example.com", "JBSWY3DPEHPK3PXP");
+    a.store
+        .edit_item(vault, id, RecordEdit::Folder(Some(shared)))
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    let epoch = a.store.epoch();
+    lose_key_change_answer(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    a.store.complete_linked_epoch(rotation()).unwrap();
+    reopen(&mut a);
+    assert_eq!(
+        a.store.rename_folder(vault, shared, "Too early"),
+        Err(VaultError::RotationRequired)
+    );
+    b.store
+        .rename_folder(vault, shared, "Renamed there")
+        .unwrap();
+    sync(&mut session, &mut b).unwrap();
+    rotate_keys(&mut session, &mut b);
+    sync(&mut session, &mut a).unwrap();
+    assert_eq!(a.store.epoch(), epoch + 2);
+    assert_eq!(snapshot(&a), snapshot(&b));
+    a.store
+        .rename_folder(vault, shared, "Renamed here")
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    rotate_keys(&mut session, &mut a);
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 3);
+    assert_eq!(snapshot(&a), snapshot(&b));
+    assert_eq!(snapshot(&b).1, [(shared, "Renamed here".to_owned())]);
+    assert_eq!(b.store.item_folder(vault, id), Ok(Some(shared)));
+}
+
+#[test]
 fn changes_made_after_a_lost_answer_merge_with_what_the_other_device_did() {
     for replaced_again in [false, true] {
         let h = Harness::sqlite();

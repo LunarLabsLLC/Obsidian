@@ -196,17 +196,27 @@ fn a_key_change_that_alters_an_item_after_an_own_one_is_refused_and_the_honest_o
     }
 }
 
+fn before_the_guard(crossing: &mut Crossing, change: impl FnOnce(&mut VaultStore)) {
+    let store = &mut crossing.store;
+    let checkpoint = db::slot(&store.connection, SYNC_SLOT).unwrap().unwrap();
+    db::delete_slot(&store.connection, SYNC_SLOT).unwrap();
+    change(store);
+    db::put_slot(&store.connection, SYNC_SLOT, &checkpoint).unwrap();
+}
+
 #[test]
 fn a_key_change_that_alters_a_folder_after_an_own_one_is_refused() {
     let cases: [Local; 3] = [
         |_, _| {},
         |crossing, folder| {
             let id = crossing.folders.id;
-            crossing.store.rename_folder(id, folder, "Local").unwrap();
+            before_the_guard(crossing, |store| {
+                store.rename_folder(id, folder, "Local").unwrap();
+            });
         },
         |crossing, folder| {
             let id = crossing.folders.id;
-            crossing.store.delete_folder(id, folder).unwrap();
+            before_the_guard(crossing, |store| store.delete_folder(id, folder).unwrap());
         },
     ];
     for change in cases {
@@ -215,5 +225,63 @@ fn a_key_change_that_alters_a_folder_after_an_own_one_is_refused() {
         change(&mut crossing, folder);
         let forged = crossing.replaced_keys(Some(folder));
         assert_eq!(crossing.receive(&forged), Err(VaultError::Tampered));
+    }
+}
+
+type FolderChange = fn(&mut VaultStore, &Folders) -> Result<(), VaultError>;
+
+const FOLDER_CHANGES: [FolderChange; 4] = [
+    |store, folders| store.rename_folder(folders.id, folders.work, "Renamed"),
+    |store, folders| store.move_folder(folders.id, folders.work, Some(folders.play)),
+    |store, folders| store.reorder_folder(folders.id, folders.work, 2),
+    |store, folders| store.delete_folder(folders.id, folders.work),
+];
+
+#[test]
+fn folder_changes_wait_for_the_first_sync_after_an_own_key_change() {
+    for change in FOLDER_CHANGES {
+        let mut crossing = own_change_finished();
+        let before = std::fs::read(&crossing._fixture.path).unwrap();
+        assert_eq!(
+            change(&mut crossing.store, &crossing.folders),
+            Err(VaultError::RotationRequired)
+        );
+        assert_eq!(std::fs::read(&crossing._fixture.path).unwrap(), before);
+
+        let (id, entry) = (crossing.folders.id, crossing.folders.entry);
+        let added = crossing.store.create_folder(id, "Added", None).unwrap();
+        crossing
+            .store
+            .edit_item(id, entry, RecordEdit::Folder(Some(added)))
+            .unwrap();
+        let replaced = crossing.replaced_keys(None);
+        assert_eq!(crossing.receive(&replaced), Ok(()));
+        assert_eq!(crossing.store.item_folder(id, entry), Ok(Some(added)));
+        assert_eq!(change(&mut crossing.store, &crossing.folders), Ok(()));
+    }
+}
+
+#[test]
+fn folder_changes_never_wait_on_a_device_that_does_not_sync() {
+    for change in FOLDER_CHANGES {
+        let fixture = fixture();
+        let mut store = VaultStore::create(
+            &fixture.path,
+            Protection::Password(PASSWORD, Argon2Profile::Constrained),
+        )
+        .unwrap();
+        let id = store.personal_vault();
+        let [work, play] =
+            ["Work", "Play"].map(|name| store.create_folder(id, name, None).unwrap());
+        let folders = Folders {
+            id,
+            entry: work,
+            spare: work,
+            work,
+            play,
+            solo: play,
+        };
+        store.rotate_keys(rotation()).unwrap();
+        assert_eq!(change(&mut store, &folders), Ok(()));
     }
 }

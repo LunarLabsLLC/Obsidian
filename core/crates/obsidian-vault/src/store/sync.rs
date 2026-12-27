@@ -1186,6 +1186,29 @@ impl VaultStore {
         Ok(state)
     }
 
+    pub(super) fn rekeyed_since_sync(
+        &self,
+        connection: &Connection,
+        vault: VaultId,
+    ) -> Result<bool, VaultError> {
+        if !self.is_synced() {
+            return Ok(false);
+        }
+        let Some(bytes) = db::slot(connection, SYNC_SLOT)? else {
+            return Ok(false);
+        };
+        let checkpoint: Checkpoint = crate::cbor::decode_canonical(&bytes, bytes.len())?;
+        let Some(pinned) = checkpoint
+            .vaults
+            .iter()
+            .find(|pinned| pinned.vault.as_ref() == vault.0.as_slice())
+        else {
+            return Ok(false);
+        };
+        Ok(Commit::from_cbor(&pinned.head)?.header().epoch
+            != self.vaults[&vault].head.header().epoch)
+    }
+
     pub fn persist_sync(
         &mut self,
         state: &mut SyncState,

@@ -4061,6 +4061,69 @@ fn replaced_sign_in_data_is_told_until_dismissed_on_postgres() {
     }
 }
 
+#[test]
+fn a_service_account_revocation_finishes_after_another_device_replaced_the_keys() {
+    let proxy = CommitDrop::start(KEYS_AT_ONCE);
+    let server = Server::behind(&proxy.url, None);
+    proxy.front(&server);
+    let a = Home::new();
+    let kit = a.init();
+    let [account, secret_key, recovery_key] =
+        ["account", "secret_key", "recovery_key"].map(|field| kit[field].as_str().unwrap());
+    let both = format!("{PASSWORD}\n{recovery_key}\n");
+    a.with_password(&["server", "signup", &server.url], "");
+    let b = signed_in(&server, account, PASSWORD, secret_key);
+    a.with_password(&["vault", "create", "Work"], "");
+    a.with_password(&["item", "add", "--vault", "Work", "--title", "Deploy"], "");
+    a.with_password(&["sync"], "");
+    let runner = Home::new();
+    runner.init();
+    runner.with_password(&["server", "signup", &server.url], "");
+    let identity = runner.root.join("runner.identity");
+    let identity = identity.to_str().unwrap();
+    runner.with_password(&["service-account", "identity", "--out", identity], "");
+    let created = a.json(
+        &[
+            "--password-stdin",
+            "service-account",
+            "create",
+            "--service-identity",
+            identity,
+            "--vault",
+            "Work:view",
+            "--expires",
+            "1h",
+        ],
+        &format!("{PASSWORD}\n"),
+    );
+    let token = created["token_id"].as_str().unwrap();
+    let revoke = ["--password-stdin", "service-account", "revoke", token];
+
+    proxy.drop_nth_commit(1);
+    let lost = a.run(&revoke, &both);
+    assert!(!lost.status.success(), "{}", shown(&lost));
+    assert!(shown(&lost).contains("not finished yet for Work"));
+    assert_eq!(proxy.seen.load(Ordering::SeqCst), 1);
+    proxy.pass();
+    execute(&server, "DELETE FROM rate_windows", &[]);
+    let replaced = b.json(&["--password-stdin", "account", "rotate-keys"], &both);
+
+    let own = a.json(&["--password-stdin", "account", "rotate-keys"], &both);
+    let epoch = replaced["epoch"].as_u64().unwrap();
+    assert_eq!(own["epoch"].as_u64(), Some(epoch), "{own}");
+    let finished = a.json(&revoke, &both);
+    assert_eq!(finished["finished"], true, "{finished}");
+    a.with_password(&["item", "add", "--title", "Added after"], "");
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+    assert!(titles(&b).contains(&"Added after".to_owned()));
+    let again = b.json(&["--password-stdin", "account", "rotate-keys"], &both);
+    assert_eq!(again["epoch"].as_u64(), Some(epoch + 1), "{again}");
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), titles(&b));
+}
+
 fn recovery_key_replaced_during_a_password_change(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/epochs");
     let server = Server::older_behind(&proxy.url, database_url);

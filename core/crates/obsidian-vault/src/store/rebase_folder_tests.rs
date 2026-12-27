@@ -20,8 +20,8 @@ pub(super) struct Folders {
     pub(super) entry: ItemId,
     pub(super) spare: ItemId,
     pub(super) work: ItemId,
-    play: ItemId,
-    solo: ItemId,
+    pub(super) play: ItemId,
+    pub(super) solo: ItemId,
 }
 
 pub(super) fn receipt(
