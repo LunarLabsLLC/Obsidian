@@ -100,9 +100,12 @@ export interface Kit {
   created: number | null;
 }
 
+export type VaultIcon = 'home' | 'briefcase' | 'people' | 'server' | 'plane' | 'vault';
+
 export interface VaultView {
   id: string;
   name: string;
+  icon: VaultIcon;
   personal: boolean;
 }
 
@@ -125,6 +128,7 @@ export interface Snapshot {
   vaults: VaultView[];
   items: ItemSummary[];
   linked: boolean;
+  accountName: string | null;
 }
 
 export interface FieldView {
@@ -430,7 +434,10 @@ export const api = {
   restore: (handle: number) => invoke<void>('restore_item', { handle }),
   deleteForever: (handle: number) => invoke<void>('delete_forever', { handle }),
   setFavourite: (handle: number, favourite: boolean) => invoke<void>('set_favourite', { handle, favourite }),
-  createVault: (name: string) => invoke<string>('create_vault', { name }),
+  createVault: (name: string, icon: VaultIcon) => invoke<string>('create_vault', { name, icon }),
+  editVault: (vault: string, name: string | null, icon: VaultIcon | null) =>
+    invoke<void>('edit_vault', { vault, name, icon }),
+  setAccountName: (name: string) => invoke<void>('set_account_name', { name }),
   generate: (options: GeneratorOptions) => invoke<Generated>('generate', { options }),
   strength: (password: string, item: Scored | null = null) => invoke<Strength>('strength', { password, item }),
   securityReport: () => invoke<SecurityReport>('security_report'),

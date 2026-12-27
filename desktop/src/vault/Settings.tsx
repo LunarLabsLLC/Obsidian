@@ -101,9 +101,57 @@ function ExportForm({ close }: { close: () => void }) {
   );
 }
 
+function AccountNameForm({
+  current,
+  close,
+  onSaved
+}: {
+  current: string | null;
+  close: () => void;
+  onSaved: () => void;
+}) {
+  const [name, setName] = useState(current ?? '');
+  const [error, setError] = useState('');
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    try {
+      await api.setAccountName(name.trim());
+      close();
+      onSaved();
+      announce('Name saved');
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  };
+  return (
+    <form className="name-form" id="account-name-form" onSubmit={submit} noValidate>
+      <div className="field">
+        <label className="field__label" htmlFor="account-name">
+          Name
+        </label>
+        <input
+          id="account-name"
+          className="input"
+          type="text"
+          autoFocus
+          autoComplete="off"
+          aria-invalid={Boolean(error) || undefined}
+          value={name}
+          onChange={event => {
+            setName(event.target.value);
+            setError('');
+          }}
+        />
+        {error && <FieldError>{error}</FieldError>}
+      </div>
+    </form>
+  );
+}
+
 export function Settings({
   tab,
   status,
+  accountName,
   syncLabel,
   maintenance,
   deletion,
@@ -111,6 +159,7 @@ export function Settings({
   deletionBusy,
   onTab,
   onStatus,
+  onChanged,
   onLock,
   onAutoLock,
   onSync,
@@ -125,6 +174,7 @@ export function Settings({
 }: {
   tab: SettingsTab;
   status: VaultStatus;
+  accountName: string | null;
   syncLabel: string;
   maintenance: boolean;
   deletion: AccountDeletionStatus | null;
@@ -132,6 +182,7 @@ export function Settings({
   deletionBusy: boolean;
   onTab: (tab: SettingsTab) => void;
   onStatus: () => void;
+  onChanged: () => void;
   onLock: () => void;
   onAutoLock: (minutes: number) => void;
   onSync: () => void;
@@ -255,6 +306,32 @@ export function Settings({
               onSignOut={onSignOut}
             />
           )}
+          <div className="setting">
+            <Icon name="item.identity" size={20} />
+            <div className="setting__body">
+              <span className="setting__title">Name</span>
+              {accountName && <span className="setting__desc">{accountName}</span>}
+            </div>
+            <button
+              type="button"
+              className="btn"
+              aria-label="Change name"
+              onClick={() =>
+                openDialog({
+                  title: 'Change name',
+                  body: close => <AccountNameForm current={accountName} close={close} onSaved={onChanged} />,
+                  actions: () => (
+                    <button type="submit" form="account-name-form" className="btn btn--primary copy-key">
+                      <Icon name="action.confirm" size={20} />
+                      Save
+                    </button>
+                  )
+                })
+              }
+            >
+              Change
+            </button>
+          </div>
           <div className="setting">
             <Icon
               name={maintenance || accountGone ? 'status.warning' : status.server ? 'state.synced' : 'device.laptop'}

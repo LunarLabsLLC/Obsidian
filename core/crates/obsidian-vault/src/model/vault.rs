@@ -2,6 +2,9 @@ use crate::VaultError;
 use crate::model::record::MAX_RECORD_LEN;
 use obsidian_model::{UnknownFields, VaultMetadata, is_valid_display_text};
 
+const ICON: &str = "icon";
+const ACCOUNT_NAME: &str = "account_name";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum VaultKind {
     Personal,
@@ -22,6 +25,42 @@ impl VaultKind {
             "organisation" => Some(Self::Organisation),
             _ => None,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VaultIcon {
+    Home,
+    Briefcase,
+    People,
+    Server,
+    Plane,
+    Vault,
+}
+
+impl VaultIcon {
+    pub const ALL: [Self; 6] = [
+        Self::Home,
+        Self::Briefcase,
+        Self::People,
+        Self::Server,
+        Self::Plane,
+        Self::Vault,
+    ];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Briefcase => "briefcase",
+            Self::People => "people",
+            Self::Server => "server",
+            Self::Plane => "plane",
+            Self::Vault => "vault",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|icon| icon.name() == name)
     }
 }
 
@@ -59,6 +98,29 @@ impl Vault {
         self.order
     }
 
+    pub(crate) fn icon(&self) -> Option<VaultIcon> {
+        self.unknown.text(ICON).and_then(VaultIcon::from_name)
+    }
+
+    pub(crate) fn account_name(&self) -> Option<&str> {
+        self.unknown
+            .text(ACCOUNT_NAME)
+            .filter(|name| is_valid_display_text(name))
+    }
+
+    pub(crate) fn set_icon(&mut self, icon: Option<VaultIcon>) -> Result<(), VaultError> {
+        self.unknown = self.unknown.with_text(ICON, icon.map(VaultIcon::name))?;
+        Ok(())
+    }
+
+    pub(crate) fn set_account_name(&mut self, name: Option<&str>) -> Result<(), VaultError> {
+        if name.is_some_and(|name| !is_valid_display_text(name)) {
+            return Err(VaultError::InvalidField);
+        }
+        self.unknown = self.unknown.with_text(ACCOUNT_NAME, name)?;
+        Ok(())
+    }
+
     pub(crate) fn set_name(&mut self, name: String) -> Result<(), VaultError> {
         self.name = Self::new(self.kind, name, self.order)?.name;
         Ok(())
@@ -74,6 +136,14 @@ impl Vault {
 
     pub(crate) fn with_unknown(self, unknown: UnknownFields) -> Self {
         Self { unknown, ..self }
+    }
+
+    pub(crate) fn filled_from(self, backup: &Self) -> Self {
+        let empty = UnknownFields::default();
+        match UnknownFields::merged(&empty, &self.unknown, &backup.unknown, false) {
+            Ok(unknown) => self.with_unknown(unknown),
+            Err(_) => self,
+        }
     }
 
     pub(crate) fn meta_to_cbor(&self) -> zeroize::Zeroizing<Vec<u8>> {

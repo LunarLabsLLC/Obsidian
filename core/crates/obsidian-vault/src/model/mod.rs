@@ -12,4 +12,4 @@ pub use record::{
     MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit, Revision,
     otp_item,
 };
-pub use vault::{Vault, VaultKind};
+pub use vault::{Vault, VaultIcon, VaultKind};

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { chromiumDriver, type Driver, type Frame, firefoxDriver, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
+import { chromiumDriver, type Driver, type Frame, firefoxDriver, pressPrompt, scratch, type Tab, until, vaultAdded } from "./browsers.ts";
 import { MAIL, PASSWORD, vaultBytes } from "./fixture.ts";
 import { serve } from "./server.ts";
 
@@ -113,7 +113,7 @@ for (const name of browsers) {
 
     test("#194: Saved closes eight seconds after the press, is not shown again, and the popup keeps Undo", async () => {
       const { page, prompt } = await signIn("new.example", "nina@new.example", TYPED);
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       expect(
         await until(
           () => title(prompt),
@@ -149,7 +149,7 @@ for (const name of browsers) {
 
     test("#194: a key inside Saved starts the eight seconds again", async () => {
       const { page, prompt } = await signIn("new.example", "nina@new.example", `${TYPED}-again`);
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       expect(
         await until(
           () => title(prompt),
@@ -204,7 +204,7 @@ for (const name of browsers) {
     }
 
     async function saveAndFocusUndo(page: Tab, prompt: Frame): Promise<void> {
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       await prompt.waitForSelector("#title:focus");
       expect(await title(prompt)).toBe("Saved");
       await page.press("Tab");
@@ -265,7 +265,7 @@ for (const name of browsers) {
     test("#194: an update closes the same way and the popup says the password was updated", async () => {
       const { page, prompt } = await signIn("mail.example", MAIL.username, TYPED);
       expect(await title(prompt)).toBe("Update saved password?");
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       expect(
         await until(
           () => title(prompt),

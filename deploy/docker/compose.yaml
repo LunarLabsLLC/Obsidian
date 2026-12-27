@@ -77,7 +77,7 @@ services:
       obsidian:
         ipv4_address: 172.30.90.30
     healthcheck:
-      test: ["CMD", "pg_isready", "-U", "obsidian", "-d", "obsidian"]
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "obsidian", "-d", "obsidian"]
       interval: 5s
       timeout: 5s
       retries: 10

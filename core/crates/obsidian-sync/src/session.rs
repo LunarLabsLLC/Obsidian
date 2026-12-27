@@ -5,8 +5,8 @@ use data_encoding::BASE64URL_NOPAD;
 use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_keys::ServiceWrite;
 use obsidian_vault::{
-    AccountCredential, BackupContents, DeviceId, MAX_VAULTS, RestoreReport, Rotation, SyncState,
-    Unlock, VaultId, VaultStore, Via,
+    AccountCredential, BackupContents, DeviceId, MAX_VAULTS, PendingEpoch, RestoreReport, Rotation,
+    SyncState, Unlock, VaultId, VaultStore, Via,
 };
 use serde::Serialize;
 
@@ -816,6 +816,19 @@ impl<T: Transport> Session<T> {
         Ok(landed)
     }
 
+    pub(crate) fn keys_landed(
+        &mut self,
+        client: &Client,
+        pending: &PendingEpoch,
+    ) -> Result<bool, SessionError> {
+        let response = self.send(EpochRotation::probe(client, pending, stamp()?)?)?;
+        Ok(EpochRotation::landed(
+            pending,
+            response.status,
+            &response.body,
+        )?)
+    }
+
     pub(crate) fn resume_landing(
         &mut self,
         client: &mut Client,
@@ -825,8 +838,7 @@ impl<T: Transport> Session<T> {
         let Some(pending) = store.pending_linked_epoch()? else {
             return Ok(false);
         };
-        let response = self.send(EpochRotation::probe(client, &pending, stamp()?)?)?;
-        if EpochRotation::landed(&pending, response.status, &response.body)? {
+        if self.keys_landed(client, &pending)? {
             return Ok(true);
         }
         for _ in 0..MAX_SYNC_ATTEMPTS {

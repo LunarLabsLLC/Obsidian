@@ -4,7 +4,7 @@ use obsidian_sync::auth::{
     CredentialChangeFinishRequest, CredentialChangeStartRequest, CredentialChangeStartResponse,
 };
 use obsidian_sync::cbor::decode_canonical;
-use obsidian_sync::{EpochRotation, SyncErrorBody};
+use obsidian_sync::{EpochRotation, SyncErrorBody, SyncErrorCode};
 use obsidian_vault::{Rotation, RotationPassword};
 use serde_bytes::{ByteArray, ByteBuf};
 
@@ -393,22 +393,79 @@ fn withheld_keys_and_a_forged_refusal_on_an_older_server_never_cost_them() {
     withheld_keys_are_never_given_up(true);
 }
 
+fn proxy_page(status: u16) -> Sent {
+    Ok(SyncResponse {
+        status,
+        body: b"<html>not from the server</html>".to_vec(),
+    })
+}
+
+impl Place {
+    fn unclear(&self, status: u16) -> Arc<dyn SyncTransport> {
+        self.between(move |wire, request| match path(wire, &request).as_str() {
+            ASKS => proxy_page(status),
+            _ => wire.send(request),
+        })
+    }
+
+    fn refused_without_a_change(&self, device: &str, status: u16) {
+        let before = self.stored();
+        self.wire.paths();
+        assert_eq!(
+            self.remove_over(&self.phone, device, self.unclear(status))
+                .err(),
+            Some(ObsidianError::SyncHttp { status })
+        );
+        let paths = self.wire.paths();
+        for never in [CHANGE_START, KEYS_AT_ONCE, EPOCHS, CHANGE_FINISH] {
+            assert!(!paths.iter().any(|sent| sent == never), "{status} {never}");
+        }
+        assert_eq!(self.stored(), before);
+    }
+}
+
 #[test]
-fn an_unclear_answer_about_the_route_never_leads_to_the_old_order() {
+fn an_unclear_answer_about_the_route_stops_before_anything_is_staged() {
     everywhere(|place| {
+        let (_, device) = place.paired();
+        let phone = &place.phone.store;
         for status in [429, 500, 502, 503] {
+            place.refused_without_a_change(&device, status);
+            assert_eq!(phone.revocation_unfinished(), Ok(false));
+            assert_eq!(phone.sign_in_behind(), Ok(None));
+            assert!(phone.pending_new_recovery_key().unwrap().is_none());
+            place.item(&place.phone, &status.to_string());
+            phone.sync_now(place.unclear(status)).unwrap();
+        }
+        place.remove(&place.phone, &device).unwrap();
+        assert!(!place.is_active(&device));
+        assert_eq!(
+            place.titles(&place.fresh_sign_in().unwrap()),
+            ["429", "500", "502", "503"]
+        );
+    });
+}
+
+#[test]
+fn an_unclear_answer_leaves_waiting_keys_as_they_are() {
+    everywhere(|place| {
+        let phone = &place.phone.store;
+        for reached in [false, true] {
             let (_, device) = place.paired();
-            place.wire.paths();
-            let unclear = place.between(move |wire, request| match path(wire, &request).as_str() {
-                ASKS => answered(status, "unclear"),
-                _ => wire.send(request),
-            });
-            place.remove_over(&place.phone, &device, unclear).unwrap();
-            let paths = place.wire.paths();
-            assert!(paths.iter().any(|sent| sent == KEYS_AT_ONCE), "{status}");
-            for old in [EPOCHS, CHANGE_FINISH] {
-                assert!(!paths.iter().any(|sent| sent == old), "{status} {old}");
+            let failing = place.stopped_at(KEYS_AT_ONCE, reached);
+            assert_eq!(
+                place.remove_over(&place.phone, &device, failing).err(),
+                Some(ObsidianError::SyncTransport)
+            );
+            for status in [429, 503] {
+                place.refused_without_a_change(&device, status);
+                assert_eq!(phone.revocation_unfinished(), Ok(true));
             }
+            place.remove(&place.phone, &device).unwrap();
+            assert!(!place.is_active(&device));
+            assert_eq!(phone.revocation_unfinished(), Ok(false));
+            place.item(&place.phone, "after");
+            place.fresh_sign_in().unwrap();
         }
     });
 }
@@ -432,23 +489,81 @@ fn a_server_that_only_refuses_the_request_itself_gets_the_old_order() {
             let (_, device) = place.paired();
             place.wire.paths();
             let late = place.between(move |wire, request| match path(wire, &request).as_str() {
-                ASKS => answered(401, "unauthorized"),
-                KEYS_AT_ONCE if status == 405 => answered(status, "method-not-allowed"),
+                ASKS => Ok(SyncResponse {
+                    status: 401,
+                    body: SyncErrorBody {
+                        error: SyncErrorCode::Proof,
+                        head: None,
+                        retry_after: None,
+                    }
+                    .to_cbor()
+                    .unwrap(),
+                }),
                 KEYS_AT_ONCE => {
-                    let answer = wire.send(request);
-                    assert_eq!(answer.as_ref().unwrap().status, status);
-                    answer
+                    let answer = wire.send(request)?;
+                    assert_eq!(answer.status, 404);
+                    Ok(SyncResponse { status, ..answer })
                 }
                 _ => wire.send(request),
             });
             place.remove_over(&place.phone, &device, late).unwrap();
             assert!(!place.is_active(&device));
             let paths = place.wire.paths();
-            for once in [CHANGE_START, EPOCHS, CHANGE_FINISH] {
+            for once in [CHANGE_START, KEYS_AT_ONCE, EPOCHS, CHANGE_FINISH] {
                 let times = paths.iter().filter(|sent| *sent == once).count();
                 assert_eq!(times, 1, "{status} {once}");
             }
             place.fresh_sign_in().unwrap();
         }
+    });
+}
+
+fn a_proxy_answering_unknown_paths_gets_the_old_order(older: bool) {
+    on(older, |place| {
+        for status in [200, 302, 400, 401, 403, 501] {
+            let (_, device) = place.paired();
+            place.wire.paths();
+            let strict = place.between(move |wire, request| match path(wire, &request).as_str() {
+                ASKS => proxy_page(status),
+                KEYS_AT_ONCE => panic!("{status} looked like a new server"),
+                _ => wire.send(request),
+            });
+            place.remove_over(&place.phone, &device, strict).unwrap();
+            assert!(!place.is_active(&device));
+            let paths = place.wire.paths();
+            for once in [CHANGE_START, EPOCHS, CHANGE_FINISH] {
+                let times = paths.iter().filter(|sent| *sent == once).count();
+                assert_eq!(times, 1, "{status} {once}");
+            }
+            place.item(&place.phone, "after");
+            place.fresh_sign_in().unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_strict_proxy_in_front_of_a_new_server_never_blocks_a_removal() {
+    a_proxy_answering_unknown_paths_gets_the_old_order(false);
+}
+
+#[test]
+fn a_strict_proxy_in_front_of_an_older_server_never_blocks_a_removal() {
+    a_proxy_answering_unknown_paths_gets_the_old_order(true);
+}
+
+#[test]
+fn a_third_try_after_two_lost_requests_needs_no_wait() {
+    on(false, |place| {
+        let (_, device) = place.paired();
+        for _ in 0..2 {
+            let lost = place.stopped_at(KEYS_AT_ONCE, false);
+            assert_eq!(
+                place.remove_over(&place.phone, &device, lost).err(),
+                Some(ObsidianError::SyncTransport)
+            );
+        }
+        place.remove(&place.phone, &device).unwrap();
+        assert!(!place.is_active(&device));
+        place.fresh_sign_in().unwrap();
     });
 }

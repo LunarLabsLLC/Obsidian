@@ -340,7 +340,7 @@ impl Session {
         let sign_in = SignIn::new(
             http.server.clone(),
             obsidian_vault::AccountId(account.0),
-            root_key,
+            (root_key, login.root_epoch().map_err(CliError::from)?),
             identity,
             login
                 .finished

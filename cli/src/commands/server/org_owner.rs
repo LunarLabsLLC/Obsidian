@@ -8,12 +8,13 @@ use obsidian_sync::org_owner::{
     Confirmed, HandOver, HandedOver, OrgError, RecoveryKeyChoice, Unconfirmed,
 };
 use obsidian_sync::session::Session;
-use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, VaultStore};
+use obsidian_vault::{OrgRecoveryKeyTrust, OrgTrustError, SignInReplaced, VaultStore};
 use serde_json::{Value, json};
 
 use super::linked;
 use super::org::parse_org;
 use super::org_recovery::org_error;
+use crate::commands::device::{sign_in_json, sign_in_warning};
 use crate::commands::service_account::parse_fingerprint;
 use crate::commands::{Reply, hex};
 use crate::error::CliError;
@@ -30,6 +31,7 @@ pub struct Report {
     pub text: String,
     orgs: Option<Vec<Value>>,
     unfinished: bool,
+    sign_in: Option<SignInReplaced>,
 }
 
 impl Default for Report {
@@ -38,6 +40,7 @@ impl Default for Report {
             text: String::new(),
             orgs: Some(Vec::new()),
             unfinished: false,
+            sign_in: None,
         }
     }
 }
@@ -48,15 +51,26 @@ impl Report {
             text,
             orgs: None,
             unfinished: true,
+            sign_in: None,
         }
+    }
+
+    fn with_sign_in(mut self, store: &VaultStore) -> Result<Self, CliError> {
+        self.sign_in = store.sign_in_replaced()?;
+        self.text.push_str(&sign_in_warning(self.sign_in.as_ref()));
+        Ok(self)
     }
 
     pub fn json(&self) -> Value {
         json!(self.orgs)
     }
 
+    pub fn sign_in_json(&self) -> Value {
+        sign_in_json(self.sign_in.as_ref())
+    }
+
     pub fn with_failure(&self, why: CliError) -> CliError {
-        if !self.unfinished {
+        if !self.unfinished && self.sign_in.is_none() {
             return why;
         }
         let text = format!("{why}\n{}", self.text.trim_end());
@@ -65,6 +79,7 @@ impl Report {
             _ => json!({}),
         };
         details["organizations"] = self.json();
+        details["sign_in_replaced"] = self.sign_in_json();
         CliError::Undelivered(text, details)
     }
 }
@@ -142,8 +157,8 @@ fn load_recovery_key(file: &Path, org: Option<OrgId>) -> Result<OrgRecoveryPubli
     Ok(key)
 }
 
-pub fn after_rotation(store: &mut VaultStore) -> Report {
-    match run(store, None, &Confirmed::default()) {
+pub fn after_rotation(store: &mut VaultStore) -> Result<Report, CliError> {
+    let report = match run(store, None, &Confirmed::default()) {
         Ok(Some(report)) => report,
         Ok(None) => Report::unchecked(
             "This server is too old to hand organizations over. This device keeps your replaced keys. If you own an organization, run `obsidian server org hand-over` here after the server is updated; until then members keep your replaced keys as the owner's and the policy cannot change.\n"
@@ -152,7 +167,16 @@ pub fn after_rotation(store: &mut VaultStore) -> Report {
         Err(why) => Report::unchecked(format!(
             "Could not check whether you own an organization: {why}. If you do, run `obsidian server org hand-over` to give it your new keys.\n"
         )),
-    }
+    };
+    report.with_sign_in(store)
+}
+
+pub fn after_failure(store: &VaultStore, why: CliError) -> Result<CliError, CliError> {
+    let report = Report {
+        orgs: None,
+        ..Report::default()
+    };
+    Ok(report.with_sign_in(store)?.with_failure(why))
 }
 
 fn run(

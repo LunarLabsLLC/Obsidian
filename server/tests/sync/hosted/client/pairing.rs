@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use obsidian_account::SecretKey;
@@ -33,6 +35,7 @@ struct Place {
     hosted: bool,
     person: [u8; 16],
     before: i64,
+    posed: AtomicBool,
     _second: Option<TestServer>,
 }
 
@@ -126,6 +129,7 @@ impl Place {
             hosted: second.is_some(),
             person: person(),
             before: 0,
+            posed: AtomicBool::new(false),
             _second: second,
         };
         place.sign_up(&place.phone, &place.created, place.person);
@@ -256,6 +260,15 @@ impl Place {
         accepted.map(|()| phone)
     }
 
+    fn keep_login_window_open(&self) {
+        let kept = self.h.rt.block_on(
+            sqlx::query("UPDATE rate_windows SET expires_at = $1 WHERE scope = 'login'")
+                .bind(i64::MAX)
+                .execute(&self.h.server.state.db),
+        );
+        assert_ne!(kept.unwrap().rows_affected(), 0);
+    }
+
     fn info(&self) -> ServerInfo {
         let answer = Session::new(Raw(self.wire.clone()))
             .send(HttpRequest {
@@ -279,6 +292,16 @@ impl Place {
 
     fn added(&self) -> i64 {
         self.count("SELECT COUNT(*) FROM sync_devices WHERE active = 1") - self.before
+    }
+
+    fn active(&self) -> BTreeSet<String> {
+        let ids: Vec<Vec<u8>> = self.h.rt.block_on(async {
+            sqlx::query_scalar("SELECT device_id FROM sync_devices WHERE active = 1")
+                .fetch_all(&self.h.server.state.db)
+                .await
+                .unwrap()
+        });
+        ids.iter().map(|id| HEXLOWER.encode(id)).collect()
     }
 
     fn is_active(&self, device: &str) -> bool {
@@ -1264,7 +1287,9 @@ fn password_guesses_on_the_new_device_are_limited() {
         let offer = place.approved();
         let guess = || {
             let guess = b"not the master password".to_vec().into();
-            offer.approved_account(guess, place.wire.clone()).err()
+            let answer = offer.approved_account(guess, place.wire.clone()).err();
+            place.keep_login_window_open();
+            answer
         };
         let limited = Some(ObsidianError::SyncHttp { status: 429 });
         let guesses = std::iter::repeat_with(guess)

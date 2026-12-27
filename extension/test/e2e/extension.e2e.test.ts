@@ -9,6 +9,7 @@ import {
   firefoxDriver,
   LONG_HOST,
   pickFills,
+  pressPrompt,
   scratch,
   type Tab,
   until,
@@ -864,7 +865,7 @@ for (const name of browsers) {
       expect(await prompt.evaluate<string>("document.body.innerText")).not.toContain("e2e-New-pw-3!not-real");
       expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("nina@new.example");
       expect(await prompt.evaluate<boolean>("document.getElementById('username-hint') === null")).toBe(true);
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       await until(
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
         (title) => title === "Saved",
@@ -912,7 +913,7 @@ for (const name of browsers) {
       await prompt.waitForSelector("button[type=submit]");
       expect(await prompt.evaluate<string>("document.getElementById('title').textContent")).toBe("Update saved password?");
       await promptSettled();
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       await until(
         () => prompt.evaluate<string>("document.getElementById('title')?.textContent ?? ''"),
         (title) => title === "Saved",
@@ -985,7 +986,7 @@ for (const name of browsers) {
       await clickText(prompt, "label.option", TEAM[0].username);
       expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').hasAttribute('aria-disabled')")).toBe(false);
       expect(await prompt.evaluate<boolean>("document.querySelector('button[type=submit]').hasAttribute('aria-describedby')")).toBe(false);
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       expect(
         await until(
           () => title(prompt),
@@ -1144,7 +1145,7 @@ for (const name of browsers) {
       expect(await hint()).toBe("Obsidian only reads a username you type or paste on the page. Add it here to save it.");
       await setValue(prompt, "#username", "  sam@save.example ");
       expect(await hint()).toBe("Obsidian only reads a username you type or paste on the page. Add it here to save it.");
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       expect(
         await until(
           () => title(prompt),
@@ -1235,7 +1236,7 @@ for (const name of browsers) {
       await promptSettled();
       expect(await title(prompt)).toBe("Update saved password?");
       expect(await prompt.evaluate<string>("document.querySelector('.link-btn').textContent")).toBe("Save as a new login instead");
-      await prompt.click(".link-btn");
+      await pressPrompt(prompt, ".link-btn");
       expect(
         await until(
           () => title(prompt),
@@ -1244,7 +1245,7 @@ for (const name of browsers) {
       ).toBe("Save this login?");
       expect(await prompt.evaluate<string>("document.getElementById('username').value")).toBe("second@save.example");
       expect(await prompt.evaluate<string>("document.activeElement?.id ?? ''")).toBe("title");
-      await prompt.click("button[type=submit]");
+      await pressPrompt(prompt, "button[type=submit]");
       expect(
         await until(
           () => title(prompt),
@@ -1517,7 +1518,7 @@ for (const name of browsers) {
       await popup.close();
       await fresh.page.front();
       await promptSettled();
-      await fresh.prompt.click("button[type=submit]");
+      await pressPrompt(fresh.prompt, "button[type=submit]");
       expect(
         await until(
           () => title(fresh.prompt),

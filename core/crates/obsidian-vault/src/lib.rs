@@ -33,7 +33,7 @@ pub use keys::{
 pub use model::{
     ATTACHMENT_LABEL, Attachment, CHUNK_LEN, Folder, MAX_ATTACHMENT_LEN, MAX_ATTACHMENTS,
     MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit, Revision,
-    SEALED_CHUNK_LEN, Vault, VaultKind, chunk_count, otp_item, sealed_len,
+    SEALED_CHUNK_LEN, Vault, VaultIcon, VaultKind, chunk_count, otp_item, sealed_len,
 };
 pub use obsidian_model::AttachmentId;
 pub use obsidian_security::{Check, Dismissal};
@@ -62,8 +62,9 @@ pub use store::{
     OrgView, OwnerHandover, OwnerRestart, PendingEpoch, PendingIdentity, PreparedVault, Protection,
     RecoverySetter, ReleasedVault, ResealPlan, ResealSwap, RestartedOwner, Rotation,
     RotationPassword, RotationRecovery, SavedOrg, ServicePin, ServiceReader, SignInBehind,
-    SignInIdentity, StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState,
-    Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
+    SignInIdentity, SignInReplaced, StagedVault, SyncRecord, SyncRecordState, SyncScope,
+    SyncSigner, SyncState, Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
+    sign_in_identity_epoch,
 };
 pub use store::{BreachConsent, BreachScan, BreachSchedule};
 

@@ -5,7 +5,9 @@ import type {
   PickedBackup,
   RestoreReview,
   RestoreSummary,
-  Status
+  Status,
+  VaultIcon,
+  VaultView
 } from '../src/api';
 
 type RestoreAnswer<T> = T | { error: ErrorCode };
@@ -26,6 +28,8 @@ export interface FakeOptions {
   server?: string | null;
   account?: string | null;
   email?: string | null;
+  accountName?: string | null;
+  vaults?: VaultView[];
   protection?: 'file' | 'secret-service' | 'secret-portal' | 'dpapi' | 'none';
   shortcutResults?: (Partial<OpenObsidianStatus> | 'error')[];
   shortcutError?: string;
@@ -142,6 +146,8 @@ export function installFakeBackend(options: FakeOptions) {
   let exists = options.exists ?? true;
   let server = options.server ?? null;
   let email = options.email ?? null;
+  let accountName = options.accountName ?? null;
+  const vaults: VaultView[] = options.vaults ?? [{ id: 'personal', name: 'Personal', icon: 'home', personal: true }];
   let account = options.account ?? (options.exists === false ? null : accountId);
   let pendingKit: { server: string | null; email: string | null; created: number } | null = options.kitPending
     ? { server: options.server ?? null, email: options.email ?? null, created: kitCreated }
@@ -607,11 +613,31 @@ export function installFakeBackend(options: FakeOptions) {
     snapshot: () =>
       unlocked
         ? {
-            vaults: [{ id: 'personal', name: 'Personal', personal: true }],
+            vaults: vaults.map(vault => ({ ...vault })),
             items: items.map(summary),
-            linked: Boolean(server)
+            linked: Boolean(server),
+            accountName
           }
         : fail('locked'),
+    create_vault: args => {
+      if (!unlocked) return fail('locked');
+      const id = `vault-${vaults.length}`;
+      vaults.push({ id, name: String(args.name), icon: args.icon as VaultIcon, personal: true });
+      return id;
+    },
+    edit_vault: args => {
+      const vault = unlocked && vaults.find(one => one.id === args.vault);
+      if (!vault) return fail(unlocked ? 'invalid' : 'locked');
+      vault.name = (args.name as string | null) ?? vault.name;
+      vault.icon = (args.icon as VaultIcon | null) ?? vault.icon;
+    },
+    set_account_name: args => {
+      if (!unlocked) return fail('locked');
+      if (/\p{Cf}/u.test(String(args.name))) {
+        return fail('invalid', 'use at most 256 bytes and no hidden or control characters');
+      }
+      accountName = String(args.name) || null;
+    },
     share_list: () => (unlocked && server ? shareLinks : fail(unlocked ? 'invalid' : 'locked')),
     share_create: async args => {
       if (!unlocked || !server) return fail(unlocked ? 'invalid' : 'locked');
