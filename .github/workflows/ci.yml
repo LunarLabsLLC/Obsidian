@@ -21,23 +21,11 @@ env:
   SHIPYARD_JOB_ID: ${{ github.run_id }}-${{ github.run_attempt }}
   SHIPYARD_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
   SHIPYARD_PR_NUMBER: ${{ github.event.pull_request.number }}
-  SHIPYARD_PR_TITLE: ${{ github.event.pull_request.title }}
 
 jobs:
-  gate:
-    name: ${{ matrix.name }}
+  secrets:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: conventional-commits
-            image: NODE_IMAGE
-            script: .shipyard/jobs/commits.sh
-          - name: secrets
-            image: RUST_IMAGE
-            script: .shipyard/jobs/secrets.sh
     env:
       CONTAINER_TIMEOUT: 10m
     steps:
@@ -50,11 +38,11 @@ jobs:
       - uses: ./.github/actions/ci-job
         with:
           area: always
-          image: ${{ matrix.image }}
-          script: ${{ matrix.script }}
+          image: RUST_IMAGE
+          script: .shipyard/jobs/secrets.sh
 
   rust:
-    needs: gate
+    needs: secrets
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -86,7 +74,7 @@ jobs:
           save: ${{ matrix.save }}
 
   apps:
-    needs: gate
+    needs: secrets
     name: ${{ matrix.name }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -111,7 +99,7 @@ jobs:
           save: true
 
   image:
-    needs: gate
+    needs: secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -128,7 +116,7 @@ jobs:
           artifact: image-sbom.*.json
 
   scan:
-    needs: gate
+    needs: secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -144,7 +132,7 @@ jobs:
           artifact: sbom.*.json
 
   android:
-    needs: gate
+    needs: secrets
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     outputs:
@@ -197,7 +185,7 @@ jobs:
             bash .shipyard/jobs/android-instrumented.sh
 
   ci-ok:
-    needs: [gate, rust, apps, image, scan, android, android-device]
+    needs: [secrets, rust, apps, image, scan, android, android-device]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

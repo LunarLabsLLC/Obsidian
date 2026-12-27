@@ -41,7 +41,7 @@ Common tasks live in `maidfile` and run with [Maid](https://github.com/theMackab
 
 CI runs on Shipyard from `.shipyard/pipeline.yml`, which posts one `shipyard` status to each commit and pull request. On a pull request each area job skips itself when its files did not change, and `ci-ok` gates the run.
 
-As a trial, `.github/workflows/ci.yml` runs the same `.shipyard/jobs` scripts for the Linux jobs on GitHub-hosted runners. The `shipyard` status stays the required check. Only pushes to `main` write the GitHub caches.
+As a trial, `.github/workflows/ci.yml` runs the same `.shipyard/jobs` scripts for the Linux jobs on GitHub-hosted runners. The `shipyard` status stays the required check, and the commit and pull request title check runs only there. Only pushes to `main` write the GitHub caches.
 
 Fuzz targets live in `core/fuzz` and need cargo-fuzz and a nightly toolchain: `cargo +nightly fuzz run --fuzz-dir core/fuzz otpauth_parse core/fuzz/corpus/otpauth_parse core/fuzz/seeds/otpauth_parse`. The `fuzz` job in `.shipyard/pipeline.yml` runs every target daily or by hand and is not part of `ci-ok`.
 
