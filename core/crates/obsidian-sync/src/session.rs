@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PROOF_CLOCK_WINDOW_SECS, PairingBootstrap,
+    MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, MaintenanceStatus, PairingBootstrap,
     PairingRead, PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof, RequestStamp,
     SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
     VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
@@ -30,6 +30,7 @@ use crate::service_account::{
 pub const PROOF_HEADER: &str = "obsidian-proof";
 pub const MAX_SYNC_ATTEMPTS: usize = 5;
 const PUSH_REPEAT_SECS: u64 = 10 * 60;
+const PUSH_LANDING_SECS: u64 = latest_landing_secs(MAX_COMMIT_REQUEST_LEN);
 pub const MAILBOX_HEADER: &str = "authorization";
 const CBOR_MEDIA_TYPE: &str = "application/cbor";
 
@@ -600,13 +601,12 @@ impl<T: Transport> Session<T> {
                 return Ok(false);
             }
             let unanswered = unanswered_push(client, store, vault)?;
-            let earlier = unanswered.as_ref().map(|sent| sent.until);
+            let expiry = stamp()?.now_secs + PUSH_LANDING_SECS;
+            let earlier = unanswered.as_ref().map(|sent| sent.until.min(expiry));
             let signer = store.sync_signer()?;
             let (mut push, repeated) = match client.push_vault(&signer, &local, vault, stamp()?) {
                 Err(SyncError::StaleResponse) => match unanswered {
-                    Some(sent)
-                        if !sent.refused && stamp()?.now_secs < sent.since + PUSH_REPEAT_SECS =>
-                    {
+                    Some(sent) if !sent.refused && expiry < sent.since + PUSH_REPEAT_SECS => {
                         (client.repeat_push(&signer, vault, sent, stamp()?)?, true)
                     }
                     held => {
@@ -635,7 +635,7 @@ impl<T: Transport> Session<T> {
                 }
                 client.accept_upload(&mut push, &request, &response.body)?;
             }
-            let until = stamp()?.now_secs + 2 * PROOF_CLOCK_WINDOW_SECS;
+            let until = stamp()?.now_secs + PUSH_LANDING_SECS;
             let sent = push.repeatable();
             store.mark_sent(
                 vault,

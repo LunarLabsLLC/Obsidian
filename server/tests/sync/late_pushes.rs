@@ -6,8 +6,10 @@ use super::epochs::{reopen, rotate_keys};
 use super::kept_originals::{Check, LATER, Step, delete, on_both, title};
 use super::*;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
-use obsidian_sync::{CommitWriteRequest, UploadCreateResponse};
-use obsidian_vault::CounterDrift;
+use obsidian_sync::{
+    CommitWriteRequest, MAX_COMMIT_REQUEST_LEN, UploadCreateResponse, latest_landing_secs,
+};
+use obsidian_vault::{CounterDrift, UnansweredPush};
 
 type Pushes = Rc<RefCell<Vec<HttpRequest>>>;
 
@@ -379,6 +381,48 @@ fn a_push_whose_repeat_was_refused_is_still_recognized_when_it_arrives() {
     }
 }
 
+fn unanswered(device: &Device) -> UnansweredPush {
+    let base = head(device).0;
+    let sent = device.store.unanswered_push(device.vault, base).unwrap();
+    sent.unwrap()
+}
+
+fn sent_at(device: &mut Device, sent: &UnansweredPush, times: &[u64]) {
+    device.store.mark_refused(device.vault, None).unwrap();
+    for until in times {
+        let push = (&sent.commit[..], &sent.records[..], *until);
+        device.store.mark_sent(device.vault, Some(push)).unwrap();
+    }
+}
+
+#[test]
+fn a_large_push_is_awaited_as_long_as_the_server_may_still_accept_it() {
+    let landing = latest_landing_secs(MAX_COMMIT_REQUEST_LEN);
+    for ago in [125, landing - 30] {
+        let h = Harness::sqlite();
+        let (mut session, mut devices, item, held) = sent_and_changed(&h);
+        let device = &mut devices[0];
+        let sent = unanswered(device);
+        sent_at(device, &sent, &[sent.until - ago]);
+        let answer = (400, Some(SyncErrorCode::InvalidRequest));
+        refuse_the_repeat(&mut session, device, &held, answer);
+        assert_eq!(arrive(&mut session, &held), 200, "{ago}");
+        assert_later(&mut session, &mut devices, item);
+    }
+}
+
+#[test]
+fn a_clock_that_was_ahead_does_not_lengthen_the_wait() {
+    let h = Harness::sqlite();
+    let (mut session, mut devices, _, held) = sent_and_changed(&h);
+    let device = &mut devices[0];
+    let sent = unanswered(device);
+    sent_at(device, &sent, &[sent.until + 1_000_000]);
+    let answer = (400, Some(SyncErrorCode::InvalidRequest));
+    refuse_the_repeat(&mut session, device, &held, answer);
+    assert!(unanswered(device).until <= sent.until + 60);
+}
+
 #[test]
 fn a_refused_repeat_blocks_later_edits_only_until_the_push_has_expired() {
     for answer in refusals() {
@@ -398,15 +442,9 @@ fn a_push_that_is_never_answered_is_not_repeated_for_ever() {
     let h = Harness::sqlite();
     let (mut session, mut devices, item, held) = sent_and_changed(&h);
     let device = &mut devices[0];
-    let base = head(device).0;
-    let sent = device.store.unanswered_push(device.vault, base).unwrap();
-    let sent = sent.unwrap();
-    for (ago, repeats) in [(600, 1), (730, 0)] {
-        device.store.mark_refused(device.vault, None).unwrap();
-        for until in [sent.until - ago, sent.until] {
-            let push = (&sent.commit[..], &sent.records[..], until);
-            device.store.mark_sent(device.vault, Some(push)).unwrap();
-        }
+    let sent = unanswered(device);
+    for (ago, repeats) in [(590, 1), (605, 0)] {
+        sent_at(device, &sent, &[sent.until - ago, sent.until]);
         let pushes = answer_pushes(&mut session, 504, &[]);
         assert!(sync(&mut session, device).is_err());
         assert_eq!(pushes.borrow().len(), repeats, "{ago}");
