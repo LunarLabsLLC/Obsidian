@@ -18,8 +18,8 @@ final class EditorRenderingTests: XCTestCase {
         await model.open(try XCTUnwrap(model.items.first { $0.title == "Example Mail" }))
     }
 
-    private func phone(_ model: AppModel) throws -> UIWindow {
-        let window = try hostedWindow(RootView().environmentObject(model).environment(\.horizontalSizeClass, .compact))
+    private func phone(_ model: AppModel) async throws -> UIWindow {
+        let window = try await hostedWindow(RootView().environmentObject(model).environment(\.horizontalSizeClass, .compact))
         window.makeKeyAndVisible()
         return window
     }
@@ -64,7 +64,7 @@ final class EditorRenderingTests: XCTestCase {
 
     func testThePhoneOpensAnItemFromTheListAndEditsIt() async throws {
         let model = await openedVault()
-        let window = try phone(model)
+        let window = try await phone(model)
         try await assertShows(["All items", "Calder Works"], hides: ["Copy password"], in: window, model, "list")
 
         try await openItem(in: model)
@@ -81,7 +81,7 @@ final class EditorRenderingTests: XCTestCase {
     func testTheSavedPasswordShowsAsDotsThatTypingReplaces() async throws {
         let model = await openedVault()
         try await openItem(in: model)
-        let window = try phone(model)
+        let window = try await phone(model)
         model.editSelected()
         try await assertShows(["Save changes"], hides: ["Saving removes"], in: window, model, "saved password")
 
@@ -102,7 +102,7 @@ final class EditorRenderingTests: XCTestCase {
     func testTheSavedPasswordCanBeShownAndHidden() async throws {
         let model = await openedVault()
         try await openItem(in: model)
-        let window = try phone(model)
+        let window = try await phone(model)
         model.editSelected()
         try await assertShows(["Save changes"], hides: ["password of"], in: window, model, "dots")
 
@@ -127,7 +127,7 @@ final class EditorRenderingTests: XCTestCase {
     func testThePhoneEditsAnItemThatWasOpenBeforeTheFirstRender() async throws {
         let model = await openedVault()
         try await openItem(in: model)
-        let window = try phone(model)
+        let window = try await phone(model)
         try await assertShows(["Copy password"], hides: ["Changed"], in: window, model, "item")
 
         model.editSelected()
@@ -137,7 +137,7 @@ final class EditorRenderingTests: XCTestCase {
 
     func testThePhoneAddsALoginFromTheList() async throws {
         let model = await openedVault()
-        let window = try phone(model)
+        let window = try await phone(model)
         try await assertShows(["Calder Works"], hides: ["Save login"], in: window, model, "list")
 
         model.newLogin()
@@ -149,7 +149,7 @@ final class EditorRenderingTests: XCTestCase {
     func testTheTabletEditsBesideTheList() async throws {
         let model = await openedVault()
         try await openItem(in: model)
-        let window = try hostedWindow(
+        let window = try await hostedWindow(
             RootView().environmentObject(model).environment(\.horizontalSizeClass, .regular),
             size: CGSize(width: 1180, height: 820)
         )

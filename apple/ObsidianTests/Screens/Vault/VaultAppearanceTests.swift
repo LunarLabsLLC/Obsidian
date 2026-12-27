@@ -21,7 +21,7 @@ final class VaultAppearanceTests: XCTestCase {
     private func pictures(of view: some View, named name: String, showing texts: [String]) async throws {
         let tablet = UIDevice.current.userInterfaceIdiom == .pad
         for (scheme, style) in [("light", UIUserInterfaceStyle.light), ("dark", .dark)] {
-            let window = try hostedWindow(
+            let window = try await hostedWindow(
                 view.environment(\.horizontalSizeClass, tablet ? .regular : .compact),
                 size: tablet ? CGSize(width: 1180, height: 820) : nil
             )

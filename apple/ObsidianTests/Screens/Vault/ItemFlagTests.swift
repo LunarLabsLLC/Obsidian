@@ -88,7 +88,7 @@ final class ItemFlagTests: XCTestCase {
         let fake = FakeVault(created: true)
         let model = await openedVault(fake)
         try await settle { model.flags.count == 2 }
-        let window = try hostedWindow(
+        let window = try await hostedWindow(
             RootView().environmentObject(model).environment(\.horizontalSizeClass, .compact)
         )
         window.makeKeyAndVisible()
