@@ -3806,6 +3806,97 @@ fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
 }
 
 #[test]
+fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
+    use obsidian_ffi::{DeviceJoin, DeviceView};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("linked.sqlite");
+    assert_eq!(store.devices(), Err(ObsidianError::Locked));
+    create(&store, master_protection());
+    let alone = store.devices().unwrap();
+    assert_eq!(
+        alone,
+        [DeviceView {
+            device_id: alone[0].device_id.clone(),
+            this_device: true,
+            sign_in_entry: false,
+            joined_by: None,
+            added_at_entry: alone[0].added_at_entry,
+            removed_at_entry: None,
+        }]
+    );
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+        .unwrap();
+    let (paired, _, paired_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "paired.sqlite",
+    );
+    let this = |store: &ObsidianStore| {
+        let mut listed = store.devices().unwrap();
+        listed.retain(|device| device.this_device);
+        assert_eq!(listed.len(), 1);
+        listed.remove(0)
+    };
+    let other = || {
+        let listed = store.devices().unwrap();
+        assert_eq!(listed.len(), 2);
+        listed.into_iter().find(|it| !it.this_device).unwrap()
+    };
+    assert_eq!(this(&store), alone[0]);
+    assert_eq!(this(&paired).device_id, paired_id);
+    let listed = other();
+    assert_eq!(listed.device_id, paired_id);
+    assert_eq!(listed.joined_by, Some(DeviceJoin::Pairing));
+    assert!(listed.added_at_entry > alone[0].added_at_entry);
+    assert_eq!(listed.removed_at_entry, None);
+    assert!(!listed.sign_in_entry);
+
+    revoke_over(&store, &paired_id, Some(relay.transport())).unwrap();
+    let replaced = this(&store);
+    assert_ne!(replaced.device_id, alone[0].device_id);
+    assert_eq!(
+        replaced,
+        DeviceView {
+            device_id: replaced.device_id.clone(),
+            ..alone[0].clone()
+        }
+    );
+    let removed = other();
+    assert_eq!(removed.device_id, paired_id);
+    assert!(removed.removed_at_entry > Some(removed.added_at_entry));
+}
+
+#[test]
+fn opening_with_the_recovery_key_lists_a_new_entry_as_this_device() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    let recovery_key = create(&store, new_device(&key)).grouped();
+    let before = store.devices().unwrap().remove(0);
+    store.lock();
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    let (this, others): (Vec<_>, Vec<_>) = store
+        .devices()
+        .unwrap()
+        .into_iter()
+        .partition(|device| device.this_device);
+    assert_eq!(this.len(), 1);
+    assert_eq!(this[0].joined_by, Some(obsidian_ffi::DeviceJoin::Recovery));
+    assert_eq!(
+        others,
+        [obsidian_ffi::DeviceView {
+            this_device: false,
+            ..before
+        }]
+    );
+}
+
+#[test]
 fn a_device_key_store_cannot_confirm_a_revocation_key_without_a_master_password() {
     let directory = TempDir::new();
     let relay = Relay::new();

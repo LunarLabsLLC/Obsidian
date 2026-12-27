@@ -60,6 +60,7 @@ pub struct ListedDevice {
     pub via: Option<Via>,
     pub added: u64,
     pub revoked: Option<u64>,
+    pub sign_in_identity: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1159,6 +1160,7 @@ impl Registry {
                     via: record.via,
                     added: first.added,
                     revoked: record.removed,
+                    sign_in_identity: self.joined_as_sign_in_identity(*device),
                 }
             })
             .collect()
@@ -4224,10 +4226,18 @@ mod tests {
                 .unwrap();
         };
         let found = |registry: &Registry| -> Vec<DeviceId> {
-            registry
+            let found: Vec<_> = registry
                 .active_devices()
                 .filter(|device| registry.joined_as_sign_in_identity(*device))
-                .collect()
+                .collect();
+            let listed: Vec<_> = registry
+                .listed_devices()
+                .into_iter()
+                .filter(|listed| listed.sign_in_identity && listed.revoked.is_none())
+                .map(|listed| listed.device)
+                .collect();
+            assert_eq!(listed, found);
+            found
         };
         assert_eq!(found(&registry), []);
         let mut rotated = registry.clone();

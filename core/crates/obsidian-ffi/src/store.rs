@@ -1,4 +1,5 @@
 mod auth;
+mod devices;
 mod hosted;
 mod items;
 mod organizations;
@@ -8,6 +9,7 @@ mod removal;
 mod security;
 mod sync;
 
+pub use devices::{DeviceJoin, DeviceView};
 pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
 pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
 pub use organizations::{HandoverState, OrganizationHandover};

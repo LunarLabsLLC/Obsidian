@@ -164,6 +164,7 @@ class EndToEndTest {
 
         assertEquals(null, store.signInReplaced())
         store.dismissSignInReplaced()
+        assertEquals(listOf(true), store.devices().map { it.thisDevice })
         assertFailsWith<ObsidianException.NotFound> { remove() }
         assertEquals(null, store.unfinishedDeviceRemoval())
         assertEquals(null, store.signInBehind())
@@ -172,6 +173,7 @@ class EndToEndTest {
         assertEquals(emptyList(), store.unfinishedOrganizationHandovers(transport))
         store.lock()
         assertFailsWith<ObsidianException.Locked> { store.signInReplaced() }
+        assertFailsWith<ObsidianException.Locked> { store.devices() }
         assertFailsWith<ObsidianException.Locked> { remove() }
         assertFailsWith<ObsidianException.Locked> { store.unfinishedDeviceRemoval() }
         assertFailsWith<ObsidianException.Locked> { store.signInBehind() }
