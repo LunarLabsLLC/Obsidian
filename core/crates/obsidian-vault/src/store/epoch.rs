@@ -1062,10 +1062,9 @@ impl VaultStore {
 
     pub(super) fn verify_received_rekeys(
         &self,
-        base: &SyncVault,
-        remote: &SyncVault,
+        (base, local, remote): (&SyncVault, &SyncVault, &SyncVault),
         commits: &[Commit],
-        remote_key: &VaultKey,
+        target: &VaultState,
         previous: Option<&VaultState>,
     ) -> Result<(), VaultError> {
         let mut foreign = false;
@@ -1081,6 +1080,12 @@ impl VaultStore {
         }
         let previous = previous.ok_or(VaultError::NotFound)?;
         let min_suite = remote.head.header().min_suite;
+        let vault = remote.head.header().vault;
+        let held = if local.head.header().epoch == base.head.header().epoch {
+            base
+        } else {
+            local
+        };
         for (item, record) in &base.records {
             let Some(after) = remote.records.get(item) else {
                 continue;
@@ -1106,7 +1111,27 @@ impl VaultStore {
                     SyncRecordState::Deleted => Err(VaultError::Tampered),
                 }
             };
-            if opened(record, &previous.key)? != opened(after, remote_key)? {
+            let unedited = held
+                .records
+                .get(item)
+                .filter(|held| held.version == record.version);
+            let same = match unedited {
+                Some(held) => opened(held, &previous.key)? == opened(after, &target.key)?,
+                None => {
+                    let before = self
+                        .outbox
+                        .get(&vault)
+                        .and_then(|outbox| outbox.items.get(item))
+                        .and_then(|edited| edited.base.as_ref());
+                    match (before, target.entries.get(item)) {
+                        (Some(before), Some(entry)) => {
+                            live_from_record(&entry.value, entry.version, before.clock)? == *before
+                        }
+                        _ => false,
+                    }
+                }
+            };
+            if !same {
                 return Err(VaultError::Tampered);
             }
         }
