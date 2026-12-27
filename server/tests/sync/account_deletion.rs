@@ -135,6 +135,7 @@ where
         let method = match request.method {
             SyncMethod::Get => HttpMethod::Get,
             SyncMethod::Post => HttpMethod::Post,
+            SyncMethod::Put => HttpMethod::Put,
             SyncMethod::Delete => HttpMethod::Delete,
         };
         let mut headers = Vec::new();

@@ -1935,7 +1935,9 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                     body: vec![0],
                 })
             }
-            SyncMethod::Delete => unreachable!("unexpected DELETE request"),
+            SyncMethod::Put | SyncMethod::Delete => {
+                unreachable!("unexpected PUT or DELETE request")
+            }
         }
     }));
     for _ in 0..2 {
@@ -2058,7 +2060,9 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
                     .unwrap(),
                 })
             }
-            SyncMethod::Delete => unreachable!("unexpected DELETE request"),
+            SyncMethod::Put | SyncMethod::Delete => {
+                unreachable!("unexpected PUT or DELETE request")
+            }
         }
     }));
     assert_eq!(
@@ -4872,6 +4876,7 @@ fn recoveries_and_emergency_requests_end_only_when_the_server_confirms() {
             let method = match request.method {
                 SyncMethod::Get => "GET",
                 SyncMethod::Post => "POST",
+                SyncMethod::Put => "PUT",
                 SyncMethod::Delete => "DELETE",
             };
             let path = request.url.strip_prefix(SYNC_SERVER).unwrap();

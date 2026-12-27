@@ -33,6 +33,10 @@ fn the_kit_of_a_removal_is_confirmed_with_the_key_the_password_and_the_secret_ke
             assert!(!phone.store.recovery_key_displayed().unwrap());
         }
         kept.store.sync_now(place.wire.clone()).unwrap();
+        assert_eq!(
+            kept.store.create_backup().err(),
+            Some(ObsidianError::RecoveryKeyUnconfirmedElsewhere)
+        );
         for other in [&kept, &stolen] {
             assert_eq!(
                 confirm(other, &shown, MASTER_PASSWORD),
@@ -45,5 +49,7 @@ fn the_kit_of_a_removal_is_confirmed_with_the_key_the_password_and_the_secret_ke
         assert!(phone.store.recovery_key_displayed().unwrap());
         phone.store.sync_now(place.wire.clone()).unwrap();
         phone.store.create_backup().unwrap();
+        kept.store.sync_now(place.wire.clone()).unwrap();
+        kept.store.create_backup().unwrap();
     });
 }

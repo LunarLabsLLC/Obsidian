@@ -76,6 +76,7 @@ class HttpSyncTransport(
                 SyncMethod.GET -> httpRequest.get()
                 SyncMethod.DELETE -> httpRequest.delete(RequestBody.EMPTY.asOneShot())
                 SyncMethod.POST -> httpRequest.post(request.body.toRequestBody(mediaType.toMediaType()).asOneShot())
+                SyncMethod.PUT -> httpRequest.put(request.body.toRequestBody(mediaType.toMediaType()).asOneShot())
             }
             return awaitResponse(client.newCall(httpRequest.build()), deadlineNanos)
         } catch (error: SyncTransportException) {

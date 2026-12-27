@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 pub enum SyncMethod {
     Get,
     Post,
+    Put,
     Delete,
 }
 
@@ -36,9 +37,10 @@ pub struct SyncRequest {
 
 pub(super) fn sync_method(method: HttpMethod) -> SyncMethod {
     match method {
+        HttpMethod::Get => SyncMethod::Get,
         HttpMethod::Post => SyncMethod::Post,
+        HttpMethod::Put => SyncMethod::Put,
         HttpMethod::Delete => SyncMethod::Delete,
-        _ => SyncMethod::Get,
     }
 }
 
