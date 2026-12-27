@@ -266,10 +266,17 @@ fn an_icon_from_a_newer_version_falls_back_and_is_kept() {
         store.apply(vec![Change::Vault(id, vault)]).unwrap();
         assert_eq!(store.vault_icon(id), VaultIcon::Vault);
         store.rename_vault(id, "Renamed").unwrap();
-        store.rename_vault(id, "Work").unwrap();
+        let before = head(&store, id);
+        store.edit_vault(id, Some("Work"), None).unwrap();
+        assert_eq!(head(&store, id), before + 1);
         assert_eq!(store.vault(id).unwrap().unknown(), &newer);
     }
-    store.edit_vault(id, None, Some(VaultIcon::Plane)).unwrap();
+    let before = head(&store, id);
+    store
+        .edit_vault(id, Some("Trips"), Some(VaultIcon::Plane))
+        .unwrap();
+    assert_eq!(head(&store, id), before + 1);
+    assert_eq!(store.vault(id).unwrap().name(), "Trips");
     assert_eq!(store.vault_icon(id), VaultIcon::Plane);
 }
 
@@ -286,7 +293,9 @@ fn an_organisation_vault_refuses_an_icon_like_a_rename() {
         Some(VaultError::OrganisationVault)
     );
     assert_eq!(
-        store.edit_vault(id, None, Some(VaultIcon::Plane)).err(),
+        store
+            .edit_vault(id, Some("Mine"), Some(VaultIcon::Plane))
+            .err(),
         Some(VaultError::OrganisationVault)
     );
     assert_eq!(meta(&store, id), before);

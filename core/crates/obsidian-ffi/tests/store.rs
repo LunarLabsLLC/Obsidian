@@ -7,8 +7,8 @@ use obsidian_ffi::{
     AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupInfo, Credential, DeviceKey,
     DeviceKeyError, FreshnessAnchor, LoginInput, NewProtection, ObsidianError, ObsidianStore,
     PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes,
-    SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, WrappingKey, inspect_backup,
-    password_strength, sync_server_info,
+    SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, VaultIcon, WrappingKey,
+    inspect_backup, password_strength, sync_server_info,
 };
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
@@ -3871,6 +3871,10 @@ fn reads_during_a_released_write_are_served_from_the_snapshot() {
                 .err(),
             probe.create_backup().err(),
             probe.account_name(),
+            probe
+                .edit_vault(probed.clone(), "Edited".to_owned(), Some(VaultIcon::Plane))
+                .err(),
+            probe.set_account_name(Some("Mara Demo".to_owned())).err(),
         ));
         Err(SyncTransportError::Failed)
     }));
@@ -3879,8 +3883,11 @@ fn reads_during_a_released_write_are_served_from_the_snapshot() {
             .turn_on_sync(SYNC_SERVER.to_owned(), None, transport)
             .is_err()
     );
-    let (vaults, folders, status, missing, rename, backup, account_name) =
+    let (vaults, folders, status, missing, rename, backup, account_name, edit, set_name) =
         during.lock().unwrap().take().unwrap();
+    assert_eq!(edit, Some(ObsidianError::Busy));
+    assert_eq!(set_name, Some(ObsidianError::Busy));
+    assert_eq!(store.account_name(), Ok(None));
     assert_eq!(account_name, Ok(None));
     assert_eq!(vaults.unwrap(), expected_vaults);
     assert_eq!(folders.unwrap(), expected_folders);
