@@ -3909,8 +3909,6 @@ fn removed_before_another_device_changed_the_keys(terminal: bool) {
     proxy.front(server);
     let (a, b, secret_key, account) = linked_pair(server);
     let stolen = device_id(&signed_in(server, &account, PASSWORD, &secret_key));
-    a.with_password(&["item", "rm", TITLE], "");
-    a.with_password(&["item", "rm", TITLE, "--forever"], "");
     a.with_password(&["sync"], "");
     let mut revoke = vec!["--password-stdin", "device", "revoke", &stolen];
     if !terminal {
@@ -3962,6 +3960,8 @@ fn removed_before_another_device_changed_the_keys(terminal: bool) {
             serde_json::json!({"devices": [genuine], "removed": []})
         );
     }
+    a.with_password(&["sync"], "");
+    assert_eq!(titles(&a), [TITLE]);
 }
 
 #[test]
