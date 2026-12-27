@@ -10,6 +10,8 @@ use super::*;
 const UPLOAD: &str = "/v1/sign-in";
 const ENTRY_LABEL: &[u8] = b"obsidian/v1/registry-entry";
 
+type Holder<'a> = (DeviceId, &'a SigningKey);
+
 #[derive(serde::Serialize)]
 struct Sealed {
     v: u64,
@@ -28,10 +30,10 @@ struct SignedEntry {
 }
 
 #[derive(serde::Serialize)]
-struct EntryBody {
+struct EntryBody<B> {
     v: u64,
     seq: u64,
-    body: Replaced,
+    body: B,
     prev: ByteArray<32>,
     r#type: &'static str,
     epoch: u64,
@@ -40,6 +42,14 @@ struct EntryBody {
     account: ByteArray<16>,
     sig_alg: u64,
     min_suite: u64,
+}
+
+#[derive(serde::Serialize)]
+struct Added {
+    via: &'static str,
+    device: ByteArray<16>,
+    dek_pub: ByteArray<1216>,
+    dsk_pub: ByteArray<32>,
 }
 
 #[derive(serde::Serialize)]
@@ -84,7 +94,7 @@ fn sealed_for(
 }
 
 impl Place {
-    pub(super) fn takes_over_a_throwaway(&self) {
+    pub(super) fn sign_in_state(&self) -> (SignInIdentity, SyncState) {
         self.posed.store(true, Ordering::SeqCst);
         let old = std::str::from_utf8(MASTER_PASSWORD).unwrap();
         let login = self.log_in(old).unwrap();
@@ -98,8 +108,13 @@ impl Place {
         let mut session = Session::new(Raw(self.wire.clone()));
         session.sync(&mut client, &mut store).unwrap();
         let entries = client.state().registry_entries().to_vec();
-        let mut state =
+        let state =
             SyncState::open_sign_in_registry(entries, account, &root, &genuine, epoch).unwrap();
+        (genuine, state)
+    }
+
+    pub(super) fn takes_over_a_throwaway(&self) {
+        let (genuine, mut state) = self.sign_in_state();
         let throwaway = SigningKey::generate().unwrap();
         let sealing = SealingKey::from_seed(&SymmetricKey::generate().unwrap()).unwrap();
         let device = DeviceId([0x5a; 16]);
@@ -111,56 +126,96 @@ impl Place {
                 sealing.public_key(),
             )
             .unwrap();
-        let (seq, prev) = state.registry_head();
         let added = state.registry_entries().last().unwrap().clone();
+        let genuine = (genuine.device(), genuine.signing_key());
+        self.takes_over(&state, vec![added], (device, &throwaway), genuine);
+    }
+
+    pub(super) fn adds(&self, state: &SyncState, signer: Holder) -> (DeviceId, SigningKey) {
+        let (device, key) = (DeviceId([0x5b; 16]), SigningKey::generate().unwrap());
+        let sealing = SealingKey::from_seed(&SymmetricKey::generate().unwrap()).unwrap();
+        let added = Added {
+            via: "password-credential",
+            device: ByteArray::new(device.0),
+            dek_pub: ByteArray::new(sealing.public_key().to_bytes()),
+            dsk_pub: ByteArray::new(key.verifying_key().to_bytes()),
+        };
+        self.append(state, Vec::new(), "add-device", added, &[signer]);
+        (device, key)
+    }
+
+    pub(super) fn takes_over(
+        &self,
+        state: &SyncState,
+        entries: Vec<Vec<u8>>,
+        old: Holder,
+        new: Holder,
+    ) {
+        let replaced = Replaced {
+            new: ByteArray::new(new.0.0),
+            old: ByteArray::new(old.0.0),
+            r#final: [],
+        };
+        self.append(state, entries, "replace-device", replaced, &[new, old]);
+    }
+
+    fn append(
+        &self,
+        state: &SyncState,
+        mut entries: Vec<Vec<u8>>,
+        r#type: &'static str,
+        body: impl serde::Serialize,
+        signers: &[Holder],
+    ) {
+        let (device, key) = signers[0];
+        let account = state.account();
+        let (seq, prev) = state.registry_head();
         let body = encode(&EntryBody {
             v: 3,
             seq: seq + 1,
-            body: Replaced {
-                new: ByteArray::new(genuine.device().0),
-                old: ByteArray::new(device.0),
-                r#final: [],
-            },
+            body,
             prev: ByteArray::new(prev),
-            r#type: "replace-device",
-            epoch,
+            r#type,
+            epoch: state.epoch(),
             suite: 2,
             signer: EntrySigner {
-                device: ByteArray::new(genuine.device().0),
+                device: ByteArray::new(device.0),
             },
             account: ByteArray::new(account.0),
             sig_alg: 1,
             min_suite: 2,
         });
         let message = [ENTRY_LABEL, &body].concat();
-        let sigs = [genuine.signing_key(), &throwaway]
-            .map(|key| ByteArray::new(key.sign(&message).to_bytes()))
-            .to_vec();
-        let replaced = encode(&SignedEntry {
+        let sigs = signers
+            .iter()
+            .map(|(_, key)| ByteArray::new(key.sign(&message).to_bytes()))
+            .collect();
+        entries.push(encode(&SignedEntry {
             body: ByteBuf::from(body),
             sigs,
-        });
+        }));
         let body = RegistryAppendRequest {
             deleted: Vec::new(),
-            entries: vec![added, replaced],
+            entries,
         }
         .to_cbor()
         .unwrap();
         let stamp = stamp();
         let proof = RequestProof::sign(
-            genuine.signing_key(),
+            key,
             HttpMethod::Post,
             &format!("{}{REGISTRY}", self.wire.server),
             stamp.now_secs,
             stamp.jti,
             &body,
             account,
-            genuine.device(),
+            device,
         )
         .unwrap();
         let mut request = HttpRequest::from_proof(&proof);
         request.method = HttpMethod::Post;
         request.body = body;
+        let mut session = Session::new(Raw(self.wire.clone()));
         assert_eq!(session.send(request).unwrap().status, 200);
     }
 

@@ -107,8 +107,8 @@ private final class FixtureHTTPTransport: SyncTransport, @unchecked Sendable {
             message.httpMethod = "GET"
         case .delete:
             message.httpMethod = "DELETE"
-        case .post:
-            message.httpMethod = "POST"
+        case .post, .put:
+            message.httpMethod = request.method == .put ? "PUT" : "POST"
             message.setValue(HttpSyncTransport.cborMediaType, forHTTPHeaderField: "Content-Type")
             message.httpBody = request.body
         }

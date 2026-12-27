@@ -166,6 +166,7 @@ impl SyncTransport for ClientWire {
             method: match request.method {
                 SyncMethod::Get => HttpMethod::Get,
                 SyncMethod::Post => HttpMethod::Post,
+                SyncMethod::Put => HttpMethod::Put,
                 SyncMethod::Delete => HttpMethod::Delete,
             },
             url: format!("{PUBLIC_URL}{path}"),

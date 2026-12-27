@@ -1,7 +1,7 @@
 mod support;
 
 use obsidian_account::SecretKey;
-use obsidian_crypto::Argon2Profile;
+use obsidian_crypto::{Argon2Profile, CryptoError, RecoveryKey};
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_vault::{
     AccountCredential, Protection, Rotation, RotationPassword, RotationRecovery, Unlock,
@@ -182,4 +182,56 @@ fn an_account_store_rotates_its_keys_with_the_account_credential() {
     assert_eq!(title(&reopened, after), "After rotation");
     drop(reopened);
     assert!(VaultStore::unlock(&path, Unlock::RecoveryKey(&recovery_key)).is_ok());
+}
+
+#[test]
+fn a_typed_recovery_key_is_confirmed_only_with_the_account_credential() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let key = SecretKey::from_bytes([0x25; 16]);
+    let other = SecretKey::from_bytes([0x26; 16]);
+    let mut store = VaultStore::create(
+        &path,
+        Protection::Account(credential(&key, PASSWORD), Argon2Profile::Constrained),
+    )
+    .unwrap();
+    let shown = RecoveryKey::generate().unwrap();
+    let account = Unlock::Account(credential(&key, PASSWORD));
+    assert_eq!(
+        store.confirm_typed_recovery_key(&shown, account),
+        Err(VaultError::NotFound)
+    );
+    store.install_pending_recovery_key(&shown).unwrap();
+    let stranger = RecoveryKey::generate().unwrap();
+    let wrong = VaultError::Crypto(CryptoError::Decrypt);
+    for (typed, unlock, refused) in [
+        (
+            &stranger,
+            Unlock::Account(credential(&key, PASSWORD)),
+            VaultError::RecoveryKeyMismatch,
+        ),
+        (
+            &shown,
+            Unlock::RecoveryKey(&shown),
+            VaultError::CredentialRequired,
+        ),
+        (
+            &shown,
+            Unlock::Account(credential(&key, NEW_PASSWORD)),
+            wrong,
+        ),
+        (&shown, Unlock::Account(credential(&other, PASSWORD)), wrong),
+    ] {
+        assert_eq!(
+            store.confirm_typed_recovery_key(typed, unlock),
+            Err(refused)
+        );
+        assert!(store.pending_recovery_key().unwrap().is_some());
+        assert!(!store.recovery_key_displayed());
+    }
+    store
+        .confirm_typed_recovery_key(&shown, Unlock::Account(credential(&key, PASSWORD)))
+        .unwrap();
+    assert!(store.pending_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed());
 }

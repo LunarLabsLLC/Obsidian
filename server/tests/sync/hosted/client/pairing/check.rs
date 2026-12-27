@@ -11,7 +11,7 @@ pub(super) const HEADS: &str = "/v1/heads";
 
 pub(super) struct Paired<'a> {
     place: &'a Place,
-    key: SigningKey,
+    pub(super) key: SigningKey,
     pub(super) qr: PairingQr,
 }
 

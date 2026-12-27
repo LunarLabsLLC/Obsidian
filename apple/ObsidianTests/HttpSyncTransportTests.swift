@@ -122,6 +122,37 @@ final class HttpSyncTransportTests: XCTestCase {
         XCTAssertEqual(observedBody, payload)
     }
 
+    func testPutSendsTheCborBodyAsPut() throws {
+        var observedMethod: String?
+        var observedContentType: String?
+        var observedBody = Data()
+        StubSyncURLProtocol.lock.lock()
+        StubSyncURLProtocol.handler = { [self] request in
+            observedMethod = request.httpMethod
+            observedContentType = request.value(forHTTPHeaderField: "Content-Type")
+            observedBody = self.readBody(request)
+            return (204, [:], Data())
+        }
+        StubSyncURLProtocol.lock.unlock()
+
+        let payload = Data([0x0a, 0x0b, 0x0c])
+        let transport = HttpSyncTransport(protocolClasses: [StubSyncURLProtocol.self])
+        let response = try transport.send(
+            request: SyncRequest(
+                method: .put,
+                url: "https://sync.example.com/confirmation",
+                body: payload,
+                proof: "proof-token",
+                mailboxReadSecret: nil
+            )
+        )
+
+        XCTAssertEqual(response.status, 204)
+        XCTAssertEqual(observedMethod, "PUT")
+        XCTAssertEqual(observedContentType, HttpSyncTransport.cborMediaType)
+        XCTAssertEqual(observedBody, payload)
+    }
+
     func testTicketAndJsonRequestsUseTheirOwnHeaders() throws {
         var observedTicket: String?
         var observedContentType: String?

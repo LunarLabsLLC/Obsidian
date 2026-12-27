@@ -562,6 +562,89 @@ fn a_store_with_only_a_device_key_confirms_a_new_recovery_key_by_typing_it_back(
 }
 
 #[test]
+fn a_new_recovery_kit_needs_the_typed_key_the_secret_key_and_the_master_password() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let account = |store: &ObsidianStore| {
+        let created = store
+            .create_account(master_password(), PasswordProfile::Constrained)
+            .unwrap();
+        let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+        (created.secret_key.bytes().to_vec(), shown.into_bytes())
+    };
+    let (secret_key, shown) = account(&store);
+    let (other_secret_key, other_key) = account(&directory.store("other.sqlite"));
+    let confirm = |typed: &[u8], secret_key: &[u8], password: &[u8]| {
+        store.confirm_new_recovery_kit(
+            typed.to_vec().into(),
+            secret_key.to_vec().into(),
+            password.to_vec().into(),
+        )
+    };
+    let mut mistyped = shown.clone();
+    let last = mistyped.last_mut().unwrap();
+    *last = if *last == b'0' { b'1' } else { b'0' };
+    for (typed, secret_key, password, refused) in [
+        (
+            &mistyped,
+            &secret_key,
+            MASTER_PASSWORD,
+            ObsidianError::RecoveryKeyMistyped,
+        ),
+        (
+            &other_key,
+            &secret_key,
+            MASTER_PASSWORD,
+            ObsidianError::RecoveryKeyMismatch,
+        ),
+        (
+            &shown,
+            &other_secret_key,
+            MASTER_PASSWORD,
+            ObsidianError::WrongCredential,
+        ),
+        (
+            &shown,
+            &secret_key,
+            b"wrong horse battery",
+            ObsidianError::WrongCredential,
+        ),
+    ] {
+        assert_eq!(confirm(typed, secret_key, password), Err(refused));
+        assert!(store.pending_new_recovery_key().unwrap().is_some());
+        assert!(!store.recovery_key_displayed().unwrap());
+    }
+    confirm(&shown, &secret_key, MASTER_PASSWORD).unwrap();
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(store.take_new_recovery_key().unwrap().is_none());
+    assert!(store.recovery_key_displayed().unwrap());
+    assert_eq!(
+        confirm(&shown, &secret_key, MASTER_PASSWORD),
+        Err(ObsidianError::NotFound)
+    );
+    store.lock();
+    assert_eq!(
+        confirm(&shown, &secret_key, MASTER_PASSWORD),
+        Err(ObsidianError::Locked)
+    );
+
+    let local = directory.store("local.sqlite");
+    local
+        .create_with_pending_recovery_key(master_protection())
+        .unwrap();
+    let waiting = local.pending_new_recovery_key().unwrap().unwrap().grouped();
+    assert_eq!(
+        local.confirm_new_recovery_kit(
+            waiting.into_bytes().into(),
+            secret_key.into(),
+            master_password()
+        ),
+        Err(ObsidianError::WrongCredential)
+    );
+    assert!(local.pending_new_recovery_key().unwrap().is_some());
+}
+
+#[test]
 fn a_password_unlock_re_enrols_a_device_store_and_is_otherwise_not_enrolled() {
     let directory = TempDir::new();
     let store = directory.store("vault.sqlite");
@@ -1852,7 +1935,9 @@ fn sync_pins_once_and_rejects_unsigned_registration() {
                     body: vec![0],
                 })
             }
-            SyncMethod::Delete => unreachable!("unexpected DELETE request"),
+            SyncMethod::Put | SyncMethod::Delete => {
+                unreachable!("unexpected PUT or DELETE request")
+            }
         }
     }));
     for _ in 0..2 {
@@ -1975,7 +2060,9 @@ fn sync_verification_failures_map_to_sync_integrity_and_keep_wrong_credential_di
                     .unwrap(),
                 })
             }
-            SyncMethod::Delete => unreachable!("unexpected DELETE request"),
+            SyncMethod::Put | SyncMethod::Delete => {
+                unreachable!("unexpected PUT or DELETE request")
+            }
         }
     }));
     assert_eq!(
@@ -3806,6 +3893,121 @@ fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
 }
 
 #[test]
+fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
+    use obsidian_ffi::{DeviceJoin, DeviceView};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("linked.sqlite");
+    assert_eq!(store.devices(), Err(ObsidianError::Locked));
+    create(&store, master_protection());
+    let alone = store.devices().unwrap();
+    assert_eq!(
+        alone,
+        [DeviceView {
+            device_id: alone[0].device_id.clone(),
+            this_device: true,
+            joined_by: None,
+            added_at_entry: alone[0].added_at_entry,
+            removed_at_entry: None,
+        }]
+    );
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+        .unwrap();
+    let (paired, _, paired_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "paired.sqlite",
+    );
+    let this = |store: &ObsidianStore| {
+        let mut listed = store.devices().unwrap();
+        listed.retain(|device| device.this_device);
+        assert_eq!(listed.len(), 1);
+        listed.remove(0)
+    };
+    let other = || {
+        let listed = store.devices().unwrap();
+        assert_eq!(listed.len(), 2);
+        listed.into_iter().find(|it| !it.this_device).unwrap()
+    };
+    assert_eq!(this(&store), alone[0]);
+    assert_eq!(this(&paired).device_id, paired_id);
+    let listed = other();
+    assert_eq!(listed.device_id, paired_id);
+    assert_eq!(listed.joined_by, Some(DeviceJoin::Pairing));
+    assert!(listed.added_at_entry > alone[0].added_at_entry);
+    assert_eq!(listed.removed_at_entry, None);
+
+    revoke_over(&store, &paired_id, Some(relay.transport())).unwrap();
+    let replaced = this(&store);
+    assert_ne!(replaced.device_id, alone[0].device_id);
+    assert_eq!(
+        replaced,
+        DeviceView {
+            device_id: replaced.device_id.clone(),
+            ..alone[0].clone()
+        }
+    );
+    let removed = other();
+    assert_eq!(removed.device_id, paired_id);
+    assert!(removed.removed_at_entry > Some(removed.added_at_entry));
+}
+
+#[test]
+fn opening_with_the_recovery_key_lists_a_new_entry_as_this_device() {
+    let directory = TempDir::new();
+    let store = directory.store("vault.sqlite");
+    let key = TestKey::new(Ok(ProtectionLevel::Software));
+    let recovery_key = create(&store, new_device(&key)).grouped();
+    let before = store.devices().unwrap().remove(0);
+    store.lock();
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    let (this, others): (Vec<_>, Vec<_>) = store
+        .devices()
+        .unwrap()
+        .into_iter()
+        .partition(|device| device.this_device);
+    assert_eq!(this.len(), 1);
+    assert_eq!(this[0].joined_by, Some(obsidian_ffi::DeviceJoin::Recovery));
+    assert_eq!(
+        others,
+        [obsidian_ffi::DeviceView {
+            this_device: false,
+            ..before
+        }]
+    );
+}
+
+#[test]
+fn a_synced_store_opened_with_the_recovery_key_lists_no_entry_as_this_device() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+    let before = store.devices().unwrap();
+    assert!(before[0].this_device);
+    store.lock();
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    assert_eq!(
+        store.devices().unwrap(),
+        [obsidian_ffi::DeviceView {
+            this_device: false,
+            ..before[0].clone()
+        }]
+    );
+    assert_eq!(
+        store.sync_now(relay.transport()).err(),
+        Some(ObsidianError::NotEnrolled)
+    );
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    assert_eq!(store.devices().unwrap(), before);
+    store.sync_now(relay.transport()).unwrap();
+}
+
+#[test]
 fn a_device_key_store_cannot_confirm_a_revocation_key_without_a_master_password() {
     let directory = TempDir::new();
     let relay = Relay::new();
@@ -4674,6 +4876,7 @@ fn recoveries_and_emergency_requests_end_only_when_the_server_confirms() {
             let method = match request.method {
                 SyncMethod::Get => "GET",
                 SyncMethod::Post => "POST",
+                SyncMethod::Put => "PUT",
                 SyncMethod::Delete => "DELETE",
             };
             let path = request.url.strip_prefix(SYNC_SERVER).unwrap();

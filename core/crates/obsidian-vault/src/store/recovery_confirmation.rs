@@ -9,6 +9,18 @@ pub struct RecoverySetter {
 }
 
 impl VaultStore {
+    pub fn confirm_typed_recovery_key(
+        &mut self,
+        typed: &RecoveryKey,
+        credential: Unlock<'_>,
+    ) -> Result<(), VaultError> {
+        let pending = self.pending_recovery_key()?.ok_or(VaultError::NotFound)?;
+        if typed.recovery_id() != pending.recovery_id() {
+            return Err(VaultError::RecoveryKeyMismatch);
+        }
+        self.confirm_recovery_key_with(credential)
+    }
+
     pub fn recovery_key_confirmed(&self) -> Result<bool, VaultError> {
         if !self.recovery_displayed || self.recovery_key_waits()? {
             return Ok(false);

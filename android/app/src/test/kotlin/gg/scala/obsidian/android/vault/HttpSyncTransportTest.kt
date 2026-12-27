@@ -74,6 +74,40 @@ class HttpSyncTransportTest {
     }
 
     @Test
+    fun putSendsTheCborBodyAsPut() {
+        val observedMethod = AtomicReference<String>()
+        val observedContentType = AtomicReference<String>()
+        val observedBody = AtomicReference<ByteArray>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/confirmation") { exchange ->
+            observedMethod.set(exchange.requestMethod)
+            observedContentType.set(exchange.requestHeaders.getFirst("Content-Type"))
+            observedBody.set(exchange.requestBody.readBytes())
+            exchange.sendResponseHeaders(204, -1)
+            exchange.close()
+        }
+        server.start()
+        try {
+            val payload = byteArrayOf(0x0a, 0x0b, 0x0c)
+            val response = HttpSyncTransport(allowLoopbackHttp = true).send(
+                SyncRequest(
+                    method = SyncMethod.PUT,
+                    url = "http://127.0.0.1:${server.address.port}/confirmation",
+                    body = payload,
+                    proof = "proof-token",
+                    mailboxReadSecret = null,
+                ),
+            )
+            assertEquals(204.toUShort(), response.status)
+            assertEquals("PUT", observedMethod.get())
+            assertEquals(HttpSyncTransport.CBOR_MEDIA_TYPE, observedContentType.get())
+            assertArrayEquals(payload, observedBody.get())
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
     fun ticketAndJsonRequestsUseTheirOwnHeaders() {
         val observedTicket = AtomicReference<String>()
         val observedContentType = AtomicReference<String>()
@@ -252,13 +286,13 @@ class HttpSyncTransportTest {
         server.start()
         try {
             val transport = HttpSyncTransport(allowLoopbackHttp = true)
-            for (method in listOf(SyncMethod.POST, SyncMethod.DELETE)) {
+            for (method in listOf(SyncMethod.POST, SyncMethod.PUT, SyncMethod.DELETE)) {
                 requests.set(0)
                 val response = transport.send(
                     SyncRequest(
                         method = method,
                         url = "http://127.0.0.1:${server.address.port}/mutation",
-                        body = if (method == SyncMethod.POST) byteArrayOf(0xa0.toByte()) else ByteArray(0),
+                        body = if (method == SyncMethod.DELETE) ByteArray(0) else byteArrayOf(0xa0.toByte()),
                         proof = null,
                         mailboxReadSecret = null,
                     ),

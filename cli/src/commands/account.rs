@@ -558,16 +558,13 @@ pub fn recovery_kit(
     };
     let entered = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
-    if entered.recovery_id() != pending.recovery_id() {
-        return Err(CliError::Invalid(
-            "that is not the Recovery Key in your kit; run `obsidian account recovery-kit` to see it again"
-                .to_owned(),
-        ));
-    }
-    store.confirm_recovery_key_with(Unlock::Account(AccountCredential {
-        secret_key: &secret_key,
-        password,
-    }))?;
+    store.confirm_typed_recovery_key(
+        &entered,
+        Unlock::Account(AccountCredential {
+            secret_key: &secret_key,
+            password,
+        }),
+    )?;
     Ok(Reply::new(
         "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
         json!({"confirmed": true}),

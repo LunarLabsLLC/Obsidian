@@ -162,8 +162,19 @@ class EndToEndTest {
             null,
         )
 
+        val shown = store.pendingNewRecoveryKey()!!.grouped().encodeToByteArray()
+        val another = ObsidianStore(directory.resolve("another.sqlite").toString())
+        another.createAccount(password, PasswordProfile.CONSTRAINED)
+        val stray = another.pendingNewRecoveryKey()!!.grouped().encodeToByteArray()
+        assertFailsWith<ObsidianException.RecoveryKeyMismatch> {
+            store.confirmNewRecoveryKit(stray, created.secretKey, password)
+        }
+        store.confirmNewRecoveryKit(shown, created.secretKey, password)
+        assertEquals(null, store.pendingNewRecoveryKey())
+
         assertEquals(null, store.signInReplaced())
         store.dismissSignInReplaced()
+        assertEquals(listOf(true), store.devices().map { it.thisDevice })
         assertFailsWith<ObsidianException.NotFound> { remove() }
         assertEquals(null, store.unfinishedDeviceRemoval())
         assertEquals(null, store.signInBehind())
@@ -172,6 +183,7 @@ class EndToEndTest {
         assertEquals(emptyList(), store.unfinishedOrganizationHandovers(transport))
         store.lock()
         assertFailsWith<ObsidianException.Locked> { store.signInReplaced() }
+        assertFailsWith<ObsidianException.Locked> { store.devices() }
         assertFailsWith<ObsidianException.Locked> { remove() }
         assertFailsWith<ObsidianException.Locked> { store.unfinishedDeviceRemoval() }
         assertFailsWith<ObsidianException.Locked> { store.signInBehind() }

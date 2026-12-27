@@ -122,8 +122,8 @@ public final class HttpSyncTransport: SyncTransport, @unchecked Sendable {
             urlRequest.httpMethod = "GET"
         case .delete:
             urlRequest.httpMethod = "DELETE"
-        case .post:
-            urlRequest.httpMethod = "POST"
+        case .post, .put:
+            urlRequest.httpMethod = request.method == .put ? "PUT" : "POST"
             urlRequest.setValue(mediaType, forHTTPHeaderField: "Content-Type")
             urlRequest.httpBody = request.body
         }
