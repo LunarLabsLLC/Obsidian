@@ -2566,6 +2566,10 @@ impl VaultStore {
             })
             .collect();
         for vault in refiled {
+            #[cfg(test)]
+            if UNGUARDED.get() {
+                continue;
+            }
             if self.rekeyed_since_sync(&tx, vault)? {
                 return Err(VaultError::RotationRequired);
             }
@@ -3897,6 +3901,11 @@ fn password_identity_slot(
             obsidian_crypto::Nonce::generate()?,
         )?,
     ))
+}
+
+#[cfg(test)]
+thread_local! {
+    static UNGUARDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

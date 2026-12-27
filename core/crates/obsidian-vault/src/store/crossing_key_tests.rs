@@ -2,6 +2,7 @@ use super::epoch::Artifacts;
 use super::rebase_folder_tests::{Folders, Synced, receipt, synced};
 use super::tests::{Fixture, fixture};
 use super::*;
+use obsidian_model::{AttachmentId, Item, ItemKind};
 
 const PASSWORD: &[u8] = b"correct horse battery";
 
@@ -74,25 +75,28 @@ fn own_change_finished() -> Crossing {
 }
 
 impl Crossing {
-    fn replaced_keys(&self, altered: Option<ItemId>) -> Artifacts {
+    fn altered_item(&self, item: ItemId, edit: RecordEdit) -> (ItemId, Vec<u8>) {
+        let state = &self.peer.vaults[&self.folders.id];
+        let mut value = state.entries[&item].value.duplicate().unwrap();
+        value.apply(edit, value.updated()).unwrap();
+        (item, value.to_cbor().unwrap().to_vec())
+    }
+
+    fn renamed_folder(&self, folder: ItemId) -> (ItemId, Vec<u8>) {
+        let state = &self.peer.vaults[&self.folders.id];
+        let mut value = state.folders[&folder].value.clone();
+        value.set_name("Altered".into()).unwrap();
+        (folder, value.to_cbor())
+    }
+
+    fn replaced_keys(&self, altered: Option<(ItemId, Vec<u8>)>) -> Artifacts {
         let (peer, id) = (&self.peer, self.folders.id);
         let state = &peer.vaults[&id];
         peer.connection.execute_batch("BEGIN IMMEDIATE").unwrap();
-        if let Some(item) = altered {
-            let (bytes, version, key) = match state.folders.get(&item) {
-                Some(folder) => {
-                    let mut value = folder.value.clone();
-                    value.set_name("Altered".into()).unwrap();
-                    (value.to_cbor(), folder.version, &folder.key)
-                }
-                None => {
-                    let entry = &state.entries[&item];
-                    let mut value = entry.value.duplicate().unwrap();
-                    value
-                        .apply(RecordEdit::Tags(vec!["altered".into()]), value.updated())
-                        .unwrap();
-                    (value.to_cbor().unwrap().to_vec(), entry.version, &entry.key)
-                }
+        if let Some((item, bytes)) = altered {
+            let (version, key) = match state.folders.get(&item) {
+                Some(folder) => (folder.version, &folder.key),
+                None => (state.entries[&item].version, &state.entries[&item].key),
             };
             db::put_record(
                 &peer.connection,
@@ -115,7 +119,7 @@ impl Crossing {
 
     fn receive(&mut self, replaced: &Artifacts) -> Result<(), VaultError> {
         let id = self.folders.id;
-        let mut candidate = self.store.sync_checkpoint()?;
+        let mut candidate = self.store.sync_checkpoint().unwrap();
         candidate.receive_registry(&[&self.own.entries[..], &replaced.entries[..]].concat())?;
         let (_, blob) = replaced
             .blobs
@@ -164,6 +168,15 @@ fn deleted(crossing: &mut Crossing, item: ItemId) {
 
 type Local = fn(&mut Crossing, ItemId);
 
+const ALTERATIONS: [fn() -> RecordEdit; 3] = [
+    || RecordEdit::Tags(vec!["altered".into()]),
+    || RecordEdit::Item(Item::new(ItemKind::Login, "Altered").unwrap()),
+    || {
+        let id = AttachmentId([7; crate::ID_LEN]);
+        RecordEdit::Attach(crate::Attachment::new(id, "altered.txt", 3, [9; 32], 11).unwrap())
+    },
+];
+
 #[test]
 fn a_key_change_that_alters_an_item_after_an_own_one_is_refused_and_the_honest_one_still_lands() {
     let cases: [(Local, Option<Vec<String>>); 3] = [
@@ -177,13 +190,16 @@ fn a_key_change_that_alters_an_item_after_an_own_one_is_refused_and_the_honest_o
             let (entry, spare) = (crossing.folders.entry, crossing.folders.spare);
             change(&mut crossing, entry);
             let altered = if altered_elsewhere { spare } else { entry };
-            let forged = crossing.replaced_keys(Some(altered));
             let before = std::fs::read(&crossing._fixture.path).unwrap();
-            assert_eq!(
-                crossing.receive(&forged),
-                Err(VaultError::Tampered),
-                "{case} {altered_elsewhere}"
-            );
+            for (which, edit) in ALTERATIONS.into_iter().enumerate() {
+                let forged = crossing.altered_item(altered, edit());
+                let forged = crossing.replaced_keys(Some(forged));
+                assert_eq!(
+                    crossing.receive(&forged),
+                    Err(VaultError::Tampered),
+                    "{case} {altered_elsewhere} {which}"
+                );
+            }
             assert_eq!(std::fs::read(&crossing._fixture.path).unwrap(), before);
             assert_eq!(crossing.tags(entry), expected);
 
@@ -197,11 +213,9 @@ fn a_key_change_that_alters_an_item_after_an_own_one_is_refused_and_the_honest_o
 }
 
 fn before_the_guard(crossing: &mut Crossing, change: impl FnOnce(&mut VaultStore)) {
-    let store = &mut crossing.store;
-    let checkpoint = db::slot(&store.connection, SYNC_SLOT).unwrap().unwrap();
-    db::delete_slot(&store.connection, SYNC_SLOT).unwrap();
-    change(store);
-    db::put_slot(&store.connection, SYNC_SLOT, &checkpoint).unwrap();
+    UNGUARDED.set(true);
+    change(&mut crossing.store);
+    UNGUARDED.set(false);
 }
 
 #[test]
@@ -223,7 +237,7 @@ fn a_key_change_that_alters_a_folder_after_an_own_one_is_refused() {
         let mut crossing = own_change_finished();
         let folder = crossing.folders.work;
         change(&mut crossing, folder);
-        let forged = crossing.replaced_keys(Some(folder));
+        let forged = crossing.replaced_keys(Some(crossing.renamed_folder(folder)));
         assert_eq!(crossing.receive(&forged), Err(VaultError::Tampered));
     }
 }
