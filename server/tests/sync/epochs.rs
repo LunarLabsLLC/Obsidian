@@ -1,4 +1,5 @@
 use super::*;
+use obsidian_crypto::{CryptoError, RecoveryKey};
 use obsidian_sync::EpochRotation;
 use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
 
@@ -101,6 +102,66 @@ fn a_key_rotation_reaches_every_device_and_every_item_stays_readable() {
     assert_key_absent(&h, next);
     assert_key_absent(&h, old);
     assert_no_plaintext(&h, &[CANARY, "JBSWY3DPEHPK3PXP"]);
+}
+
+fn a_removal_right_after_new_keys(h: &Harness, rotations: u64) {
+    const PASSWORD: &[u8] = b"only on this one device";
+    let (mut session, mut a, _, lost) = devices::three_devices(h);
+    let protection = Protection::Password(PASSWORD, Argon2Profile::Constrained);
+    let mut b = pair_with(&mut session, &mut a, protection);
+    let lost = lost.store.device_id();
+    add_entry(&mut a, "before-removal@example.com", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    let epoch = a.store.epoch() + rotations;
+    for _ in 0..rotations {
+        let rotation = Rotation {
+            recovery: RotationRecovery::Replace(&RecoveryKey::generate().unwrap()),
+            ..rotation()
+        };
+        session
+            .rotate_keys(&mut a.client, &mut a.store, rotation, None, None)
+            .unwrap();
+    }
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(b.store.epoch(), epoch);
+
+    let mut remove = |password| {
+        let rotation = Rotation {
+            recovery: RotationRecovery::None,
+            device_key: None,
+            password: Some(RotationPassword::Current(password)),
+        };
+        session.rotate_keys(&mut b.client, &mut b.store, rotation, None, Some(lost))
+    };
+    let wrong = remove(b"not the password at all");
+    assert_eq!(wrong, Err(VaultError::Crypto(CryptoError::Decrypt).into()));
+    remove(PASSWORD).unwrap();
+    assert_eq!(b.store.epoch(), epoch + 1);
+    assert!(!b.store.active_devices().contains(&lost));
+
+    let path = b._dir.0.join("vault.sqlite");
+    b.store = VaultStore::unlock(&path, Unlock::Password(PASSWORD)).unwrap();
+    b.client = Client::open(&b.store).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    assert!(!a.store.active_devices().contains(&lost));
+    assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn a_device_is_removed_right_after_new_keys_arrive_on_sqlite() {
+    for rotations in 0..=2 {
+        a_removal_right_after_new_keys(&Harness::sqlite(), rotations);
+    }
+}
+
+#[test]
+fn a_device_is_removed_right_after_new_keys_arrive_on_postgres() {
+    for rotations in 0..=2 {
+        if let Some(h) = Harness::postgres() {
+            a_removal_right_after_new_keys(&h, rotations);
+        }
+    }
 }
 
 #[test]

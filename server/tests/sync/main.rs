@@ -454,13 +454,18 @@ fn verified_pairing(session: &mut Session<Wire<'_>>, a: &mut Device) -> Verified
 }
 
 fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {
+    let protection = Protection::Account(credential(), Argon2Profile::Constrained);
+    pair_with(session, a, protection)
+}
+
+fn pair_with(
+    session: &mut Session<Wire<'_>>,
+    a: &mut Device,
+    protection: Protection<'_>,
+) -> Device {
     let dir = Dir(temp_dir());
     let store = verified_pairing(session, a)
-        .install(
-            &dir.0.join("vault.sqlite"),
-            Protection::Account(credential(), Argon2Profile::Constrained),
-            None,
-        )
+        .install(&dir.0.join("vault.sqlite"), protection, None)
         .unwrap();
     let client = Client::open(&store).unwrap();
     Device {
