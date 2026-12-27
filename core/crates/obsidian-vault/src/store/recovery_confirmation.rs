@@ -13,13 +13,16 @@ impl VaultStore {
         if !self.recovery_displayed || self.recovery_key_waits()? {
             return Ok(false);
         }
-        match self.registry.recovery_setter() {
-            Some(setter) if !self.registry.is_local() && setter != self.device => {
-                let recorded = self.recorded_confirmation()?.map(|(_, recovery)| recovery);
-                Ok(recorded.is_some() && recorded == self.registry.recovery().map(|info| info.id))
-            }
-            _ => Ok(true),
+        if !self.recovery_key_set_elsewhere() {
+            return Ok(true);
         }
+        let recorded = self.recorded_confirmation()?.map(|(_, recovery)| recovery);
+        Ok(recorded.is_some() && recorded == self.registry.recovery().map(|info| info.id))
+    }
+
+    pub fn recovery_key_set_elsewhere(&self) -> bool {
+        let setter = self.registry.recovery_setter();
+        !self.registry.is_local() && setter.is_some_and(|setter| setter != self.device)
     }
 
     pub fn unsettled_recovery_setter(&self) -> Result<Option<RecoverySetter>, VaultError> {

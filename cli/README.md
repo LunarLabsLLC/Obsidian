@@ -79,7 +79,7 @@ obsidian://<vault>/<item>/<field>
 | --- | --- |
 | `obsidian account change-password` | Set a new account password |
 | `obsidian account rotate-secret-key [--kit-file <FILE>]` | Replace the Secret Key and issue a new recovery kit (does not rotate the user key) |
-| `obsidian account rotate-keys` | Rotate account keys across devices (requires the Recovery Key). Also hands every organization you own over to the new keys; see `server org hand-over` |
+| `obsidian account rotate-keys` | Rotate account keys across devices (requires the Recovery Key). When it finishes a change whose answer was lost, it says if the Recovery Key was replaced too and how to get a new one (`recovery_key_replaced` with `--json`). Also hands every organization you own over to the new keys; see `server org hand-over` |
 | `obsidian account recovery-kit [--kit-file <FILE>] [--confirm]` | Display or confirm the recovery kit |
 | `obsidian account replace-recovery-key [--kit-file <FILE>]` | Replace the Recovery Key and generate a new kit |
 | `obsidian account delete [--status \| --cancel]` | Ask the linked server to delete the account and its data after 7 days (asks for the password once, reuses it for a fresh log in to the server, and asks for a typed confirmation), show whether a deletion is scheduled, or stop it from any signed-in device |

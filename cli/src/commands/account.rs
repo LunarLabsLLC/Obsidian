@@ -1,5 +1,5 @@
 use obsidian_account::{AccountId, SecretKey};
-use obsidian_crypto::RecoveryKey;
+use obsidian_crypto::{RecoveryId, RecoveryKey};
 use obsidian_sync::auth::{
     AccountDeletionAction, AccountDeletionOperation, AccountDeletionState, DELETION_BLOCKED,
     DELETION_EXPIRED, DELETION_SUPERSEDED, account_deletion_request,
@@ -230,6 +230,10 @@ const OLD_BACKUPS: &str = "Backups made before this revocation still open only w
 
 const REPLACED_ELSEWHERE: &str = "Another device replaced the account keys after that, so the new Recovery Key is not on this device. If that was not you, run `obsidian account replace-recovery-key` now.";
 
+const KEY_REPLACED_ELSEWHERE: &str = " Another device replaced the Recovery Key, and the old one no longer opens this account. If that was not you, run `obsidian account replace-recovery-key` now.";
+
+const KEY_NEVER_SHOWN: &str = " The Recovery Key was replaced too, and the old one no longer opens this account. The new one was never shown: run `obsidian account replace-recovery-key` to get one you can save.";
+
 const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
 pub const ROTATE_KEYS: &str = "obsidian account rotate-keys";
@@ -239,6 +243,7 @@ pub struct Replaced {
     store: VaultStore,
     revoked: Option<DeviceId>,
     linked: bool,
+    recovery_key: Option<&'static str>,
     orgs: Report,
 }
 
@@ -284,6 +289,7 @@ pub fn replace_keys(
             "this is the device you are using; revoke it from another device".to_owned(),
         ));
     }
+    let before = recovery_id(&store);
     let orgs = if linked {
         rotate_on_server(&mut store, credential, rotation.recovery, revoke)?
     } else if revoke.is_some() {
@@ -292,10 +298,15 @@ pub fn replace_keys(
         store.rotate_keys(rotation)?;
         Report::default()
     };
+    let recovery_key = match recovery_id(&store) == before {
+        true => None,
+        false => Some(replaced_recovery_key(&store, before)?),
+    };
     Ok(Replaced {
         store,
         revoked: revoke,
         linked,
+        recovery_key,
         orgs,
     })
 }
@@ -311,6 +322,7 @@ pub fn rotate_keys(
         mut store,
         revoked: revoke,
         linked,
+        recovery_key,
         orgs,
     } = replace_keys(paths, password, recovery, revoke)?;
     let epoch = store.epoch();
@@ -349,14 +361,13 @@ pub fn rotate_keys(
         )
         .with_hint(REVOKED_KEY_HINT));
     }
+    let done = match linked {
+        true => "Replaced the account keys. Your other devices switch to them on their next sync.",
+        false => "Replaced the account keys.",
+    };
     Ok(Reply::new(
-        if linked {
-            "Replaced the account keys. Your other devices switch to them on their next sync.\n"
-                .to_owned()
-        } else {
-            "Replaced the account keys.\n".to_owned()
-        },
-        json!({"rotated": true, "epoch": epoch, "synced": linked}),
+        format!("{done}{}\n", recovery_key.unwrap_or_default()),
+        json!({"rotated": true, "epoch": epoch, "synced": linked, "recovery_key_replaced": recovery_key.is_some()}),
     )
     .with_orgs(&orgs))
 }
@@ -371,6 +382,7 @@ fn rotate_on_server(
         Some(_) => super::server::connect(store)?,
         None => super::server::linked(store)?,
     };
+    let before = recovery_id(store);
     let mut session = over(&http);
     let change = KeyChange {
         credential,
@@ -382,14 +394,18 @@ fn rotate_on_server(
     let why = match session.change_account_keys(&mut client, store, &change) {
         Ok(()) => return after_rotation(store),
         Err(SessionError::Sync(SyncError::AlreadyRemoved)) => {
-            CliError::Invalid("that device was already removed from this account".to_owned())
+            let why = "that device was already removed from this account";
+            CliError::Invalid(match store.recovery_key_set_elsewhere() {
+                true => format!("{why}.{KEY_REPLACED_ELSEWHERE}"),
+                false => why.to_owned(),
+            })
         }
         Err(SessionError::Sync(SyncError::PasswordChangedElsewhere)) => {
-            let why = password_changed_elsewhere(store, recovery)?;
+            let why = password_changed_elsewhere(store, recovery, before)?;
             return Err(after_rotation(store)?.with_failure(why));
         }
         Err(SessionError::Sync(SyncError::PasswordOutdated)) => {
-            password_outdated(store, recovery, revoke)?
+            password_outdated(store, recovery, (revoke, before))?
         }
         Err(error) => failed(&mut session, error),
     };
@@ -399,7 +415,7 @@ fn rotate_on_server(
 fn password_outdated(
     store: &VaultStore,
     recovery: RotationRecovery<'_>,
-    revoke: Option<DeviceId>,
+    (revoke, before): (Option<DeviceId>, Option<RecoveryId>),
 ) -> Result<CliError, CliError> {
     let revoke = revoke.map(|device| hex(device.0));
     let (undone, repeat) = match &revoke {
@@ -413,7 +429,7 @@ fn password_outdated(
         ),
     };
     let recovery_key = match store.sign_in_behind()? {
-        Some(_) => replaced_recovery_key(store)?,
+        Some(_) => replaced_recovery_key(store, before)?,
         None => "",
     };
     Ok(CliError::Undelivered(
@@ -424,12 +440,21 @@ fn password_outdated(
     ))
 }
 
-fn replaced_recovery_key(store: &VaultStore) -> Result<&'static str, CliError> {
+fn recovery_id(store: &VaultStore) -> Option<RecoveryId> {
+    store.recovery_target().map(|(_, active)| active)
+}
+
+fn replaced_recovery_key(
+    store: &VaultStore,
+    before: Option<RecoveryId>,
+) -> Result<&'static str, CliError> {
     Ok(match store.pending_recovery_key()? {
         Some(_) => {
             " The Recovery Key was replaced too, and the old one no longer opens this account; run `obsidian account recovery-kit` here to see the new one."
         }
-        None => "",
+        None if recovery_id(store) == before => "",
+        None if store.recovery_key_set_elsewhere() => KEY_REPLACED_ELSEWHERE,
+        None => KEY_NEVER_SHOWN,
     })
 }
 
@@ -458,15 +483,18 @@ pub fn finishing(store: &VaultStore) -> Result<String, CliError> {
 }
 
 fn shows_active_key(store: &VaultStore, key: &RecoveryKey) -> bool {
-    store
-        .recovery_target()
-        .is_some_and(|(_, active)| active == key.recovery_id())
+    recovery_id(store) == Some(key.recovery_id())
 }
 
 fn password_changed_elsewhere(
     store: &VaultStore,
     recovery: RotationRecovery<'_>,
+    before: Option<RecoveryId>,
 ) -> Result<CliError, CliError> {
+    let recovery_key = match recovery {
+        RotationRecovery::Replace(key) if shows_active_key(store, key) => "",
+        _ => replaced_recovery_key(store, before)?,
+    };
     let removed = store
         .sign_in_behind()?
         .and_then(|behind| behind.removed)
@@ -478,10 +506,12 @@ fn password_changed_elsewhere(
         ),
         None => (
             "replaced the account keys".to_owned(),
-            replacement(store, recovery),
+            match recovery_key {
+                "" => replacement(store, recovery),
+                _ => REPLACE_RECOVERY_KEY.to_owned(),
+            },
         ),
     };
-    let recovery_key = replaced_recovery_key(store)?;
     Ok(CliError::Undelivered(
         format!(
             "{done}, but the password of this account was changed on another device; run `{repeat}` on the device with the new password, or new devices may be unable to sign in.{recovery_key}"
