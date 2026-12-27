@@ -44,6 +44,13 @@ if [ -n "${OBSIDIAN_TEST_SERVER:-}" ]; then
       ;;
   esac
 fi
+if [ -n "${OBSIDIAN_TEST_SHARD:-}" ]; then
+  if ! [[ "$OBSIDIAN_TEST_SHARD" =~ ^([1-9])/([1-9])$ ]] || [ "${BASH_REMATCH[1]}" -gt "${BASH_REMATCH[2]}" ]; then
+    echo "OBSIDIAN_TEST_SHARD must look like 1/2, not $OBSIDIAN_TEST_SHARD" >&2
+    exit 1
+  fi
+  instrumentation_args+=(-e shardIndex "$((BASH_REMATCH[1] - 1))" -e numShards "${BASH_REMATCH[2]}")
+fi
 adb shell am instrument -w "${instrumentation_args[@]}" gg.scala.obsidian.test/androidx.test.runner.AndroidJUnitRunner \
   | tr -d '\r' | tee "$result"
 if ! grep -Eq '^OK \([1-9][0-9]* tests?\)$' "$result"; then

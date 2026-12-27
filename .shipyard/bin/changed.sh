@@ -32,6 +32,11 @@ already_passed() {
   [[ "$state" == *'"success"'* ]]
 }
 
+if [ -n "${OBSIDIAN_CI_FULL:-}" ]; then
+  echo run
+  exit 0
+fi
+
 case "${SHIPYARD_EVENT:?}" in
   pull_request) base=$(git merge-base "${SHIPYARD_PR_BASE_SHA:?}" HEAD) ;;
   push) base=$(git rev-parse HEAD^1) ;;
