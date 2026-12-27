@@ -238,7 +238,7 @@ fn is_number(text: &str) -> bool {
     text.len() <= MAX_NUMBER_LEN && digits(whole) && digits(fraction)
 }
 
-fn is_date(text: &str) -> bool {
+pub fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return false;

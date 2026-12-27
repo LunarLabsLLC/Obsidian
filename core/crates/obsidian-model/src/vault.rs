@@ -45,6 +45,11 @@ impl UnknownFields {
         Self::sorted(unknown)
     }
 
+    pub fn without_prefix(mut self, prefix: &str) -> Self {
+        self.0.retain(|(name, _)| !name.starts_with(prefix));
+        self
+    }
+
     pub fn merged(
         base: &Self,
         local: &Self,

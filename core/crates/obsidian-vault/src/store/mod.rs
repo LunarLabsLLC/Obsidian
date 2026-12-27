@@ -2,6 +2,7 @@ mod account;
 mod anchor;
 mod db;
 mod device;
+mod device_label;
 mod emergency;
 mod epoch;
 mod identity;
@@ -4053,6 +4054,9 @@ mod receiver_tests;
 mod rebase_folder_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod vault_unknown_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod device_label_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod strength_tests;
