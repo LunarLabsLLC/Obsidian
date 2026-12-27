@@ -40,7 +40,9 @@ use obsidian_otp::OtpUri;
 use obsidian_server::SignupMode;
 use obsidian_server::audit::verify_chain;
 use obsidian_sync::auth::{AccountEmailRequest, account_email_request};
-use obsidian_sync::session::{HttpRequest, HttpResponse, Session, SessionError, Transport};
+use obsidian_sync::session::{
+    HttpRequest, HttpResponse, PROOF_HEADER, Session, SessionError, Transport,
+};
 use obsidian_sync::{
     BreachSource, Client, CommitsReadResponse, HeadsResponse, HttpMethod, MailboxReadResponse,
     PairingOffer, PairingScan, ReceiptVault, RegistryResponse, RequestProof, ServerInfo,
@@ -1073,6 +1075,36 @@ fn signed_proof(device: &Device, method: HttpMethod, path: &str, body: &[u8]) ->
         |message| Ok(signer.sign_proof(PUBLIC_URL, account, id, message)?),
     )
     .unwrap()
+}
+
+fn signed_now(store: &VaultStore, held: &RequestProof, jti: [u8; 16], body: &[u8]) -> String {
+    let (account, device) = (held.account(), held.device());
+    let state = store.sync_state().unwrap();
+    let (server, _) = state.server_pin().unwrap();
+    let signer = store.sync_signer().unwrap();
+    RequestProof::sign_with(
+        held.htm(),
+        held.htu(),
+        common::now_secs(),
+        jti,
+        body,
+        account,
+        device,
+        |message| Ok(signer.sign_proof(server, account, device, message)?),
+    )
+    .unwrap()
+    .to_header()
+}
+
+fn signed_again(store: &VaultStore, request: &HttpRequest) -> HttpRequest {
+    let mut request = request.clone();
+    let proof = request.headers.iter_mut();
+    let proof = proof.filter(|(name, _)| *name == PROOF_HEADER);
+    for (_, proof) in proof {
+        let held = RequestProof::from_header(proof).unwrap();
+        *proof = signed_now(store, &held, stamp().jti, &request.body);
+    }
+    request
 }
 
 fn signed_get(device: &Device, path: &str) -> RequestProof {

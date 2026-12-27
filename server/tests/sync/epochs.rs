@@ -428,9 +428,8 @@ fn an_edit_pushed_before_the_rotation_lands_is_carried_into_the_new_epoch() {
         EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap();
     rename(&mut b, id, "pushed first");
     sync(&mut session, &mut b).unwrap();
-    let sent = session
-        .send(HttpRequest::from_client(prepared.request()))
-        .unwrap();
+    let request = HttpRequest::from_client(prepared.request());
+    let sent = session.send(signed_again(&a.store, &request)).unwrap();
     assert_eq!(sent.status, 409);
     drop(prepared);
     rotate_keys(&mut session, &mut a);

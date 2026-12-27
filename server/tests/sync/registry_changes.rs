@@ -229,9 +229,8 @@ fn a_delete_racing_an_edit_is_refused_and_the_edit_survives() {
     let removal = VaultRemoval::prepare(&a.client, &a.store, work, stamp()).unwrap();
     add(&mut b, work, "raced-into-work");
     sync(&mut session, &mut b).unwrap();
-    let sent = session
-        .send(HttpRequest::from_client(removal.request()))
-        .unwrap();
+    let request = HttpRequest::from_client(removal.request());
+    let sent = session.send(signed_again(&a.store, &request)).unwrap();
     assert_eq!(sent.status, 409);
     assert_eq!(
         SyncErrorBody::from_cbor(&sent.body).unwrap().error,

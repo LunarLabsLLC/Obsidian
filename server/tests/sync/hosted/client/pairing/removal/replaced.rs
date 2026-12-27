@@ -460,6 +460,7 @@ fn keys_changed_elsewhere_during_a_login_are_no_replaced_identity() {
                 }
                 if twice && login && at == HEADS && !std::mem::replace(&mut read, true) {
                     helper.remove(&other, &third).unwrap();
+                    return wire.send(helper.signed_again(request));
                 }
                 wire.send(request)
             });

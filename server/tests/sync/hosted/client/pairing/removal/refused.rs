@@ -356,7 +356,7 @@ fn a_key_change_an_older_server_refused_may_still_land() {
         let cut = place.stopped_at(EPOCHS, false);
         place.change_keys_over(cut).unwrap_err();
         let waiting = place.waiting();
-        let held = Arc::new(std::sync::Mutex::new(None));
+        let held = Held::default();
         let holding = Arc::clone(&held);
         let wire = place.between(move |wire, request| {
             if path(wire, &request) != EPOCHS {
@@ -370,8 +370,7 @@ fn a_key_change_an_older_server_refused_may_still_land() {
         });
         place.change_keys_over(wire).unwrap_err();
         assert_eq!(place.waiting(), waiting);
-        let late = held.lock().unwrap().take().unwrap();
-        assert_eq!(place.wire.send(late).unwrap().status, 200);
+        assert_eq!(place.arrives(&held), 200);
         assert_eq!(place.change_keys().is_err(), place.hosted);
         place.change_keys().unwrap();
         assert_eq!(place.waiting(), None);
@@ -379,12 +378,9 @@ fn a_key_change_an_older_server_refused_may_still_land() {
     });
 }
 
-type Held = Arc<std::sync::Mutex<Option<SyncRequest>>>;
-
 fn lands_late(place: &Place, held: &Held, waiting: DeviceId) {
     assert_eq!(place.waiting(), Some(waiting));
-    let late = held.lock().unwrap().take().unwrap();
-    assert_eq!(place.wire.send(late).unwrap().status, 200);
+    assert_eq!(place.arrives(held), 200);
     assert!(place.is_active(&HEXLOWER.encode(&waiting.0)));
     assert_eq!(place.change_keys().is_err(), place.hosted);
     place.fresh_sign_in().unwrap();
@@ -597,7 +593,8 @@ fn a_first_upload_with_outdated_keys_is_refused() {
             .accept(&mut client, &mut store, &appended.body, stamp())
             .unwrap();
         place.remove(&other, &device).unwrap();
-        let late = session.send(HttpRequest::from_client(&upload)).unwrap();
+        let upload = HttpRequest::from_client(&upload);
+        let late = session.send(signed_again(&store, &upload)).unwrap();
         assert_eq!(late.status, 409);
         let error = SyncErrorBody::from_cbor(&late.body).unwrap().error;
         assert_eq!(error, SyncErrorCode::EpochRequired);

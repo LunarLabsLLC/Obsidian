@@ -189,7 +189,10 @@ fn a_removed_device_cannot_finish_a_request_it_already_opened() {
         .unwrap();
     let mut opened = requests(&mut session, &c);
     opened.push(HttpRequest::from_client(push.request().unwrap()));
-    let held: Vec<Held> = opened.iter().map(|request| hold(&h, request)).collect();
+    let held: Vec<Held> = opened
+        .iter()
+        .map(|request| hold(&h, &signed_again(&c.store, request)))
+        .collect();
 
     revoke(&mut session, &mut a, c.store.device_id());
 
