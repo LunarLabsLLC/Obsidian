@@ -111,7 +111,7 @@ impl Place {
         self.learn_password(other);
         assert_eq!(
             self.remove_as(other, device, new, self.wire.clone()).err(),
-            Some(ObsidianError::DeviceAlreadyRemoved)
+            Some(ObsidianError::RecoveryKeyReplacedElsewhere)
         );
         assert_eq!(other.store.sign_in_behind(), Ok(None));
         let fresh = self.fresh_sign_in_with(new).unwrap();
@@ -276,7 +276,7 @@ fn a_removal_dropped_by_a_password_change_elsewhere_stays_a_reminder() {
                 assert_eq!(left(), Ok(None));
                 assert_eq!(
                     place.remove(&again, &device).err(),
-                    Some(ObsidianError::DeviceAlreadyRemoved)
+                    Some(ObsidianError::RecoveryKeyReplacedElsewhere)
                 );
             } else {
                 again.store.dismiss_unfinished_device_removal().unwrap();
@@ -305,7 +305,7 @@ fn an_interrupted_removal_that_another_device_finished_is_not_asked_for_again() 
         place.change_password();
         assert_eq!(
             place.remove(&place.phone, &device).err(),
-            Some(ObsidianError::DeviceAlreadyRemoved)
+            Some(ObsidianError::RecoveryKeyReplacedElsewhere)
         );
         assert_eq!(place.phone.store.unfinished_device_removal(), Ok(None));
     });
