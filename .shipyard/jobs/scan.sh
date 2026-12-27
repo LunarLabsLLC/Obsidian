@@ -9,3 +9,4 @@ ls -l sbom.cdx.json sbom.spdx.json
 if grep -nE 'npx|checksums\.txt' .github/workflows/release.yml; then exit 1; fi
 if grep -rnE 'npx' --exclude=scan.sh .shipyard lefthook.yml; then exit 1; fi
 sh scripts/release-guard.test.sh
+python3 -B -m unittest discover -s scripts/shipyard -p test_changed.py
