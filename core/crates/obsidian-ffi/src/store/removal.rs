@@ -21,14 +21,32 @@ impl ObsidianStore {
             ticket: ticket.as_deref(),
             ..change
         };
-        self.over_sync(store, transport, |sync, client, store| {
+        let removed = self.over_sync(store, transport, |sync, client, store| {
             sync.change_account_keys(client, store, &change)
-        })?;
-        if let Some(sign_in) = sign_in {
+        });
+        if removed.is_ok()
+            && let Some(sign_in) = sign_in
+        {
             sign_in.cancel();
         }
-        store
-            .pending_recovery_key()?
-            .ok_or(ObsidianError::DeviceAlreadyRemoved)
+        match removed {
+            Ok(()) => new_recovery_key(store, ObsidianError::DeviceAlreadyRemoved),
+            Err(ObsidianError::DeviceAlreadyRemoved) if store.recovery_key_set_elsewhere() => {
+                Err(ObsidianError::RecoveryKeyReplacedElsewhere)
+            }
+            Err(error) => Err(error),
+        }
     }
+}
+
+pub(super) fn new_recovery_key(
+    store: &VaultStore,
+    missing: ObsidianError,
+) -> Result<RecoveryKey, ObsidianError> {
+    store
+        .pending_recovery_key()?
+        .ok_or(match store.recovery_key_set_elsewhere() {
+            true => ObsidianError::RecoveryKeyReplacedElsewhere,
+            false => missing,
+        })
 }

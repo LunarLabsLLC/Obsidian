@@ -706,7 +706,7 @@ fn another_device_that_removes_it_first_wins() {
         });
         assert_eq!(
             place.remove_over(&place.phone, &device, racing).err(),
-            Some(ObsidianError::DeviceAlreadyRemoved)
+            Some(ObsidianError::RecoveryKeyReplacedElsewhere)
         );
         assert!(!place.is_active(&device));
         assert!(!place.phone.store.revocation_unfinished().unwrap());
@@ -776,7 +776,7 @@ fn both_removals_finish(when: &'static str, older: bool) {
             asked = place.remove(&place.phone, &first).err();
         }
         let newest = !older || when == EPOCHS;
-        let expected = (!newest).then_some(ObsidianError::DeviceAlreadyRemoved);
+        let expected = (!newest).then_some(ObsidianError::RecoveryKeyReplacedElsewhere);
         assert_eq!(asked, expected);
         let shown_here = place.phone.store.pending_new_recovery_key().unwrap();
         assert_eq!(shown_here.is_some(), newest);

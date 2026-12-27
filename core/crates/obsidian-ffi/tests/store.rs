@@ -3723,6 +3723,32 @@ fn a_linked_store_removes_device_unlock_over_sync_and_survives_a_lost_reply() {
 }
 
 #[test]
+fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhere() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let [(other, ..), (_, first, first_id), (_, second, second_id)] =
+        ["other.sqlite", "first.sqlite", "second.sqlite"]
+            .map(|name| paired_store(&directory, &relay, &store, password_credential(), name));
+    store.sync_now(relay.transport()).unwrap();
+    relay.fail(Fault::After, "/v1/epochs");
+    assert_eq!(
+        revoke_over(&store, &first_id, Some(relay.transport())).err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    other.sync_now(relay.transport()).unwrap();
+    other.lock();
+    other.unlock(password_credential()).unwrap();
+    revoke_over(&other, &second_id, Some(relay.transport())).unwrap();
+    assert_eq!(
+        revoke_over(&store, &first_id, Some(relay.transport())).err(),
+        Some(ObsidianError::RecoveryKeyReplacedElsewhere)
+    );
+    assert!(store.pending_new_recovery_key().unwrap().is_none());
+    assert!(!relay.registry().is_active(first) && !relay.registry().is_active(second));
+}
+
+#[test]
 fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
     let directory = TempDir::new();
     let relay = Relay::new();

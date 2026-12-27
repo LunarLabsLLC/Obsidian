@@ -399,7 +399,7 @@ impl ObsidianStore {
             }
             Ok(())
         })?;
-        store.pending_recovery_key()?.ok_or(ObsidianError::Tampered)
+        removal::new_recovery_key(store, ObsidianError::Tampered)
     }
 
     pub(super) fn send_sync(

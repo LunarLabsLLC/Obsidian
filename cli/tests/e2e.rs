@@ -4331,6 +4331,106 @@ fn key_change_repeated(database_url: Option<String>, at_once: bool, change: &str
     assert_eq!(titles(&a), [TITLE]);
 }
 
+fn told_about_the_recovery_key(database_url: Option<String>, waiting: &str, terminal: bool) {
+    let (proxy, server) = behind_a_dropping_proxy(database_url, true);
+    let a = Home::new();
+    let kit = a.init();
+    let [account, secret_key, recovery_key] =
+        ["account", "secret_key", "recovery_key"].map(|field| kit[field].as_str().unwrap());
+    let both = format!("{PASSWORD}\n{recovery_key}\n");
+    a.with_password(&["server", "signup", &server.url], "");
+    let b = signed_in(&server, account, PASSWORD, secret_key);
+    let other = device_id(&b);
+    a.with_password(&["sync"], "");
+    let file = a.root.join("lost-kit.txt");
+    let kit_file = file.to_str().unwrap();
+    let change = match waiting {
+        "revoke" => vec!["device", "revoke", &other],
+        "rotate-keys" => vec!["account", waiting],
+        _ => vec!["account", "replace-recovery-key", "--kit-file", kit_file],
+    };
+    let change = [&["--password-stdin"][..], &change].concat();
+    lose_answer(&proxy, &server, &a, &change, &both);
+    match waiting {
+        "rotate-keys" => {
+            b.with_password(&["sync"], "");
+            replace_recovery_key(&b);
+        }
+        "password" => change_password(&b),
+        _ => {}
+    }
+    execute(&server, "DELETE FROM rate_windows", &[]);
+
+    let rotate = ["--password-stdin", "account", "rotate-keys"];
+    let told = match waiting {
+        "revoke" => "run `obsidian account recovery-kit` here to see the new one",
+        "rotate-keys" => "Another device replaced the Recovery Key",
+        _ => "The new one was never shown: run `obsidian account replace-recovery-key`",
+    };
+    let finished = match terminal {
+        true => a.on_a_terminal(&rotate, &both),
+        false => a.run(&rotate, &both),
+    };
+    let text = shown(&finished);
+    assert!(text.contains(told), "{text}");
+    assert_eq!(finished.status.success(), waiting != "password", "{text}");
+    if waiting == "password" {
+        let named = "run `obsidian account replace-recovery-key` on the device with the new";
+        assert!(text.contains(named), "{text}");
+        return;
+    }
+    assert!(text.contains("Replaced the account keys"), "{text}");
+    assert!(!file.exists());
+    execute(&server, "DELETE FROM rate_windows", &[]);
+    let current = replace_recovery_key(&a);
+    let next = rotate_keys(&a, &current);
+    assert_eq!(next["recovery_key_replaced"], false, "{next}");
+}
+
+const TOLD_AFTER: [&str; 4] = ["replace-recovery-key", "revoke", "rotate-keys", "password"];
+
+#[test]
+fn finishing_waiting_keys_tells_about_the_recovery_key_on_sqlite() {
+    std::thread::scope(|scope| {
+        for waiting in TOLD_AFTER {
+            scope.spawn(move || told_about_the_recovery_key(None, waiting, true));
+        }
+        scope.spawn(|| told_about_the_recovery_key(None, "replace-recovery-key", false));
+    });
+}
+
+#[test]
+fn finishing_waiting_keys_tells_about_the_recovery_key_on_postgres() {
+    for waiting in TOLD_AFTER {
+        if let Some(url) = postgres_url() {
+            told_about_the_recovery_key(Some(url), waiting, true);
+        }
+    }
+}
+
+#[test]
+fn a_device_removed_elsewhere_tells_about_the_recovery_key() {
+    let server = Server::start(None);
+    let (a, b, secret_key, account) = linked_pair(&server);
+    let lost = device_id(&signed_in(&server, &account, PASSWORD, &secret_key));
+    for home in [&a, &b] {
+        home.with_password(&["sync"], "");
+    }
+    let revoke = ["--password-stdin", "device", "revoke", &lost];
+    let input = format!("{PASSWORD}\n");
+    execute(&server, "DELETE FROM rate_windows", &[]);
+    let removed = shown(&b.on_a_terminal(&revoke, &input));
+    assert!(removed.contains("New Recovery Key"), "{removed}");
+    for (home, told) in [(&a, true), (&b, false)] {
+        let refused = home.run(&revoke, &input);
+        assert!(!refused.status.success());
+        let refused = shown(&refused);
+        assert!(refused.contains("was already removed"), "{refused}");
+        let elsewhere = refused.contains("Another device replaced the Recovery Key");
+        assert_eq!(elsewhere, told, "{refused}");
+    }
+}
+
 fn password_change_repeated(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/registry");
     let server = Server::behind(&proxy.url, database_url);

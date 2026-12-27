@@ -615,7 +615,9 @@ impl ObsidianStore {
             );
             if matches!(
                 revoked,
-                Ok(_) | Err(ObsidianError::PasswordChangedElsewhere)
+                Ok(_)
+                    | Err(ObsidianError::PasswordChangedElsewhere
+                        | ObsidianError::RecoveryKeyReplacedElsewhere)
             ) {
                 session.pending_recovery_key = None;
                 session.new_recovery_key = None;

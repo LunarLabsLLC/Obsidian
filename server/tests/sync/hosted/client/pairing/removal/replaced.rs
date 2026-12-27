@@ -247,7 +247,7 @@ fn a_removal_that_landed_before_tells_about_an_identity_replaced_since() {
                 assert_eq!(asked, Some(ObsidianError::SignInExpired));
             }
             let asked = place.remove(&phone, &device).err();
-            assert_eq!(asked, Some(ObsidianError::DeviceAlreadyRemoved));
+            assert_eq!(asked, Some(ObsidianError::RecoveryKeyReplacedElsewhere));
             phone.store.lock();
             let own = HEXLOWER.encode(&own.0);
             let left = place.warning().unwrap();
@@ -291,11 +291,15 @@ fn a_removal_resumed_after_an_honest_key_change_needs_no_other_confirmation() {
             assert_eq!(place.remove_over(&place.phone, &first, cut).err(), lost);
             place.remove(&other, &second).unwrap();
             let again = place.remove(&place.phone, &first).err();
-            assert_eq!(
-                again,
-                reached.then_some(ObsidianError::DeviceAlreadyRemoved)
-            );
+            let told = reached.then_some(ObsidianError::RecoveryKeyReplacedElsewhere);
+            assert_eq!(again, told);
             assert!(!place.is_active(&first));
+            let shown = place.phone.store.pending_new_recovery_key().unwrap();
+            assert_eq!(shown.is_some(), !reached);
+            let own = Some(ObsidianError::DeviceAlreadyRemoved);
+            let restarted = place.restarted();
+            assert_eq!(place.remove(&restarted, &first).err(), told.or(own));
+            restarted.store.lock();
             assert_eq!(place.warning(), None);
             place.fresh_sign_in().unwrap();
         });
