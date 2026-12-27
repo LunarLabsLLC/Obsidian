@@ -3322,6 +3322,55 @@ fn a_push_that_arrives_late_is_recognized() {
 }
 
 #[test]
+fn an_edit_after_a_lost_answer_to_the_first_upload_syncs() {
+    use obsidian_ffi::{SyncMethod, SyncRequest, SyncTransportError};
+
+    for titles in [&["Later"][..], &["Later", "Latest"]] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let store = directory.store("linked.sqlite");
+        create(&store, master_protection());
+        let vault = personal_vault(&store);
+        let sent = login(&vault, "Sent", "user", "password");
+        let item = store.save_login(sent).unwrap();
+        let wire = relay.transport();
+        let unanswered = Arc::new(SyncCallback(move |request: SyncRequest| {
+            let push =
+                matches!(request.method, SyncMethod::Post) && request.url.ends_with("/commits");
+            let response = wire.send(request)?;
+            if push {
+                return Err(SyncTransportError::Failed);
+            }
+            Ok(response)
+        }));
+        let lost = store.turn_on_sync(SYNC_SERVER.to_owned(), None, unanswered);
+        assert_eq!(lost.err(), Some(ObsidianError::SyncTransport));
+        assert_eq!(relay.state.lock().unwrap().vaults.len(), 1);
+        for title in titles {
+            let mut later = login(&vault, title, "user", "password");
+            later.item_id = Some(item.clone());
+            store.save_login(later).unwrap();
+        }
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        let synced = store.sync_now(relay.transport());
+        assert_eq!(synced, Ok(SyncNowOutcome::Synced));
+        let (peer, _, _) = paired_store(
+            &directory,
+            &relay,
+            &store,
+            password_credential(),
+            "peer.sqlite",
+        );
+        for store in [store, peer] {
+            let items = store.items(None).unwrap();
+            assert_eq!(items.len(), 1);
+            assert_eq!(Some(&items[0].title.as_str()), titles.last());
+        }
+    }
+}
+
+#[test]
 fn maintenance_upload_race_repulls_after_conflict_and_resumes_pending_upload() {
     use obsidian_ffi::{SyncMethod, SyncRequest};
     use obsidian_sync::{SyncErrorBody, SyncErrorCode};

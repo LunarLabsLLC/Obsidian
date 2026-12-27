@@ -707,13 +707,13 @@ impl VaultStore {
     pub fn own_commit_with_counter(
         &self,
         vault: VaultId,
-        after: u64,
+        first: u64,
         counter: u64,
     ) -> Result<Option<(u64, Hash)>, VaultError> {
         let Some(state) = self.vaults.get(&vault) else {
             return Ok(None);
         };
-        for seq in after.saturating_add(1)..=state.head.header().seq {
+        for seq in first..=state.head.header().seq {
             let Some(bytes) = db::commit_at(&self.connection, vault, seq)? else {
                 return Ok(None);
             };

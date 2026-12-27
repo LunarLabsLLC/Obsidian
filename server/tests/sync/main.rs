@@ -9,6 +9,7 @@ mod devices;
 mod emergency;
 mod entitlements;
 mod epochs;
+mod first_uploads;
 mod grants;
 mod held_requests;
 mod hosted;
