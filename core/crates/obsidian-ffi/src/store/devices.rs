@@ -23,7 +23,6 @@ impl From<Via> for DeviceJoin {
 pub struct DeviceView {
     pub device_id: String,
     pub this_device: bool,
-    pub sign_in_entry: bool,
     pub joined_by: Option<DeviceJoin>,
     pub added_at_entry: u64,
     pub removed_at_entry: Option<u64>,
@@ -41,7 +40,6 @@ impl ObsidianStore {
                 .map(|listed| DeviceView {
                     device_id: hex(&listed.device.0),
                     this_device: listed.device == this,
-                    sign_in_entry: listed.sign_in_identity,
                     joined_by: listed.joined.map(Into::into),
                     added_at_entry: listed.added,
                     removed_at_entry: listed.revoked,

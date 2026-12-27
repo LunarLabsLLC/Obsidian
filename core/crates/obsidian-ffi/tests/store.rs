@@ -3820,7 +3820,6 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
         [DeviceView {
             device_id: alone[0].device_id.clone(),
             this_device: true,
-            sign_in_entry: false,
             joined_by: None,
             added_at_entry: alone[0].added_at_entry,
             removed_at_entry: None,
@@ -3854,7 +3853,6 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
     assert_eq!(listed.joined_by, Some(DeviceJoin::Pairing));
     assert!(listed.added_at_entry > alone[0].added_at_entry);
     assert_eq!(listed.removed_at_entry, None);
-    assert!(!listed.sign_in_entry);
 
     revoke_over(&store, &paired_id, Some(relay.transport())).unwrap();
     let replaced = this(&store);
@@ -3894,6 +3892,32 @@ fn opening_with_the_recovery_key_lists_a_new_entry_as_this_device() {
             ..before
         }]
     );
+}
+
+#[test]
+fn a_synced_store_opened_with_the_recovery_key_lists_no_entry_as_this_device() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+    let before = store.devices().unwrap();
+    assert!(before[0].this_device);
+    store.lock();
+    store.unlock(recovery_credential(&recovery_key)).unwrap();
+    assert_eq!(
+        store.devices().unwrap(),
+        [obsidian_ffi::DeviceView {
+            this_device: false,
+            ..before[0].clone()
+        }]
+    );
+    assert_eq!(
+        store.sync_now(relay.transport()).err(),
+        Some(ObsidianError::NotEnrolled)
+    );
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    assert_eq!(store.devices().unwrap(), before);
+    store.sync_now(relay.transport()).unwrap();
 }
 
 #[test]
