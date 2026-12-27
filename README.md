@@ -44,4 +44,4 @@ Obsidian is in active pre-release development. Nothing is released, externally a
 
 ## License
 
-Copyright Scala Studios and contributors. Licensed under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
+Copyright © 2026 LunarLabs LLC and contributors. Licensed under the [LunarLabs Open Source License (LOSL), version 1.0](LICENSE).
