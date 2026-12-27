@@ -829,6 +829,25 @@ impl<T: Transport> Session<T> {
         )?)
     }
 
+    pub fn waiting_keys_landed(
+        &mut self,
+        client: &Client,
+        store: &VaultStore,
+    ) -> Result<bool, SessionError> {
+        if let Some(pending) = store.pending_linked_epoch()? {
+            return self.keys_landed(client, &pending);
+        }
+        let Some(pending) = store.pending_identity_rotation()? else {
+            return Ok(false);
+        };
+        let response = self.send(IdentityRotation::probe(client, &pending, stamp()?)?)?;
+        Ok(IdentityRotation::landed(
+            &pending,
+            response.status,
+            &response.body,
+        )?)
+    }
+
     pub(crate) fn resume_landing(
         &mut self,
         client: &mut Client,
