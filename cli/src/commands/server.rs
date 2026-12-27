@@ -8,7 +8,7 @@ use obsidian_account::SecretKey;
 use obsidian_sync::auth::{account_email_request, normalize_email};
 use obsidian_sync::session::{HttpRequest, Session, SyncOutcome, stamp};
 use obsidian_sync::{
-    Client, MaintenanceStatus, RegistryResponse, RequestProof, ServerInfo, SignIn, SignInSetup,
+    Client, MaintenanceStatus, RegistryResponse, RequestProof, ServerInfo, SignIn,
 };
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde_json::json;
@@ -17,7 +17,7 @@ use super::init::read_secret_key;
 use super::{Reply, hex};
 use crate::error::CliError;
 use crate::net::auth::{self, PROFILE, Registration};
-use crate::net::http::{Http, refusal};
+use crate::net::http::{Http, failed, over, refusal};
 use crate::paths::{Paths, private_dir};
 
 pub fn email(raw: &str) -> Result<String, CliError> {
@@ -129,7 +129,7 @@ pub fn signup(
     {
         store.require_matching_signup_key(&login.root_key()?)?;
     }
-    let mut session = Session::new(&http);
+    let mut session = over(&http);
     let mut client = match existing {
         Some(client) => client,
         None => {
@@ -156,10 +156,9 @@ pub fn signup(
     }
     session.push(&mut client, &mut store)?;
     if login.finished.identity.is_none() {
-        let setup = SignInSetup::prepare(&client, &store, Unlock::Account(credential), stamp()?)?;
-        let appended = expect_ok(session.send(HttpRequest::from_client(setup.request()))?)?;
-        let upload = setup.accept(&mut client, &mut store, &appended, stamp()?)?;
-        expect_ok(session.send(HttpRequest::from_client(&upload))?)?;
+        session
+            .store_sign_in_identity(&mut client, &mut store, credential)
+            .map_err(|error| failed(&mut session, error))?;
     }
     Ok(Reply::new(
         format!(

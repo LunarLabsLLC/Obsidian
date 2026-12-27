@@ -1,7 +1,7 @@
 use obsidian_crypto::SymmetricKey;
 use obsidian_vault::{
-    AccountId, SignInIdentity, SyncScope, SyncState, Unlock, VaultError, VaultStore,
-    sign_in_identity_epoch,
+    AccountCredential, AccountId, SignInIdentity, SyncScope, SyncState, Unlock, VaultError,
+    VaultStore, sign_in_identity_epoch,
 };
 use serde_bytes::ByteBuf;
 
@@ -9,10 +9,13 @@ use crate::account_keys::{AccountLogin, NextCredential};
 use crate::auth::SignInIdentityRequest;
 use crate::cbor::encode;
 use crate::client::{Operation, exact_head};
-use crate::session::{HttpRequest, PROOF_HEADER, Session, SessionError, Transport};
+use crate::session::{
+    HttpRequest, MAX_SYNC_ATTEMPTS, PROOF_HEADER, Session, SessionError, Transport, refused, stamp,
+};
 use crate::{
     Client, ClientRequest, HeadRef, HttpMethod, PairingOffer, PairingPayload, PendingPairing,
-    RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp, SyncError, VaultPin,
+    RegistryAppendRequest, RegistryAppendResponse, RequestProof, RequestStamp, SyncError,
+    SyncErrorCode, VaultPin,
 };
 
 pub struct SignInSetup {
@@ -98,6 +101,33 @@ impl SignInSetup {
 }
 
 impl<T: Transport> Session<T> {
+    pub fn store_sign_in_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        credential: AccountCredential<'_>,
+    ) -> Result<(), SessionError> {
+        for _ in 0..MAX_SYNC_ATTEMPTS {
+            let setup = SignInSetup::prepare(client, store, Unlock::Account(credential), stamp()?)?;
+            let mut response = self.send(HttpRequest::from_client(setup.request()))?;
+            if matches!(response.status, 200 | 201) {
+                let upload = setup.accept(client, store, &response.body, stamp()?)?;
+                response = self.send(HttpRequest::from_client(&upload))?;
+            }
+            if (200..300).contains(&response.status) {
+                return Ok(());
+            }
+            match refused(&response) {
+                SessionError::Refused {
+                    code: Some(SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired),
+                    ..
+                } => self.pull(client, store)?,
+                error => return Err(error),
+            }
+        }
+        Err(SessionError::Contended)
+    }
+
     pub(crate) fn check_sign_in_identity<'a>(
         &mut self,
         client: &mut Client,
@@ -105,8 +135,10 @@ impl<T: Transport> Session<T> {
         login: &'a AccountLogin,
         with: &mut Option<&mut NextCredential<'_>>,
     ) -> Result<Option<&'a [u8]>, SessionError> {
-        let Some(stored) = login.finished.identity.as_deref() else {
-            return Ok(None);
+        let stored: &[u8] = match login.finished.identity.as_deref() {
+            Some(stored) => stored,
+            None if store.sign_in_identity_was_used() => &[],
+            None => return Ok(None),
         };
         if let Some(pending) = store.pending_linked_epoch()?
             && self.keys_landed(client, &pending)?

@@ -108,6 +108,7 @@ const ROOT_KEY_SLOT: &str = "account-root";
 const PENDING_IDENTITY_SLOT: &str = "pending-identity";
 const PENDING_VAULT_SLOT: &str = "pending-vault";
 const PENDING_ROTATION_SLOT: &str = "pending-rotation";
+const ROTATION_SENT_SLOT: &str = "pending-rotation-sent";
 const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
 const RESEAL_SLOT: &str = "attachment-reseal";
 const EMERGENCY_PINS_SLOT: &str = "emergency-pins";

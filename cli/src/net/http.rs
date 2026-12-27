@@ -529,6 +529,28 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_session_request_says_why() {
+        let http = Http::new("http://localhost:9").unwrap();
+        for (status, code, reason) in [
+            (429, SyncErrorCode::RateLimited, "too many attempts"),
+            (
+                507,
+                SyncErrorCode::QuotaExceeded,
+                "storage quota is used up",
+            ),
+            (
+                413,
+                SyncErrorCode::TooLarge,
+                "larger than this server accepts",
+            ),
+        ] {
+            let code = Some(code);
+            let error = failed(&mut over(&http), SessionError::Refused { status, code });
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+    }
+
+    #[test]
     fn account_blocked_refusal_maps_to_distinct_error() {
         let api_body = encode(&ErrorBody {
             error: "account-blocked".to_owned(),
