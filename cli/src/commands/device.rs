@@ -34,7 +34,7 @@ pub fn sign_in_warning(replaced: Option<&SignInReplaced>) -> String {
     let removed = match removed.is_empty() {
         true => String::new(),
         false => format!(
-            " That data named {removed}, which is removed now: if you know it, sign in on it again."
+            " That data named {removed}, which is removed now: if you still have it, sign in on it again."
         ),
     };
     format!(

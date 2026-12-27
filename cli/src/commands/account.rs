@@ -225,6 +225,8 @@ pub fn rotate_secret_key(
 
 const OLD_BACKUPS: &str = "Backups made before this revocation still open only with the old Recovery Key; the revoked device could have written such a file too, so restore one only if you know where it came from.";
 
+const REPLACED_ELSEWHERE: &str = "Another device replaced the account keys after that, so the new Recovery Key is not on this device. If that was not you, run `obsidian account replace-recovery-key` now.";
+
 const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
 pub struct Replaced {
@@ -309,7 +311,18 @@ pub fn rotate_keys(
     if let Some(device) = revoke {
         let resealed = super::attachment::reseal_linked(&mut store);
         let note = format!("{}{}", resealed.note(false), orgs.text);
-        let details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.json(), "sign_in_replaced": orgs.sign_in_json()});
+        let mut details = json!({"revoked": super::hex(device.0), "epoch": epoch, "copies_erased": false, "attachments": resealed.json(), "organizations": orgs.json(), "sign_in_replaced": orgs.sign_in_json()});
+        let done = format!(
+            "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\n",
+            super::hex(device.0)
+        );
+        let Some(recovery_key) = store.pending_recovery_key()? else {
+            details["recovery_key_replaced_elsewhere"] = json!(true);
+            return Ok(Reply::new(
+                format!("{done}\n{REPLACED_ELSEWHERE}\n"),
+                details,
+            ));
+        };
         if !super::init::on_terminal(json) {
             return Err(CliError::Undelivered(
                 format!(
@@ -321,15 +334,10 @@ pub fn rotate_keys(
                 details,
             ));
         }
-        let recovery_key = store
-            .pending_recovery_key()?
-            .ok_or(VaultError::NotFound)?
-            .encode();
         return Ok(Reply::new(
             format!(
-                "Revoked device {} and replaced the account keys. The server refuses it from now on and your other devices stop trusting it on their next sync.\n{note}Revocation cannot erase what that device already holds: items it synced and attachments it downloaded before stay readable on it. Change any password you think it exposed.\n\nThe Recovery Key was replaced too; the old one no longer opens this account.\nNew Recovery Key  {}\n\n{OLD_BACKUPS}\n",
-                super::hex(device.0),
-                recovery_key.as_str()
+                "{done}\nThe Recovery Key was replaced too; the old one no longer opens this account.\nNew Recovery Key  {}\n\n{OLD_BACKUPS}\n",
+                recovery_key.encode().as_str()
             ),
             details,
         )

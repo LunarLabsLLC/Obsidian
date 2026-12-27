@@ -672,11 +672,17 @@ pub fn revoke(
             "" => String::new(),
             text => format!("\n{text}"),
         };
+        let sign_in = match &why {
+            CliError::Undelivered(_, details) => details["sign_in_replaced"].clone(),
+            _ => orgs.sign_in_json(),
+        };
+        let why = why.to_string();
+        let why = why.trim_end_matches('.');
         CliError::Undelivered(
             format!(
                 "revoked service account grant {token_hex}, so the server refuses it from now on, but this is not finished yet{named}: {why}. Run `obsidian service-account revoke {token_hex}` again with the same options to finish. Values it already read are not erased{notice}"
             ),
-            json!({"token_id": token_hex, "revoked": true, "finished": false, "unfinished_vaults": vaults, "organizations": orgs.json(), "sign_in_replaced": orgs.sign_in_json()}),
+            json!({"token_id": token_hex, "revoked": true, "finished": false, "unfinished_vaults": vaults, "organizations": orgs.json(), "sign_in_replaced": sign_in}),
         )
     };
     if body.is_empty() {
@@ -785,6 +791,7 @@ pub fn revoke(
             "finished": true,
             "keys_replaced": replaced.is_some(),
             "organizations": replaced.as_ref().map_or_else(|| json!([]), Report::json),
+            "sign_in_replaced": replaced.as_ref().map(Report::sign_in_json),
             "kept_grants": keep.iter().map(|token| hex(token.0)).collect::<Vec<_>>(),
             "ended_grants": ended.iter().map(|grant| hex(grant.token_id().0)).collect::<Vec<_>>(),
         }),
