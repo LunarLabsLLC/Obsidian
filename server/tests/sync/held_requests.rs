@@ -5,7 +5,11 @@ use http_body_util::Full;
 use obsidian_sync::attachment::{
     AttachmentCreateRequest, AttachmentStatus, PART_LEN, part_to_cbor,
 };
-use obsidian_sync::{EpochRotation, MailboxCreateRequest, MailboxKind, SignInSetup};
+use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
+use obsidian_sync::{
+    EpochRotation, MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN, MailboxCreateRequest,
+    MailboxKind, SignInSetup,
+};
 use obsidian_vault::SEALED_CHUNK_LEN;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
@@ -185,7 +189,10 @@ fn a_removed_device_cannot_finish_a_request_it_already_opened() {
         .unwrap();
     let mut opened = requests(&mut session, &c);
     opened.push(HttpRequest::from_client(push.request().unwrap()));
-    let held: Vec<Held> = opened.iter().map(|request| hold(&h, request)).collect();
+    let held: Vec<Held> = opened
+        .iter()
+        .map(|request| hold(&h, &signed_again(&c.store, request)))
+        .collect();
 
     revoke(&mut session, &mut a, c.store.device_id());
 
@@ -229,6 +236,24 @@ fn a_slow_upload_of_the_largest_part_finishes_while_another_device_is_removed() 
     revoke(&mut session, &mut a, c.store.device_id());
 
     assert_eq!(finish(&h, held).1, 200);
+}
+
+#[test]
+fn a_write_longer_than_its_landing_time_covers_is_refused() {
+    let h = Harness::sqlite();
+    let mut session = h.session();
+    let device = first_device(&h, &mut session, &h.owner());
+    let commits = format!("/v1/vaults/{}/commits", common::hex(&device.vault.0));
+    for (path, largest) in [
+        (commits.as_str(), MAX_COMMIT_REQUEST_LEN),
+        ("/v1/epochs", MAX_EPOCH_REQUEST_LEN),
+        ("/v1/key-changes", MAX_KEY_CHANGE_REQUEST_LEN),
+    ] {
+        for (len, status) in [(largest, 400), (largest + 1, 413)] {
+            let request = signed(&device, HttpMethod::Post, path, vec![0; len]);
+            assert_eq!(session.send(request).unwrap().status, status, "{path}");
+        }
+    }
 }
 
 #[test]

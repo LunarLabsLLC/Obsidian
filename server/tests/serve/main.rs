@@ -27,8 +27,12 @@ use obsidian_server::serve::slow_body::{
     IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
 };
 use obsidian_server::serve::{HEADER_TIMEOUT, serve};
+use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use obsidian_sync::cbor::decode_canonical;
-use obsidian_sync::{HttpMethod, MAX_EPOCH_REQUEST_LEN};
+use obsidian_sync::{
+    HANDLING_GRACE_SECS, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN,
+    PROOF_CLOCK_WINDOW_SECS, latest_landing_secs,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -128,6 +132,25 @@ async fn the_largest_body_finishes_at_the_minimum_rate() {
     let (status, took) = upload(body).await;
     assert_eq!(status, StatusCode::OK);
     assert!(took > Duration::from_secs(1000), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_slowest_accepted_body_ends_before_its_request_counts_as_lost() {
+    let rate = MIN_BYTES_PER_SEC as usize;
+    for size in [MAX_COMMIT_REQUEST_LEN, MAX_KEY_CHANGE_REQUEST_LEN] {
+        let seconds = size.div_ceil(rate) as u32;
+        let longest = RATE_GRACE + Duration::from_secs(seconds.into());
+        let known = 2 * PROOF_CLOCK_WINDOW_SECS + HANDLING_GRACE_SECS;
+        let allowed = Duration::from_secs(latest_landing_secs(size) - known);
+        let slowest = (longest - Duration::from_secs(1)) / (seconds + 1);
+        let (status, took) = upload(Trickle::new(size, rate, slowest)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(took <= allowed && took.abs_diff(allowed) < Duration::from_secs(5));
+        let slower = (longest + Duration::from_secs(3)) / seconds;
+        let (status, took) = upload(Trickle::new(size, rate, slower)).await;
+        assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+        assert!(took <= allowed, "{took:?}");
+    }
 }
 
 #[tokio::test(start_paused = true)]

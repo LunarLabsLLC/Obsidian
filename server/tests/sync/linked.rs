@@ -191,9 +191,8 @@ fn a_rotation_whose_head_moved_is_rebuilt_on_the_new_head() {
     session
         .create_vault(&mut b.client, &mut b.store, "Moved head")
         .unwrap();
-    let sent = session
-        .send(HttpRequest::from_client(rotation.request()))
-        .unwrap();
+    let request = HttpRequest::from_client(rotation.request());
+    let sent = session.send(signed_again(&a.store, &request)).unwrap();
     assert_eq!(sent.status, 409);
     drop(rotation);
     rotate(&mut session, &mut a);
@@ -262,9 +261,8 @@ fn a_vault_create_on_a_moved_head_is_refused_and_retried() {
     session
         .create_vault(&mut b.client, &mut b.store, "Early")
         .unwrap();
-    let sent = session
-        .send(HttpRequest::from_client(create.request()))
-        .unwrap();
+    let request = HttpRequest::from_client(create.request());
+    let sent = session.send(signed_again(&a.store, &request)).unwrap();
     assert_eq!(sent.status, 409);
     session
         .create_vault(&mut a.client, &mut a.store, "Late")

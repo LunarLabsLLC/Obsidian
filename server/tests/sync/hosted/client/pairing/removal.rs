@@ -25,6 +25,7 @@ fn new_keys(older: bool) -> &'static str {
 }
 
 type Removed = Result<Arc<RecoveryKeyDisplay>, ObsidianError>;
+type Held = Arc<Mutex<Option<SyncRequest>>>;
 
 impl Place {
     fn confirmation(&self) -> Option<Arc<HostedSignIn>> {
@@ -147,6 +148,21 @@ impl Place {
         .unwrap()
     }
 
+    fn arrives(&self, held: &Held) -> u16 {
+        self.phone.store.lock();
+        let late = held.lock().unwrap().take().unwrap();
+        self.wire.send(self.signed_again(late)).unwrap().status
+    }
+
+    fn signed_again(&self, mut request: SyncRequest) -> SyncRequest {
+        if let Some(proof) = &mut request.proof {
+            let held = RequestProof::from_header(proof).unwrap();
+            let store = self.opened(&self.phone);
+            *proof = signed_now(&store, &held, *held.jti(), &request.body);
+        }
+        request
+    }
+
     fn restarted(&self) -> Phone {
         self.phone.store.lock();
         let path = self.phone._dir.0.join("vault.sqlite");
@@ -248,10 +264,11 @@ impl Place {
     }
 
     fn at_once(
-        &self,
+        self: &Arc<Self>,
         when: &'static str,
         meanwhile: impl FnOnce() + Send + 'static,
     ) -> Arc<dyn SyncTransport> {
+        let place = Arc::clone(self);
         let mut meanwhile = Some(meanwhile);
         self.between(move |wire, request| {
             if path(wire, &request) == when
@@ -259,6 +276,7 @@ impl Place {
                 && let Some(meanwhile) = meanwhile.take()
             {
                 meanwhile();
+                return wire.send(place.signed_again(request));
             }
             wire.send(request)
         })
