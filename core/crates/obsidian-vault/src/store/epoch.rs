@@ -731,6 +731,14 @@ impl VaultStore {
         Ok(self.open_linked_epoch()?.map(|opened| opened.pending))
     }
 
+    pub fn pending_epoch_replaces_recovery_key(&self) -> Result<bool, VaultError> {
+        let Some(pending) = self.pending_linked_epoch()? else {
+            return Ok(false);
+        };
+        let next = self.received_registry(&self.connection, pending.entries())?;
+        Ok(next.recovery().map(|info| info.id) != self.registry.recovery().map(|info| info.id))
+    }
+
     pub fn next_account_root_key(
         &self,
         credential: AccountCredential<'_>,

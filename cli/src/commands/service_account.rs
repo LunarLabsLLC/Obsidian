@@ -30,6 +30,7 @@ use obsidian_vault::{
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
+use super::account::ROTATE_KEYS;
 use super::emergency::{granted_registry, granted_snapshot, released_item};
 use super::init::read_secret_key;
 use super::reference::{self, Reference};
@@ -639,7 +640,7 @@ pub fn revoke(
     password: &str,
     token: &str,
     (keep, end_other_grants): (&[String], bool),
-    recovery: impl FnOnce() -> Result<Zeroizing<String>, CliError>,
+    recovery: impl Fn() -> Result<Zeroizing<String>, CliError>,
 ) -> Result<Reply, CliError> {
     let token_id = parse_token_id(token)?;
     let keep = keep
@@ -657,10 +658,26 @@ pub fn revoke(
         password,
     };
     let mut store = super::account::unlock(paths, credential)?;
-    let (client, http) = linked(&store)?;
+    let mut replaced: Option<Report> = None;
+    let (client, http) = match linked(&store) {
+        Err(CliError::KeysWaiting(command)) if command == ROTATE_KEYS => {
+            replaced = Some(
+                super::account::replace_keys(paths, password, Some(&recovery()?), None)?
+                    .into_orgs(),
+            );
+            store = super::account::unlock(paths, credential)?;
+            linked(&store)?
+        }
+        link => link?,
+    };
     let request = revoke_grant(&client, &store, token_id, stamp()?)?;
-    let body =
-        service_account_response(http.exchange(HttpRequest::from_client(&request))?, token_id)?;
+    let body = http
+        .exchange(HttpRequest::from_client(&request))
+        .and_then(|response| service_account_response(response, token_id))
+        .map_err(|why| match &replaced {
+            Some(orgs) => orgs.with_failure(why),
+            None => why,
+        })?;
     let token_hex = hex(token_id.0);
     let unfinished = |why: CliError, vaults: Vec<String>, orgs: &Report| {
         let named = if vaults.is_empty() {
@@ -689,11 +706,13 @@ pub fn revoke(
         return Err(unfinished(
             CliError::ServerOutdated,
             Vec::new(),
-            &Report::default(),
+            replaced.as_ref().unwrap_or(&Report::default()),
         ));
     }
-    let revoked = RevokedServiceGrant::from_cbor(&body)
-        .map_err(|error| unfinished(error.into(), Vec::new(), &Report::default()))?;
+    let revoked = RevokedServiceGrant::from_cbor(&body).map_err(|error| {
+        let orgs = replaced.as_ref();
+        unfinished(error.into(), Vec::new(), orgs.unwrap_or(&Report::default()))
+    })?;
     let mut pending: Vec<_> = revoked
         .grant
         .scope()
@@ -710,7 +729,6 @@ pub fn revoke(
         .live
         .into_iter()
         .partition(|live| keep.contains(&live.grant.token_id()));
-    let mut replaced = None;
     let finish = || -> Result<_, CliError> {
         let (mut client, http) = linked(&store)?;
         Session::new(&http).sync_unless_maintenance(&mut client, &mut store)?;
@@ -731,6 +749,11 @@ pub fn revoke(
                 .any(|(grant, _)| grant.account() == member && grant.scope().contains(*vault))
         });
         match remove_member(&store, member, &mut pending) {
+            Err(CliError::Vault(VaultError::RotationRequired)) if replaced.is_some() => {
+                return Err(CliError::Invalid(
+                    "the account keys have to be replaced once more".to_owned(),
+                ));
+            }
             Err(CliError::Vault(VaultError::RotationRequired)) => {
                 let working = outdated(&store, &others, false)?;
                 if !working.is_empty() && !end_other_grants {
@@ -739,11 +762,12 @@ pub fn revoke(
                         other_grants(&store, &working)
                     )));
                 }
-                let orgs = super::account::replace_keys(paths, password, Some(&recovery()?), None)?
-                    .into_orgs();
+                replaced = Some(
+                    super::account::replace_keys(paths, password, Some(&recovery()?), None)?
+                        .into_orgs(),
+                );
                 store = super::account::unlock(paths, credential)?;
                 remove_member(&store, member, &mut pending)?;
-                replaced = Some(orgs);
             }
             done => done?,
         }

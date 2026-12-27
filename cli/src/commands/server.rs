@@ -53,6 +53,17 @@ pub fn expect_ok(response: obsidian_sync::session::HttpResponse) -> Result<Vec<u
 }
 
 pub fn linked(store: &VaultStore) -> Result<(Client, Http), CliError> {
+    let (client, http) = connect(store)?;
+    if matches!(
+        Session::new(&http).waiting_keys_landed(&client, store),
+        Ok(true)
+    ) {
+        return Err(CliError::KeysWaiting(super::account::finishing(store)?));
+    }
+    Ok((client, http))
+}
+
+pub fn connect(store: &VaultStore) -> Result<(Client, Http), CliError> {
     let client = Client::open(store).map_err(|_| CliError::NotLinked)?;
     let (server, _) = client.state().server_pin().ok_or(CliError::NotLinked)?;
     let http = Http::new(server)?;
@@ -269,7 +280,7 @@ pub fn set_email(store: &VaultStore, address: Option<&str>) -> Result<Reply, Cli
 }
 
 pub fn status(store: &VaultStore) -> Result<Reply, CliError> {
-    let (client, http) = linked(store)?;
+    let (client, http) = connect(store)?;
     let state = client.state();
     let vaults: Vec<_> = store
         .vaults()
@@ -312,7 +323,7 @@ pub fn maintenance_url(url: &str) -> Result<Reply, CliError> {
 }
 
 pub fn maintenance_linked(store: &VaultStore) -> Result<Reply, CliError> {
-    let (_, http) = linked(store)?;
+    let (_, http) = connect(store)?;
     maintenance_on(&http)
 }
 
@@ -352,7 +363,7 @@ pub fn info_url(url: &str) -> Result<Reply, CliError> {
 }
 
 pub fn info_linked(store: &VaultStore) -> Result<Reply, CliError> {
-    let (_, http) = linked(store)?;
+    let (_, http) = connect(store)?;
     info_on(&http)
 }
 

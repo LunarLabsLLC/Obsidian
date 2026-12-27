@@ -26,6 +26,7 @@ pub enum CliError {
     UnknownOutcome(String, serde_json::Value),
     ServerOutdated,
     NotLinked,
+    KeysWaiting(String),
     Vault(VaultError),
     Io(std::io::Error),
 }
@@ -72,6 +73,10 @@ impl std::fmt::Display for CliError {
             Self::NotLinked => write!(
                 formatter,
                 "this vault is not linked to a server; run `obsidian server signup <url>`"
+            ),
+            Self::KeysWaiting(command) => write!(
+                formatter,
+                "the server already has the new keys of this account, but its answer did not reach this device; run `{command}` here to finish"
             ),
             Self::Vault(error) => write!(formatter, "{error}"),
             Self::Io(error) => write!(formatter, "{error}"),
