@@ -24,6 +24,10 @@ pub enum ObsidianError {
     NotFound,
     #[error("the input is invalid")]
     InvalidInput,
+    #[error("the name is longer than 256 bytes")]
+    NameTooLong,
+    #[error("the name has hidden or control characters")]
+    NameNotAllowed,
     #[error("enter a valid website hostname")]
     InvalidWebsite,
     #[error("this website is already saved for the entry")]

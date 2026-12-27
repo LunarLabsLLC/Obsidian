@@ -168,6 +168,19 @@ impl From<obsidian_vault::VaultIcon> for VaultIcon {
     }
 }
 
+impl From<VaultIcon> for obsidian_vault::VaultIcon {
+    fn from(icon: VaultIcon) -> Self {
+        match icon {
+            VaultIcon::Home => Self::Home,
+            VaultIcon::Briefcase => Self::Briefcase,
+            VaultIcon::People => Self::People,
+            VaultIcon::Server => Self::Server,
+            VaultIcon::Plane => Self::Plane,
+            VaultIcon::Vault => Self::Vault,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FolderView {
     pub id: String,
