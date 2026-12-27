@@ -91,7 +91,7 @@ The server still learns metadata, including account identifier, IP addresses and
 
 ## License
 
-Licensed under the [GNU General Public License, version 3](LICENSE) (`GPL-3.0-only`).
+Licensed under the [LunarLabs Open Source License (LOSL), version 1.0](LICENSE).
 
 ## Further detail
 

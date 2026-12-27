@@ -11,7 +11,7 @@ use obsidian_crypto::{Argon2Profile, random_bytes};
 use obsidian_sync::auth::normalize_email;
 use obsidian_sync::cbor::{decode_canonical, encode};
 use obsidian_vault::DeviceId;
-use obsidian_vault::relay::RelayRegistry;
+use obsidian_vault::relay::{RelayError, RelayRegistry};
 use serde_bytes::{ByteArray, ByteBuf};
 
 use crate::AppState;
@@ -588,12 +588,30 @@ pub async fn store_sign_in_identity(
     {
         return Err(SyncFailure::invalid());
     }
+    let epoch = obsidian_vault::sign_in_identity_epoch(&request.identity)
+        .map_err(|_| SyncFailure::invalid())?;
+    state
+        .registry_cache
+        .warm(&state.db, principal.account)
+        .await?;
     let mut ledger = state.writable_ledger().await?;
     let stored = accounts::sign_in_material(&mut *ledger.tx, principal.owner)
         .await?
         .and_then(|material| material.identity);
-    if stored.is_some_and(|stored| stored[..] != request.identity[..]) {
-        return Err(SyncFailure::conflict());
+    match stored {
+        Some(stored) if stored[..] != request.identity[..] => {
+            return Err(SyncFailure::conflict());
+        }
+        Some(_) => {}
+        None => {
+            let registry = state
+                .registry_cache
+                .current(&mut ledger.tx, principal.account)
+                .await?;
+            if registry.epoch() != epoch {
+                return Err(RelayError::EpochRequired.into());
+            }
+        }
     }
     accounts::set_sign_in(
         &mut *ledger.tx,

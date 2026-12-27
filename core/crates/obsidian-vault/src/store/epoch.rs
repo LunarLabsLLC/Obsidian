@@ -247,6 +247,11 @@ pub(crate) fn seal_pending_rotation(
     }))
 }
 
+fn sent_alone_at(pending: &[u8], secs: u64) -> Change {
+    let sent = [&sha256(pending)[..], &secs.to_be_bytes()].concat();
+    Change::Slot(ROTATION_SENT_SLOT, sent)
+}
+
 fn decode_pending_rotation(
     sealed: &[u8],
 ) -> Result<(WirePendingRotation, Artifacts, DeviceId), VaultError> {
@@ -488,7 +493,10 @@ impl VaultStore {
             &artifacts,
             Nonce::generate()?,
         )?;
-        let mut changes = vec![Change::Slot(PENDING_ROTATION_SLOT, sealed)];
+        let mut changes = vec![
+            sent_alone_at(&sealed, 0),
+            Change::Slot(PENDING_ROTATION_SLOT, sealed),
+        ];
         if let Some(device) = revoke {
             changes.push(self.reseal_change(device)?);
         }
@@ -754,6 +762,26 @@ impl VaultStore {
             return Ok(());
         }
         self.apply(vec![Change::DeleteSlot(PENDING_ROTATION_SLOT)])
+    }
+
+    pub fn linked_epoch_sent_alone(&self) -> Result<Option<u64>, VaultError> {
+        self.check_current()?;
+        let Some(pending) = db::slot(&self.connection, PENDING_ROTATION_SLOT)? else {
+            return Ok(None);
+        };
+        let sent = db::slot(&self.connection, ROTATION_SENT_SLOT)?;
+        Ok(sent
+            .as_deref()
+            .and_then(|sent| sent.strip_prefix(&sha256(&pending)))
+            .and_then(|secs| secs.try_into().ok())
+            .map(u64::from_be_bytes))
+    }
+
+    pub fn note_linked_epoch_sent_alone(&mut self, now_secs: u64) -> Result<(), VaultError> {
+        let earlier = self.linked_epoch_sent_alone()?.unwrap_or_default();
+        let pending =
+            db::slot(&self.connection, PENDING_ROTATION_SLOT)?.ok_or(VaultError::NotFound)?;
+        self.apply(vec![sent_alone_at(&pending, now_secs.max(earlier))])
     }
 
     pub fn complete_linked_epoch(&mut self, rotation: Rotation<'_>) -> Result<(), VaultError> {

@@ -2,7 +2,7 @@
 
 Obsidian is in Phase 1 (design and security foundation). The only code is the shared Rust core in `core/`, copied from Astra and in development. Read [AGENTS.md](AGENTS.md) first; it is the source of the rules summarised here. Phases are in [ROADMAP.md](ROADMAP.md).
 
-Obsidian is licensed under the [GNU General Public License, version 3](LICENSE). Contributions are accepted under the same license.
+Obsidian is licensed under the [LunarLabs Open Source License (LOSL), version 1.0](LICENSE). Contributions are accepted under the same license.
 
 ## Commits
 

@@ -14,9 +14,9 @@ use obsidian_sync::session::{
 };
 use obsidian_sync::{
     AccountLogin, Client, MAX_COMMIT_REQUEST_LEN, RegistryResponse, RequestProof, SignIn,
-    SignInSetup, validate_server_url,
+    validate_server_url,
 };
-use obsidian_vault::{AccountCredential, Protection, Unlock, VaultError};
+use obsidian_vault::{AccountCredential, Protection, VaultError};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -440,31 +440,15 @@ pub(super) fn sign_up(
         })?;
 
         if login.finished.identity.is_none() {
-            let setup =
-                SignInSetup::prepare(&client, store, Unlock::Account(credential), stamp_now()?)?;
-            let appended = check_http_ok(
-                sync_session
-                    .send(HttpRequest::from_client(setup.request()))
-                    .map_err(|error| {
-                        sync_session
-                            .transport
-                            .failure
-                            .take()
-                            .unwrap_or_else(|| error.into())
-                    })?,
-            )?;
-            let upload = setup.accept(&mut client, store, &appended, stamp_now()?)?;
-            check_http_ok(
-                sync_session
-                    .send(HttpRequest::from_client(&upload))
-                    .map_err(|error| {
-                        sync_session
-                            .transport
-                            .failure
-                            .take()
-                            .unwrap_or_else(|| error.into())
-                    })?,
-            )?;
+            sync_session
+                .store_sign_in_identity(&mut client, store, credential)
+                .map_err(|error| {
+                    sync_session
+                        .transport
+                        .failure
+                        .take()
+                        .unwrap_or_else(|| error.into())
+                })?;
         }
 
         Ok(AccountSignUpResult {
