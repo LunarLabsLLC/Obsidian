@@ -489,7 +489,7 @@ private fun CodeTimer(period: UInt) {
 }
 
 @Composable
-private fun revealRing(startedAtNanos: Long): Modifier {
+internal fun revealRing(startedAtNanos: Long): Modifier {
     var frameNanos by remember(startedAtNanos) { mutableLongStateOf(System.nanoTime()) }
     LaunchedEffect(startedAtNanos) {
         while (true) {

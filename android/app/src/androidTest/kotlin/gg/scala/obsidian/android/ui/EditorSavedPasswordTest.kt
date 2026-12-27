@@ -39,13 +39,13 @@ class EditorSavedPasswordTest {
     val compose = createComposeRule()
 
     private val draft = mutableStateOf(LoginDraft(itemId = "1", title = "Example Mail", savedPassword = true))
+    private val shown = mutableStateOf<String?>(null)
     private val saved get() = compose.onNodeWithContentDescription("Password, saved")
     private val typed get() = compose.onNodeWithContentDescription("Password")
 
     @Test
     fun aScreenReaderHearsThatAPasswordIsSavedButNotHowLongItIs() {
         show()
-        compose.onNodeWithContentDescription("Show password").performClick()
         val spoken = spoken("Password, saved")
         assertTrue("the field reads \"${spoken.text}\"", spoken.text.isNullOrEmpty())
         assertTrue(spoken.textSelectionEnd <= 0)
@@ -81,6 +81,27 @@ class EditorSavedPasswordTest {
         compose.runOnIdle { assertEquals("new", draft.value.password) }
     }
 
+    @Test
+    fun theEyeShowsTheSavedPasswordAndTypingEditsIt() {
+        show()
+        compose.onNodeWithContentDescription("Show password").performClick()
+        assertEquals("horse", spoken("Password").text?.toString())
+        val offered = typed.fetchSemanticsNode().config
+        assertEquals("", offered[SemanticsProperties.InputText].text)
+        assertEquals("", offered[SemanticsProperties.FillableData].toAutofillValue()?.textValue?.toString())
+        compose.onNodeWithContentDescription("Hide password").performClick()
+        assertTrue(spoken("Password, saved").text.isNullOrEmpty())
+        compose.runOnIdle { assertTrue(draft.value.keepPassword) }
+
+        saved.performClick()
+        compose.onNodeWithContentDescription("Show password").performClick()
+        typed.performKeyInput { pressKey(Key.S) }
+        compose.runOnIdle { assertEquals("horses", draft.value.password) }
+        assertEquals("horses", spoken("Password").text?.toString())
+        compose.onNodeWithContentDescription("Hide password").performClick()
+        compose.runOnIdle { assertEquals(false, draft.value.revealPassword) }
+    }
+
     private fun show() = compose.setContent {
         ObsidianTheme {
             EditLoginScreen(
@@ -90,6 +111,8 @@ class EditorSavedPasswordTest {
                 onChange = { change -> draft.value = change(draft.value) },
                 onCancel = {},
                 onSave = {},
+                shownPassword = shown.value.takeIf { draft.value.keepPassword },
+                onRevealSaved = { shown.value = if (shown.value == null) "horse" else null },
             )
         }
     }
