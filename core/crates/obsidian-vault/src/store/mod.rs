@@ -2644,7 +2644,6 @@ impl VaultStore {
         account
             .stale
             .retain(|device| registry.active(*device).is_some());
-        account.generation = next_position(account.generation)?;
         account.pin_registry(&registry);
         account.epoch = registry.epoch();
         account.adopt_server(&registry);
@@ -2669,14 +2668,7 @@ impl VaultStore {
             account.password_reentry = false;
         }
         self.persist_outbox(&tx, &staged)?;
-        account.slots = slot_digests(&tx)?;
-        let sealed = account.seal(&self.user_key, self.store)?;
-        db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
-        self.announce_anchor(
-            self.anchored_position(),
-            account.generation,
-            &sha256(&sealed),
-        )?;
+        let sealed = self.put_account(&tx, &mut account)?;
         tx.commit()?;
         self.revision = self.revision.wrapping_add(1);
         self.registry = registry;
@@ -3074,6 +3066,8 @@ impl VaultStore {
             return Ok(());
         }
         let previous = self.staged_outbox(staged, vault).items.get(&item).cloned();
+        let sent = previous.as_ref().map(OutboxItem::sent_before_edit);
+        let sent = sent.unwrap_or_default();
         let (base, local) = match previous {
             Some(slot) => {
                 let base = match slot.base {
@@ -3097,7 +3091,7 @@ impl VaultStore {
         };
         self.staged_outbox(staged, vault)
             .items
-            .insert(item, OutboxItem { base, local });
+            .insert(item, OutboxItem { base, local, sent });
         Ok(())
     }
 
@@ -3111,6 +3105,7 @@ impl VaultStore {
             return Ok(());
         }
         let existing = self.staged_outbox(staged, vault).items.get(&item).cloned();
+        let sent = existing.as_ref().map(OutboxItem::sent_before_edit);
         let base = match existing {
             Some(slot) => match slot.base {
                 Some(base) => Some(base),
@@ -3123,6 +3118,7 @@ impl VaultStore {
             OutboxItem {
                 base,
                 local: Presence::Deleted,
+                sent: sent.unwrap_or_default(),
             },
         );
         Ok(())
@@ -3174,6 +3170,55 @@ impl VaultStore {
             }
         }
         written.map(FieldClock::at).ok_or(VaultError::NotFound)
+    }
+
+    pub fn mark_sent(&mut self, vault: VaultId) -> Result<(), VaultError> {
+        let Some(before) = self.outbox.get(&vault) else {
+            return Ok(());
+        };
+        let mut outbox = before.clone();
+        for item in outbox.items.values_mut() {
+            if let Presence::Live(local) = &item.local {
+                item.sent.version = Some(local.version);
+            }
+        }
+        if outbox == *before {
+            return Ok(());
+        }
+        let mut staged = Staged::default();
+        staged.outbox.insert(vault, outbox);
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.connection,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        if db::slot(&tx, ACCOUNT_SLOT)? != self.account_slot {
+            return Err(VaultError::Stale);
+        }
+        self.persist_outbox(&tx, &staged)?;
+        let mut account = self.account.clone();
+        let sealed = self.put_account(&tx, &mut account)?;
+        tx.commit()?;
+        self.account = account;
+        self.account_slot = Some(sealed);
+        self.absorb(Vec::new(), staged);
+        self.publish_anchor()
+    }
+
+    fn put_account(
+        &self,
+        connection: &Connection,
+        account: &mut AccountState,
+    ) -> Result<Vec<u8>, VaultError> {
+        account.generation = next_position(account.generation)?;
+        account.slots = slot_digests(connection)?;
+        let sealed = account.seal(&self.user_key, self.store)?;
+        db::put_slot(connection, ACCOUNT_SLOT, &sealed)?;
+        self.announce_anchor(
+            self.anchored_position(),
+            account.generation,
+            &sha256(&sealed),
+        )?;
+        Ok(sealed)
     }
 
     fn persist_outbox(&self, connection: &Connection, staged: &Staged) -> Result<(), VaultError> {
@@ -3917,6 +3962,9 @@ mod outbox_binding_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod passkey_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sent_version_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod receiver_tests;

@@ -51,6 +51,23 @@ pub enum SyncRecordState {
 }
 
 impl SyncRecord {
+    fn row(&self, vault: VaultId) -> Result<Option<db::RecordRow>, VaultError> {
+        let SyncRecordState::Live {
+            envelope,
+            wrapped_key,
+        } = &self.state
+        else {
+            return Ok(None);
+        };
+        Ok(Some(db::RecordRow {
+            vault,
+            item: self.item,
+            version: self.version,
+            envelope: ItemRecord::from_cbor(envelope)?,
+            wrapped_key: WrappedItemKey::from_cbor(wrapped_key)?,
+        }))
+    }
+
     pub(super) fn leaf(&self) -> Leaf {
         Leaf {
             item: self.item,
@@ -1576,15 +1593,7 @@ impl VaultStore {
         }
         db::put_slot(&tx, SYNC_SLOT, bytes)?;
         db::put_authenticated_time(&tx, authenticated)?;
-        account.generation = next_position(account.generation)?;
-        account.slots = slot_digests(&tx)?;
-        let sealed = account.seal(&self.user_key, self.store)?;
-        db::put_slot(&tx, ACCOUNT_SLOT, &sealed)?;
-        self.announce_anchor(
-            self.anchored_position(),
-            account.generation,
-            &sha256(&sealed),
-        )?;
+        let sealed = self.put_account(&tx, &mut account)?;
         tx.commit()?;
         self.account = account;
         self.account_slot = Some(sealed);
@@ -1646,18 +1655,9 @@ impl VaultStore {
             tombstones: BTreeMap::new(),
         };
         for record in vault.records.values() {
-            match &record.state {
-                SyncRecordState::Live {
-                    envelope,
-                    wrapped_key,
-                } => remote.open_record(&db::RecordRow {
-                    vault: id,
-                    item: record.item,
-                    version: record.version,
-                    envelope: ItemRecord::from_cbor(envelope)?,
-                    wrapped_key: WrappedItemKey::from_cbor(wrapped_key)?,
-                })?,
-                SyncRecordState::Deleted => {
+            match record.row(id)? {
+                Some(row) => remote.open_record(&row)?,
+                None => {
                     remote.tombstones.insert(record.item, record.version);
                 }
             }
@@ -1708,6 +1708,7 @@ impl VaultStore {
                     (previous, &remote),
                     (prefix, commits),
                     &landed_versions,
+                    commits[..landed].last().unwrap_or(&pinned.head),
                     authenticated,
                 )?;
             }
@@ -1731,6 +1732,21 @@ fn last_change(commits: &[Commit], item: ItemId) -> Option<Hlc> {
         .max()
 }
 
+fn confirmed_item(
+    base: &SyncVault,
+    row: &db::RecordRow,
+    key: &VaultKey,
+    commits: &[Commit],
+) -> Result<Option<LiveRecord>, VaultError> {
+    let (_, plain) = db::open_record(row, key, base.head.header().min_suite)?;
+    if matches!(record_kind(plain.as_bytes())?, RecordKind::Folder) {
+        return Ok(None);
+    }
+    let changed = last_change(commits, row.item).ok_or(VaultError::Tampered)?;
+    let record = Record::from_cbor(plain.as_bytes())?;
+    live_from_record(&record, row.version, FieldClock::at(changed)).map(Some)
+}
+
 impl VaultStore {
     fn rebase_sync_vault(
         &self,
@@ -1738,6 +1754,7 @@ impl VaultStore {
         opened: (&VaultState, &VaultState),
         history: (&[Commit], &[Commit]),
         landed: &BTreeMap<ItemId, u64>,
+        confirmed: &Commit,
         authenticated: u64,
     ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
@@ -1746,6 +1763,8 @@ impl VaultStore {
         let mut changes = Vec::new();
         let mut folders: BTreeSet<_> = target.folders.keys().copied().collect();
         let mut outbox = self.outbox.get(&id).cloned().unwrap_or_default();
+        let epoch = previous.head.header().epoch;
+        let same_epoch = base.head.header().epoch == epoch;
         let version =
             |vault: &SyncVault, item: &ItemId| vault.records.get(item).map(|record| record.version);
         outbox
@@ -1755,6 +1774,7 @@ impl VaultStore {
             let before = base.records.get(item);
             if version(base, item) == Some(record.version)
                 || remote.records.get(item) == Some(record)
+                || landed.get(item) == Some(&record.version)
             {
                 outbox.items.remove(item);
                 continue;
@@ -1766,8 +1786,23 @@ impl VaultStore {
                 && !target.folders.contains_key(item)
                 && outbox.items.contains_key(item)
             {
-                if before.is_none() {
-                    outbox.items.get_mut(item).ok_or(VaultError::NotFound)?.base = None;
+                let edited = outbox.items.get_mut(item).ok_or(VaultError::NotFound)?;
+                let confirmed = landed.get(item).copied();
+                if let Some(sent) = edited
+                    .sent
+                    .copy
+                    .take_if(|sent| confirmed == Some(sent.version))
+                {
+                    edited.base = Some(sent);
+                    continue;
+                }
+                let kept = edited.base.as_ref().map(|kept| kept.version);
+                match before.map(|record| record.row(id)).transpose()?.flatten() {
+                    None => edited.base = None,
+                    Some(row) if kept != Some(row.version) && same_epoch => {
+                        edited.base = confirmed_item(base, &row, &previous.key, history.0)?;
+                    }
+                    Some(_) => {}
                 }
                 continue;
             }
@@ -1862,6 +1897,11 @@ impl VaultStore {
         }
         let mut superseded = BTreeMap::new();
         for (item, version) in landed {
+            if target.tombstones.get(item) == Some(version)
+                && let Some(edited) = outbox.items.get_mut(item)
+            {
+                edited.base = None;
+            }
             if target.entries.get(item).map(|row| row.version) == Some(*version)
                 && let Some(edited) = outbox.items.get_mut(item)
             {
@@ -1872,13 +1912,19 @@ impl VaultStore {
         let meta = |state: &VaultState| VaultMeta::of(&state.vault, state.head.header().hlc);
         let remote_meta = meta(target);
         let local_meta = meta(previous);
-        let delta = outbox.meta.as_ref();
+        let base_meta = if confirmed.header().epoch == epoch {
+            let vault = confirmed.open_meta(&previous.key)?;
+            VaultMeta::of(&vault, confirmed.header().hlc)
+        } else {
+            let delta = outbox.meta.as_ref();
+            delta.map_or_else(|| local_meta.clone(), |delta| delta.base.clone())
+        };
         let rebased = rebase(
             &outbox.items,
             &snapshot,
             &folders,
             MetaSides {
-                base: delta.map_or(&local_meta, |delta| &delta.base),
+                base: &base_meta,
                 local: &local_meta,
                 remote: &remote_meta,
             },

@@ -512,6 +512,25 @@ fn a_later_edit_replaces_what_a_key_change_did_to_the_one_sent_before() {
 }
 
 #[test]
+fn a_key_change_elsewhere_removes_the_copy_of_a_sent_edit() {
+    let mut crossing = change_sent_without_an_answer(|store, folders| {
+        let edit = RecordEdit::Tags(vec!["sent".into()]);
+        store.edit_item(folders.id, folders.entry, edit).unwrap();
+        store.mark_sent(folders.id).unwrap();
+    });
+    let (id, entry) = (crossing.folders.id, crossing.folders.entry);
+    tagged(&mut crossing, entry);
+    assert!(crossing.store.outbox[&id].items[&entry].sent.copy.is_some());
+    let replaced = crossing.replaced_keys(None);
+    crossing.receive(&replaced).unwrap();
+    assert_eq!(crossing.tags(entry), Some(vec!["local".into()]));
+    assert_eq!(
+        crossing.store.outbox[&id].items[&entry].sent,
+        crate::merge::Sent::default()
+    );
+}
+
+#[test]
 fn a_key_change_that_alters_the_vault_details_is_refused() {
     let cases: [(Start, &str); 5] = [
         (|| change_sent_without_an_answer(|_, _| {}), "Personal"),

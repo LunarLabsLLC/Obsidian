@@ -14,7 +14,7 @@ impl Dice {
     }
 }
 
-fn everything(device: &Device) -> Vec<String> {
+pub fn everything(device: &Device) -> Vec<String> {
     let mut all = Vec::new();
     for (id, vault) in device.store.vaults() {
         let (name, order, icon) = (vault.name(), vault.order(), vault.icon());
@@ -36,12 +36,23 @@ fn everything(device: &Device) -> Vec<String> {
     all
 }
 
-fn second_vault(session: &mut Session<Wire<'_>>, a: &mut Device, b: &mut Device) -> VaultId {
+pub fn second_vault(session: &mut Session<Wire<'_>>, a: &mut Device, b: &mut Device) -> VaultId {
     let work = session
         .create_vault(&mut a.client, &mut a.store, "Work")
         .unwrap();
     sync(session, b).unwrap();
     work
+}
+
+fn owned(device: &Device, vaults: &[VaultId], item: ItemId) -> Vec<String> {
+    vaults
+        .iter()
+        .filter_map(|vault| Some((vault, device.store.item(*vault, item).ok()?)))
+        .map(|(vault, record)| {
+            let (title, tags) = (record.item().title(), record.tags());
+            format!("{vault:?} {title} {tags:?} {:?}", record.trashed())
+        })
+        .collect()
 }
 
 fn edit_folder(device: &mut Device, folder: ItemId, name: &str, delete: bool) {
@@ -56,6 +67,62 @@ fn edit_folder(device: &mut Device, folder: ItemId, name: &str, delete: bool) {
     ));
 }
 
+const FIELDS: usize = 3;
+
+fn write_field(device: &mut Device, item: ItemId, field: usize, value: usize) {
+    let vault = device.vault;
+    match field {
+        0 => rename(device, item, &format!("value{value}")),
+        1 => {
+            let tags = RecordEdit::Tags(vec![format!("value{value}")]);
+            device.store.edit_item(vault, item, tags).unwrap();
+        }
+        _ => {
+            let favourite = value.is_multiple_of(2);
+            device.store.set_favourite(vault, item, favourite).unwrap();
+        }
+    }
+}
+
+fn read_field(device: &Device, item: ItemId, field: usize) -> String {
+    let record = device.store.item(device.vault, item).unwrap();
+    match field {
+        0 => record.item().title().to_owned(),
+        1 => format!("{:?}", record.tags()),
+        _ => record.favourite().is_some().to_string(),
+    }
+}
+
+fn both_edit_after_a_lost_answer(
+    session: &mut Session<Wire<'_>>,
+    [device, other]: [&mut Device; 2],
+    item: ItemId,
+    dice: &mut Dice,
+    context: &str,
+) {
+    let field = dice.roll(FIELDS);
+    let peer_field = (field + 1 + dice.roll(FIELDS - 1)) % FIELDS;
+    let sent = dice.roll(4);
+    write_field(device, item, field, sent);
+    write_field(device, item, peer_field, dice.roll(4));
+    push_without_reply(session, device);
+    write_field(device, item, field, sent + 1 + dice.roll(3));
+    if dice.roll(2) == 0 {
+        reopen(device);
+    }
+    sync(session, other).expect(context);
+    write_field(other, item, peer_field, dice.roll(4));
+    let later = read_field(device, item, field);
+    let elsewhere = read_field(other, item, peer_field);
+    sync(session, other).expect(context);
+    if dice.roll(3) == 0 {
+        rotate_keys(session, other);
+    }
+    sync(session, device).expect(context);
+    assert_eq!(read_field(device, item, field), later, "{context}");
+    assert_eq!(read_field(device, item, peer_field), elsewhere, "{context}");
+}
+
 fn cross(h: &Harness, seed: u64) {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (mut session, mut a, mut b) = two_devices(h);
@@ -65,6 +132,7 @@ fn cross(h: &Harness, seed: u64) {
     sync(&mut session, &mut a).unwrap();
     let work = second_vault(&mut session, &mut a, &mut b);
     let vaults = [a.vault, work];
+    let mut kept = [0, 1].map(|owner| (items[owner], owned(&a, &vaults, items[owner])));
     let mut devices = [a, b];
     let mut deleted = Vec::new();
     let mut waiting = [false; 2];
@@ -74,7 +142,11 @@ fn cross(h: &Harness, seed: u64) {
         let action = dice.roll(20);
         let which = dice.roll(2);
         let (vault, elsewhere) = (vaults[which], vaults[1 - which]);
-        let device = &mut devices[side];
+        let [first, second] = &mut devices;
+        let (device, other) = match side {
+            0 => (first, second),
+            _ => (second, first),
+        };
         device.vault = vault;
         let live: Vec<ItemId> = items
             .iter()
@@ -87,6 +159,8 @@ fn cross(h: &Harness, seed: u64) {
         let item = live.get(dice.roll(live.len().max(1))).copied();
         log.push((side, action, which, item));
         let context = format!("seed {seed} {log:?}");
+        let (own, expected) = &kept[side];
+        assert_eq!(&owned(device, &vaults, *own), expected, "{context}");
         if std::mem::take(&mut waiting[side]) {
             session
                 .resume_key_rotation(&mut device.client, &mut device.store, rotation())
@@ -96,10 +170,11 @@ fn cross(h: &Harness, seed: u64) {
         let mut folders = device.store.folders(vault).unwrap();
         folders.sort_by_key(|(_, folder)| folder.name().to_owned());
         let folder = folders.get(dice.roll(3)).map(|(id, _)| *id);
+        let item = item.filter(|item| *item != kept[1 - side].0);
         match (action, item) {
-            (0 | 1, Some(item)) => rename(device, item, &format!("title{step}")),
+            (0 | 1, Some(item)) => rename(device, item, &format!("title{}", step % 3)),
             (2, Some(item)) => {
-                let tags = RecordEdit::Tags(vec![format!("tag{step}")]);
+                let tags = RecordEdit::Tags(vec![format!("tag{}", step % 3)]);
                 device.store.edit_item(vault, item, tags).unwrap();
             }
             (3, Some(item)) => {
@@ -133,7 +208,35 @@ fn cross(h: &Harness, seed: u64) {
                     .edit_vault(vault, Some(&name), Some(icon))
                     .unwrap();
             }
-            (9, _) => reopen(device),
+            (9, _) => {
+                session
+                    .pull(&mut device.client, &mut device.store)
+                    .expect(&context);
+                reopen(device);
+            }
+            (11, _) if !kept[side].1.is_empty() => {
+                let own = kept[side].0;
+                let home = |vault: &&VaultId| device.store.item(**vault, own).is_ok();
+                device.vault = *vaults.iter().find(home).unwrap();
+                let record = device.store.item(device.vault, own).unwrap();
+                let title = record.item().title().to_owned();
+                session
+                    .pull(&mut device.client, &mut device.store)
+                    .expect(&context);
+                rename(device, own, &format!("sent{step}"));
+                push_without_reply(&mut session, device);
+                if dice.roll(3) == 0 {
+                    device.store.trash_item(device.vault, own).unwrap();
+                    device.store.delete_forever(device.vault, own).unwrap();
+                    deleted.push(own);
+                } else {
+                    rename(device, own, &title);
+                }
+                kept[side].1 = owned(device, &vaults, own);
+                session
+                    .pull(&mut device.client, &mut device.store)
+                    .expect(&context);
+            }
             (10 | 11, _) => {
                 session
                     .pull(&mut device.client, &mut device.store)
@@ -170,7 +273,19 @@ fn cross(h: &Harness, seed: u64) {
                     items.push(moved);
                 }
             }
+            (19, Some(item)) if item != kept[side].0 && !waiting[1 - side] => {
+                sync(&mut session, device).expect(&context);
+                sync(&mut session, other).expect(&context);
+                other.vault = vault;
+                if other.store.item(vault, item).is_ok() && device.store.item(vault, item).is_ok() {
+                    let pair = [&mut *device, other];
+                    both_edit_after_a_lost_answer(&mut session, pair, item, &mut dice, &context);
+                }
+            }
             _ => sync(&mut session, device).expect(&context),
+        }
+        if item == Some(kept[side].0) && matches!(action, 0..=4 | 15..=18) {
+            kept[side].1 = owned(device, &vaults, kept[side].0);
         }
     }
     let context = format!("seed {seed} {log:?}");
@@ -185,6 +300,9 @@ fn cross(h: &Harness, seed: u64) {
     }
     let [mut a, mut b] = devices;
     assert_eq!(everything(&a), everything(&b), "{context}");
+    for (own, expected) in &kept {
+        assert_eq!(&owned(&a, &vaults, *own), expected, "{context}");
+    }
     for item in items.iter().filter(|item| !deleted.contains(item)) {
         let kept = vaults
             .iter()
@@ -222,7 +340,7 @@ crossings!(
 fn lost_answers_edits_and_key_changes_cross_without_a_refusal_on_postgres() {
     if let Some(h) = Harness::postgres() {
         for seed in 0..SEEDS {
-            cross(&h, 5005 + seed);
+            cross(&h, 5013 + seed);
         }
     }
 }
