@@ -33,7 +33,7 @@ pub use keys::{
 pub use model::{
     ATTACHMENT_LABEL, Attachment, CHUNK_LEN, Folder, MAX_ATTACHMENT_LEN, MAX_ATTACHMENTS,
     MAX_HISTORY, MAX_LIST_LEN, MAX_RECORD_LEN, MAX_VAULT_ITEMS, Record, RecordEdit, Revision,
-    SEALED_CHUNK_LEN, Vault, VaultKind, chunk_count, otp_item, sealed_len,
+    SEALED_CHUNK_LEN, Vault, VaultIcon, VaultKind, chunk_count, otp_item, sealed_len,
 };
 pub use obsidian_model::AttachmentId;
 pub use obsidian_security::{Check, Dismissal};

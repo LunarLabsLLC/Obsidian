@@ -40,6 +40,8 @@
     "allow-delete-forever",
     "allow-set-favourite",
     "allow-create-vault",
+    "allow-edit-vault",
+    "allow-set-account-name",
     "allow-generate",
     "allow-strength",
     "allow-sign-in",

@@ -94,3 +94,58 @@ fn the_total_size_of_unknown_vault_fields_is_bounded() {
         Some(ModelError::TooLarge)
     );
 }
+
+#[test]
+fn a_text_field_is_written_in_canonical_order_and_leaves_the_others_alone() {
+    let unknown = VaultMetadata::from_cbor(EXTENDED).unwrap().unknown;
+    assert_eq!(unknown.text("account"), Some("Luna"));
+    assert_eq!(unknown.text("icon"), None);
+    assert_eq!(unknown.text("absent"), None);
+    let set = unknown.with_text("account_name", Some("Mara")).unwrap();
+    let set = set.with_text("color", Some("teal")).unwrap();
+    assert_eq!(UnknownFields::from_cbor(&set.to_cbor()).unwrap(), set);
+    assert_eq!(set.text("account_name"), Some("Mara"));
+    let cleared = set.with_text("account_name", None).unwrap();
+    assert_eq!(cleared.with_text("color", None).unwrap(), unknown);
+    let long = "x".repeat(MAX_VAULT_UNKNOWN_LEN);
+    assert_eq!(
+        unknown.with_text("icon", Some(&long)).err(),
+        Some(ModelError::TooLarge)
+    );
+}
+
+#[test]
+fn unknown_fields_merge_one_by_one() {
+    let fields = |pairs: &[(&str, &str)]| {
+        pairs
+            .iter()
+            .fold(UnknownFields::default(), |fields, (key, value)| {
+                fields.with_text(key, Some(value)).unwrap()
+            })
+    };
+    let base = fields(&[("icon", "home"), ("gone", "x")]);
+    let local = fields(&[("icon", "plane"), ("gone", "x")]);
+    let remote = fields(&[("icon", "home"), ("name2", "Mara")]);
+    let expected = fields(&[("icon", "plane"), ("name2", "Mara")]);
+    for newer in [true, false] {
+        for (left, right) in [(&local, &remote), (&remote, &local)] {
+            let merged = UnknownFields::merged(&base, left, right, newer).unwrap();
+            assert_eq!(merged, expected);
+        }
+    }
+    let other = fields(&[("icon", "server"), ("gone", "x")]);
+    let icon = |newer| {
+        UnknownFields::merged(&base, &local, &other, newer)
+            .unwrap()
+            .text("icon")
+            .map(str::to_owned)
+    };
+    assert_eq!(icon(true).as_deref(), Some("server"));
+    assert_eq!(icon(false).as_deref(), Some("plane"));
+    let half = "x".repeat(MAX_VAULT_UNKNOWN_LEN - 100);
+    let (left, right) = (fields(&[("a", &half)]), fields(&[("b", &half)]));
+    assert_eq!(
+        UnknownFields::merged(&base, &left, &right, true).err(),
+        Some(ModelError::TooLarge)
+    );
+}

@@ -62,6 +62,8 @@ fn main() {
             commands::delete_forever,
             commands::set_favourite,
             commands::create_vault,
+            commands::edit_vault,
+            commands::set_account_name,
             commands::generate,
             commands::strength,
             commands::sign_in,
