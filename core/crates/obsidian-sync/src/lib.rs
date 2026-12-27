@@ -62,8 +62,9 @@ pub use pairing_session::{
     PairingScan, PendingPairing, VerifiedPairing,
 };
 pub use proof::{
-    HttpMethod, MAX_PROOF_HEADER_LEN, OPERATOR_PROOF_LABEL, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION,
-    RECOVERY_PROOF_LABEL, REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window,
+    BODY_GRACE_SECS, HANDLING_GRACE_SECS, HttpMethod, MAX_PROOF_HEADER_LEN, MIN_BODY_BYTES_PER_SEC,
+    OPERATOR_PROOF_LABEL, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION, RECOVERY_PROOF_LABEL,
+    REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window, latest_landing_secs,
 };
 pub use sign_in::{SignIn, SignInAppend, SignInSetup};
 pub use url::{

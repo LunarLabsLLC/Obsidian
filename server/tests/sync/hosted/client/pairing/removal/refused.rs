@@ -1,5 +1,6 @@
 use obsidian_server::store::sync as db;
-use obsidian_sync::{SignInSetup, SyncErrorBody, SyncErrorCode};
+use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
+use obsidian_sync::{SignInSetup, SyncErrorBody, SyncErrorCode, latest_landing_secs};
 use obsidian_vault::relay::RelayRegistry;
 use obsidian_vault::{PendingEpoch, VaultError, sign_in_identity_epoch};
 
@@ -396,7 +397,8 @@ fn lands_late(place: &Place, held: &Held, waiting: DeviceId) {
 
 #[test]
 fn a_key_change_held_without_the_credential_outlives_a_later_refusal() {
-    for recorded in [true, false] {
+    let longest = latest_landing_secs(MAX_KEY_CHANGE_REQUEST_LEN);
+    for ago in [None, Some(0), Some(125), Some(longest - 60)] {
         everywhere(|place| {
             let held = Held::default();
             let holding = Arc::clone(&held);
@@ -413,8 +415,12 @@ fn a_key_change_held_without_the_credential_outlives_a_later_refusal() {
             });
             place.change_keys_over(wire).unwrap_err();
             let waiting = place.waiting().unwrap();
-            if !recorded {
-                place.forget_when_sent();
+            place.forget_when_sent();
+            if let Some(ago) = ago {
+                place
+                    .opened(&place.phone)
+                    .note_linked_epoch_sent_alone(stamp().now_secs - ago)
+                    .unwrap();
             }
             for _ in 0..2 {
                 let invalid = refusal(SyncErrorCode::InvalidRequest);
@@ -463,7 +469,13 @@ fn a_key_change_sent_both_ways_at_once_outlives_a_refusal() {
 
 #[test]
 fn a_key_change_sent_long_ago_without_the_credential_does_not_block_the_next_one() {
-    for (age, kept) in [(-3600, true), (70, true), (125, false)] {
+    let longest = latest_landing_secs(MAX_KEY_CHANGE_REQUEST_LEN).cast_signed();
+    for (age, kept) in [
+        (-3600, true),
+        (125, true),
+        (longest - 60, true),
+        (longest + 5, false),
+    ] {
         on(false, |place| {
             let cut = place.stopped_at(KEYS_AT_ONCE, false);
             place.change_keys_over(cut).unwrap_err();

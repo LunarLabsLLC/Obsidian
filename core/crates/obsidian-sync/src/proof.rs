@@ -16,6 +16,9 @@ pub const OPERATOR_PROOF_LABEL: &[u8] = b"obsidian/v1/operator-proof";
 pub const RECOVERY_PROOF_LABEL: &[u8] = b"obsidian/v1/recovery-proof";
 pub const PROOF_VERSION: u64 = 1;
 pub const PROOF_CLOCK_WINDOW_SECS: u64 = 60;
+pub const BODY_GRACE_SECS: u64 = 60;
+pub const MIN_BODY_BYTES_PER_SEC: u64 = 16 * 1024;
+pub const HANDLING_GRACE_SECS: u64 = 60;
 pub const MAX_PROOF_HEADER_LEN: usize = 4096;
 const MAX_PROOF_BODY_LEN: usize = 3072;
 
@@ -46,6 +49,13 @@ impl HttpMethod {
             _ => Err(SyncError::InvalidField),
         }
     }
+}
+
+pub const fn latest_landing_secs(largest_body: usize) -> u64 {
+    2 * PROOF_CLOCK_WINDOW_SECS
+        + BODY_GRACE_SECS
+        + (largest_body as u64).div_ceil(MIN_BODY_BYTES_PER_SEC)
+        + HANDLING_GRACE_SECS
 }
 
 pub fn check_proof_window(iat: u64, now_secs: u64) -> Result<(), SyncError> {

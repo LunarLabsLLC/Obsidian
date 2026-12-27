@@ -10,13 +10,14 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use http_body::{Frame, SizeHint};
+use obsidian_sync::{BODY_GRACE_SECS, MIN_BODY_BYTES_PER_SEC};
 use tokio::time::{Instant, Sleep, sleep_until};
 
 use crate::api::error::ApiError;
 
 pub const IDLE_LIMIT: Duration = Duration::from_secs(30);
-pub const RATE_GRACE: Duration = Duration::from_secs(60);
-pub const MIN_BYTES_PER_SEC: u64 = 16 * 1024;
+pub const RATE_GRACE: Duration = Duration::from_secs(BODY_GRACE_SECS);
+pub const MIN_BYTES_PER_SEC: u64 = MIN_BODY_BYTES_PER_SEC;
 
 struct Pace {
     opened: Instant,

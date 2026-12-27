@@ -12,13 +12,14 @@ use serde::Serialize;
 
 use crate::{
     Client, ClientRequest, CommitsReadResponse, EpochRotation, HttpMethod, IdentityRotation,
-    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PROOF_CLOCK_WINDOW_SECS, PairingBootstrap,
-    PairingRead, PendingPairing, Pull, PushOutcome, RegistryResponse, RequestProof, RequestStamp,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval,
-    VerifiedPairing, buffer_history, ensure_history_span, ensure_snapshot_capacity,
+    MAX_RECORDS_PER_VAULT, MaintenanceStatus, PairingBootstrap, PairingRead, PendingPairing, Pull,
+    PushOutcome, RegistryResponse, RequestProof, RequestStamp, SnapshotPageResponse, SyncError,
+    SyncErrorBody, SyncErrorCode, VaultCreate, VaultRemoval, VerifiedPairing, buffer_history,
+    ensure_history_span, ensure_snapshot_capacity, latest_landing_secs,
 };
 
 use crate::account_keys::NextCredential;
+use crate::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use crate::cbor::encode;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
@@ -996,7 +997,7 @@ fn may_land_without_credential(store: &mut VaultStore) -> Result<bool, SessionEr
         store.note_linked_epoch_sent_alone(now)?;
         return Ok(true);
     };
-    Ok(now <= sent.saturating_add(2 * PROOF_CLOCK_WINDOW_SECS))
+    Ok(now <= sent.saturating_add(latest_landing_secs(MAX_KEY_CHANGE_REQUEST_LEN)))
 }
 
 fn refused_as_invalid(response: &HttpResponse) -> bool {
