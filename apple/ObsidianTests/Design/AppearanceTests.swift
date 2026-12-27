@@ -15,8 +15,8 @@ final class AppearanceTests: XCTestCase {
         XCTAssertEqual(AppStorage(wrappedValue: Appearance.system, Appearance.key, store: store).wrappedValue, .dark)
     }
 
-    func testTheWholeWindowFollowsTheChoice() throws {
-        let window = try hostedWindow(EmptyView())
+    func testTheWholeWindowFollowsTheChoice() async throws {
+        let window = try await hostedWindow(EmptyView())
         for appearance in [Appearance.dark, .light, .system] {
             let anchor = WindowAppearance.Anchor()
             anchor.appearance = appearance

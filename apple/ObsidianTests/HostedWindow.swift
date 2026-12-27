@@ -6,10 +6,16 @@ import XCTest
 
 @MainActor
 extension XCTestCase {
-    func hostedWindow(_ view: some View, size: CGSize? = nil) throws -> UIWindow {
-        let scene = try XCTUnwrap(
+    func hostedWindow(_ view: some View, size: CGSize? = nil) async throws -> UIWindow {
+        let active = {
             UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .first { $0.activationState == .foregroundActive },
+                .first { $0.activationState == .foregroundActive }
+        }
+        for _ in 0..<100 where active() == nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let scene = try XCTUnwrap(
+            active(),
             "Hosted iOS tests need a foreground window scene"
         )
         let previous = scene.keyWindow

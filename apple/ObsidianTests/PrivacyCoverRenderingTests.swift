@@ -15,7 +15,7 @@ final class PrivacyCoverRenderingTests: XCTestCase {
         await model.unlock(password: "long master password")
 
         let scene = InjectedScene()
-        let window = try hostedWindow(HostedVault(model: model, scene: scene))
+        let window = try await hostedWindow(HostedVault(model: model, scene: scene))
 
         let stages: [(name: String, phase: ScenePhase)] = [
             ("active-before", .active),
