@@ -87,6 +87,7 @@ impl Session {
 
 struct Reads {
     vaults: Vec<VaultView>,
+    account_name: Option<String>,
     folders: BTreeMap<String, Vec<FolderView>>,
     sync: SyncStatus,
 }
@@ -755,6 +756,13 @@ impl ObsidianStore {
         self.with_reads(
             |session| Ok(vault_views(session)),
             |reads| Ok(reads.vaults.clone()),
+        )
+    }
+
+    pub fn account_name(&self) -> Result<Option<String>, ObsidianError> {
+        self.with_reads(
+            |session| Ok(session.store.account_name().map(str::to_owned)),
+            |reads| Ok(reads.account_name.clone()),
         )
     }
 
@@ -1492,6 +1500,7 @@ fn vault_views(session: &Session) -> Vec<VaultView> {
             id: hex(&id.0),
             name: vault.name().to_owned(),
             personal: id == session.store.personal_vault(),
+            icon: vault.icon().map(Into::into),
         })
         .collect()
 }
@@ -1518,6 +1527,7 @@ fn reads(session: &Session) -> Result<Reads, ObsidianError> {
     }
     Ok(Reads {
         vaults,
+        account_name: session.store.account_name().map(str::to_owned),
         folders,
         sync: sync_status_of(session)?,
     })

@@ -189,7 +189,11 @@ fun RowStatus(
     @DrawableRes icon: Int?,
     tint: Color,
     size: Dp = STATUS_GLYPH,
-    style: TextStyle = text.bodySmall.copy(fontWeight = FontWeight.SemiBold, lineHeight = 18.sp),
+    style: TextStyle = text.bodySmall.copy(
+        fontWeight = FontWeight.SemiBold,
+        lineHeight = 18.2.sp,
+        lineHeightStyle = text.support.lineHeightStyle,
+    ),
 ) = Row(
     horizontalArrangement = Arrangement.spacedBy(Space.tiny),
     verticalAlignment = Alignment.CenterVertically,

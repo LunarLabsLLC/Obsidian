@@ -140,6 +140,8 @@ class VaultSession(
 
     override fun vaults(): List<VaultView> = store.vaults()
 
+    override fun accountName(): String? = store.accountName()
+
     override fun items(query: String?): List<ItemSummary> = store.items(query?.takeIf(String::isNotBlank))
 
     override fun item(vaultId: String, itemId: String): ItemView = store.item(vaultId, itemId)
