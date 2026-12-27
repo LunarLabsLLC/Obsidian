@@ -18,7 +18,7 @@ fn lose_push_replies() -> Tamper<'static> {
     })
 }
 
-fn push_without_reply(session: &mut Session<Wire<'_>>, device: &mut Device) {
+pub fn push_without_reply(session: &mut Session<Wire<'_>>, device: &mut Device) {
     session.transport.tamper = Some(lose_push_replies());
     assert_eq!(
         sync(session, device),
