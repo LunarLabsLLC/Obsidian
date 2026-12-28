@@ -3301,6 +3301,62 @@ fn two_devices_sync_through_the_server_on_postgres() {
     on_postgres(two_devices_sync);
 }
 
+fn a_long_registry_opens_on_a_new_device(server: &Server, sizes: &[usize]) {
+    let a = Home::new();
+    let kit = a.init();
+    add_demo(&a);
+    let (_, mut store) = unlocked(&a);
+    for _ in 0..120 {
+        let vault = store.create_vault("Passing").unwrap();
+        store.delete_vault(vault, false).unwrap();
+    }
+    drop(store);
+    a.with_password(&["server", "signup", &server.url], "");
+    let kept = titles(&a);
+    let mut device = a;
+    for entries in sizes {
+        grow_registry(server, &device, *entries);
+        let (b, signed_in) = sign_in(
+            server,
+            kit["account"].as_str().unwrap(),
+            PASSWORD,
+            kit["secret_key"].as_str().unwrap(),
+        );
+        assert!(
+            signed_in.status.success(),
+            "{}",
+            String::from_utf8_lossy(&signed_in.stderr)
+        );
+        assert_eq!(titles(&b), kept);
+        device = b;
+    }
+}
+
+fn grow_registry(server: &Server, home: &Home, entries: usize) {
+    let (_, mut store, mut client, http) = linked_client(server, home);
+    let mut session = obsidian_sync::session::Session::new(&http);
+    while client.state().registry_entries().len() < entries {
+        execute(server, "DELETE FROM rate_windows", &[]);
+        let vault = session
+            .create_vault(&mut client, &mut store, "Passing")
+            .unwrap();
+        session
+            .delete_vault(&mut client, &mut store, vault, false)
+            .unwrap();
+    }
+    execute(server, "DELETE FROM rate_windows", &[]);
+}
+
+#[test]
+fn a_long_registry_opens_on_a_new_device_on_sqlite() {
+    a_long_registry_opens_on_a_new_device(&Server::start(None), &[257, 385, 513]);
+}
+
+#[test]
+fn a_long_registry_opens_on_a_new_device_on_postgres() {
+    on_postgres(|server| a_long_registry_opens_on_a_new_device(server, &[257]));
+}
+
 const NEW_PASSWORD: &str = "a different demo password";
 
 fn run_with(home: &Home, args: &[&str], input: &str) -> String {
