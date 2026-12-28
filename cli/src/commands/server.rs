@@ -138,6 +138,7 @@ pub fn signup(
         }
     };
     if client.state().registry_receipt().is_none() {
+        store.settle_device_labels(super::device::system_name().as_deref(), true)?;
         let (owner_key, owner_device) = auth::enrol(&http, &login)?;
         session.register(&mut client, &mut store, |request| {
             let stamp = stamp()?;
@@ -153,7 +154,6 @@ pub fn signup(
             )?
             .to_header())
         })?;
-        store.settle_device_labels(super::device::system_name().as_deref(), true)?;
     }
     session.push(&mut client, &mut store)?;
     if login.finished.identity.is_none() {

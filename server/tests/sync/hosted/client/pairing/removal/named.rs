@@ -31,6 +31,9 @@ fn a_new_phone_is_named_with_its_date_and_one_on_an_older_account_waits() {
         let sub = person();
         let (first, created) = Phone::with_vault();
         first.store.use_device_name("Kestrel two".to_owned());
+        place.wire.lose_reply_once(ACCOUNTS);
+        place.try_sign_up(&first, &created, sub).unwrap_err();
+        assert_eq!(label(&first), dated("Kestrel two"));
         place.sign_up(&first, &created, sub);
         assert_eq!(label(&first), dated("Kestrel two"));
         place.rest();

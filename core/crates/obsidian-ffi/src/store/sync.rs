@@ -303,11 +303,11 @@ impl ObsidianStore {
                 }
             };
             if client.state().registry_receipt().is_none() {
+                store.settle_device_labels(self.device_name().as_deref(), true)?;
                 let request =
                     client.register(invite.map(|invite| invite.bytes().to_vec()), stamp()?)?;
                 let response = self.send_sync(transport.as_ref(), (&request).into())?;
                 client.accept_registration(store, &request, response.body_for(&[200, 201])?)?;
-                store.settle_device_labels(self.device_name().as_deref(), true)?;
             }
             self.run_sync(store, &mut client, transport.as_ref())
         })

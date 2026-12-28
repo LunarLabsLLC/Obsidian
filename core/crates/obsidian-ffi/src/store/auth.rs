@@ -400,6 +400,7 @@ pub(super) fn sign_up(
         let mut sync_session =
             SyncSession::new(PlainWire::for_auth(transport.as_ref(), obsidian, ticket));
         if client.state().registry_receipt().is_none() {
+            store.settle_device_labels(obsidian.device_name().as_deref(), true)?;
             let mut enrol_wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
             let (owner_key, owner_device) = enrol_device(&mut enrol_wire, &server, &login)?;
             sync_session
@@ -430,7 +431,6 @@ pub(super) fn sign_up(
                         error => error,
                     }
                 })?;
-            store.settle_device_labels(obsidian.device_name().as_deref(), true)?;
         }
         sync_session.push(&mut client, store).map_err(|error| {
             sync_session
