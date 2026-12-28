@@ -384,14 +384,12 @@ impl ObsidianStore {
             return Err(ObsidianError::NotFound);
         }
         store.reauthenticate(credential)?;
+        let before = store.recovery_target().map(|(_, current)| current);
         self.over_sync(store, transport, |sync, client, store| {
             sync.rotate_keys(client, store, rotation, None, revoke)?;
-            let unchanged = match (revoke, rotation.recovery) {
-                (Some(device), _) => store.active_devices().contains(&device),
-                (None, RotationRecovery::Replace(key)) => store
-                    .recovery_target()
-                    .is_none_or(|(_, current)| current != key.recovery_id()),
-                (None, _) => false,
+            let unchanged = match revoke {
+                Some(device) => store.active_devices().contains(&device),
+                None => !store.new_recovery_key_waits(before)?,
             };
             if unchanged {
                 sync.rotate_keys(client, store, rotation, None, revoke)?;

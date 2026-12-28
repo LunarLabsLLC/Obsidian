@@ -31,11 +31,9 @@ impl ObsidianStore {
             if account.is_some() && !matches!(credential, Credential::Account { .. }) {
                 return Err(ObsidianError::MasterPasswordRequired);
             }
-            let replacement = match revoke {
-                Some(_) => None,
-                None if linked => Some(session.store.next_recovery_key()?),
-                None => return Err(ObsidianError::NotAllowed),
-            };
+            if revoke.is_none() && !linked {
+                return Err(ObsidianError::NotAllowed);
+            }
             let changed = with_credential(&self.path, credential, |unlock| {
                 let (device_key, typed) = match &unlock {
                     Unlock::Device(key) => (Some(*key), None),
@@ -43,10 +41,10 @@ impl ObsidianStore {
                     Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                 };
                 let rotation = Rotation {
-                    recovery: match (&replacement, typed.or(entered.as_ref())) {
-                        (Some(replacement), _) => RotationRecovery::Replace(replacement),
-                        (None, Some(recovery_key)) => RotationRecovery::Entered(recovery_key),
-                        (None, None) => RotationRecovery::None,
+                    recovery: match (revoke, typed.or(entered.as_ref())) {
+                        (None, _) => RotationRecovery::New,
+                        (_, Some(recovery_key)) => RotationRecovery::Entered(recovery_key),
+                        (_, None) => RotationRecovery::None,
                     },
                     device_key,
                     password: password

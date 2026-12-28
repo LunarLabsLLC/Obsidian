@@ -1,4 +1,4 @@
-use obsidian_crypto::{KEY_LEN, NONCE_LEN, TAG_LEN, decrypt_keys, encrypt_keys};
+use obsidian_crypto::{KEY_LEN, NONCE_LEN, RecoveryId, TAG_LEN, decrypt_keys, encrypt_keys};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
@@ -422,10 +422,12 @@ impl VaultStore {
             RotationRecovery::None if revoke.is_none() && self.registry.recovery().is_some() => {
                 return Err(VaultError::CredentialRequired);
             }
-            RotationRecovery::None => None,
+            RotationRecovery::New | RotationRecovery::None => None,
         };
-        let generated = match (revoke, replacement) {
-            (Some(_), None) => Some(RecoveryKey::generate()?),
+        let generated = match (revoke, replacement, rotation.recovery) {
+            (Some(_), None, _) | (None, None, RotationRecovery::New) => {
+                Some(RecoveryKey::generate()?)
+            }
             _ => None,
         };
         let replacement = replacement.or(generated.as_ref());
@@ -733,14 +735,9 @@ impl VaultStore {
         Ok(self.pending_revocation()?.is_some())
     }
 
-    pub fn next_recovery_key(&self) -> Result<RecoveryKey, VaultError> {
-        let staged = self
-            .open_linked_epoch()?
-            .and_then(|next| Some((next.user_key, next.pending.pending_recovery?)));
-        match staged {
-            Some((user_key, sealed)) => opened_pending_recovery(&user_key, &sealed),
-            None => Ok(RecoveryKey::generate()?),
-        }
+    pub fn new_recovery_key_waits(&self, before: Option<RecoveryId>) -> Result<bool, VaultError> {
+        let current = self.recovery_target().map(|(_, current)| current);
+        Ok(current != before && self.recovery_key_waits()?)
     }
 
     pub fn pending_linked_epoch(&self) -> Result<Option<PendingEpoch>, VaultError> {

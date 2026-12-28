@@ -1526,7 +1526,10 @@ impl VaultStore {
             return Ok(None);
         };
         let public = self.recovery_public.clone().ok_or(VaultError::Tampered)?;
-        let recovery_key = opened_pending_recovery(&self.user_key, &slot)?;
+        let recovery_key = RecoveryKey::from_key(WrappedKey::from_cbor(&slot)?.unwrap(
+            &self.user_key.derive(Purpose::KeyWrap),
+            &WrapContext::RecoveryKeyPending,
+        )?);
         let expected_auth = crate::backup::derive_backup_auth(&recovery_key);
         let auth_matches = self
             .keyring
@@ -3550,18 +3553,6 @@ fn fallback_enrolment(
         return Err(VaultError::TooLarge);
     }
     Ok(vec![entry])
-}
-
-fn opened_pending_recovery(
-    user_key: &SymmetricKey,
-    sealed: &[u8],
-) -> Result<RecoveryKey, VaultError> {
-    Ok(RecoveryKey::from_key(
-        WrappedKey::from_cbor(sealed)?.unwrap(
-            &user_key.derive(Purpose::KeyWrap),
-            &WrapContext::RecoveryKeyPending,
-        )?,
-    ))
 }
 
 fn sealed_pending_recovery(

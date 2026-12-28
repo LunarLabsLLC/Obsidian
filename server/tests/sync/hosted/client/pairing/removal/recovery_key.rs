@@ -1,3 +1,5 @@
+use obsidian_vault::{Rotation, RotationPassword};
+
 use super::*;
 
 impl Place {
@@ -42,6 +44,45 @@ impl Place {
         opened
     }
 
+    fn copied(&self, phone: &Phone) -> (Vec<u8>, String) {
+        phone.store.lock();
+        let copy = Phone::new();
+        for entry in std::fs::read_dir(&phone._dir.0).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), copy._dir.0.join(entry.file_name())).unwrap();
+        }
+        phone
+            .store
+            .unlock(self.credential(MASTER_PASSWORD))
+            .unwrap();
+        let sealed = self.h.rt.block_on(async {
+            let path = copy._dir.0.join("vault.sqlite");
+            let pool = sqlx::SqlitePool::connect(&format!("sqlite://{}", path.display()))
+                .await
+                .unwrap();
+            let sealed =
+                sqlx::query_scalar("SELECT data FROM slots WHERE name = 'pending-rotation'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            pool.close().await;
+            sealed
+        });
+        let mut store = self.opened(&copy);
+        store
+            .complete_linked_epoch(Rotation {
+                recovery: RotationRecovery::None,
+                device_key: None,
+                password: Some(RotationPassword::Account(AccountCredential {
+                    secret_key: &self.secret_key(),
+                    password: std::str::from_utf8(MASTER_PASSWORD).unwrap(),
+                })),
+            })
+            .unwrap();
+        let prepared = store.pending_recovery_key().unwrap().unwrap();
+        (sealed, prepared.encode().to_string())
+    }
+
     fn epochs(&self) -> i64 {
         self.count("SELECT COALESCE(MAX(epoch), 0) FROM sync_epochs")
     }
@@ -50,6 +91,14 @@ impl Place {
 fn waiting(phone: &Phone) -> Option<String> {
     let pending = phone.store.pending_new_recovery_key().unwrap();
     pending.map(|key| key.grouped())
+}
+
+fn on_disk(phone: &Phone, sealed: &[u8]) -> bool {
+    let end = &sealed[sealed.len() - 64..];
+    std::fs::read_dir(&phone._dir.0).unwrap().any(|entry| {
+        let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+        bytes.windows(end.len()).any(|bytes| bytes == end)
+    })
 }
 
 #[test]
@@ -129,17 +178,15 @@ fn shown_after_a_lost_answer(older: bool, steps: &[(&'static str, bool)]) {
                 Some(ObsidianError::SyncTransport)
             );
             assert_eq!(waiting(&place.phone), None);
-            place.phone.store.lock();
-            let staged = place.opened(&place.phone).next_recovery_key().unwrap();
+            let (_, prepared) = place.copied(&place.phone);
 
             let again = place.restarted();
             assert_eq!(again.store.recovery_key_change_unfinished(), Ok(true));
             assert_eq!(again.store.revocation_unfinished(), Ok(false));
             assert_eq!(again.store.unfinished_device_removal(), Ok(None));
             let shown = place.replace(&again).unwrap().grouped();
-            let shown_key = RecoveryKey::parse(&shown).unwrap();
             assert_eq!(again.store.recovery_key_change_unfinished(), Ok(false));
-            assert!(shown_key.recovery_id() == staged.recovery_id());
+            assert_eq!(shown, prepared);
             assert_eq!(place.epochs(), before + 1, "{step} {reached}");
             assert_eq!(waiting(&again), Some(shown.clone()));
             place.confirm_key(&again, &shown).unwrap();
@@ -261,12 +308,14 @@ fn two_new_recovery_keys_that_meet_leave_the_last_one() {
 }
 
 #[test]
-fn a_new_recovery_key_replaced_elsewhere_before_the_retry_still_becomes_the_last_one() {
+fn a_prepared_recovery_key_that_was_overtaken_is_never_used_again() {
     for (older, reached) in [(false, false), (false, true), (true, false), (true, true)] {
         on(older, |place| {
             let (other, _) = place.paired();
             let failing = place.stopped_at(new_keys(older), reached);
             assert!(place.replace_over(&place.phone, failing).is_err());
+            let (sealed, prepared) = place.copied(&place.phone);
+            assert!(on_disk(&place.phone, &sealed));
             let theirs = place.replace(&other).unwrap().grouped();
             let mut asked = place.replace(&place.phone);
             if asked.is_err() {
@@ -274,7 +323,14 @@ fn a_new_recovery_key_replaced_elsewhere_before_the_retry_still_becomes_the_last
                 assert_eq!(asked.err(), Some(ObsidianError::SignInExpired));
                 asked = place.replace(&place.phone);
             }
-            place.replaced_theirs(&other, &theirs, &asked.unwrap().grouped());
+            let ours = asked.unwrap().grouped();
+            assert_ne!(ours, prepared);
+            assert_eq!(
+                place.opens(&place.phone, &prepared),
+                Err(ObsidianError::WrongCredential)
+            );
+            assert!(!on_disk(&place.phone, &sealed));
+            place.replaced_theirs(&other, &theirs, &ours);
         });
     }
 }

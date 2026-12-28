@@ -425,7 +425,7 @@ fn password_outdated(
         ),
         None => (
             "nothing was replaced".to_owned(),
-            replacement(store, recovery),
+            replacement(store, recovery, before)?,
         ),
     };
     let recovery_key = match store.sign_in_behind()? {
@@ -458,12 +458,16 @@ fn replaced_recovery_key(
     })
 }
 
-fn replacement(store: &VaultStore, recovery: RotationRecovery<'_>) -> String {
-    match recovery {
-        RotationRecovery::Replace(key) if !shows_active_key(store, key) => REPLACE_RECOVERY_KEY,
+fn replacement(
+    store: &VaultStore,
+    recovery: RotationRecovery<'_>,
+    before: Option<RecoveryId>,
+) -> Result<String, CliError> {
+    Ok(match recovery {
+        RotationRecovery::New if !store.new_recovery_key_waits(before)? => REPLACE_RECOVERY_KEY,
         _ => ROTATE_KEYS,
     }
-    .to_owned()
+    .to_owned())
 }
 
 pub fn finishing(store: &VaultStore) -> Result<String, CliError> {
@@ -482,17 +486,13 @@ pub fn finishing(store: &VaultStore) -> Result<String, CliError> {
     .to_owned())
 }
 
-fn shows_active_key(store: &VaultStore, key: &RecoveryKey) -> bool {
-    recovery_id(store) == Some(key.recovery_id())
-}
-
 fn password_changed_elsewhere(
     store: &VaultStore,
     recovery: RotationRecovery<'_>,
     before: Option<RecoveryId>,
 ) -> Result<CliError, CliError> {
     let recovery_key = match recovery {
-        RotationRecovery::Replace(key) if shows_active_key(store, key) => "",
+        RotationRecovery::New if store.new_recovery_key_waits(before)? => "",
         _ => replaced_recovery_key(store, before)?,
     };
     let removed = store
@@ -507,7 +507,7 @@ fn password_changed_elsewhere(
         None => (
             "replaced the account keys".to_owned(),
             match recovery_key {
-                "" => replacement(store, recovery),
+                "" => replacement(store, recovery, before)?,
                 _ => REPLACE_RECOVERY_KEY.to_owned(),
             },
         ),
@@ -598,24 +598,26 @@ pub fn replace_recovery_key(
         password,
     };
     let mut store = unlock(paths, credential)?;
-    let recovery_key = store.next_recovery_key()?;
-    let rotation = Rotation {
-        recovery: RotationRecovery::Replace(&recovery_key),
-        device_key: None,
-        password: Some(RotationPassword::Account(credential)),
-    };
+    let before = recovery_id(&store);
     let mut unfinished = None;
-    let orgs = if store.linked_server().is_some() {
-        match rotate_on_server(&mut store, credential, rotation.recovery, None) {
-            Err(CliError::Undelivered(why, details)) if shows_active_key(&store, &recovery_key) => {
+    let (recovery_key, orgs) = if store.linked_server().is_some() {
+        let orgs = match rotate_on_server(&mut store, credential, RotationRecovery::New, None) {
+            Err(CliError::Undelivered(why, details)) if store.new_recovery_key_waits(before)? => {
                 unfinished = Some((why, details));
                 Report::default()
             }
             orgs => orgs?,
-        }
+        };
+        let waiting = store.pending_recovery_key()?.ok_or(VaultError::NotFound)?;
+        (waiting, orgs)
     } else {
-        store.rotate_keys(rotation)?;
-        Report::default()
+        let recovery_key = RecoveryKey::generate()?;
+        store.rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&recovery_key),
+            device_key: None,
+            password: Some(RotationPassword::Account(credential)),
+        })?;
+        (recovery_key, Report::default())
     };
     let reply = kit(
         "Replaced the Recovery Key on every device; the old one no longer opens this account",
