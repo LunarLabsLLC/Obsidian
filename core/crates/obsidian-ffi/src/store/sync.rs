@@ -303,7 +303,7 @@ impl ObsidianStore {
                 }
             };
             if client.state().registry_receipt().is_none() {
-                store.settle_device_labels(self.device_name().as_deref(), true)?;
+                self.name_new_device(store)?;
                 let request =
                     client.register(invite.map(|invite| invite.bytes().to_vec()), stamp()?)?;
                 let response = self.send_sync(transport.as_ref(), (&request).into())?;
@@ -424,7 +424,7 @@ impl ObsidianStore {
             transport,
             failure: None,
         });
-        let system_name = self.device_name().clone();
+        let system_name = self.device_name().as_ref().map(|(name, _)| name.clone());
         exchange(&mut session, client, store, system_name.as_deref())
             .map_err(|error| wire_error(error, session.transport.failure.take()))
     }
@@ -453,7 +453,7 @@ fn exchange(
     }
     session.pull(client, store)?;
     if !maintenance {
-        store.settle_device_labels(system_name, false)?;
+        store.settle_device_labels(system_name, None)?;
         if !session.push_pending(client, store)? {
             return Ok(SyncNowOutcome::Synced);
         }

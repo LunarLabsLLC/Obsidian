@@ -385,7 +385,7 @@ impl<T: Transport> Session<T> {
             });
         }
         let settled = self.receive_service_writes(client, store)?;
-        store.settle_device_labels(system_name, false)?;
+        store.settle_device_labels(system_name, None)?;
         match self.push(client, store) {
             Ok(()) => {
                 self.settle_service_writes(client, store, &settled)?;

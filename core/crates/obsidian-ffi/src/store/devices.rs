@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_UTC_OFFSET_SECONDS: u32 = 14 * 60 * 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DeviceJoin {
     Pairing,
@@ -32,8 +34,16 @@ pub struct DeviceView {
 
 #[uniffi::export]
 impl ObsidianStore {
-    pub fn use_device_name(&self, name: String) {
-        *self.device_name() = Some(name);
+    pub fn use_device_name(
+        &self,
+        name: String,
+        utc_offset_seconds: i32,
+    ) -> Result<(), ObsidianError> {
+        if utc_offset_seconds.unsigned_abs() > MAX_UTC_OFFSET_SECONDS {
+            return Err(ObsidianError::InvalidInput);
+        }
+        *self.device_name() = Some((name, utc_offset_seconds));
+        Ok(())
     }
 
     pub fn devices(&self) -> Result<Vec<DeviceView>, ObsidianError> {

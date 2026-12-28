@@ -12,7 +12,7 @@ fn label(phone: &Phone) -> Label {
 
 fn named(name: &str) -> Phone {
     let phone = Phone::new();
-    phone.store.use_device_name(name.to_owned());
+    phone.store.use_device_name(name.to_owned(), 0).unwrap();
     phone
 }
 
@@ -23,14 +23,20 @@ fn a_new_phone_is_named_with_its_date_and_one_on_an_older_account_waits() {
         let today = date_of(crate::common::now_secs().cast_signed());
         let dated = |name: &str| (Some(name.to_owned()), Some(today.clone()));
         let older = &place.phone;
-        older.store.use_device_name("Kestrel one".to_owned());
+        older
+            .store
+            .use_device_name("Kestrel one".to_owned(), 0)
+            .unwrap();
         sync(older);
         assert_eq!(label(older), (None, None));
 
         place.rest();
         let sub = person();
         let (first, created) = Phone::with_vault();
-        first.store.use_device_name("Kestrel two".to_owned());
+        first
+            .store
+            .use_device_name("Kestrel two".to_owned(), 0)
+            .unwrap();
         place.wire.lose_reply_once(ACCOUNTS);
         place.try_sign_up(&first, &created, sub).unwrap_err();
         assert_eq!(label(&first), dated("Kestrel two"));

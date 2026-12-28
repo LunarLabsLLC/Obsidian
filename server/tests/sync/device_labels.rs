@@ -140,7 +140,7 @@ fn devices_name_themselves_after_a_pull(h: &Harness) {
         sync_as(&mut session, device, None);
     }
     for (device, name) in [(&mut b, names[1]), (&mut c, names[2])] {
-        let named = device.store.settle_device_labels(Some(name), false);
+        let named = device.store.settle_device_labels(Some(name), None);
         assert_eq!(named, Ok(DeviceNaming::Named));
     }
     sync_as(&mut session, &mut a, Some(names[0]));
@@ -173,7 +173,7 @@ fn a_device_names_itself_only_after_a_started_key_change_is_over() {
     sync(&mut session, &mut a).unwrap();
     drop(EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap());
     reopen(&mut a);
-    let named = a.store.settle_device_labels(Some("Kestrel desk"), false);
+    let named = a.store.settle_device_labels(Some("Kestrel desk"), None);
     assert_eq!(named, Ok(DeviceNaming::NotNamedYet));
     rotate_keys(&mut session, &mut a);
     let this = a.store.device_id();

@@ -400,7 +400,7 @@ pub(super) fn sign_up(
         let mut sync_session =
             SyncSession::new(PlainWire::for_auth(transport.as_ref(), obsidian, ticket));
         if client.state().registry_receipt().is_none() {
-            store.settle_device_labels(obsidian.device_name().as_deref(), true)?;
+            obsidian.name_new_device(store)?;
             let mut enrol_wire = PlainWire::for_auth(transport.as_ref(), obsidian, ticket);
             let (owner_key, owner_device) = enrol_device(&mut enrol_wire, &server, &login)?;
             sync_session
@@ -554,7 +554,7 @@ pub(super) fn sign_in(
             ),
             anchor,
         )?;
-        let _ = installed.settle_device_labels(obsidian.device_name().as_deref(), true);
+        let _ = obsidian.name_new_device(&mut installed);
         Ok(Session::new(installed, None))
     })?;
     Ok(server)

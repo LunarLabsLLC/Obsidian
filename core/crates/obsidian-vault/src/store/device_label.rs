@@ -79,7 +79,7 @@ impl VaultStore {
     pub fn settle_device_labels(
         &mut self,
         system_name: Option<&str>,
-        just_added: bool,
+        added_now_at_offset: Option<i32>,
     ) -> Result<DeviceNaming, VaultError> {
         let this = self.device_id();
         if !self.item_writes_blocked(false) {
@@ -98,10 +98,10 @@ impl VaultStore {
                 && label.name.is_none()
                 && (shuts_out_old_versions || self.active_devices() == [this])
             {
-                let today = || date_of(self.unix_now().cast_signed());
+                let today = |offset| date_of(self.unix_now().cast_signed() + i64::from(offset));
                 let label = DeviceLabel {
                     name: Some(name.to_owned()),
-                    added_on: label.added_on.or_else(|| just_added.then(today)),
+                    added_on: label.added_on.or_else(|| added_now_at_offset.map(today)),
                 };
                 match self.set_device_label(this, &label) {
                     Ok(()) | Err(VaultError::TooLarge | VaultError::InvalidField) => {}

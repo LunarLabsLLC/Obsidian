@@ -157,7 +157,7 @@ pub fn pairing_accept(
             store.discard();
             return Err(ObsidianError::PairingUsed);
         }
-        let _ = store.settle_device_labels(destination.device_name().as_deref(), true);
+        let _ = destination.name_new_device(&mut store);
         Ok(Session::new(store, None))
     })
 }

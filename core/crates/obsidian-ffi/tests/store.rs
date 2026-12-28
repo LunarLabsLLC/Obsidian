@@ -5296,16 +5296,36 @@ fn a_change_after_a_lost_answer_survives_an_edit_on_another_device() {
 }
 
 #[test]
-fn turning_sync_on_names_and_dates_the_first_device() {
-    let directory = TempDir::new();
-    let relay = Relay::new();
-    let store = directory.store("linked.sqlite");
-    store.use_device_name("Kestrel phone".to_owned());
-    create(&store, master_protection());
-    store
-        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
-        .unwrap();
-    let listed = store.devices().unwrap();
-    assert_eq!(listed[0].name.as_deref(), Some("Kestrel phone"));
-    assert!(listed[0].added_on.is_some());
+fn turning_sync_on_names_the_first_device_and_dates_it_where_it_is() {
+    let dated = |offset: i32| {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let store = directory.store("linked.sqlite");
+        store
+            .use_device_name("Kestrel phone".to_owned(), offset)
+            .unwrap();
+        for outside in [14 * 3600 + 1, -14 * 3600 - 1, i32::MIN, i32::MAX] {
+            assert_eq!(
+                store.use_device_name("Kestrel other".to_owned(), outside),
+                Err(ObsidianError::InvalidInput)
+            );
+        }
+        create(&store, master_protection());
+        store
+            .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+            .unwrap();
+        let listed = store.devices().unwrap();
+        assert_eq!(listed[0].name.as_deref(), Some("Kestrel phone"));
+        listed[0].added_on.clone().unwrap()
+    };
+    let now = || {
+        let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap();
+        elapsed.as_secs().cast_signed()
+    };
+    for offset in [14 * 3600, 0, -14 * 3600] {
+        let before = obsidian_model::date_of(now() + i64::from(offset));
+        let shown = dated(offset);
+        let after = obsidian_model::date_of(now() + i64::from(offset));
+        assert!([before, after].contains(&shown));
+    }
 }

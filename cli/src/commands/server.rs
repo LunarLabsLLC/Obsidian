@@ -138,7 +138,7 @@ pub fn signup(
         }
     };
     if client.state().registry_receipt().is_none() {
-        store.settle_device_labels(super::device::system_name().as_deref(), true)?;
+        store.settle_device_labels(super::device::system_name().as_deref(), Some(0))?;
         let (owner_key, owner_device) = auth::enrol(&http, &login)?;
         session.register(&mut client, &mut store, |request| {
             let stamp = stamp()?;
@@ -252,7 +252,7 @@ pub fn install(
         )
         .map_err(CliError::from)
         .and_then(|mut store| {
-            store.settle_device_labels(super::device::system_name().as_deref(), true)?;
+            store.settle_device_labels(super::device::system_name().as_deref(), Some(0))?;
             paths.secret_keys().save(&secret_key.encode(account))?;
             Ok(store)
         });

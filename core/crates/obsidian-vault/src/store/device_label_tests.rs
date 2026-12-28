@@ -454,27 +454,28 @@ fn a_merge_that_runs_out_of_room_drops_only_names_nobody_sees() {
     }
 }
 
-fn settle(store: &mut VaultStore, name: &str, just_added: bool) -> DeviceNaming {
-    store.settle_device_labels(Some(name), just_added).unwrap()
+fn settle(store: &mut VaultStore, name: &str, offset: Option<i32>) -> DeviceNaming {
+    store.settle_device_labels(Some(name), offset).unwrap()
 }
 
 #[test]
 fn a_device_alone_on_the_account_names_itself_and_dates_only_a_new_entry() {
-    for just_added in [true, false] {
+    for offset in [Some(0), Some(14 * 3600), Some(-14 * 3600), None] {
         let fixture = fixture();
         let mut store = create(&fixture.path);
         let untouched = metadata(&store);
-        let unnamed = store.settle_device_labels(None, just_added);
+        let unnamed = store.settle_device_labels(None, offset);
         assert_eq!(unnamed, Ok(DeviceNaming::NotNamedYet));
-        let unusable = settle(&mut store, "\u{202e} \u{2800}", just_added);
+        let unusable = settle(&mut store, "\u{202e} \u{2800}", offset);
         assert_eq!(unusable, DeviceNaming::NotNamedYet);
         assert_eq!(metadata(&store), untouched);
-        let named = settle(&mut store, " Kestrel\u{202e} desk ", just_added);
+        let named = settle(&mut store, " Kestrel\u{202e} desk ", offset);
         assert_eq!(named, DeviceNaming::Named);
-        let today = date_of(store.unix_now().cast_signed());
-        let added_on = if just_added { today.as_str() } else { "" };
+        let now = store.unix_now().cast_signed();
+        let today = offset.map(|offset| date_of(now + i64::from(offset)));
+        let added_on = today.unwrap_or_default();
         let this = store.device_id();
-        assert_eq!(store.device_label(this), label("Kestrel desk", added_on));
+        assert_eq!(store.device_label(this), label("Kestrel desk", &added_on));
     }
 }
 
@@ -486,8 +487,8 @@ fn a_device_beside_others_waits_until_older_versions_are_shut_out_anyway() {
         let this = store.device_id();
         let (other, _) = paired_device(&mut store);
         let untouched = metadata(&store);
-        for just_added in [true, false] {
-            let waiting = settle(&mut store, "Kestrel desk", just_added);
+        for offset in [Some(0), None] {
+            let waiting = settle(&mut store, "Kestrel desk", offset);
             assert_eq!(waiting, DeviceNaming::NotNamedYet);
         }
         assert_eq!(metadata(&store), untouched);
@@ -496,7 +497,7 @@ fn a_device_beside_others_waits_until_older_versions_are_shut_out_anyway() {
         } else {
             store.set_account_name(Some("Mara Demo")).unwrap();
         }
-        let named = settle(&mut store, "Kestrel desk", false);
+        let named = settle(&mut store, "Kestrel desk", None);
         assert_eq!(named, DeviceNaming::Named);
         assert_eq!(store.device_label(this), label("Kestrel desk", ""));
     }
@@ -514,8 +515,8 @@ fn a_chosen_name_and_its_date_stay_also_after_the_device_gets_a_new_id() {
     let new = store.device_id();
     assert_ne!(new, old);
     let before = metadata(&store);
-    for just_added in [true, false] {
-        let named = settle(&mut store, "Kestrel desk", just_added);
+    for offset in [Some(0), None] {
+        let named = settle(&mut store, "Kestrel desk", offset);
         assert_eq!(named, DeviceNaming::Named);
     }
     assert_eq!(metadata(&store), before);
@@ -524,7 +525,7 @@ fn a_chosen_name_and_its_date_stay_also_after_the_device_gets_a_new_id() {
     store
         .set_device_label(new, &label("", "2019-03-04"))
         .unwrap();
-    assert_eq!(settle(&mut store, "Desk", true), DeviceNaming::Named);
+    assert_eq!(settle(&mut store, "Desk", Some(0)), DeviceNaming::Named);
     assert_eq!(store.device_label(new), label("Desk", "2019-03-04"));
 }
 
@@ -537,12 +538,12 @@ fn names_of_removed_devices_go_in_a_later_commit_and_unknown_ones_stay() {
     plant_full(&mut store, &[removed, kept, unknown]);
     revoke(&mut store, removed);
     assert_eq!(store.device_label(removed), full(0));
-    let unnamed = store.settle_device_labels(None, false);
+    let unnamed = store.settle_device_labels(None, None);
     assert_eq!(unnamed, Ok(DeviceNaming::NotNamedYet));
     let left = [removed, kept, unknown].map(|device| stored(&store, device));
     assert_eq!(left, [false, true, true]);
     let settled = metadata(&store);
-    store.settle_device_labels(None, false).unwrap();
+    store.settle_device_labels(None, None).unwrap();
     assert_eq!(metadata(&store), settled);
 }
 
@@ -554,9 +555,12 @@ fn a_device_without_room_for_its_name_stays_unnamed_and_changes_nothing() {
     plant_full(&mut store, &devices);
     let before = metadata(&store);
     let name = "x".repeat(MAX_DEVICE_NAME_LEN);
-    assert_eq!(settle(&mut store, &name, true), DeviceNaming::NotNamedYet);
+    assert_eq!(
+        settle(&mut store, &name, Some(0)),
+        DeviceNaming::NotNamedYet
+    );
     assert_eq!(metadata(&store), before);
     revoke(&mut store, devices[3]);
-    assert_eq!(settle(&mut store, &name, true), DeviceNaming::Named);
+    assert_eq!(settle(&mut store, &name, Some(0)), DeviceNaming::Named);
     assert!(!stored(&store, devices[3]));
 }
