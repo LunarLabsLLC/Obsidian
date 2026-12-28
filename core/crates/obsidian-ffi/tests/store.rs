@@ -2218,7 +2218,7 @@ fn sync_retries_after_http_413() {
                 account_id,
                 device_id,
                 *proof.jti(),
-                1_700_000_000_500,
+                1_700_000_001_000,
                 head,
                 vaults,
             )
@@ -3550,7 +3550,7 @@ fn maintenance_upload_race_stops_at_each_initial_staged_write() {
         assert_eq!(store.sync_now(response), expected);
         let trace = trace.lock().unwrap();
         if status != 503 {
-            assert_eq!(*trace, ["create"]);
+            assert_eq!(*trace, ["heads", "create"]);
         } else {
             assert_eq!(trace[trace.len() - 2..], [stop, "heads"]);
         }

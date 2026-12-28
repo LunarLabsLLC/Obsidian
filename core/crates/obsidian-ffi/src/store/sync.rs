@@ -439,22 +439,11 @@ fn exchange(
         let banner = Some(status?.banner).filter(|banner| !banner.trim().is_empty());
         return Ok(SyncNowOutcome::Maintenance { banner });
     }
-    let first_uploads: Vec<_> = client
-        .state()
-        .vault_ids()
-        .filter(|vault| client.latest_receipt(*vault).is_none())
-        .collect();
-    let mut maintenance = false;
-    for vault in first_uploads {
-        maintenance = maintenance || session.push_vault(client, store, vault)?;
+    session.pull(client, store)?;
+    if !session.push_pending(client, store)? {
+        return Ok(SyncNowOutcome::Synced);
     }
     session.pull(client, store)?;
-    if !maintenance {
-        if !session.push_pending(client, store)? {
-            return Ok(SyncNowOutcome::Synced);
-        }
-        session.pull(client, store)?;
-    }
     Ok(SyncNowOutcome::Maintenance {
         banner: maintenance_banner(session, client),
     })

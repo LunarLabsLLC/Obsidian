@@ -325,3 +325,80 @@ fn a_first_upload_from_a_copied_device_file_is_refused() {
         }
     });
 }
+
+fn work_deleted_elsewhere(h: &Harness, (empty, personal_confirmed, edited): (bool, bool, bool)) {
+    let context = format!("empty {empty}, personal {personal_confirmed}, edited {edited}");
+    let mut session = h.session();
+    let mut a = registered_device(h, &mut session, &h.owner(), |store| {
+        let work = store.create_vault("Work").unwrap();
+        if !empty {
+            let early = obsidian_model::Item::new(obsidian_model::ItemKind::Login, "early");
+            store.add_item(work, early.unwrap()).unwrap();
+        }
+    });
+    let personal = a.vault;
+    let mut vaults = a.store.vaults().into_iter().map(|(vault, _)| vault);
+    let work = vaults.find(|vault| *vault != personal).unwrap();
+    a.vault = work;
+    let item = (!empty).then(|| add_entry(&mut a, "sent", SECRET));
+    for vault in [personal, work] {
+        let (client, store) = (&mut a.client, &mut a.store);
+        if vault == personal && personal_confirmed {
+            session.push_vault(client, store, vault).unwrap();
+            continue;
+        }
+        let pushes = answer_pushes(&mut session, 504, &[]);
+        session.push_vault(client, store, vault).unwrap_err();
+        session.transport.intercept = None;
+        assert_eq!(arrive(&mut session, &a, &pushes.take()[0]), 201);
+    }
+    let mut informed = copied(&a);
+    sync(&mut session, &mut informed).unwrap();
+    let mut b = pair(&mut session, &mut informed);
+    b.vault = personal;
+    session
+        .delete_vault(&mut b.client, &mut b.store, work, false)
+        .unwrap();
+    if edited {
+        if let Some(item) = item {
+            rename(&mut a, item, "later");
+        }
+        add_entry(&mut a, "unsent", SECRET);
+    }
+    if empty && edited && !personal_confirmed {
+        let stale = SessionError::Sync(SyncError::Vault(VaultError::Stale));
+        assert_eq!(sync(&mut session, &mut a), Err(stale), "{context}");
+    }
+    assert_eq!(sync(&mut session, &mut a), Ok(()), "{context}");
+    assert!(a.store.vault(work).is_none(), "{context}");
+    a.vault = personal;
+    reopen(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{context}");
+    let items = a.store.items(personal).unwrap();
+    let titles = items.iter().map(|(_, record)| record.item().title());
+    let mut titles: Vec<_> = titles.collect();
+    titles.sort_unstable();
+    let expected: &[&str] = match (empty, edited) {
+        (true, false) => &[],
+        (true, true) => &["unsent"],
+        (false, false) => &["early", "sent", "sent"],
+        (false, true) => &["early", "later", "sent", "unsent"],
+    };
+    assert_eq!(titles, expected, "{context}");
+}
+
+#[test]
+fn a_vault_deleted_elsewhere_before_its_first_upload_was_confirmed_is_let_go() {
+    let cases = [
+        (false, true, false),
+        (false, true, true),
+        (false, false, false),
+        (false, false, true),
+        (true, true, true),
+        (true, false, false),
+        (true, false, true),
+    ];
+    on_each(&cases, work_deleted_elsewhere);
+}

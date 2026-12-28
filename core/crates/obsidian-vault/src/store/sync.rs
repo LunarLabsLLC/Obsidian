@@ -1497,8 +1497,10 @@ impl VaultStore {
         }
         if matches!(scope, SyncScope::Pull) {
             for id in base.vault_ids().filter(|id| !next.vaults.contains_key(id)) {
-                if base.receipt(id).is_none()
-                    || (local.vault_head(id) != base.vault_head(id) && self.holds_unsent(id))
+                let unconfirmed =
+                    base.receipt(id).is_none() || local.vault_head(id) != base.vault_head(id);
+                if next.registry.vaults().contains_key(&id)
+                    || (unconfirmed && self.holds_unsent(id))
                 {
                     return Err(VaultError::Stale);
                 }
