@@ -1944,9 +1944,14 @@ impl VaultStore {
                 entry.set_trashed(Some(now));
             }
             entry.touch(now);
-            let target = match only {
-                Some(_) => ItemId(crate::id::random_id()?),
-                None => self.free_id(personal, *item)?,
+            let left_another_vault = self.outbox.values().any(|outbox| {
+                let left = outbox.items.get(item);
+                left.is_some_and(|item| matches!(item.local, Presence::Deleted))
+            });
+            let target = if only.is_none() || left_another_vault {
+                self.free_id(personal, *item)?
+            } else {
+                ItemId(crate::id::random_id()?)
             };
             changes.push(Change::Item(personal, target, Box::new(entry)));
         }

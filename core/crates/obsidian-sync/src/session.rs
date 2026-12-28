@@ -551,33 +551,34 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
     ) -> Result<bool, SessionError> {
         self.settle_recovery_confirmation(client, store)?;
-        let local = store.sync_state()?;
-        let mut pending: Vec<VaultId> = local
-            .vault_ids()
-            .filter(|vault| !synced(client, &local, *vault))
-            .collect();
-        let mut unsent = pending.clone();
+        let mut tried = BTreeSet::new();
         let mut outcome = Ok(false);
-        while !pending.is_empty() {
-            let mut order = pending.iter();
-            let next = match order.position(|vault| !store.moved_items_into(*vault, &unsent)) {
-                Some(next) => next,
-                None if outcome.is_err() => break,
-                None => {
-                    let waits = |vault: &VaultId| {
-                        unanswered_push(client, store, *vault).is_ok_and(|sent| sent.is_some())
+        loop {
+            let local = store.sync_state()?;
+            let unsent: Vec<VaultId> = local
+                .vault_ids()
+                .filter(|vault| !synced(client, &local, *vault))
+                .collect();
+            let pending = || unsent.iter().filter(|vault| !tried.contains(*vault));
+            let next = match pending().find(|vault| !store.moved_items_into(**vault, &unsent)) {
+                None if outcome.is_ok() => {
+                    let waits = |vault: &&VaultId| {
+                        unanswered_push(client, store, **vault).is_ok_and(|sent| sent.is_some())
                     };
-                    pending.iter().position(waits).unwrap_or(0)
+                    pending().find(waits).or_else(|| pending().next())
                 }
+                free => free,
             };
-            let vault = pending.remove(next);
+            let Some(vault) = next.copied() else {
+                return outcome;
+            };
+            tried.insert(vault);
             match self.push_vault(client, store, vault) {
-                Ok(false) => unsent.retain(|other| *other != vault),
+                Ok(false) => {}
                 Err(SessionError::Contended) => outcome = Err(SessionError::Contended),
                 stopped => return stopped,
             }
         }
-        outcome
     }
 
     pub fn settle_recovery_confirmation(

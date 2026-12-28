@@ -570,7 +570,27 @@ fn homes(device: &Device, item: ItemId) -> Vec<VaultId> {
         .collect()
 }
 
-fn move_into_a_waiting_vault(h: &Harness, case @ (waiting_first, swapped, removed): Moves) {
+fn leave_unanswered(session: &mut Session<Wire<'_>>, device: &mut Device) -> ItemId {
+    let item = add_entry(device, "sent", "JBSWY3DPEHPK3PXP");
+    answer_pushes(session, 504, &[]);
+    let pushed = session.push_vault(&mut device.client, &mut device.store, device.vault);
+    assert_eq!(pushed.map(|_| ()), refusal(504, &None));
+    session.transport.intercept = None;
+    item
+}
+
+fn leave_waiting(session: &mut Session<Wire<'_>>, device: &mut Device) {
+    let item = leave_unanswered(session, device);
+    let until = stamp().now_secs + 60;
+    device
+        .store
+        .mark_refused(device.vault, Some(until))
+        .unwrap();
+    rename(device, item, "later");
+}
+
+fn move_into_a_waiting_vault(h: &Harness, case: Moves) {
+    let (waiting_first, swapped, removed) = case;
     let (mut session, mut a, mut b, _) = three_devices(h);
     let work = second_vault(&mut session, &mut a, &mut b);
     let mut vaults = [a.vault, work];
@@ -635,6 +655,15 @@ fn an_item_moved_into_a_waiting_vault_stays_on_the_other_devices() {
     on_each(&cases, move_into_a_waiting_vault);
 }
 
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
 fn chain_of_moves(h: &Harness, order: [usize; 3]) {
     let (mut session, mut a, mut b) = two_devices(h);
     for _ in 0..2 {
@@ -672,15 +701,71 @@ fn chain_of_moves(h: &Harness, order: [usize; 3]) {
 
 #[test]
 fn moves_across_several_vaults_never_leave_an_item_without_a_home() {
-    let orders = [
-        [0, 1, 2],
-        [0, 2, 1],
-        [1, 0, 2],
-        [1, 2, 0],
-        [2, 0, 1],
-        [2, 1, 0],
-    ];
-    on_each(&orders, chain_of_moves);
+    on_each(&ORDERS, chain_of_moves);
+}
+
+fn moved_into_a_third_vault(h: &Harness) -> (Session<Wire<'_>>, [Device; 2], [VaultId; 3], ItemId) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let mut vaults = [(); 3].map(|()| second_vault(&mut session, &mut a, &mut b));
+    vaults.sort_unstable();
+    let [first, work, third] = vaults;
+    let personal = std::mem::replace(&mut a.vault, work);
+    let item = add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    a.store.move_item_to_vault(work, item, third, None).unwrap();
+    b.vault = third;
+    (session, [a, b], [personal, first, work], item)
+}
+
+#[test]
+fn an_item_moved_into_a_deleted_vault_stays_on_the_other_devices_while_personal_waits() {
+    on_both(|h| {
+        let (mut session, [mut a, mut b], [personal, _, work], item) = moved_into_a_third_vault(h);
+        a.vault = personal;
+        leave_waiting(&mut session, &mut a);
+        session
+            .delete_vault(&mut b.client, &mut b.store, b.vault, false)
+            .unwrap();
+        assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(homes(&b, item), [work]);
+        a.store.mark_refused(personal, Some(0)).unwrap();
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(homes(&b, item), [personal]);
+        assert_eq!(everything(&a), everything(&b));
+    });
+}
+
+#[test]
+fn an_item_moved_into_a_vault_deleted_during_another_push_stays_on_the_other_devices() {
+    on_both(|h| {
+        let (mut session, [mut a, b], [personal, first, _], item) = moved_into_a_third_vault(h);
+        a.vault = first;
+        add_entry(&mut a, "mine", "JBSWY3DPEHPK3PXP");
+        let mut others = h.session();
+        let mut deleted = false;
+        let peer = Rc::new(RefCell::new(b));
+        let deleting = Rc::clone(&peer);
+        session.transport.intercept = Some(Box::new(move |request| {
+            if is_push(request) && !std::mem::replace(&mut deleted, true) {
+                let b = &mut *deleting.borrow_mut();
+                let third = std::mem::replace(&mut b.vault, first);
+                add_entry(b, "theirs", "JBSWY3DPEHPK3PXP");
+                others
+                    .delete_vault(&mut b.client, &mut b.store, third, false)
+                    .unwrap();
+            }
+            None
+        }));
+        sync(&mut session, &mut a).unwrap();
+        session.transport.intercept = None;
+        let b = &mut *peer.borrow_mut();
+        sync(&mut session, b).unwrap();
+        assert_eq!(homes(b, item), [personal]);
+        assert_eq!(everything(&a), everything(b));
+    });
 }
 
 #[test]
