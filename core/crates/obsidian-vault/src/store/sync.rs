@@ -1768,6 +1768,14 @@ fn last_change(commits: &[Commit], item: ItemId) -> Option<Hlc> {
         .max()
 }
 
+fn written_at(commits: &[Commit], item: ItemId, version: u64) -> Option<(u64, Hlc)> {
+    commits
+        .iter()
+        .flat_map(|commit| &commit.header().changes)
+        .find(|change| change.item == item && change.version == version && change.put.is_some())
+        .map(|change| (version, change.hlc))
+}
+
 fn confirmed_item(
     base: &SyncVault,
     row: &db::RecordRow,
@@ -1830,6 +1838,15 @@ impl VaultStore {
                     .take_if(|sent| confirmed == Some(sent.version))
                 {
                     edited.base = Some(sent);
+                    continue;
+                }
+                let written = confirmed.and_then(|version| written_at(history.1, *item, version));
+                if let (Some(written), Presence::Live(local)) = (written, &edited.local) {
+                    let remote = target.entries.get(item).map(|row| {
+                        live_from_record(&row.value, row.version, FieldClock::at(written.1))
+                    });
+                    let remote = remote.transpose()?.map(|remote| remote.fields);
+                    edited.base = Some(local.landed_at(written, remote.as_ref()));
                     continue;
                 }
                 let kept = edited.base.as_ref().map(|kept| kept.version);

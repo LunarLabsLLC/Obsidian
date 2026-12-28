@@ -14,12 +14,12 @@ pub fn on_both(run: fn(&Harness)) {
     }
 }
 
-fn tag(device: &mut Device, item: ItemId, tags: &[&str]) {
+pub fn tag(device: &mut Device, item: ItemId, tags: &[&str]) {
     let edit = RecordEdit::Tags(tags.iter().map(|tag| (*tag).to_owned()).collect());
     device.store.edit_item(device.vault, item, edit).unwrap();
 }
 
-fn favour(device: &mut Device, item: ItemId, favourite: bool) {
+pub fn favour(device: &mut Device, item: ItemId, favourite: bool) {
     let vault = device.vault;
     device.store.set_favourite(vault, item, favourite).unwrap();
 }
@@ -42,12 +42,12 @@ pub fn title(device: &Device, item: ItemId) -> String {
     record.item().title().to_owned()
 }
 
-fn tags(device: &Device, item: ItemId) -> Vec<String> {
+pub fn tags(device: &Device, item: ItemId) -> Vec<String> {
     let record = device.store.item(device.vault, item).unwrap();
     record.tags().to_vec()
 }
 
-fn favourite(device: &Device, item: ItemId) -> bool {
+pub fn favourite(device: &Device, item: ItemId) -> bool {
     let record = device.store.item(device.vault, item).unwrap();
     record.favourite().is_some()
 }
@@ -311,7 +311,7 @@ fn an_edit_elsewhere_on_top_of_a_late_new_item_merges_with_the_later_change() {
     on_both(|h| edits_on_top_merge(h, Arrival::Late, true, true));
 }
 
-type Same = fn(&Device, ItemId) -> bool;
+pub type Same = fn(&Device, ItemId) -> bool;
 
 const UNDONE_THERE: [(&str, Step, Step, Same); 4] = [
     (
