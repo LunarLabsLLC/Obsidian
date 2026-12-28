@@ -415,19 +415,19 @@ impl PairingScan {
     ) -> Result<Vec<u8>, SyncError> {
         let qr = &self.qr;
         let mut vaults = Vec::new();
-        let mut receipts = vec![
-            state
-                .registry_receipt()
-                .ok_or(SyncError::StaleResponse)?
-                .to_cbor(),
-        ];
+        let latest = state.registry_receipt().ok_or(SyncError::StaleResponse)?;
+        let mut receipts = vec![latest.to_cbor()];
         for vault in state.vault_ids() {
             let (seq, hash, _) = state.vault_head(vault).ok_or(SyncError::MissingVault)?;
             let receipt = state
                 .receipt(vault)
                 .ok_or(SyncError::StaleResponse)?
                 .to_cbor();
-            if !receipts.contains(&receipt) {
+            let listed = latest
+                .vaults
+                .iter()
+                .any(|head| (head.vault, head.seq, head.hash) == (vault, seq, hash));
+            if !listed && !receipts.contains(&receipt) {
                 receipts.push(receipt);
             }
             vaults.push(VaultPin { vault, seq, hash });
