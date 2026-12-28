@@ -575,7 +575,13 @@ impl<T: Transport> Session<T> {
             tried.insert(vault);
             match self.push_vault(client, store, vault) {
                 Ok(false) => {}
-                Err(SessionError::Contended) => outcome = Err(SessionError::Contended),
+                Err(SessionError::Contended) => outcome = outcome.and(Err(SessionError::Contended)),
+                Err(
+                    full @ SessionError::Refused {
+                        code: Some(SyncErrorCode::QuotaExceeded),
+                        ..
+                    },
+                ) => outcome = Err(full),
                 stopped => return stopped,
             }
         }

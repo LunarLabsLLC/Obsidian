@@ -768,6 +768,70 @@ fn an_item_moved_into_a_vault_deleted_during_another_push_stays_on_the_other_dev
     });
 }
 
+fn a_full_account(h: &Harness, order: [usize; 3]) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    for _ in 0..2 {
+        second_vault(&mut session, &mut a, &mut b);
+    }
+    let vaults: Vec<_> = a.store.sync_state().unwrap().vault_ids().collect();
+    let [source, target, third] = order.map(|place| vaults[place]);
+    let [moved, large] = [(source, 100), (third, 8000)].map(|(vault, len)| {
+        let mut item = Item::new(ItemKind::Note, "note").unwrap();
+        let text = Field::text("Text", FieldKind::Multiline, &"x".repeat(len));
+        item.set_fields(vec![text.unwrap()]).unwrap();
+        a.store.add_item(vault, item).unwrap()
+    });
+    sync(&mut session, &mut a).unwrap();
+    set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
+    a.store
+        .move_item_to_vault(source, moved, target, None)
+        .unwrap();
+    a.vault = third;
+    delete(&mut a, large);
+    let full = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
+    let (synced, home) = match target < third {
+        true => (full, source),
+        false => (Ok(()), target),
+    };
+    assert_eq!(sync(&mut session, &mut a), synced, "{order:?}");
+    sync(&mut session, &mut b).unwrap();
+    assert!(homes(&b, large).is_empty(), "{order:?}");
+    assert_eq!(homes(&b, moved), [home], "{order:?}");
+    a.store.mark_refused(target, Some(0)).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(homes(&b, moved), [target], "{order:?}");
+    assert_eq!(everything(&a), everything(&b), "{order:?}");
+}
+
+#[test]
+fn a_full_account_still_uploads_the_deletions_that_free_space() {
+    on_each(&ORDERS, a_full_account);
+}
+
+#[test]
+fn a_full_account_is_reported_while_another_vault_waits() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let mut vaults = [a.vault, second_vault(&mut session, &mut a, &mut b)];
+        vaults.sort_unstable();
+        for (waiting, full) in [(vaults[0], vaults[1]), (vaults[1], vaults[0])] {
+            a.vault = waiting;
+            leave_waiting(&mut session, &mut a);
+            a.vault = full;
+            add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+            set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
+            let refused = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
+            assert_eq!(sync(&mut session, &mut a), refused);
+            set_quota(h, "UPDATE sync_accounts SET quota_bytes = 1000000000");
+            for vault in vaults {
+                a.store.mark_refused(vault, Some(0)).unwrap();
+            }
+            sync(&mut session, &mut a).unwrap();
+        }
+    });
+}
+
 #[test]
 fn a_vault_deleted_while_another_one_is_pushed_is_not_pushed() {
     on_both(|h| {
