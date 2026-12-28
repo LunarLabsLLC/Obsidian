@@ -1,11 +1,14 @@
-use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
+use obsidian_sync::auth::{KeyChangeRequest, MAX_KEY_CHANGE_REQUEST_LEN};
+use obsidian_sync::cbor::decode_canonical;
 use obsidian_sync::{
     MAX_COMMIT_REQUEST_LEN, PROOF_CLOCK_WINDOW_SECS, SyncErrorBody, SyncErrorCode,
     latest_landing_secs,
 };
 
 use crate::common::PROXY;
+use axum::body::Bytes;
 use axum::extract::connect_info::MockConnectInfo;
+use http_body_util::Full;
 use obsidian_server::{AppState, router};
 
 use super::*;
@@ -21,6 +24,13 @@ const SAVED: [&str; 7] = [
     "SELECT CAST(SUM(used_bytes) AS BIGINT) FROM sync_accounts",
 ];
 
+#[derive(Debug, Clone, Copy)]
+enum WaitsFor {
+    Upload,
+    Ledger,
+    Rows(&'static str),
+}
+
 async fn saved(db: &AnyPool) -> (Vec<i64>, Vec<u8>) {
     let mut counts = Vec::new();
     for query in SAVED {
@@ -31,9 +41,9 @@ async fn saved(db: &AnyPool) -> (Vec<i64>, Vec<u8>) {
 }
 
 fn sent_to_a_stalled_server(
-    config: Config,
+    (config, first): (&Config, &AppState),
     request: SyncRequest,
-    (rows, secs): (Option<&'static str>, u64),
+    (waits, secs): (WaitsFor, u64),
 ) -> (SyncResponse, bool) {
     let path = request.url.strip_prefix(&config.public_url).unwrap();
     let request = HttpRequest {
@@ -50,42 +60,66 @@ fn sent_to_a_stalled_server(
         .build()
         .unwrap();
     rt.block_on(async {
-        let state = AppState::open(&config).await.unwrap();
+        let state = AppState::open(config).await.unwrap();
         let app = router(state.clone()).layer(MockConnectInfo(PROXY));
         let db = &state.db;
         let before = saved(db).await;
         let mut held = db.begin().await.unwrap();
         let mut ledger = None;
-        match rows {
-            Some(rows) => {
+        let (upload, uploaded) = tokio::sync::oneshot::channel();
+        let upload = matches!(waits, WaitsFor::Upload).then_some(upload);
+        match waits {
+            WaitsFor::Upload => {}
+            WaitsFor::Ledger => ledger = Some(state.ledger.lock().await),
+            WaitsFor::Rows(rows) => {
                 sqlx::query(rows).execute(&mut *held).await.unwrap();
             }
-            None => ledger = Some(state.ledger.lock().await),
         }
-        let answer = tokio::spawn(async move { send_over_http(&app, &request).await });
+        let login = decode_canonical(&request.body, MAX_KEY_CHANGE_REQUEST_LEN)
+            .ok()
+            .map(|change: KeyChangeRequest| change.credential.login.into_array());
+        if let Some(login) = login {
+            state.credential_changes.insert(login, (), &[]).unwrap();
+        }
+        let body = Full::new(Bytes::from(request.body.clone())).with_trailers(async move {
+            let _: Result<(), _> = uploaded.await;
+            None
+        });
+        let http = over_http(&request, Body::new(body)).unwrap();
+        let answer = tokio::spawn(app.oneshot(http));
         tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(!answer.is_finished());
         tokio::time::pause();
+        drop(upload);
         tokio::time::advance(Duration::from_secs(secs)).await;
         tokio::time::resume();
-        assert!(!answer.is_finished());
         drop(ledger);
         held.rollback().await.unwrap();
         let answer = answer.await.unwrap().unwrap();
         let answer = SyncResponse {
-            status: answer.status,
-            body: answer.body,
+            status: answer.status().as_u16(),
+            body: answer
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
         };
+        let started = "SELECT COUNT(*) FROM pending_auth WHERE kind = 'credential-change'";
+        let started: i64 = sqlx::query_scalar(started).fetch_one(db).await.unwrap();
+        assert_eq!(started, 0, "the login is used up");
+        if let Some(login) = login {
+            assert_eq!(state.credential_changes.take(&login), None);
+            first.credential_changes.take(&login).unwrap();
+        }
         (answer, saved(db).await == before)
     })
 }
 
 impl Place {
-    fn stalls_at(
-        &self,
-        step: &'static str,
-        stall: (Option<&'static str>, u64),
-    ) -> Arc<dyn SyncTransport> {
-        let config = self.h.server.config.clone();
+    fn stalls_at(&self, step: &'static str, stall: (WaitsFor, u64)) -> Arc<dyn SyncTransport> {
+        let (config, first) = (self.h.server.config.clone(), self.h.server.state.clone());
         let mut armed = true;
         self.between(move |wire, request| {
             let hit = matches!(request.method, SyncMethod::Post)
@@ -94,7 +128,7 @@ impl Place {
             if !hit {
                 return wire.send(request);
             }
-            let (answer, unchanged) = sent_to_a_stalled_server(config.clone(), request, stall);
+            let (answer, unchanged) = sent_to_a_stalled_server((&config, &first), request, stall);
             assert_eq!(answer.status == 503, unchanged, "{step} {stall:?}");
             if unchanged {
                 let body = SyncErrorBody::from_cbor(&answer.body).unwrap();
@@ -105,15 +139,14 @@ impl Place {
     }
 }
 
-fn stalls(
-    place: &Place,
-    largest_body: usize,
-    rows: &'static str,
-) -> Vec<((Option<&'static str>, u64), bool)> {
+fn stalls(place: &Place, largest_body: usize, rows: &'static str) -> Vec<((WaitsFor, u64), bool)> {
     let longest = latest_landing_secs(largest_body) - PROOF_CLOCK_WINDOW_SECS;
-    let mut stalls = vec![((None, longest - 30), false), ((None, longest + 1), true)];
+    let mut stalls = Vec::new();
+    for waits in [WaitsFor::Upload, WaitsFor::Ledger] {
+        stalls.extend([((waits, longest - 30), false), ((waits, longest + 1), true)]);
+    }
     if place.h.server.config.database_url.starts_with("postgres") {
-        stalls.push(((Some(rows), longest + 1), true));
+        stalls.push(((WaitsFor::Rows(rows), longest + 1), true));
     }
     stalls
 }

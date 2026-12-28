@@ -272,7 +272,13 @@ async fn replace(
             return Err(refused.into());
         }
     }
-    principal.landing.require_open()?;
+    if let Err(late) = principal.landing.require_open() {
+        ledger.tx.rollback().await?;
+        if let Some(credential) = credential {
+            spend_credential_change(state, credential).await?;
+        }
+        return Err(late);
+    }
     ledger.commit().await?;
     if let Some(credential) = credential {
         state
