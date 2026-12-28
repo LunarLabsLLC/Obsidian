@@ -1552,7 +1552,7 @@ impl VaultStore {
                     changes: edits,
                     merged,
                     remote_records,
-                } = self.prepare_sync_install(id, base, local, vault, commits, authenticated)?;
+                } = self.prepare_sync_install(id, base, local, next, authenticated)?;
                 db::replace_sync_rows(&tx, id, pin)?;
                 for commit in commits {
                     db::put_commit(&tx, id, commit.header().seq, &commit.to_cbor())?;
@@ -1643,10 +1643,11 @@ impl VaultStore {
         id: VaultId,
         base: &SyncState,
         local: &SyncState,
-        vault: &SyncVault,
-        commits: &[Commit],
+        next: &SyncState,
         authenticated: u64,
     ) -> Result<SyncInstall, VaultError> {
+        let vault = &next.vaults[&id];
+        let commits = next.received.get(&id).map_or(&[][..], Vec::as_slice);
         let previous = self.vaults.get(&id);
         let history = db::commits(&self.connection, id)?
             .iter()
@@ -1743,7 +1744,7 @@ impl VaultStore {
                     (prefix, commits),
                     &landed_versions,
                     commits[..landed].last().unwrap_or(&pinned.head),
-                    authenticated,
+                    (&next.registry, authenticated),
                 )?;
             }
         }
@@ -1789,7 +1790,7 @@ impl VaultStore {
         history: (&[Commit], &[Commit]),
         landed: &BTreeMap<ItemId, u64>,
         confirmed: &Commit,
-        authenticated: u64,
+        (registry, authenticated): (&Registry, u64),
     ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
         let (previous, target) = opened;
@@ -1953,6 +1954,7 @@ impl VaultStore {
             let delta = outbox.meta.as_ref();
             delta.map_or_else(|| local_meta.clone(), |delta| delta.base.clone())
         };
+        let fields = [&local_meta.unknown, &remote_meta.unknown];
         let rebased = rebase(
             &outbox.items,
             &snapshot,
@@ -1961,6 +1963,7 @@ impl VaultStore {
                 base: &base_meta,
                 local: &local_meta,
                 remote: &remote_meta,
+                labels: &labels_to_drop(registry, &fields, LabelUse::Active),
             },
             Some(authenticated),
         );

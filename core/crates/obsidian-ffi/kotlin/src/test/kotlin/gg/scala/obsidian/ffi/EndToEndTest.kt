@@ -175,6 +175,7 @@ class EndToEndTest {
         assertEquals(null, store.signInReplaced())
         store.dismissSignInReplaced()
         assertEquals(listOf(true), store.devices().map { it.thisDevice })
+        assertEquals(listOf(null to null), store.devices().map { it.name to it.addedOn })
         assertFailsWith<ObsidianException.NotFound> { remove() }
         assertEquals(null, store.unfinishedDeviceRemoval())
         assertEquals(null, store.signInBehind())

@@ -4113,6 +4113,8 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
             joined_by: None,
             added_at_entry: alone[0].added_at_entry,
             removed_at_entry: None,
+            name: None,
+            added_on: None,
         }]
     );
     store
@@ -4157,6 +4159,54 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
     let removed = other();
     assert_eq!(removed.device_id, paired_id);
     assert!(removed.removed_at_entry > Some(removed.added_at_entry));
+}
+
+#[test]
+fn the_device_list_shows_names_and_dates_or_reports_them_missing() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("linked.sqlite");
+    create(&store, master_protection());
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+        .unwrap();
+    let (_, _, paired_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "paired.sqlite",
+    );
+    store.lock();
+    let mut vault = obsidian_vault::VaultStore::unlock(
+        &directory.0.join("linked.sqlite"),
+        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+    )
+    .unwrap();
+    let paired = vault
+        .active_devices()
+        .into_iter()
+        .find(|device| data_encoding::HEXLOWER.encode(&device.0) == paired_id)
+        .unwrap();
+    let label = obsidian_vault::DeviceLabel {
+        name: Some("Luna's iPhone".to_owned()),
+        added_on: Some("2026-12-27".to_owned()),
+    };
+    vault.set_device_label(paired, &label).unwrap();
+    drop(vault);
+    store.unlock(password_credential()).unwrap();
+    let shown = |this_device: bool| {
+        let mut listed = store.devices().unwrap();
+        listed.retain(|device| device.this_device == this_device);
+        assert_eq!(listed.len(), 1);
+        let device = listed.remove(0);
+        (device.name, device.added_on)
+    };
+    let named = (label.name, label.added_on);
+    assert_eq!(shown(true), (None, None));
+    assert_eq!(shown(false), named);
+    revoke_over(&store, &paired_id, Some(relay.transport())).unwrap();
+    assert_eq!(shown(false), named);
 }
 
 #[test]
