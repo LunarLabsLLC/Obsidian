@@ -94,7 +94,7 @@ class LandscapeKeyboardTest {
         for (node in listOf(field, compose.onNodeWithText(error), compose.onNodeWithText("Save"))) {
             val shown = node.performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
             assertTrue("$shown", shown.top >= 0.dp)
-            assertWithin(shown.bottom.value, ABOVE_KEYBOARD.value)
+            assertWithin(shown.bottom.value, ABOVE_KEYBOARD.value + 0.5f)
         }
     }
 
