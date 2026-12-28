@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -128,6 +129,12 @@ fun VaultListScreen(
     val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
     BoxWithConstraints(Modifier.weight(1f)) {
         val short = maxHeight < SHORT_LIST * LocalDensity.current.fontScale
+        DisposableEffect(short, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
+            if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.requestScrollToItem(0)
+            }
+            onDispose {}
+        }
         Column {
             bar()
             if (!short) head()

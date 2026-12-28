@@ -57,6 +57,7 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
@@ -196,6 +197,36 @@ class CompactNavigationTest {
         compose.onNodeWithText("All items").performClick()
         compose.runOnIdle { height.value = TALL }
         compose.onNodeWithText("Security check").assertIsDisplayed()
+    }
+
+    @Test
+    fun whatIsAddedAtTheTopShowsUnlessTheListWasScrolled() {
+        val state = mutableStateOf(VaultUiState(route = Route.LIST, items = many))
+        val height = mutableStateOf(TALL)
+        showResizable(state, height)
+        fun add(title: String) {
+            compose.runOnIdle { state.value = state.value.copy(route = Route.EDIT, draft = LoginDraft()) }
+            compose.runOnIdle {
+                val added = first.copy(itemId = title, title = title)
+                state.value = state.value.copy(route = Route.LIST, draft = null, items = listOf(added) + state.value.items)
+            }
+        }
+
+        add("First addition")
+        compose.onNodeWithText("First addition").assertIsDisplayed()
+        compose.runOnIdle { height.value = SHORT }
+        compose.onNodeWithText("First addition").assertIsDisplayed()
+        compose.runOnIdle { height.value = TALL }
+        compose.runOnIdle {
+            state.value = state.value.copy(syncOutcome = SyncNowOutcome.Maintenance("Back soon"), maintenanceEntry = 1L)
+        }
+        compose.onNodeWithText("Server maintenance").assertIsDisplayed()
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        val kept = compose.onNodeWithText("Login 19")
+        val top = kept.assertIsDisplayed().getUnclippedBoundsInRoot().top
+        add("Second addition")
+        assertEquals(top, kept.assertIsDisplayed().getUnclippedBoundsInRoot().top)
     }
 
     private fun showResizable(
