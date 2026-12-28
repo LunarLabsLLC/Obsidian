@@ -94,6 +94,9 @@ test('the account name is set in Settings and cleared again', async ({ page }) =
   await name.fill('Ma\u202era');
   await save.click();
   await expect(dialog.getByText('Use at most 256 bytes and no hidden or control characters.')).toBeVisible();
+  await name.fill('x'.repeat(257));
+  await save.click();
+  await expect(dialog.getByText('This name is too long. Use a shorter one.')).toBeVisible();
   await name.fill('Mara Demo');
   await save.click();
   await expect(dialog).toHaveCount(0);
