@@ -14,10 +14,14 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.SyncNowOutcome
+import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 
 internal val BreachPlanView.available: Boolean
     get() = !policyUnknown && !refused && pinned == null && source == "https://api.pwnedpasswords.com"
+
+internal val VaultView.shownIcon: VaultIcon
+    get() = icon ?: if (personal) VaultIcon.HOME else VaultIcon.VAULT
 
 enum class Field {
     PASSWORD,
@@ -40,7 +44,23 @@ enum class Route {
     DEVICE_UNLOCK,
     BACKUP,
     RESTORE,
+    NAME,
 }
+
+/**
+ * @author Luna
+ * @date 2026-12-27
+ */
+data class NameDraft(
+    val name: String,
+    val vaultId: String? = null,
+    val icon: VaultIcon? = null,
+    val saving: Boolean = false,
+    val refused: String? = null,
+    val failure: String? = null,
+    val openedName: String = name,
+    val openedIcon: VaultIcon? = icon,
+)
 
 /**
  * @author Luna
@@ -109,6 +129,7 @@ data class VaultUiState(
     val findings: Map<Pair<String, String>, SecurityCheck> = emptyMap(),
     val vaults: List<VaultView> = emptyList(),
     val accountName: String? = null,
+    val nameDraft: NameDraft? = null,
     val selectedVaultId: String? = null,
     val securityOpen: Boolean = false,
     val securityLoading: Boolean = false,
@@ -141,6 +162,12 @@ data class VaultUiState(
 ) {
     val securityBusy: Boolean
         get() = busy || securityLoading
+
+    val removesName: Boolean
+        get() = nameDraft?.run { vaultId == null && name.isBlank() && openedName.isNotEmpty() } == true
+
+    val canSaveName: Boolean
+        get() = nameDraft?.run { !saving && refused == null && (name.isNotBlank() || removesName) } == true
 
     val canEditDetail: Boolean
         get() = editVaultId != null

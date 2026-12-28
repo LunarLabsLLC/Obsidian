@@ -4,6 +4,7 @@ import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
+import gg.scala.obsidian.ffi.VaultIcon
 
 fun inertActions(
     closeDetail: () -> Unit = {},
@@ -37,6 +38,12 @@ fun inertActions(
     reveal: (String) -> Unit = {},
     copy: (String, String, ItemSummary) -> Unit = { _, _, _ -> },
     copyPassword: (ItemSummary) -> Unit = {},
+    renameVault: () -> Unit = {},
+    changeAccountName: () -> Unit = {},
+    typeName: (String) -> Unit = {},
+    chooseVaultIcon: (VaultIcon) -> Unit = {},
+    saveName: () -> Unit = {},
+    leaveName: () -> Unit = {},
 ) = VaultActions(
     password = {},
     repeat = {},
@@ -93,4 +100,10 @@ fun inertActions(
     openRestoreFile = openRestoreFile,
     addRestored = addRestored,
     finishRestore = finishRestore,
+    renameVault = renameVault,
+    changeAccountName = changeAccountName,
+    typeName = typeName,
+    chooseVaultIcon = chooseVaultIcon,
+    saveName = saveName,
+    leaveName = leaveName,
 )

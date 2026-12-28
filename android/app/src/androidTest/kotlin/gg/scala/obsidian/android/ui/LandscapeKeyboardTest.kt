@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.WindowInsets
@@ -18,17 +19,20 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.requestFocus
-import androidx.compose.ui.test.then
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import gg.scala.obsidian.android.LoginDraft
+import gg.scala.obsidian.android.NameDraft
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
+import gg.scala.obsidian.ffi.VaultIcon
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -76,21 +80,44 @@ class LandscapeKeyboardTest {
         }
     }
 
-    private fun show(state: VaultUiState) = compose.setContent {
-        val insets = WindowInsetsCompat.Builder().setInsets(
-            WindowInsetsCompat.Type.ime(),
-            Insets.of(0, 0, 0, if (keyboard) with(compose.density) { KEYBOARD.roundToPx() } else 0),
-        ).build()
-        DeviceConfigurationOverride(
-            DeviceConfigurationOverride.ForcedSize(WINDOW) then DeviceConfigurationOverride.WindowInsets(insets),
-        ) {
+    @Test
+    fun theVaultNameAndItsErrorStayReachableWithLargeText() {
+        val error = "This name is too long. Use a shorter one."
+        show(
+            VaultUiState(route = Route.NAME, nameDraft = NameDraft("Lab", "homelab", VaultIcon.SERVER, refused = error)),
+            fontScale = 2f,
+        )
+        keyboard = true
+        compose.waitForIdle()
+        val field = compose.onNodeWithContentDescription("Name").requestFocus()
+        compose.waitForIdle()
+        for (node in listOf(field, compose.onNodeWithText(error), compose.onNodeWithText("Save"))) {
+            val shown = node.performScrollTo().assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("$shown", shown.top >= 0.dp)
+            assertWithin(shown.bottom.value, ABOVE_KEYBOARD.value)
+        }
+    }
+
+    private fun show(state: VaultUiState, fontScale: Float = 1f) = compose.setContent {
+        DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(WINDOW)) {
+            val density = LocalDensity.current
+            val insets = WindowInsetsCompat.Builder().setInsets(
+                WindowInsetsCompat.Type.ime(),
+                Insets.of(0, 0, 0, if (keyboard) with(density) { KEYBOARD.roundToPx() } else 0),
+            ).build()
             val landscape = Configuration(LocalConfiguration.current).apply {
+                screenWidthDp = WINDOW.width.value.toInt()
                 screenHeightDp = WINDOW.height.value.toInt()
             }
-            CompositionLocalProvider(LocalConfiguration provides landscape) {
-                InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
-                    ObsidianTheme {
-                        ObsidianApp(state, inertActions(), ZoneOffset.UTC, insets = WindowInsets.ime)
+            DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) {
+                CompositionLocalProvider(
+                    LocalConfiguration provides landscape,
+                    LocalDensity provides Density(density.density, fontScale),
+                ) {
+                    InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
+                        ObsidianTheme {
+                            ObsidianApp(state, inertActions(), ZoneOffset.UTC, insets = WindowInsets.ime)
+                        }
                     }
                 }
             }
