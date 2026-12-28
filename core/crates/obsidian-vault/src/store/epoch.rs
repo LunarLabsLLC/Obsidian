@@ -1,4 +1,4 @@
-use obsidian_crypto::{KEY_LEN, NONCE_LEN, TAG_LEN, decrypt_keys, encrypt_keys};
+use obsidian_crypto::{KEY_LEN, NONCE_LEN, RecoveryId, TAG_LEN, decrypt_keys, encrypt_keys};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
 
@@ -422,10 +422,12 @@ impl VaultStore {
             RotationRecovery::None if revoke.is_none() && self.registry.recovery().is_some() => {
                 return Err(VaultError::CredentialRequired);
             }
-            RotationRecovery::None => None,
+            RotationRecovery::New | RotationRecovery::None => None,
         };
-        let generated = match (revoke, replacement) {
-            (Some(_), None) => Some(RecoveryKey::generate()?),
+        let generated = match (revoke, replacement, rotation.recovery) {
+            (Some(_), None, _) | (None, None, RotationRecovery::New) => {
+                Some(RecoveryKey::generate()?)
+            }
             _ => None,
         };
         let replacement = replacement.or(generated.as_ref());
@@ -446,7 +448,7 @@ impl VaultStore {
         let staged = self.stage_epoch(&seals, epoch, &revoked, replacement);
         let _ = self.connection.execute_batch("ROLLBACK");
         let (state, mut artifacts) = staged?;
-        if let (Some(_), Some(recovery_key)) = (revoke, replacement) {
+        if let Some(recovery_key) = replacement {
             artifacts.pending_recovery =
                 Some(sealed_pending_recovery(&state.user_key, recovery_key)?);
         }
@@ -730,9 +732,12 @@ impl VaultStore {
         if db::slot(&self.connection, PENDING_REVOKE_SLOT)?.is_some() {
             return Ok(true);
         }
-        Ok(self
-            .pending_linked_epoch()?
-            .is_some_and(|pending| pending.pending_recovery.is_some()))
+        Ok(self.pending_revocation()?.is_some())
+    }
+
+    pub fn new_recovery_key_waits(&self, before: Option<RecoveryId>) -> Result<bool, VaultError> {
+        let current = self.recovery_target().map(|(_, current)| current);
+        Ok(current != before && self.recovery_key_waits()?)
     }
 
     pub fn pending_linked_epoch(&self) -> Result<Option<PendingEpoch>, VaultError> {

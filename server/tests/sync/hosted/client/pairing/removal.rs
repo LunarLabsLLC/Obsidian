@@ -10,8 +10,10 @@ mod at_once;
 mod elsewhere;
 mod kit;
 mod listed;
+mod long_registry;
 mod organization;
 mod posing;
+mod recovery_key;
 mod refused;
 mod replaced;
 
