@@ -11,7 +11,7 @@ use crate::chunked::{self, CHUNKED_VERSION, MAX_CONTENTS_ITEMS};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::store::{Change, after_last, next_position};
+use crate::store::{Change, LabelUse, after_last, next_position};
 use crate::{
     FORMAT_VERSION, Folder, ID_LEN, ItemId, MAX_VAULTS, PasswordSlot, PasswordTarget, Record,
     Unlock, Vault, VaultError, VaultId, VaultKind, VaultStore,
@@ -563,7 +563,7 @@ impl VaultStore {
         .to_bytes())
     }
 
-    fn backup_contents(&self) -> Result<BackupContents, VaultError> {
+    pub(crate) fn backup_contents(&self) -> Result<BackupContents, VaultError> {
         let vaults = self
             .vaults()
             .into_iter()
@@ -691,8 +691,12 @@ impl VaultStore {
             } else if backup.id == contents.personal
                 && let Some(state) = existing
             {
-                let filled = state.vault.clone().filled_from(&backup.vault);
-                if filled != state.vault {
+                let filled = self.with_label_room(state.vault.clone(), LabelUse::Active, |vault| {
+                    vault.fill_from(&backup.vault)
+                });
+                if let Ok(filled) = filled
+                    && filled != state.vault
+                {
                     changes.push(Change::Vault(target, filled));
                 }
             }

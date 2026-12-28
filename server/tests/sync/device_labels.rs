@@ -52,6 +52,62 @@ fn names_reach_every_device_but_not_the_server(h: &Harness) {
 }
 
 #[test]
+fn devices_that_run_out_of_room_agree_and_keep_the_account_name() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, mut b, _) = three_devices(&h);
+    for _ in 0..25 {
+        pair(&mut session, &mut a);
+        let db = &h.server.state.db;
+        h.rt.block_on(sqlx::query("DELETE FROM rate_windows").execute(db))
+            .unwrap();
+    }
+    let full = |name: &str| label(&format!("{name:x<64}"));
+    let ids = a.store.active_devices();
+    assert_eq!(ids.len(), 28);
+    let account = "n".repeat(256);
+    for round in ["one", "two"] {
+        a.store.set_account_name(None).unwrap();
+        for id in &ids[2..] {
+            a.store.set_device_label(*id, &full(round)).unwrap();
+        }
+        for id in &ids[..2] {
+            a.store
+                .set_device_label(*id, &DeviceLabel::default())
+                .unwrap();
+        }
+        for device in [&mut a, &mut b] {
+            sync(&mut session, device).unwrap();
+        }
+        a.store.set_device_label(ids[0], &full("first")).unwrap();
+        a.store.set_account_name(Some(&account)).unwrap();
+        b.store.set_device_label(ids[1], &full("second")).unwrap();
+        for _ in 0..2 {
+            for device in [&mut a, &mut b] {
+                sync(&mut session, device).unwrap();
+            }
+        }
+        let view = |device: &Device| {
+            let state = device.store.sync_state().unwrap();
+            let names: Vec<_> = ids
+                .iter()
+                .map(|id| device.store.device_label(*id))
+                .collect();
+            (state.vault_head(device.vault).unwrap().0, names)
+        };
+        let agreed = view(&a);
+        assert_eq!(agreed, view(&b));
+        let named = agreed.1.iter().filter(|label| label.name.is_some()).count();
+        assert_eq!(named, 27);
+        for device in [&mut a, &mut b] {
+            sync(&mut session, device).unwrap();
+            assert_eq!(view(device), agreed);
+            assert_eq!(device.store.account_name(), Some(account.as_str()));
+        }
+        std::mem::swap(&mut a, &mut b);
+    }
+}
+
+#[test]
 fn device_names_reach_every_device_but_not_the_server_on_sqlite() {
     names_reach_every_device_but_not_the_server(&Harness::sqlite());
 }

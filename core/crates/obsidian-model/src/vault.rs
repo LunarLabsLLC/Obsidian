@@ -34,6 +34,10 @@ impl UnknownFields {
             .map(|(_, value)| value)
     }
 
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(key, _)| key.as_str())
+    }
+
     pub fn text(&self, key: &str) -> Option<&str> {
         codec::whole(self.value(key)?, Reader::text).ok()
     }

@@ -42,6 +42,25 @@ fn metadata(store: &VaultStore) -> Vec<u8> {
     personal.meta_to_cbor().to_vec()
 }
 
+fn stored(store: &VaultStore, device: DeviceId) -> bool {
+    let personal = store.vault(store.personal_vault()).unwrap();
+    personal.device_label(device).is_some()
+}
+
+fn full(index: u8) -> DeviceLabel {
+    label(&format!("{index:064}"), "2026-12-27")
+}
+
+fn plant_full(store: &mut VaultStore, devices: &[DeviceId]) {
+    for (index, device) in (0..).zip(devices) {
+        plant(store, *device, &full(index).to_text().unwrap().unwrap());
+    }
+}
+
+fn strangers<const N: usize>() -> [DeviceId; N] {
+    std::array::from_fn(|index| DeviceId([0xff - index as u8; crate::ID_LEN]))
+}
+
 fn plant(store: &mut VaultStore, device: DeviceId, text: &str) {
     let personal = store.personal_vault();
     let vault = store.vaults[&personal].vault.clone();
@@ -114,6 +133,10 @@ fn hostile_and_long_names_are_cleaned_when_written_and_when_read() {
         ("Pho\u{0}ne\u{7}\u{9b}x", "Pho ne  x"),
         (family, family),
         (&long, &cut),
+        ("Pho\u{E0070}\u{E0001}ne\u{E007F}", "Phone"),
+        ("Pho\u{206A}n\u{206F}e", "Phone"),
+        ("\u{FFF9}Pho\u{FFFA}ne\u{FFFB}", "Phone"),
+        ("\u{2800} Pho\u{2800}ne \u{2800}", "Phone"),
     ] {
         store.set_device_label(this, &label(given, "")).unwrap();
         assert_eq!(store.device_label(this), label(kept, ""), "{given:?}");
@@ -124,6 +147,7 @@ fn hostile_and_long_names_are_cleaned_when_written_and_when_read() {
     for refused in [
         label(" ", ""),
         label("\u{202e}\u{200b}", ""),
+        label("\u{2800}\u{E0061}\u{206A}\u{FFF9}", ""),
         label("\n", "2026-12-27"),
         label("Phone", "2026-02-30"),
         label("Phone", "27.12.2026"),
@@ -200,11 +224,10 @@ fn two_devices_that_write_at_once_keep_both_names_and_the_newer_change() {
 fn a_removed_device_keeps_its_name_until_the_space_is_needed() {
     let fixture = fixture();
     let mut store = create(&fixture.path);
-    let full = |index: usize| label(&format!("{index:064}"), "2026-12-27");
     let mut devices = Vec::new();
     let error = loop {
         let (device, _) = paired_device(&mut store);
-        if let Err(error) = store.set_device_label(device, &full(devices.len())) {
+        if let Err(error) = store.set_device_label(device, &full(devices.len() as u8)) {
             break error;
         }
         devices.push(device);
@@ -221,7 +244,7 @@ fn a_removed_device_keeps_its_name_until_the_space_is_needed() {
 
     revoke(&mut store, devices[5]);
     revoke(&mut store, devices[2]);
-    for (index, device) in devices.iter().enumerate() {
+    for (index, device) in (0..).zip(&devices) {
         assert_eq!(store.device_label(*device), full(index));
     }
     store.set_device_label(this, &full(99)).unwrap();
@@ -256,6 +279,12 @@ fn a_backup_carries_no_device_names() {
         .set_device_label(this, &label("Phone", "2026-12-27"))
         .unwrap();
     store.set_account_name(Some("Mara Demo")).unwrap();
+    let sealed = store.backup_contents().unwrap().to_cbor().unwrap();
+    let holds = |text: &[u8]| sealed.windows(text.len()).any(|part| part == text);
+    assert!(holds(b"Mara Demo"));
+    for text in ["device.", "Phone", "2026-12-27"] {
+        assert!(!holds(text.as_bytes()), "{text}");
+    }
     let bytes = store
         .create_backup(crate::BackupProtection::Password(PASSWORD), None)
         .unwrap();
@@ -274,4 +303,148 @@ fn a_backup_carries_no_device_names() {
         metadata(&fresh),
         b"\xa3\x64name\x68Personal\x65order\x00\x6caccount_name\x69Mara Demo"
     );
+}
+
+#[test]
+fn the_name_of_the_newest_id_is_shown_and_setting_it_clears_the_older_ones() {
+    let fixture = fixture();
+    let mut store = create(&fixture.path);
+    let old = store.device_id();
+    store.set_device_label(old, &label("Old", "")).unwrap();
+    let (other, _) = paired_device(&mut store);
+    revoke(&mut store, other);
+    let new = store.device_id();
+    assert_ne!(new, old);
+    for id in [old, new] {
+        assert_eq!(store.device_label(id), label("Old", ""));
+    }
+    store.set_device_label(old, &label("New", "")).unwrap();
+    assert!(!stored(&store, old));
+    plant(&mut store, old, "- Renamed by a peer");
+    for id in [old, new] {
+        assert_eq!(store.device_label(id), label("New", ""));
+    }
+    store.set_device_label(new, &label("Again", "")).unwrap();
+    assert!(!stored(&store, old));
+    assert_eq!(store.device_label(old), label("Again", ""));
+    store
+        .set_device_label(new, &DeviceLabel::default())
+        .unwrap();
+    assert_eq!(store.device_label(old), DeviceLabel::default());
+}
+
+#[test]
+fn names_of_unknown_devices_make_room_before_those_of_removed_ones() {
+    let fixture = fixture();
+    let mut store = create(&fixture.path);
+    let (removed, _) = paired_device(&mut store);
+    revoke(&mut store, removed);
+    let unknown = strangers::<26>();
+    plant_full(&mut store, &unknown);
+    plant_full(&mut store, &[removed]);
+    let (other, _) = paired_device(&mut store);
+    store.set_device_label(other, &full(98)).unwrap();
+    let left = unknown.iter().filter(|id| stored(&store, **id)).count();
+    assert_eq!(left, 25);
+    assert_eq!(store.device_label(removed), full(0));
+}
+
+#[test]
+fn a_leftover_name_of_an_older_id_makes_room_before_any_shown_name() {
+    let fixture = fixture();
+    let mut store = create(&fixture.path);
+    let old = store.device_id();
+    let (removed, _) = paired_device(&mut store);
+    revoke(&mut store, removed);
+    let mut devices = vec![store.device_id(), removed];
+    devices.extend(std::iter::repeat_with(|| paired_device(&mut store).0).take(25));
+    plant_full(&mut store, &devices);
+    plant(&mut store, old, &full(99).to_text().unwrap().unwrap());
+    store.set_account_name(Some(&"x".repeat(256))).unwrap();
+    assert!(!stored(&store, old));
+    for (index, device) in (0..).zip(devices) {
+        assert_eq!(store.device_label(device), full(index));
+    }
+}
+
+#[test]
+fn an_account_name_or_icon_takes_the_room_of_device_names() {
+    let fixture = fixture();
+    let mut store = create(&fixture.path);
+    let personal = store.personal_vault();
+    let devices: [_; 29] = std::array::from_fn(|_| paired_device(&mut store).0);
+    plant_full(&mut store, &devices);
+    let left = |store: &VaultStore| devices.iter().filter(|id| stored(store, **id)).count();
+    let refused = store.set_device_label(devices[0], &full(99));
+    assert_eq!(refused, Err(VaultError::TooLarge));
+    assert_eq!(left(&store), 29);
+
+    let name = "x".repeat(256);
+    let source = super::tests::fixture();
+    let mut saved = create(&source.path);
+    saved.set_account_name(Some(&name)).unwrap();
+    let backup = saved.backup_contents().unwrap();
+    store.restore_backup(&backup).unwrap();
+    assert_eq!(store.account_name(), Some(name.as_str()));
+    assert_eq!(left(&store), 27);
+
+    store.set_account_name(None).unwrap();
+    plant_full(&mut store, &devices);
+    store.set_account_name(Some(&name)).unwrap();
+    assert_eq!(store.account_name(), Some(name.as_str()));
+    assert_eq!(left(&store), 27);
+
+    let filler = "x".repeat(MAX_VAULT_UNKNOWN_LEN - 271 - 27 * 137 - 3 - 7);
+    let vault = store.vaults[&personal].vault.clone();
+    let unknown = vault.unknown().with_text("filler", Some(&filler)).unwrap();
+    store
+        .apply(vec![Change::Vault(personal, vault.with_unknown(unknown))])
+        .unwrap();
+    store
+        .edit_vault(personal, None, Some(VaultIcon::Briefcase))
+        .unwrap();
+    assert_eq!(store.vault_icon(personal), VaultIcon::Briefcase);
+    assert_eq!(store.account_name(), Some(name.as_str()));
+    assert_eq!(left(&store), 26);
+}
+
+#[test]
+fn a_merge_that_runs_out_of_room_drops_only_names_nobody_sees() {
+    for local_last in [true, false] {
+        let fixture = fixture();
+        let (mut synced, ctx) = synced(&fixture.path);
+        let id = ctx.id;
+        let unknown = strangers::<26>();
+        plant_full(&mut synced.remote, &unknown);
+        assert_eq!(pull(&mut synced, id, 0), Ok(()));
+        let this = synced.store.device_id();
+        let name = "x".repeat(256);
+        let local = |store: &mut VaultStore| {
+            store.set_device_label(this, &full(50)).unwrap();
+            store.set_account_name(Some(&name)).unwrap();
+        };
+        if !local_last {
+            local(&mut synced.store);
+            pause();
+        }
+        let (joined, _) = paired_device(&mut synced.remote);
+        synced.remote.set_device_label(joined, &full(51)).unwrap();
+        synced
+            .remote
+            .edit_vault(id, None, Some(VaultIcon::Briefcase))
+            .unwrap();
+        pause();
+        if local_last {
+            local(&mut synced.store);
+        }
+        assert_eq!(pull(&mut synced, id, 1), Ok(()));
+        reopen(&mut synced, &fixture.path);
+        let store = &synced.store;
+        assert_eq!(store.device_label(this), full(50));
+        assert_eq!(store.device_label(joined), full(51));
+        assert_eq!(store.account_name(), Some(name.as_str()));
+        assert_eq!(store.vault_icon(id), VaultIcon::Briefcase);
+        let left = unknown.iter().filter(|id| stored(store, **id)).count();
+        assert_eq!(left, 25);
+    }
 }

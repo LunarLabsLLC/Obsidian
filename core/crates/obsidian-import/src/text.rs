@@ -22,6 +22,8 @@ mod tests {
         assert_eq!(display("  Work\nGitHub "), Some("Work GitHub".to_owned()));
         assert_eq!(display("Bank\u{200B}"), Some("Bank".to_owned()));
         assert_eq!(display(" \u{200B} "), None);
+        let scotland = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} Bank";
+        assert_eq!(display(scotland).as_deref(), Some(scotland));
         assert_eq!(display(&"é".repeat(400)).unwrap().len(), MAX_TEXT_LEN);
     }
 }

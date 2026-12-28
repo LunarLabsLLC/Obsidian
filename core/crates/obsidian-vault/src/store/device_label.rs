@@ -1,5 +1,43 @@
 use super::*;
 use crate::DeviceLabel;
+use crate::model::device_label;
+use obsidian_model::UnknownFields;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LabelUse {
+    Hidden,
+    Removed(u64),
+    Active,
+}
+
+pub(super) fn labels_to_drop(
+    registry: &Registry,
+    fields: &[&UnknownFields],
+    up_to: LabelUse,
+) -> Vec<String> {
+    let keys: BTreeSet<_> = fields
+        .iter()
+        .flat_map(|fields| fields.keys())
+        .filter(|key| key.starts_with(device_label::KEY_PREFIX))
+        .collect();
+    let listed = registry.listed_devices();
+    let used = |key: &str| {
+        let lineage = registry.lineage(device_label::device_of(key)?);
+        let shown = lineage
+            .iter()
+            .map(|id| device_label::key(*id))
+            .find(|key| keys.contains(key.as_str()));
+        let device = listed.iter().find(|it| it.device == lineage[0])?;
+        (shown? == key).then(|| device.revoked.map_or(LabelUse::Active, LabelUse::Removed))
+    };
+    let mut labels: Vec<_> = keys
+        .iter()
+        .map(|key| (used(key).unwrap_or(LabelUse::Hidden), *key))
+        .filter(|(used, _)| *used <= up_to)
+        .collect();
+    labels.sort_unstable();
+    labels.into_iter().map(|(_, key)| key.to_owned()).collect()
+}
 
 impl VaultStore {
     pub fn device_label(&self, device: DeviceId) -> DeviceLabel {
@@ -17,23 +55,34 @@ impl VaultStore {
     ) -> Result<(), VaultError> {
         let text = label.to_text()?;
         let lineage = self.registry.lineage(device);
-        let mut listed = self.devices();
-        let known = listed.iter().find(|it| lineage.contains(&it.device));
-        let device = known.ok_or(VaultError::NotFound)?.device;
-        let personal = self.personal_vault();
-        let mut updated = self.personal_state(personal)?.vault.clone();
-        let clear = |vault: &mut Vault, device| {
-            let mut lineage = self.registry.lineage(device).into_iter();
-            lineage.try_for_each(|id| vault.set_device_label(id, None))
-        };
-        clear(&mut updated, device)?;
-        listed.retain(|it| it.revoked.is_some());
-        listed.sort_by_key(|it| it.revoked);
-        let mut removed = listed.into_iter();
-        while let Err(error) = updated.set_device_label(device, text.as_deref()) {
-            let oldest = removed.next().ok_or(error)?;
-            clear(&mut updated, oldest.device)?;
+        let latest = lineage[0];
+        if self.devices().iter().all(|it| it.device != latest) {
+            return Err(VaultError::NotFound);
         }
+        let personal = self.personal_vault();
+        let mut vault = self.personal_state(personal)?.vault.clone();
+        for id in lineage {
+            vault.set_device_label(id, None)?;
+        }
+        let updated = self.with_label_room(vault, LabelUse::Removed(u64::MAX), |vault| {
+            vault.set_device_label(latest, text.as_deref())
+        })?;
         self.replace_vault(personal, updated)
+    }
+
+    pub(crate) fn with_label_room(
+        &self,
+        mut vault: Vault,
+        up_to: LabelUse,
+        edit: impl Fn(&mut Vault) -> Result<(), VaultError>,
+    ) -> Result<Vault, VaultError> {
+        let mut labels = labels_to_drop(&self.registry, &[vault.unknown()], up_to).into_iter();
+        while let Err(error) = edit(&mut vault) {
+            let unknown = vault
+                .unknown()
+                .with_text(&labels.next().ok_or(error)?, None)?;
+            vault = vault.with_unknown(unknown);
+        }
+        Ok(vault)
     }
 }

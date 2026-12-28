@@ -165,12 +165,10 @@ impl Vault {
         Self { unknown, ..self }
     }
 
-    pub(crate) fn filled_from(self, backup: &Self) -> Self {
+    pub(crate) fn fill_from(&mut self, backup: &Self) -> Result<(), VaultError> {
         let empty = UnknownFields::default();
-        match UnknownFields::merged(&empty, &self.unknown, &backup.unknown, false) {
-            Ok(unknown) => self.with_unknown(unknown),
-            Err(_) => self,
-        }
+        self.unknown = UnknownFields::merged(&empty, &self.unknown, &backup.unknown, false)?;
+        Ok(())
     }
 
     pub(crate) fn meta_to_cbor(&self) -> zeroize::Zeroizing<Vec<u8>> {

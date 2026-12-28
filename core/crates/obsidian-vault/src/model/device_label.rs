@@ -5,7 +5,7 @@ use crate::{DeviceId, VaultError};
 
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 
-pub(super) const KEY_PREFIX: &str = "device.";
+pub(crate) const KEY_PREFIX: &str = "device.";
 const NO_DATE: &str = "-";
 const PADDED_STEP: usize = 32;
 
@@ -15,15 +15,36 @@ pub struct DeviceLabel {
     pub added_on: Option<String>,
 }
 
-pub(super) fn key(device: DeviceId) -> String {
+pub(crate) fn key(device: DeviceId) -> String {
     format!("{KEY_PREFIX}{}", HEXLOWER.encode(&device.0))
+}
+
+pub(crate) fn device_of(key: &str) -> Option<DeviceId> {
+    let device = HEXLOWER.decode(key.strip_prefix(KEY_PREFIX)?.as_bytes());
+    Some(DeviceId(device.ok()?.try_into().ok()?))
+}
+
+fn cleaned_name(name: &str) -> Option<String> {
+    let visible: String = name
+        .chars()
+        .filter(|symbol| {
+            !matches!(
+                symbol,
+                '\u{206A}'..='\u{206F}'
+                    | '\u{2800}'
+                    | '\u{FFF9}'..='\u{FFFB}'
+                    | '\u{E0000}'..='\u{E007F}'
+            )
+        })
+        .collect();
+    cleaned_display_text(&visible, MAX_DEVICE_NAME_LEN)
 }
 
 impl DeviceLabel {
     pub(super) fn from_text(text: &str) -> Self {
         let (date, name) = text.split_once(' ').unwrap_or((text, ""));
         Self {
-            name: cleaned_display_text(name, MAX_DEVICE_NAME_LEN),
+            name: cleaned_name(name),
             added_on: is_date(date).then(|| date.to_owned()),
         }
     }
@@ -33,9 +54,7 @@ impl DeviceLabel {
             return Err(VaultError::InvalidField);
         }
         let name = match &self.name {
-            Some(name) => {
-                cleaned_display_text(name, MAX_DEVICE_NAME_LEN).ok_or(VaultError::InvalidField)?
-            }
+            Some(name) => cleaned_name(name).ok_or(VaultError::InvalidField)?,
             None if self.added_on.is_none() => return Ok(None),
             None => String::new(),
         };
