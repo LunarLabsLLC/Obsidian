@@ -3692,6 +3692,72 @@ fn a_linked_store_revokes_a_device_and_confirms_the_new_key_with_the_master_pass
 }
 
 #[test]
+fn a_linked_store_replaces_its_recovery_key_over_sync() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let replace = |store: &ObsidianStore, password: &[u8]| {
+        let password = || password.to_vec().into();
+        let credential = Credential::Password {
+            password: password(),
+        };
+        store
+            .replace_synced_recovery_key(
+                credential,
+                None,
+                Some(password()),
+                relay.transport(),
+                None,
+            )
+            .map(|shown| shown.grouped())
+    };
+    let offline = directory.store("offline.sqlite");
+    create(&offline, master_protection());
+    assert_eq!(
+        replace(&offline, MASTER_PASSWORD),
+        Err(ObsidianError::NotAllowed)
+    );
+
+    let (store, old_key) = linked_store(&directory, &relay, master_protection());
+    assert_eq!(
+        replace(&store, b"wrong horse battery"),
+        Err(ObsidianError::WrongCredential)
+    );
+    assert_eq!(relay.registry().epoch(), 0);
+    for (landed, fault) in [(1, Fault::Before), (2, Fault::After)] {
+        relay.fail(fault, "/v1/epochs");
+        assert_eq!(
+            replace(&store, MASTER_PASSWORD),
+            Err(ObsidianError::SyncTransport)
+        );
+        assert!(!store.revocation_unfinished().unwrap());
+        assert!(store.pending_new_recovery_key().unwrap().is_none());
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        let shown = replace(&store, MASTER_PASSWORD).unwrap();
+        assert_ne!(shown, old_key);
+        assert_eq!(relay.registry().epoch(), landed);
+        let pending = store.pending_new_recovery_key().unwrap().unwrap();
+        assert_eq!(pending.grouped(), shown);
+        assert_eq!(
+            store.finish_new_recovery_key(true).err(),
+            Some(ObsidianError::CredentialTooWeak)
+        );
+        store.confirm_new_recovery_key(master_password()).unwrap();
+        store.lock();
+        for (recovery_key, refused) in [
+            (&old_key, Some(ObsidianError::WrongCredential)),
+            (&shown, None),
+        ] {
+            let recovery_key = recovery_key.as_bytes().to_vec().into();
+            let opened = store.unlock(Credential::RecoveryKey { recovery_key });
+            assert_eq!(opened.err(), refused);
+        }
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+    }
+}
+
+#[test]
 fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
     let directory = TempDir::new();
     let relay = Relay::new();

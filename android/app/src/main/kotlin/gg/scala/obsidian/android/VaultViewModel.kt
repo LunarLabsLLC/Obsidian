@@ -32,6 +32,7 @@ import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultIcon
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -496,6 +497,87 @@ class VaultViewModel(
     }
 
     fun closeSettings() = state.update { it.copy(route = Route.LIST, notice = null) }
+
+    fun renameVault() = synchronized(gate) {
+        val current = state.value
+        if (current.route != Route.LIST || current.draft != null) return@synchronized
+        val vault = current.vaults.firstOrNull { it.id == current.selectedVaultId } ?: return@synchronized
+        leaveDetail()
+        state.update {
+            it.copy(
+                route = Route.NAME,
+                nameDraft = NameDraft(vault.name, vault.id, vault.shownIcon),
+                copied = null,
+                notice = null,
+            )
+        }
+    }
+
+    fun changeAccountName() = state.update {
+        if (it.route != Route.SETTINGS) return@update it
+        it.copy(route = Route.NAME, nameDraft = NameDraft(it.accountName.orEmpty()), notice = null)
+    }
+
+    fun typeName(name: String) = editName { it.copy(name = name, refused = null, failure = null) }
+
+    fun chooseVaultIcon(icon: VaultIcon) = editName { it.copy(icon = icon, failure = null) }
+
+    private fun editName(change: (NameDraft) -> NameDraft) = state.update {
+        val draft = it.nameDraft?.takeUnless(NameDraft::saving) ?: return@update it
+        it.copy(nameDraft = change(draft))
+    }
+
+    fun leaveName() = state.update { if (it.route == Route.NAME) it.withoutName() else it }
+
+    private fun VaultUiState.withoutName(): VaultUiState = copy(
+        route = if (nameDraft?.vaultId == null) Route.SETTINGS else Route.LIST,
+        nameDraft = null,
+    )
+
+    fun saveName() = synchronized(gate) {
+        val current = state.value
+        val draft = current.nameDraft?.takeIf { current.canSaveName } ?: return@synchronized
+        val saving = draft.copy(saving = true, failure = null)
+        state.update { it.copy(nameDraft = saving) }
+        val work = currentWork()
+        viewModelScope.launch(worker) {
+            try {
+                work.withItemWrites {
+                    if (!work.isCurrent { it.nameDraft === saving }) return@withItemWrites
+                    storeName(draft)
+                    val vaults = session.vaults()
+                    val accountName = session.accountName()
+                    work.update {
+                        val next = it.copy(vaults = vaults, accountName = accountName)
+                        if (it.nameDraft === saving) next.withoutName() else next
+                    }
+                }
+            } catch (failure: ObsidianException) {
+                val tooLong = failure is ObsidianException.NameTooLong
+                work.update {
+                    if (it.nameDraft !== saving) return@update it
+                    it.copy(
+                        nameDraft = draft.copy(
+                            refused = NAME_TOO_LONG.takeIf { tooLong },
+                            failure = message(failure).takeUnless { tooLong },
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun storeName(draft: NameDraft) {
+        val typed = draft.name.trim().takeIf { draft.name != draft.openedName }
+        if (draft.vaultId == null) {
+            if (typed != null && typed != session.accountName().orEmpty()) session.setAccountName(typed.ifEmpty { null })
+            return
+        }
+        val vault = session.vaults().firstOrNull { it.id == draft.vaultId } ?: throw ObsidianException.NotFound()
+        val name = typed ?: vault.name
+        val icon = draft.icon.takeIf { it != draft.openedIcon && it != vault.icon }
+        if (name != vault.name || icon != null) session.editVault(vault.id, name, icon)
+    }
 
     fun askToChangeDeviceUnlock() = state.update {
         it.copy(route = Route.DEVICE_UNLOCK, revealPassword = false, notice = null)
@@ -1865,6 +1947,7 @@ class VaultViewModel(
         const val WRONG_MASTER_PASSWORD = "That is not the master password for this vault."
         const val NEW_PASSWORD_NOT_CONFIRMED = "Your master password was not changed. Confirm with " +
             "your fingerprint, face or screen lock to save it."
+        const val NAME_TOO_LONG = "This name is too long. Use a shorter one."
         const val NOT_CONFIRMED = "Device unlock was not turned on. Android did not confirm your " +
             "fingerprint, face or screen lock."
         const val CREATED_WITHOUT_DEVICE_UNLOCK = "Device unlock was not turned on. Your vault was " +

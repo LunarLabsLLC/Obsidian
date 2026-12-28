@@ -27,15 +27,36 @@ extension AppModel {
     }
 
     func glyph(for vaultId: String) -> IconGlyph {
-        guard let vault = vaults.first(where: { $0.id == vaultId }) else { return .vaultHome }
-        switch vault.icon {
-        case .home?: return .vaultHome
-        case .briefcase?: return .vaultWork
-        case .people?: return .vaultFamily
-        case .server?: return .vaultServers
-        case .plane?: return .vaultTravel
-        case .vault?: return .navVault
-        case nil: return vault.personal ? .vaultHome : .navVault
+        vaults.first { $0.id == vaultId }?.shownIcon.glyph ?? .vaultHome
+    }
+}
+
+extension VaultView {
+    var shownIcon: VaultIcon { icon ?? (personal ? .home : .vault) }
+}
+
+extension VaultIcon {
+    static let choices: [VaultIcon] = [.home, .briefcase, .people, .server, .plane, .vault]
+
+    var glyph: IconGlyph {
+        switch self {
+        case .home: return .vaultHome
+        case .briefcase: return .vaultWork
+        case .people: return .vaultFamily
+        case .server: return .vaultServers
+        case .plane: return .vaultTravel
+        case .vault: return .navVault
+        }
+    }
+
+    var name: String {
+        switch self {
+        case .home: return "Home"
+        case .briefcase: return "Briefcase"
+        case .people: return "People"
+        case .server: return "Server"
+        case .plane: return "Plane"
+        case .vault: return "Vault"
         }
     }
 }

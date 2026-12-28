@@ -70,6 +70,7 @@ fun VaultListScreen(
     onCopyShown: () -> Unit,
     onNewLogin: () -> Unit,
     onSettings: () -> Unit,
+    onRenameVault: () -> Unit,
     onSecurity: () -> Unit,
     onLock: () -> Unit,
     onDismissDeviceUnlockOff: () -> Unit,
@@ -101,6 +102,7 @@ fun VaultListScreen(
                     onSelect = onSelectVault,
                     onSecurity = onSecurity,
                     onSettings = onSettings,
+                    onRename = onRenameVault,
                 )
             },
             height = Sizes.listBar,

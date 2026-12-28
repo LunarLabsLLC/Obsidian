@@ -136,18 +136,24 @@ struct ItemListView: View {
 
     private var scopeMenu: some View {
         Menu {
-            if model.vaults.count > 1 {
-                Picker("Vault", selection: Binding(get: { model.selectedVaultId }, set: { select($0) })) {
-                    Text(VaultScope.all.name).tag(String?.none)
-                    ForEach(model.vaults) { vault in
-                        Text(vault.name).tag(Optional(vault.id))
-                    }
+            #if os(iOS)
+            scopePicker
+            if model.selectedVaultId != nil {
+                Button {
+                    searchFocused.wrappedValue = false
+                    model.renameVault()
+                } label: {
+                    menuLabel("Rename vault", glyph: .actionEdit)
                 }
-                .pickerStyle(.inline)
-                .labelsHidden()
+                .accessibilityIdentifier("rename-vault")
             }
-            Button("Settings") { model.leaveEditor { showingSettings = true } }
-                .accessibilityIdentifier("vault-settings")
+            #else
+            if model.vaults.count > 1 { scopePicker }
+            #endif
+            Button { model.leaveEditor { showingSettings = true } } label: {
+                menuLabel("Settings", glyph: .actionSettings)
+            }
+            .accessibilityIdentifier("vault-settings")
         } label: {
             HStack(spacing: Space.x8) {
                 Text(scopeName)
@@ -170,6 +176,25 @@ struct ItemListView: View {
         .accessibilityLabel(scopeName)
         .accessibilityHint("Choose a vault or open Settings")
         .accessibilityIdentifier("vault-menu")
+    }
+
+    private var scopePicker: some View {
+        Picker("Vault", selection: Binding(get: { model.selectedVaultId }, set: { select($0) })) {
+            menuLabel(VaultScope.all.name, glyph: .navAllItems).tag(String?.none)
+            ForEach(model.vaults) { vault in
+                menuLabel(vault.name, glyph: vault.shownIcon.glyph).tag(Optional(vault.id))
+            }
+        }
+        .pickerStyle(.inline)
+        .labelsHidden()
+    }
+
+    private func menuLabel(_ name: String, glyph: IconGlyph) -> some View {
+        #if os(iOS)
+        Label { Text(name) } icon: { glyph.menuIcon }
+        #else
+        Text(name)
+        #endif
     }
 
     private var sortMenu: some View {

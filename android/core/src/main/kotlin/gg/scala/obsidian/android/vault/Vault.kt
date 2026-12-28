@@ -20,6 +20,7 @@ import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 
 /**
@@ -77,7 +78,11 @@ interface Vault {
 
     fun vaults(): List<VaultView>
 
+    fun editVault(vaultId: String, name: String, icon: VaultIcon?)
+
     fun accountName(): String?
+
+    fun setAccountName(name: String?)
 
     fun items(query: String?): List<ItemSummary>
 

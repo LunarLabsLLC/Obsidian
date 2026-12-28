@@ -1,5 +1,5 @@
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
-use obsidian_otp::{Algorithm, Digits, OtpKind, OtpUri, Period, Secret};
+use obsidian_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultError, VaultIcon, VaultId, VaultKind};
 use qrcode::{Color, EcLevel, QrCode, types::QrError};
 use serde::{Deserialize, Serialize};
@@ -682,7 +682,7 @@ impl Session {
     }
 
     pub fn set_account_name(&self, name: &str) -> AppResult<()> {
-        let name = name.trim();
+        let name = short_name(name.trim())?;
         self.with(|open| {
             open.store
                 .set_account_name((!name.is_empty()).then_some(name))
@@ -694,8 +694,17 @@ impl Session {
 fn vault_name(name: &str) -> AppResult<&str> {
     match name.trim() {
         "" => Err(AppError::Invalid("give the vault a name".to_owned())),
-        name => Ok(name),
+        name => short_name(name),
     }
+}
+
+fn short_name(name: &str) -> AppResult<&str> {
+    if name.len() > MAX_TEXT_LEN {
+        return Err(AppError::Invalid(
+            "This name is too long. Use a shorter one.".to_owned(),
+        ));
+    }
+    Ok(name)
 }
 
 fn vault_icon(name: &str) -> AppResult<VaultIcon> {
@@ -1325,9 +1334,21 @@ pub mod tests {
             session.create_vault("Late", Some("rocket")).map(drop),
             session.create_vault("La\u{202e}te", None).map(drop),
             session.set_account_name("Ma\u{202e}ra"),
-            session.set_account_name(&"x".repeat(257)),
         ] {
             assert!(matches!(refused, Err(AppError::Invalid(_))));
+        }
+        let long = "x".repeat(257);
+        for refused in [
+            session.edit_vault(&lab, Some(&long), None),
+            session.create_vault(&long, None).map(drop),
+            session.set_account_name(&long),
+        ] {
+            assert_eq!(
+                refused.err(),
+                Some(AppError::Invalid(
+                    "This name is too long. Use a shorter one.".to_owned()
+                ))
+            );
         }
         assert_eq!(session.snapshot().unwrap().vaults.len(), 3);
         session.set_account_name("").unwrap();

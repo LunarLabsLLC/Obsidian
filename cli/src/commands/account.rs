@@ -234,10 +234,11 @@ const KEY_REPLACED_ELSEWHERE: &str = " Another device replaced the Recovery Key,
 
 const KEY_NEVER_SHOWN: &str = " The Recovery Key was replaced too, and the old one no longer opens this account. The new one was never shown: run `obsidian account replace-recovery-key` to get one you can save.";
 
-const REVOKED_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
+const NEW_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
 pub const ROTATE_KEYS: &str = "obsidian account rotate-keys";
 const REPLACE_RECOVERY_KEY: &str = "obsidian account replace-recovery-key";
+const RECOVERY_KIT: &str = "obsidian account recovery-kit";
 
 pub struct Replaced {
     store: VaultStore,
@@ -359,7 +360,7 @@ pub fn rotate_keys(
             ),
             details,
         )
-        .with_hint(REVOKED_KEY_HINT));
+        .with_hint(NEW_KEY_HINT));
     }
     let done = match linked {
         true => "Replaced the account keys. Your other devices switch to them on their next sync.",
@@ -425,7 +426,7 @@ fn password_outdated(
         ),
         None => (
             "nothing was replaced".to_owned(),
-            replacement(store, recovery),
+            replacement(store, recovery, before)?,
         ),
     };
     let recovery_key = match store.sign_in_behind()? {
@@ -458,12 +459,16 @@ fn replaced_recovery_key(
     })
 }
 
-fn replacement(store: &VaultStore, recovery: RotationRecovery<'_>) -> String {
-    match recovery {
-        RotationRecovery::Replace(key) if !shows_active_key(store, key) => REPLACE_RECOVERY_KEY,
+fn replacement(
+    store: &VaultStore,
+    recovery: RotationRecovery<'_>,
+    before: Option<RecoveryId>,
+) -> Result<String, CliError> {
+    Ok(match recovery {
+        RotationRecovery::New if !store.new_recovery_key_waits(before)? => REPLACE_RECOVERY_KEY,
         _ => ROTATE_KEYS,
     }
-    .to_owned()
+    .to_owned())
 }
 
 pub fn finishing(store: &VaultStore) -> Result<String, CliError> {
@@ -482,17 +487,13 @@ pub fn finishing(store: &VaultStore) -> Result<String, CliError> {
     .to_owned())
 }
 
-fn shows_active_key(store: &VaultStore, key: &RecoveryKey) -> bool {
-    recovery_id(store) == Some(key.recovery_id())
-}
-
 fn password_changed_elsewhere(
     store: &VaultStore,
     recovery: RotationRecovery<'_>,
     before: Option<RecoveryId>,
 ) -> Result<CliError, CliError> {
     let recovery_key = match recovery {
-        RotationRecovery::Replace(key) if shows_active_key(store, key) => "",
+        RotationRecovery::New if store.new_recovery_key_waits(before)? => "",
         _ => replaced_recovery_key(store, before)?,
     };
     let removed = store
@@ -507,7 +508,7 @@ fn password_changed_elsewhere(
         None => (
             "replaced the account keys".to_owned(),
             match recovery_key {
-                "" => replacement(store, recovery),
+                "" => replacement(store, recovery, before)?,
                 _ => REPLACE_RECOVERY_KEY.to_owned(),
             },
         ),
@@ -518,6 +519,33 @@ fn password_changed_elsewhere(
         ),
         json!({"password_changed_elsewhere": true, "revoked": removed, "epoch": store.epoch()}),
     ))
+}
+
+const KIT_OUT_OF_DATE: &str = "another device set the current Recovery Key, so a kit saved before that no longer opens this account; use the kit from that device, or run `obsidian account replace-recovery-key` for a new one";
+
+const KIT_DEVICE_REMOVED: &str = "not confirmed: the server does not accept this device; if it was removed from the account, the Recovery Key was replaced too and this kit is out of date";
+
+fn unchecked_kit(store: &mut VaultStore, confirming: bool) -> Result<Option<String>, CliError> {
+    if store.linked_server().is_none() {
+        return Ok(None);
+    }
+    let why = match super::server::linked(store) {
+        Ok((mut client, http)) => {
+            let mut session = over(&http);
+            match session.pull(&mut client, store) {
+                Ok(()) => return Ok(None),
+                Err(SessionError::Refused { status: 401, .. }) if confirming => {
+                    return Err(CliError::Invalid(KIT_DEVICE_REMOVED.to_owned()));
+                }
+                Err(why) => failed(&mut session, why),
+            }
+        }
+        Err(why @ CliError::KeysWaiting(_)) => return Err(why),
+        Err(why) => why,
+    };
+    Ok(Some(format!(
+        "Could not check whether another device has replaced this Recovery Key ({why}); if one has, this kit is out of date."
+    )))
 }
 
 pub fn recovery_kit(
@@ -539,12 +567,25 @@ pub fn recovery_kit(
             password,
         },
     )?;
-    let pending = store.pending_recovery_key()?.ok_or_else(|| {
-        CliError::Invalid(
-            "the recovery kit is already confirmed and is never shown again; run `obsidian account replace-recovery-key` for a new one"
-                .to_owned(),
-        )
-    })?;
+    let linked = store.linked_server().is_some();
+    let unchecked = unchecked_kit(&mut store, typed.is_some())?;
+    let checked = |mut reply: Reply| {
+        if let (true, Some(fields)) = (linked, reply.json.0.as_object_mut()) {
+            fields.insert("checked".to_owned(), unchecked.is_none().into());
+        }
+        reply
+    };
+    let Some(pending) = store.pending_recovery_key()? else {
+        let why = match (store.recovery_key_set_elsewhere(), typed) {
+            (true, Some(_)) => format!("not confirmed: {KIT_OUT_OF_DATE}"),
+            (true, None) => KIT_OUT_OF_DATE.to_owned(),
+            (false, _) => "the recovery kit is already confirmed and is never shown again; run `obsidian account replace-recovery-key` for a new one".to_owned(),
+        };
+        return Err(CliError::Invalid(match unchecked {
+            Some(unchecked) => format!("{why}. {unchecked}"),
+            None => why,
+        }));
+    };
     let Some(typed) = typed else {
         return kit(
             "Saved the recovery kit",
@@ -554,7 +595,16 @@ pub fn recovery_kit(
             kit_file,
             None,
         )
-        .map(|reply| reply.with_hint(super::init::CONFIRM_HINT));
+        .map(|reply| {
+            let reply = reply.with_hint(match linked {
+                true => NEW_KEY_HINT,
+                false => super::init::CONFIRM_HINT,
+            });
+            checked(match &unchecked {
+                Some(unchecked) => reply.with_hint(&format!("{unchecked}\n")),
+                None => reply,
+            })
+        });
     };
     let entered = RecoveryKey::parse(typed.trim())
         .map_err(|_| CliError::Invalid("that is not a Recovery Key".to_owned()))?;
@@ -565,10 +615,13 @@ pub fn recovery_kit(
             password,
         }),
     )?;
-    Ok(Reply::new(
-        "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
-        json!({"confirmed": true}),
-    ))
+    let text = match &unchecked {
+        Some(unchecked) => format!(
+            "Confirmed the recovery kit on this device only; it is not shown again. {unchecked} Run `obsidian account recovery-kit` when the server is reachable to check.\n"
+        ),
+        None => "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
+    };
+    Ok(checked(Reply::new(text, json!({"confirmed": true}))))
 }
 
 pub fn replace_recovery_key(
@@ -593,24 +646,26 @@ pub fn replace_recovery_key(
         password,
     };
     let mut store = unlock(paths, credential)?;
-    let recovery_key = RecoveryKey::generate()?;
-    let rotation = Rotation {
-        recovery: RotationRecovery::Replace(&recovery_key),
-        device_key: None,
-        password: Some(RotationPassword::Account(credential)),
-    };
+    let before = recovery_id(&store);
     let mut unfinished = None;
-    let orgs = if store.linked_server().is_some() {
-        match rotate_on_server(&mut store, credential, rotation.recovery, None) {
-            Err(CliError::Undelivered(why, details)) if shows_active_key(&store, &recovery_key) => {
+    let (recovery_key, orgs) = if store.linked_server().is_some() {
+        let orgs = match rotate_on_server(&mut store, credential, RotationRecovery::New, None) {
+            Err(CliError::Undelivered(why, details)) if store.new_recovery_key_waits(before)? => {
                 unfinished = Some((why, details));
                 Report::default()
             }
             orgs => orgs?,
-        }
+        };
+        let waiting = store.pending_recovery_key()?.ok_or(VaultError::NotFound)?;
+        (waiting, orgs)
     } else {
-        store.rotate_keys(rotation)?;
-        Report::default()
+        let recovery_key = RecoveryKey::generate()?;
+        store.rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&recovery_key),
+            device_key: None,
+            password: Some(RotationPassword::Account(credential)),
+        })?;
+        (recovery_key, Report::default())
     };
     let reply = kit(
         "Replaced the Recovery Key on every device; the old one no longer opens this account",
@@ -618,9 +673,16 @@ pub fn replace_recovery_key(
         &secret_key.encode(account),
         Some(&recovery_key.encode()),
         kit_file,
-        Some(REPLACE_RECOVERY_KEY),
+        Some(match store.pending_recovery_key()? {
+            Some(_) => RECOVERY_KIT,
+            None => REPLACE_RECOVERY_KEY,
+        }),
     )
     .map_err(|why| orgs.with_failure(why))?;
+    let reply = match store.pending_recovery_key()? {
+        Some(_) => reply.with_hint(NEW_KEY_HINT),
+        None => reply,
+    };
     let Some((why, mut details)) = unfinished else {
         return Ok(reply.with_orgs(&orgs));
     };

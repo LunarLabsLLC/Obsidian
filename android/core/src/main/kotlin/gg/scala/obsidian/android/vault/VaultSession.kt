@@ -27,6 +27,7 @@ import gg.scala.obsidian.ffi.SecurityReportWithBreachView
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 import gg.scala.obsidian.ffi.SyncTransport
 import gg.scala.obsidian.ffi.generatePassword
@@ -140,7 +141,11 @@ class VaultSession(
 
     override fun vaults(): List<VaultView> = store.vaults()
 
+    override fun editVault(vaultId: String, name: String, icon: VaultIcon?) = store.editVault(vaultId, name, icon)
+
     override fun accountName(): String? = store.accountName()
+
+    override fun setAccountName(name: String?) = store.setAccountName(name)
 
     override fun items(query: String?): List<ItemSummary> = store.items(query?.takeIf(String::isNotBlank))
 

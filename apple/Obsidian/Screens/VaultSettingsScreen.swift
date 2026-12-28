@@ -90,6 +90,16 @@ struct VaultSettingsScreen: View {
                     .padding(.bottom, Space.x32)
                     .accessibilityHidden(covered)
             }
+            Button {
+                model.changeName()
+            } label: {
+                SettingRow(glyph: .itemIdentity, title: "Name", detail: model.accountName ?? "") { forward }
+            }
+            .buttonStyle(.plain)
+            .disabled(submitting)
+            .accessibilityHidden(covered)
+            .accessibilityIdentifier("change-name")
+            Hairline()
             NavigationLink {
                 AppearanceScreen()
             } label: {
