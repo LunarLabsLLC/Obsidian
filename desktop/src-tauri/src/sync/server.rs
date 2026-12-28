@@ -6,7 +6,7 @@ use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, SyncOutcome, Transport, stamp,
 };
-use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SyncError};
+use obsidian_sync::{Client, RequestProof, ServerInfo, SignIn, SyncError, whole_registry};
 use obsidian_vault::{AccountCredential, Protection, SyncState, VaultError, VaultStore};
 use serde::Serialize;
 
@@ -336,18 +336,18 @@ impl Session {
             Err(locked) => locked,
         };
         let mut session = SyncSession::new(LiveTransport::new(&http, opening));
-        let registry = RegistryResponse::from_cbor(&expect_ok(
-            session
-                .send(HttpRequest::from_proof(
-                    &sign_in
-                        .registry_request(stamp().map_err(sync_error)?)
-                        .map_err(sync_error)?,
-                ))
-                .map_err(failed)?,
-        )?)
-        .map_err(sync_error)?;
+        let entries = whole_registry(|after| {
+            let proof = sign_in
+                .registry_request(after, stamp().map_err(sync_error)?)
+                .map_err(sync_error)?;
+            expect_ok(
+                session
+                    .send(HttpRequest::from_proof(&proof))
+                    .map_err(failed)?,
+            )
+        })?;
         let append = sign_in
-            .append(registry.entries, stamp().map_err(sync_error)?)
+            .append(entries, stamp().map_err(sync_error)?)
             .map_err(sync_error)?;
         let appended = expect_ok(session.send(append.request().clone()).map_err(failed)?)?;
         let verified = session

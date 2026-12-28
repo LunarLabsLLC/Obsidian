@@ -1270,15 +1270,7 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn linked_client(
-    server: &Server,
-    home: &Home,
-) -> (
-    obsidian_account::AccountId,
-    obsidian_vault::VaultStore,
-    obsidian_sync::Client,
-    obsidian_cli::net::http::Http,
-) {
+fn opened(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultStore) {
     let account = obsidian_vault::VaultStore::account_id(&home.data().join("vault.sqlite"))
         .unwrap()
         .unwrap();
@@ -1297,6 +1289,19 @@ fn linked_client(
         }),
     )
     .unwrap();
+    (account, store)
+}
+
+fn linked_client(
+    server: &Server,
+    home: &Home,
+) -> (
+    obsidian_account::AccountId,
+    obsidian_vault::VaultStore,
+    obsidian_sync::Client,
+    obsidian_cli::net::http::Http,
+) {
+    let (account, store) = opened(home);
     let client = obsidian_sync::Client::open(&store).unwrap();
     let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
     (account, store, client, http)
@@ -3293,6 +3298,62 @@ fn on_postgres(scenario: fn(&Server)) {
 #[test]
 fn two_devices_sync_through_the_server_on_postgres() {
     on_postgres(two_devices_sync);
+}
+
+fn a_long_registry_opens_on_a_new_device(server: &Server) {
+    let a = Home::new();
+    let kit = a.init();
+    add_demo(&a);
+    let (_, mut store) = opened(&a);
+    for _ in 0..120 {
+        let vault = store.create_vault("Passing").unwrap();
+        store.delete_vault(vault, false).unwrap();
+    }
+    drop(store);
+    a.with_password(&["server", "signup", &server.url], "");
+    let kept = titles(&a);
+    let mut device = a;
+    for entries in [257, 385, 513] {
+        grow_registry(server, &device, entries);
+        let (b, signed_in) = sign_in(
+            server,
+            kit["account"].as_str().unwrap(),
+            PASSWORD,
+            kit["secret_key"].as_str().unwrap(),
+        );
+        assert!(
+            signed_in.status.success(),
+            "{}",
+            String::from_utf8_lossy(&signed_in.stderr)
+        );
+        assert_eq!(titles(&b), kept);
+        device = b;
+    }
+}
+
+fn grow_registry(server: &Server, home: &Home, entries: usize) {
+    let (_, mut store, mut client, http) = linked_client(server, home);
+    let mut session = obsidian_sync::session::Session::new(&http);
+    while client.state().registry_entries().len() < entries {
+        execute(server, "DELETE FROM rate_windows", &[]);
+        let vault = session
+            .create_vault(&mut client, &mut store, "Passing")
+            .unwrap();
+        session
+            .delete_vault(&mut client, &mut store, vault, false)
+            .unwrap();
+    }
+    execute(server, "DELETE FROM rate_windows", &[]);
+}
+
+#[test]
+fn a_long_registry_opens_on_a_new_device_on_sqlite() {
+    a_long_registry_opens_on_a_new_device(&Server::start(None));
+}
+
+#[test]
+fn a_long_registry_opens_on_a_new_device_on_postgres() {
+    on_postgres(a_long_registry_opens_on_a_new_device);
 }
 
 const NEW_PASSWORD: &str = "a different demo password";
