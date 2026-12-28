@@ -16,6 +16,7 @@ struct NameLayer: ViewModifier {
     func body(content: Content) -> some View {
         content
             .ignoresSafeArea(open ? .keyboard : [], edges: .bottom)
+            .disabled(open)
             .accessibilityHidden(open)
             .overlay {
                 ZStack(alignment: wide ? .center : .bottom) {
@@ -37,10 +38,11 @@ struct NameLayer: ViewModifier {
 }
 
 struct NameSheet: View {
+    private static let removal = "Saving removes your name."
     let draft: NameDraft
     let saving: Bool
     let wide: Bool
-    @State private var fieldsHeight: CGFloat = 0
+    @State private var contentHeight: CGFloat = 0
     @State private var pull: CGFloat = 0
     @FocusState private var typing: Bool
     @AccessibilityFocusState private var titleFocused: Bool
@@ -49,29 +51,32 @@ struct NameSheet: View {
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
+    private var pinned: Bool { typeSize.pinsActions(in: verticalSizeClass) }
     private var inset: CGFloat { wide ? Space.x24 : Space.x20 }
 
     var body: some View {
         VStack(spacing: 0) {
-            header
-            ScrollView {
-                fields
-                    .padding(.horizontal, Space.x24)
-                    .padding(.top, Space.x16)
-                    .padding(.bottom, Space.x24)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { fieldsHeight = $0 }
+            if pinned { header }
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if !pinned { header }
+                        fields
+                            .padding(.horizontal, Space.x24)
+                            .padding(.top, Space.x16)
+                            .padding(.bottom, Space.x24)
+                        if !pinned { saveKey }
+                    }
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: contentHeight)
+                .onChange(of: draft.error) { reveal(scroll) }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.containerSize.height } action: { _, _ in reveal(scroll) }
             }
-            .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: fieldsHeight)
-            Button(action: save) {
-                BusyLabel(text: "Save", busyText: "Saving", busy: saving)
-            }
-            .buttonStyle(PrimaryButtonStyle(icon: .actionConfirm, busy: saving, keepsIcon: true))
-            .disabled(!draft.savable || saving)
-            .accessibilityIdentifier("save-name")
-            .padding(.horizontal, inset)
-            .padding(.bottom, wide ? Space.x24 : typing ? Space.x12 : Size.barBottom)
+            if pinned { saveKey }
         }
         .frame(maxWidth: wide ? Size.flowColumn + Space.x48 : Size.detailColumn + Space.x48)
         .background { ground }
@@ -80,6 +85,17 @@ struct NameSheet: View {
         .accessibilityAddTraits(.isModal)
         .accessibilityAction(.escape, close)
         .onAppear { titleFocused = true }
+    }
+
+    private var saveKey: some View {
+        Button(action: save) {
+            BusyLabel(text: "Save", busyText: "Saving", busy: saving)
+        }
+        .buttonStyle(PrimaryButtonStyle(icon: .actionConfirm, busy: saving, keepsIcon: true, boldIcon: true))
+        .disabled(!draft.savable || saving)
+        .accessibilityIdentifier("save-name")
+        .padding(.horizontal, inset)
+        .padding(.bottom, wide ? Space.x24 : typing ? Space.x12 : Size.barBottom)
     }
 
     @ViewBuilder
@@ -132,7 +148,7 @@ struct NameSheet: View {
                 .onEnded { _ in
                     if pull > Size.touch { close() } else { withAnimation(Motion.standard) { pull = 0 } }
                 },
-            including: wide ? .subviews : .all
+            including: wide || !pinned ? .subviews : .all
         )
     }
 
@@ -146,6 +162,7 @@ struct NameSheet: View {
                 invalid: draft.error != nil,
                 focus: $typing
             )
+            .foregroundStyle(palette.textPrimary)
             .disabled(saving)
             .submitLabel(.done)
             if let error = draft.error {
@@ -154,11 +171,12 @@ struct NameSheet: View {
                     .padding(.top, Space.x4 + Space.x2)
                     .accessibilityIdentifier("name-error")
             } else if draft.removesName {
-                Text("Saving removes your name.")
+                Text(Self.removal)
                     .textStyle(.support)
                     .foregroundStyle(palette.textSecondary)
                     .frame(minHeight: Space.x20)
                     .padding(.top, Space.x4 + Space.x2)
+                    .task { await announce(Self.removal) }
             }
             if let icon = draft.icon {
                 caption("Icon")
@@ -203,16 +221,18 @@ struct NameSheet: View {
         Button {
             model.naming?.icon = icon
         } label: {
-            Icon(icon.glyph, size: iconSize)
-                .foregroundStyle(chosen ? palette.link : palette.textSecondary)
+            Icon(icon.glyph, size: iconSize, bold: chosen)
                 .frame(maxWidth: .infinity, minHeight: max(Space.x48, iconSize + Space.x24))
-                .background(chosen ? palette.selected : .clear, in: .rect(cornerRadius: Radius.xl))
-                .contentShape(.rect)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(IconChoiceStyle(chosen: chosen))
         .accessibilityLabel(icon.name)
         .accessibilityAddTraits(chosen ? .isSelected : [])
         .accessibilityIdentifier("vault-icon-\(icon.name.lowercased())")
+    }
+
+    private func reveal(_ scroll: ScrollViewProxy) {
+        guard draft.error != nil else { return }
+        scroll.scrollTo(FieldError.anchor, anchor: .bottom)
     }
 
     private func save() {
@@ -223,6 +243,18 @@ struct NameSheet: View {
     private func close() {
         guard !saving else { return }
         model.naming = nil
+    }
+}
+
+private struct IconChoiceStyle: ButtonStyle {
+    let chosen: Bool
+    @Environment(\.palette) private var palette
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(chosen ? palette.link : palette.textSecondary)
+            .background(chosen || configuration.isPressed ? palette.selected : .clear, in: .rect(cornerRadius: Radius.xl))
+            .contentShape(.rect)
     }
 }
 #endif

@@ -174,7 +174,10 @@ public final class VaultSession: Vault, @unchecked Sendable {
         try store.accountName()
     }
 
-    public func editVault(_ vaultId: String, name: String, icon: VaultIcon?) throws {
+    public func editVault(_ vaultId: String, name: String?, icon: VaultIcon?) throws {
+        guard let name = try name ?? store.vaults().first(where: { $0.id == vaultId })?.name else {
+            throw ObsidianError.NotFound
+        }
         try store.editVault(vaultId: vaultId, name: name, icon: icon)
     }
 

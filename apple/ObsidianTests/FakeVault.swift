@@ -46,7 +46,7 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     struct NameEdit: Equatable {
         var vaultId: String?
-        let name: String
+        var name: String?
         var icon: VaultIcon?
     }
 
@@ -185,10 +185,10 @@ final class FakeVault: Vault, @unchecked Sendable {
         return savedName
     }
 
-    func editVault(_ vaultId: String, name: String, icon: VaultIcon?) throws {
+    func editVault(_ vaultId: String, name: String?, icon: VaultIcon?) throws {
         try record(NameEdit(vaultId: vaultId, name: name, icon: icon))
         guard let index = catalog.firstIndex(where: { $0.id == vaultId }) else { throw ObsidianError.NotFound }
-        catalog[index].name = name
+        catalog[index].name = name ?? catalog[index].name
         catalog[index].icon = icon ?? catalog[index].icon
     }
 

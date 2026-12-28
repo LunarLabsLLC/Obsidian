@@ -7,16 +7,24 @@ import UIKit
 struct Icon: View {
     let glyph: IconGlyph
     let size: CGFloat
+    let bold: Bool
 
-    init(_ glyph: IconGlyph, size: CGFloat = Size.icon) {
+    init(_ glyph: IconGlyph, size: CGFloat = Size.icon, bold: Bool = false) {
         self.glyph = glyph
         self.size = size
+        self.bold = bold
     }
 
     var body: some View {
-        glyph.outline
-            .applying(CGAffineTransform(scaleX: size / IconGlyph.grid, y: size / IconGlyph.grid))
+        let scale = size / IconGlyph.grid
+        let outline = glyph.outline.applying(CGAffineTransform(scaleX: scale, y: scale))
+        outline
             .fill(.foreground)
+            .overlay {
+                if bold {
+                    outline.stroke(.foreground, style: StrokeStyle(lineWidth: Size.iconBold * scale, lineJoin: .round))
+                }
+            }
             .layoutDirectionBehavior(glyph == .chevronLeft || glyph == .chevronRight ? .mirrors : .fixed)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
@@ -29,11 +37,12 @@ struct PrimaryButtonStyle: ButtonStyle {
     var done = false
     var compact = false
     var keepsIcon = false
+    var boldIcon = false
 
     func makeBody(configuration: Configuration) -> some View {
         PrimaryKey(
             configuration: configuration, icon: done ? .actionConfirm : icon, busy: busy, done: done, compact: compact,
-            keepsIcon: keepsIcon
+            keepsIcon: keepsIcon, boldIcon: boldIcon
         )
     }
 }
@@ -45,6 +54,7 @@ private struct PrimaryKey: View {
     let done: Bool
     let compact: Bool
     let keepsIcon: Bool
+    let boldIcon: Bool
     @State private var hovering = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -85,7 +95,7 @@ private struct PrimaryKey: View {
                 if active {
                     cap
                 } else if keepsIcon {
-                    Icon(icon)
+                    Icon(icon, bold: boldIcon)
                         .offset(x: Space.x2)
                         .frame(width: capWidth)
                 }
@@ -110,7 +120,7 @@ private struct PrimaryKey: View {
                 ProgressView()
                     .tint(palette.textOnAccent)
             } else {
-                Icon(icon)
+                Icon(icon, bold: boldIcon)
                     .offset(x: Space.x2)
             }
         }
@@ -266,7 +276,7 @@ struct FieldError: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: small ? Space.x4 + Space.x2 : Space.x8) {
-            Icon(.statusDanger, size: small ? Size.iconSm : Size.iconError)
+            Icon(.statusDanger, size: small ? Size.iconSm : Size.iconError, bold: small)
                 .alignmentGuide(.firstTextBaseline) { $0.height - (small ? Space.x2 : 0) }
             Text(text)
                 .textStyle(small ? .fieldLabel : .support)

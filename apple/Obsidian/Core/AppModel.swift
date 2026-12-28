@@ -868,9 +868,9 @@ final class AppModel: ObservableObject {
         await work(era) { [session] () throws -> Void in
             switch draft.subject {
             case .vault(let id):
-                try session.editVault(id, name: draft.name, icon: draft.icon == draft.savedIcon ? nil : draft.icon)
+                try session.editVault(id, name: draft.newName, icon: draft.newIcon)
             case .account:
-                try session.setAccountName(draft.name)
+                if let name = draft.newName { try session.setAccountName(name) }
             }
         } then: { [weak self] _ in
             guard let self else { return }

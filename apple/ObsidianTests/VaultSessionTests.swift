@@ -136,8 +136,11 @@ final class VaultSessionTests: XCTestCase {
     func testAVaultAndTheAccountTakeNewNamesThatStayAfterALock() throws {
         _ = try create()
         let personal = try session.personalVaultId()
-        try session.editVault(personal, name: "Lab", icon: .plane)
         try session.editVault(personal, name: " Homelab ", icon: nil)
+        try session.editVault(personal, name: nil, icon: .plane)
+        XCTAssertThrowsError(try session.editVault("missing", name: nil, icon: .plane)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotFound)
+        }
         try session.setAccountName("Mara Demo")
         let endless = String(repeating: "Mara ", count: 200)
         XCTAssertThrowsError(try session.editVault(personal, name: endless, icon: .home)) { error in

@@ -624,6 +624,23 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.buttons["save-name"].waitForNonExistence(timeout: 20), "the name was not saved")
     }
 
+    func testANameCanBeTypedInLandscape() {
+        createVault(biometrics: false)
+        choose("Personal")
+        choose("Rename vault")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        replaceName("Personal", with: "")
+        let keyboard = app.keyboards.element
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "the software keyboard did not open")
+        for part in [app.textFields["Name"].firstMatch, text(containing: "Give the vault a name.")] {
+            XCTAssertTrue(part.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.frame.contains(part.frame), "\(part) is outside the screen")
+            XCTAssertFalse(part.frame.intersects(keyboard.frame), "\(part) sits under the keyboard")
+        }
+        Tour(app: app, scheme: "native").screen("rename-landscape-keyboard")
+    }
+
     func testARenamedVaultAndAccountStayAfterALock() {
         createVault(biometrics: false)
         choose("Personal")

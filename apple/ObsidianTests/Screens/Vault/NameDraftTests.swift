@@ -91,10 +91,56 @@ final class NameDraftTests: XCTestCase {
         XCTAssertEqual(model.glyph(for: "homelab"), .vaultServers)
     }
 
+    func testOnlyWhatWasEditedReplacesAChangeFromAnotherDevice() async {
+        let fake = FakeVault(created: true)
+        let model = await openModel(fake)
+        model.renameVault()
+        model.naming?.icon = .plane
+        model.naming?.name = " Homelab "
+        fake.catalog[1].name = "Server room"
+        await model.saveName()
+        XCTAssertEqual(fake.nameEdits, [.init(vaultId: "homelab", icon: .plane)])
+        XCTAssertEqual(model.scope(for: "homelab").name, "Server room")
+        XCTAssertEqual(model.glyph(for: "homelab"), .vaultTravel)
+
+        model.renameVault()
+        model.naming?.name = "Lab"
+        fake.catalog[1].icon = .people
+        await model.saveName()
+        XCTAssertEqual(fake.nameEdits.last, .init(vaultId: "homelab", name: "Lab"))
+        XCTAssertEqual(model.scope(for: "homelab").name, "Lab")
+        XCTAssertEqual(model.glyph(for: "homelab"), .vaultFamily)
+
+        fake.savedName = "Mara Demo"
+        await model.refresh()
+        model.changeName()
+        fake.savedName = "Mara"
+        await model.saveName()
+        XCTAssertNil(model.naming)
+        XCTAssertEqual(fake.nameEdits.count, 2)
+        XCTAssertEqual(fake.savedName, "Mara")
+    }
+
+    func testSavingTwiceWritesOnce() async {
+        let fake = FakeVault(created: true)
+        let model = await openModel(fake)
+        model.renameVault()
+        model.naming?.name = "Lab"
+        async let first: Void = model.saveName()
+        async let second: Void = model.saveName()
+        _ = await (first, second)
+        XCTAssertEqual(fake.nameEdits, [.init(vaultId: "homelab", name: "Lab")])
+        XCTAssertNil(model.naming)
+        XCTAssertFalse(model.savingName)
+    }
+
     func testARefusedNameKeepsWhatWasTyped() async {
         let fake = FakeVault(created: true)
         let model = await openModel(fake)
-        for (failure, refusal) in [(ObsidianError.NameTooLong, NameDraft.Refusal.tooLong), (.NotFound, .notSaved)] {
+        let refusals: [(ObsidianError, NameDraft.Refusal)] = [
+            (.NameTooLong, .tooLong), (.NameNotAllowed, .notSaved), (.NotFound, .notSaved),
+        ]
+        for (failure, refusal) in refusals {
             fake.nameFailure = failure
             model.renameVault()
             model.naming?.name = "Lab"

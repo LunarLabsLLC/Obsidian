@@ -29,12 +29,13 @@ struct NameDraft: Equatable {
         self.icon = icon
     }
 
-    private var empty: Bool {
-        name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var empty: Bool { trimmed.isEmpty }
 
     var title: String { subject == .account ? "Change name" : "Rename vault" }
-    var changed: Bool { name != savedName || icon != savedIcon }
+    var newName: String? { trimmed == savedName ? nil : trimmed }
+    var newIcon: VaultIcon? { icon == savedIcon ? nil : icon }
+    var changed: Bool { newName != nil || newIcon != nil }
     var removesName: Bool { subject == .account && empty && !savedName.isEmpty }
 
     var error: String? {
