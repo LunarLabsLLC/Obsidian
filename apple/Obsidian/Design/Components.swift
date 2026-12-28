@@ -28,10 +28,12 @@ struct PrimaryButtonStyle: ButtonStyle {
     var busy = false
     var done = false
     var compact = false
+    var keepsIcon = false
 
     func makeBody(configuration: Configuration) -> some View {
         PrimaryKey(
-            configuration: configuration, icon: done ? .actionConfirm : icon, busy: busy, done: done, compact: compact
+            configuration: configuration, icon: done ? .actionConfirm : icon, busy: busy, done: done, compact: compact,
+            keepsIcon: keepsIcon
         )
     }
 }
@@ -42,6 +44,7 @@ private struct PrimaryKey: View {
     let busy: Bool
     let done: Bool
     let compact: Bool
+    let keepsIcon: Bool
     @State private var hovering = false
     @Environment(\.palette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -72,14 +75,20 @@ private struct PrimaryKey: View {
             .multilineTextAlignment(.leading)
             .padding(.vertical, Space.x8)
             .padding(.leading, inset)
-            .padding(.trailing, active ? capWidth + (compact ? Space.x16 : Space.x12) : inset)
+            .padding(.trailing, active || keepsIcon ? capWidth + (compact ? Space.x16 : Space.x12) : inset)
             .frame(
                 maxWidth: compact ? nil : .infinity,
                 minHeight: compact ? Size.compactKey : Size.key,
                 alignment: .leading
             )
             .background(alignment: .trailing) {
-                if active { cap }
+                if active {
+                    cap
+                } else if keepsIcon {
+                    Icon(icon)
+                        .offset(x: Space.x2)
+                        .frame(width: capWidth)
+                }
             }
             .background(fill)
             .clipShape(.rect(cornerRadius: compact ? Radius.xl : Radius.key))
@@ -252,13 +261,15 @@ struct FieldLabel: View {
 struct FieldError: View {
     static let anchor = "inline-error"
     let text: String
+    var small = false
     @Environment(\.palette) private var palette
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.x8) {
-            Icon(.statusDanger, size: Size.iconError)
+        HStack(alignment: .firstTextBaseline, spacing: small ? Space.x4 + Space.x2 : Space.x8) {
+            Icon(.statusDanger, size: small ? Size.iconSm : Size.iconError)
+                .alignmentGuide(.firstTextBaseline) { $0.height - (small ? Space.x2 : 0) }
             Text(text)
-                .textStyle(.support)
+                .textStyle(small ? .fieldLabel : .support)
         }
         .foregroundStyle(palette.danger)
         .task(id: text) { await announce(text) }
@@ -554,10 +565,12 @@ struct SecretInput: View {
 struct PlainField: View {
     let label: String
     @Binding var text: String
+    var prompt: String?
     var keyboard: FieldKeyboard = .text
     var invalid = false
     var focus: FocusState<Bool>.Binding?
     @FocusState private var ownFocus: Bool
+    @Environment(\.palette) private var palette
 
     enum FieldKeyboard {
         case text, url, email
@@ -565,7 +578,7 @@ struct PlainField: View {
 
     var body: some View {
         InputBox(invalid: invalid, focused: focus?.wrappedValue ?? ownFocus) {
-            TextField("", text: $text)
+            TextField("", text: $text, prompt: prompt.map { Text($0).foregroundStyle(palette.textSecondary) })
                 .textStyle(.bodyLarge)
                 .textFieldStyle(.plain)
                 .accessibilityLabel(label)
@@ -756,6 +769,7 @@ struct Banner: View {
     var message: String?
     var warning = false
     var failure = false
+    var notice = false
     var dismiss: (() -> Void)?
     @Environment(\.palette) private var palette
 
@@ -766,8 +780,8 @@ struct Banner: View {
     }
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Space.x12) {
-            Icon(icon.glyph, size: Size.iconError)
+        HStack(alignment: notice ? .center : .firstTextBaseline, spacing: Space.x12) {
+            Icon(icon.glyph, size: notice ? Size.icon : Size.iconError)
                 .foregroundStyle(icon.color)
             VStack(alignment: .leading, spacing: Space.x4) {
                 if let title {
@@ -776,7 +790,7 @@ struct Banner: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 Text(text)
-                    .textStyle(.support)
+                    .textStyle(notice ? .fieldLabel : .support)
                 if let message {
                     VStack(alignment: .leading, spacing: Space.x4) {
                         Text("Server message")
@@ -789,7 +803,7 @@ struct Banner: View {
                     .accessibilityElement(children: .combine)
                 }
             }
-            .foregroundStyle(failure ? palette.danger : palette.textPrimary)
+            .foregroundStyle(failure && !notice ? palette.danger : palette.textPrimary)
             .lineLimit(nil)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -804,7 +818,7 @@ struct Banner: View {
         }
         .padding(.vertical, Space.x12)
         .padding(.horizontal, Space.x16)
-        .background(failure ? palette.dangerSurface : palette.neutralSurface, in: .rect(cornerRadius: Radius.xl))
+        .background(notice ? palette.inset : failure ? palette.dangerSurface : palette.neutralSurface, in: .rect(cornerRadius: Radius.xl))
         .accessibilityElement(children: .contain)
         .accessibilityAddTraits(failure ? .isHeader : [])
         .task(id: text) {

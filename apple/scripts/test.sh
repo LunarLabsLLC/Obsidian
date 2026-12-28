@@ -93,6 +93,7 @@ else
     -only-testing:ObsidianUITests/ObsidianUITests/testSearchAndEditKeepTheSavedPassword \
     -only-testing:ObsidianUITests/ObsidianUITests/testBiometricUnlockAfterLock \
     -only-testing:ObsidianUITests/ObsidianUITests/testAnUnconfirmedRecoveryKeyComesBackAfterARelaunch \
+    -only-testing:ObsidianUITests/ObsidianUITests/testARenamedVaultAndAccountStayAfterALock \
     -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst \
     -only-testing:ObsidianUITests/ObsidianUITests/testBackgroundingLocksTheVault \
     -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
@@ -108,6 +109,7 @@ else
     -only-testing:ObsidianUITests/ObsidianUITests/testCreateAddCopyLockAndUnlock \
     -only-testing:ObsidianUITests/ObsidianUITests/testTogglingTheMasterPasswordKeepsTheUnlockStageStable \
     -only-testing:ObsidianUITests/ObsidianUITests/testTheRecoveryKeyOpensTheVaultAndSetsANewPassword \
+    -only-testing:ObsidianUITests/ObsidianUITests/testARenamedVaultAndAccountStayAfterALock \
     -only-testing:ObsidianUITests/ObsidianUITests/testCancellingAnEditedDraftAsksFirst ||
     note tablet
 

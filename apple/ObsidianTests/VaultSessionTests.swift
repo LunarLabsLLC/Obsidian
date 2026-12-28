@@ -133,6 +133,29 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertEqual(try session.value(vaultId: vaultId, itemId: id, field: "password"), "rotated")
     }
 
+    func testAVaultAndTheAccountTakeNewNamesThatStayAfterALock() throws {
+        _ = try create()
+        let personal = try session.personalVaultId()
+        try session.editVault(personal, name: "Lab", icon: .plane)
+        try session.editVault(personal, name: " Homelab ", icon: nil)
+        try session.setAccountName("Mara Demo")
+        let endless = String(repeating: "Mara ", count: 200)
+        XCTAssertThrowsError(try session.editVault(personal, name: endless, icon: .home)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NameTooLong)
+        }
+        XCTAssertThrowsError(try session.setAccountName(endless)) { error in
+            XCTAssertEqual(error as? ObsidianError, ObsidianError.NameTooLong)
+        }
+        session.lock()
+        try session.unlock(password: "long master password")
+        let vault = try XCTUnwrap(session.vaults().first)
+        XCTAssertEqual(vault.name, "Homelab")
+        XCTAssertEqual(vault.icon, .plane)
+        XCTAssertEqual(try session.accountName(), "Mara Demo")
+        try session.setAccountName(" ")
+        XCTAssertNil(try session.accountName())
+    }
+
     func testALoginNeedsATitle() throws {
         _ = try create()
         XCTAssertThrowsError(

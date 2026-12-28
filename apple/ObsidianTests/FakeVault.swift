@@ -41,6 +41,15 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     var catalog = [VaultView(id: "vault-1", name: "Personal", personal: true)]
     var savedName: String?
+    var nameFailure: ObsidianError?
+    private(set) var nameEdits: [NameEdit] = []
+
+    struct NameEdit: Equatable {
+        var vaultId: String?
+        let name: String
+        var icon: VaultIcon?
+    }
+
     private var order: [String] = []
     private var stored: [String: LoginInput] = [:]
     private var next = 1
@@ -174,6 +183,25 @@ final class FakeVault: Vault, @unchecked Sendable {
     func accountName() throws -> String? {
         guard !locked else { throw ObsidianError.Locked }
         return savedName
+    }
+
+    func editVault(_ vaultId: String, name: String, icon: VaultIcon?) throws {
+        try record(NameEdit(vaultId: vaultId, name: name, icon: icon))
+        guard let index = catalog.firstIndex(where: { $0.id == vaultId }) else { throw ObsidianError.NotFound }
+        catalog[index].name = name
+        catalog[index].icon = icon ?? catalog[index].icon
+    }
+
+    func setAccountName(_ name: String) throws {
+        try record(NameEdit(name: name))
+        savedName = name.isEmpty ? nil : name
+    }
+
+    private func record(_ edit: NameEdit) throws {
+        try checkSyncAccess()
+        interrupted()
+        if let nameFailure { throw nameFailure }
+        nameEdits.append(edit)
     }
 
     func personalVaultId() throws -> String {

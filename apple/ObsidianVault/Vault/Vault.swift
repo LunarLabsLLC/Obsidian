@@ -25,6 +25,8 @@ public protocol Vault: Sendable {
     func lock()
     func vaults() throws -> [VaultView]
     func accountName() throws -> String?
+    func editVault(_ vaultId: String, name: String, icon: VaultIcon?) throws
+    func setAccountName(_ name: String) throws
     func personalVaultId() throws -> String
     func items(query: String) throws -> [ItemSummary]
     func flaggedItems() throws -> [FlaggedItemView]

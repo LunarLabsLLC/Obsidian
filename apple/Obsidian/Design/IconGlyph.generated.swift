@@ -11,6 +11,7 @@ enum IconGlyph: String {
     case actionLock = "action.lock"
     case actionClose = "action.close"
     case actionSettings = "action.settings"
+    case actionEdit = "action.edit"
     case actionSearch = "action.search"
     case actionSort = "action.sort"
     case actionFilter = "action.filter"
@@ -186,6 +187,24 @@ enum IconGlyph: String {
                     path.addCurve(to: CGPoint(x: 8.50754, y: 5.95668), control1: CGPoint(x: 7.04155, y: 6.37315), control2: CGPoint(x: 7.84673, y: 6.33795))
                     path.addCurve(to: CGPoint(x: 9.669, y: 4.136), control1: CGPoint(x: 9.16834, y: 5.57541), control2: CGPoint(x: 9.60179, y: 4.89594))
                     path.addEllipse(in: CGRect(x: 9, y: 9, width: 6, height: 6))
+                })
+            }
+        case .actionEdit:
+            return Path { outline in
+                outline.addPath(Self.stroke(width: 1.75) { path in
+                    path.move(to: CGPoint(x: 21.174, y: 6.812))
+                    path.addCurve(to: CGPoint(x: 21.1745, y: 2.8255), control1: CGPoint(x: 22.275, y: 5.7113), control2: CGPoint(x: 22.2752, y: 3.92648))
+                    path.addCurve(to: CGPoint(x: 17.188, y: 2.825), control1: CGPoint(x: 20.0738, y: 1.72452), control2: CGPoint(x: 18.289, y: 1.7243))
+                    path.addLine(to: CGPoint(x: 3.842, y: 16.174))
+                    path.addCurve(to: CGPoint(x: 3.342, y: 17.004), control1: CGPoint(x: 3.60982, y: 16.4055), control2: CGPoint(x: 3.43811, y: 16.6905))
+                    path.addLine(to: CGPoint(x: 2.021, y: 21.356))
+                    path.addCurve(to: CGPoint(x: 2.1468, y: 21.853), control1: CGPoint(x: 1.96835, y: 21.5322), control2: CGPoint(x: 2.01666, y: 21.7231))
+                    path.addCurve(to: CGPoint(x: 2.644, y: 21.978), control1: CGPoint(x: 2.27693, y: 21.9829), control2: CGPoint(x: 2.46789, y: 22.0309))
+                    path.addLine(to: CGPoint(x: 6.997, y: 20.658))
+                    path.addCurve(to: CGPoint(x: 7.827, y: 20.161), control1: CGPoint(x: 7.31017, y: 20.5628), control2: CGPoint(x: 7.59517, y: 20.3921))
+                    path.closeSubpath()
+                    path.move(to: CGPoint(x: 15, y: 5))
+                    path.addLine(to: CGPoint(x: 19, y: 9))
                 })
             }
         case .actionSearch:
