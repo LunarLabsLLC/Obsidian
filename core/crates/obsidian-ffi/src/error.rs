@@ -169,15 +169,15 @@ pub enum ObsidianError {
     #[error("the device was already removed from the account")]
     DeviceAlreadyRemoved,
     #[error(
-        "the device is removed, and another device replaced the Recovery Key; if you do not have the new one, replace it again"
+        "another device replaced the Recovery Key; if you do not have the new one, replace it again"
     )]
     RecoveryKeyReplacedElsewhere,
     #[error(
-        "the device was removed, but the password of this account was changed on another device; repeat the removal on the device with the new password"
+        "the account has new keys, but its password was changed on another device; repeat this on the device with the new password"
     )]
     PasswordChangedElsewhere,
     #[error(
-        "the password of this account was changed on another device, so the device was not removed; repeat the removal on the device with the new password"
+        "the password of this account was changed on another device, so this was not done; repeat it on the device with the new password"
     )]
     PasswordOutdated,
     #[error(

@@ -42,6 +42,7 @@ pub(crate) const ROTATION_BLOB_INFO: &[u8] = b"obsidian/v1/rotation-blob";
 pub enum RotationRecovery<'a> {
     Entered(&'a RecoveryKey),
     Replace(&'a RecoveryKey),
+    New,
     None,
 }
 
@@ -366,7 +367,7 @@ impl VaultStore {
         interrupt(Stage::Prepared)?;
         let replacement = match rotation.recovery {
             RotationRecovery::Replace(key) => Some(key),
-            RotationRecovery::Entered(_) | RotationRecovery::None => None,
+            RotationRecovery::Entered(_) | RotationRecovery::New | RotationRecovery::None => None,
         };
         self.finish_rotation(&seals, recovery_signer, replacement, &interrupt)
     }
@@ -533,7 +534,9 @@ impl VaultStore {
         recovery_signed: bool,
         new_password: bool,
     ) -> Result<(), VaultError> {
-        if revoke.is_some() && matches!(recovery, RotationRecovery::Replace(_)) {
+        if matches!(recovery, RotationRecovery::New)
+            || revoke.is_some() && matches!(recovery, RotationRecovery::Replace(_))
+        {
             return Err(VaultError::InvalidField);
         }
         let mut changes = Vec::new();
@@ -553,7 +556,7 @@ impl VaultStore {
         }
         match recovery {
             RotationRecovery::Entered(recovery_key) => self.check_entered(recovery_key)?,
-            RotationRecovery::Replace(_) => {}
+            RotationRecovery::Replace(_) | RotationRecovery::New => {}
             RotationRecovery::None if revoke.is_none() && self.registry.recovery().is_some() => {
                 return Err(VaultError::CredentialRequired);
             }
