@@ -19,6 +19,7 @@ mod pairing_flow;
 mod pairing_session;
 pub mod proof;
 pub mod recovery;
+mod registry;
 pub mod service_account;
 pub mod session;
 mod sign_in;
@@ -66,6 +67,7 @@ pub use proof::{
     OPERATOR_PROOF_LABEL, PROOF_CLOCK_WINDOW_SECS, PROOF_VERSION, RECOVERY_PROOF_LABEL,
     REQUEST_PROOF_LABEL, RecoveryProof, RequestProof, check_proof_window, latest_landing_secs,
 };
+pub use registry::whole_registry;
 pub use sign_in::{SignIn, SignInAppend, SignInSetup};
 pub use url::{
     MAX_URL_LEN, breach_source_matches_server, is_loopback_or_unspecified, is_loopback_url,

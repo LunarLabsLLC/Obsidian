@@ -6,7 +6,7 @@ use obsidian_sync::auth::normalize_email;
 use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, SyncOutcome, Transport, stamp,
 };
-use obsidian_sync::{Client, RegistryResponse, RequestProof, ServerInfo, SignIn, SyncError};
+use obsidian_sync::{Client, RequestProof, ServerInfo, SignIn, SyncError, whole_registry};
 use obsidian_vault::{AccountCredential, Protection, SyncState, VaultError, VaultStore};
 use serde::Serialize;
 
@@ -336,18 +336,18 @@ impl Session {
             Err(locked) => locked,
         };
         let mut session = SyncSession::new(LiveTransport::new(&http, opening));
-        let registry = RegistryResponse::from_cbor(&expect_ok(
-            session
-                .send(HttpRequest::from_proof(
-                    &sign_in
-                        .registry_request(stamp().map_err(sync_error)?)
-                        .map_err(sync_error)?,
-                ))
-                .map_err(failed)?,
-        )?)
-        .map_err(sync_error)?;
+        let entries = whole_registry(|after| {
+            let proof = sign_in
+                .registry_request(after, stamp().map_err(sync_error)?)
+                .map_err(sync_error)?;
+            expect_ok(
+                session
+                    .send(HttpRequest::from_proof(&proof))
+                    .map_err(failed)?,
+            )
+        })?;
         let append = sign_in
-            .append(registry.entries, stamp().map_err(sync_error)?)
+            .append(entries, stamp().map_err(sync_error)?)
             .map_err(sync_error)?;
         let appended = expect_ok(session.send(append.request().clone()).map_err(failed)?)?;
         let verified = session
@@ -1041,6 +1041,47 @@ pub mod tests {
         assert_eq!(first.session.sync_now().unwrap().unwrap().items, 2);
         second.session.lock();
         second.session.unlock(PASSWORD, None).unwrap();
+    }
+
+    #[test]
+    fn a_second_device_signs_in_with_a_registry_of_two_pages() {
+        let Some(server) = server() else {
+            return;
+        };
+        let first = Scratch::new("long-first");
+        let session = &first.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        session
+            .with(|open| {
+                for _ in 0..125 {
+                    let vault = open.store.create_vault("Passing")?;
+                    open.store.delete_vault(vault, false)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        session
+            .connect_server(&server.url, None, false, PASSWORD)
+            .unwrap();
+        session
+            .with(|open| {
+                let (mut client, http) = super::linked(&open.store)?;
+                let mut wire = obsidian_sync::session::Session::new(&http);
+                while client.state().registry_entries().len() <= 256 {
+                    let store = &mut open.store;
+                    let vault = wire.create_vault(&mut client, store, "Passing").unwrap();
+                    wire.delete_vault(&mut client, store, vault, false).unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let second = Scratch::new("long-second");
+        second
+            .session
+            .sign_in(&server.url, &kit.account, PASSWORD, &kit.secret_key)
+            .unwrap();
     }
 
     fn half_link(session: &crate::vault::Session, url: &str, email: &str, secret_key: &str) {
