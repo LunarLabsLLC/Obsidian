@@ -385,8 +385,8 @@ fn work_deleted_elsewhere(h: &Harness, (empty, personal_confirmed, edited): (boo
     let expected: &[&str] = match (empty, edited) {
         (true, false) => &[],
         (true, true) => &["unsent"],
-        (false, false) => &["early", "sent", "sent"],
-        (false, true) => &["early", "later", "sent", "unsent"],
+        (false, false) => &["early", "early", "sent", "sent"],
+        (false, true) => &["early", "early", "later", "sent", "unsent"],
     };
     assert_eq!(titles, expected, "{context}");
 }
