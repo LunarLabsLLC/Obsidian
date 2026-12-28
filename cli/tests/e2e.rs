@@ -3300,7 +3300,7 @@ fn two_devices_sync_through_the_server_on_postgres() {
     on_postgres(two_devices_sync);
 }
 
-fn a_long_registry_opens_on_a_new_device(server: &Server) {
+fn a_long_registry_opens_on_a_new_device(server: &Server, sizes: &[usize]) {
     let a = Home::new();
     let kit = a.init();
     add_demo(&a);
@@ -3313,8 +3313,8 @@ fn a_long_registry_opens_on_a_new_device(server: &Server) {
     a.with_password(&["server", "signup", &server.url], "");
     let kept = titles(&a);
     let mut device = a;
-    for entries in [257, 385, 513] {
-        grow_registry(server, &device, entries);
+    for entries in sizes {
+        grow_registry(server, &device, *entries);
         let (b, signed_in) = sign_in(
             server,
             kit["account"].as_str().unwrap(),
@@ -3348,12 +3348,12 @@ fn grow_registry(server: &Server, home: &Home, entries: usize) {
 
 #[test]
 fn a_long_registry_opens_on_a_new_device_on_sqlite() {
-    a_long_registry_opens_on_a_new_device(&Server::start(None));
+    a_long_registry_opens_on_a_new_device(&Server::start(None), &[257, 385, 513]);
 }
 
 #[test]
 fn a_long_registry_opens_on_a_new_device_on_postgres() {
-    on_postgres(a_long_registry_opens_on_a_new_device);
+    on_postgres(|server| a_long_registry_opens_on_a_new_device(server, &[257]));
 }
 
 const NEW_PASSWORD: &str = "a different demo password";

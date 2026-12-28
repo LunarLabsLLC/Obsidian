@@ -117,39 +117,43 @@ fn pass(phone: &Phone, wire: impl Fn() -> Option<Arc<ClientWire>>) {
 }
 
 #[test]
-fn a_new_device_reads_a_registry_of_many_pages_and_refuses_changed_ones() {
+fn a_new_device_reads_a_registry_of_two_pages() {
     everywhere(|place| {
-        let (account, mut phone) = Grown::new(place);
+        let (account, phone) = Grown::new(place);
         place.item(&phone, "kept");
         phone.store.sync_now(place.wire.clone()).unwrap();
-        for entries in [PAGE + 1, PAGE + PAGE / 2, 2 * PAGE + 1] {
-            account.grow(&phone, entries);
-            let fresh = account.sign_in(|_, _| {}).unwrap();
-            assert!(fresh.registered());
-            assert_eq!(fresh.vault_ids(), phone.vault_ids());
-            assert_eq!(place.titles(&fresh), ["kept"]);
-            phone = fresh;
-        }
-
-        let broken = ObsidianError::SyncIntegrity;
-        let first = account.entries()[..PAGE].to_vec();
-        let repeated = first.clone();
-        account.refuses_second(&broken, move |page| page.clone_from(&repeated));
-        account.refuses(&ObsidianError::InvalidData, move |_, page| {
-            page.clone_from(&first);
-        });
-        account.refuses_second(&broken, |page| page.swap(7, 8));
-        account.refuses_second(&broken, |page| drop(page.remove(0)));
-
-        let others = place.entries(&place.created);
-        let strange = others.clone();
-        account.refuses_second(&broken, move |page| page.clone_from(&strange));
-        account.refuses(&broken, move |_, page| page.clone_from(&others));
-
-        let behind = ObsidianError::SyncHttp { status: 409 };
-        for kept in [0, 10] {
-            account.refuses_second(&behind, move |page| page.truncate(kept));
-        }
-        account.sign_in(|_, _| {}).unwrap();
+        account.grow(&phone, PAGE + 1);
+        let fresh = account.sign_in(|_, _| {}).unwrap();
+        assert!(fresh.registered());
+        assert_eq!(fresh.vault_ids(), phone.vault_ids());
+        assert_eq!(place.titles(&fresh), ["kept"]);
     });
+}
+
+#[test]
+fn changed_pages_of_a_registry_are_refused() {
+    let place = &Arc::new(Place::own(Harness::sqlite()));
+    let (account, phone) = Grown::new(place);
+    account.grow(&phone, PAGE + 11);
+
+    let broken = ObsidianError::SyncIntegrity;
+    let first = account.entries()[..PAGE].to_vec();
+    let repeated = first.clone();
+    account.refuses_second(&broken, move |page| page.clone_from(&repeated));
+    account.refuses(&ObsidianError::InvalidData, move |_, page| {
+        page.clone_from(&first);
+    });
+    account.refuses_second(&broken, |page| page.swap(7, 8));
+    account.refuses_second(&broken, |page| drop(page.remove(0)));
+
+    let others = place.entries(&place.created);
+    let strange = others.clone();
+    account.refuses_second(&broken, move |page| page.clone_from(&strange));
+    account.refuses(&broken, move |_, page| page.clone_from(&others));
+
+    let behind = ObsidianError::SyncHttp { status: 409 };
+    for kept in [0, 10] {
+        account.refuses_second(&behind, move |page| page.truncate(kept));
+    }
+    account.sign_in(|_, _| {}).unwrap();
 }

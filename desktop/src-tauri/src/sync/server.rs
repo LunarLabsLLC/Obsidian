@@ -1043,6 +1043,47 @@ pub mod tests {
         second.session.unlock(PASSWORD, None).unwrap();
     }
 
+    #[test]
+    fn a_second_device_signs_in_with_a_registry_of_two_pages() {
+        let Some(server) = server() else {
+            return;
+        };
+        let first = Scratch::new("long-first");
+        let session = &first.session;
+        let kit = session.create_account(PASSWORD, None, None).unwrap();
+        session.confirm_kit(false).unwrap();
+        session
+            .with(|open| {
+                for _ in 0..125 {
+                    let vault = open.store.create_vault("Passing")?;
+                    open.store.delete_vault(vault, false)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        session
+            .connect_server(&server.url, None, false, PASSWORD)
+            .unwrap();
+        session
+            .with(|open| {
+                let (mut client, http) = super::linked(&open.store)?;
+                let mut wire = obsidian_sync::session::Session::new(&http);
+                while client.state().registry_entries().len() <= 256 {
+                    let store = &mut open.store;
+                    let vault = wire.create_vault(&mut client, store, "Passing").unwrap();
+                    wire.delete_vault(&mut client, store, vault, false).unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+
+        let second = Scratch::new("long-second");
+        second
+            .session
+            .sign_in(&server.url, &kit.account, PASSWORD, &kit.secret_key)
+            .unwrap();
+    }
+
     fn half_link(session: &crate::vault::Session, url: &str, email: &str, secret_key: &str) {
         use obsidian_cli::net::auth::Registration;
         use obsidian_vault::{AccountCredential, VaultStore};
