@@ -455,6 +455,7 @@ pub async fn write(
             Some(principal.device),
         )
         .await?;
+    principal.landing.require_open()?;
     ledger.commit().await?;
     state.registry_cache.store(principal.account, &registry);
     let body = CommitWriteResponse { receipt }.to_cbor()?;

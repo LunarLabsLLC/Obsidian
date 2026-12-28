@@ -59,6 +59,7 @@ pub struct Verified<T> {
     pub account: [u8; 16],
     pub device: DeviceId,
     pub jti: [u8; JTI_LEN],
+    pub iat: u64,
     pub found: T,
 }
 
@@ -172,6 +173,7 @@ where
         account,
         device,
         jti,
+        iat: proof.iat(),
         found,
     })
 }

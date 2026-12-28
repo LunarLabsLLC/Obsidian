@@ -272,6 +272,7 @@ async fn replace(
             return Err(refused.into());
         }
     }
+    principal.landing.require_open()?;
     ledger.commit().await?;
     if let Some(credential) = credential {
         state

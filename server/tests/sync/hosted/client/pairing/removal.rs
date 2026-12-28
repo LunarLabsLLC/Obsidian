@@ -14,6 +14,7 @@ mod organization;
 mod posing;
 mod refused;
 mod replaced;
+mod stalled;
 
 const EPOCHS: &str = "/v1/epochs";
 const CHANGE_START: &str = "/v1/auth/opaque/change/start";
