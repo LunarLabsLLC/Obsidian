@@ -147,6 +147,8 @@ final class AppModel: ObservableObject {
     }
     @Published var generator: PasswordGenerator?
     @Published var departure: EditorDeparture?
+    @Published var naming: NameDraft?
+    @Published private(set) var savingName = false
     @Published var toast: ToastMessage?
     @Published var failure: String?
     @Published var fieldFailure: String?
@@ -573,6 +575,8 @@ final class AppModel: ObservableObject {
         loaded = false
         pendingWork = 0
         savingLogin = false
+        naming = nil
+        savingName = false
         recoveryKey = nil
         biometricsOff = nil
         biometricChangeError = nil
@@ -836,6 +840,49 @@ final class AppModel: ObservableObject {
         } whileCurrent: {
             self.editorRevision == revision && !Task.isCancelled &&
                 self.vaults.contains(where: { $0.id == draft.vaultId })
+        }
+    }
+
+    func renameVault() {
+        guard phase == .open, naming == nil, let vault = vaults.first(where: { $0.id == selectedVaultId }) else { return }
+        naming = NameDraft(subject: .vault(vault.id), name: vault.name, icon: vault.shownIcon)
+    }
+
+    func changeName() {
+        guard phase == .open, naming == nil else { return }
+        naming = NameDraft(subject: .account, name: accountName ?? "")
+    }
+
+    func saveName() async {
+        guard phase == .open, !savingName, let draft = naming, draft.savable else { return }
+        guard draft.changed else {
+            naming = nil
+            return
+        }
+        savingName = true
+        naming?.refusal = nil
+        let era = generation
+        defer {
+            if era == generation { savingName = false }
+        }
+        await work(era) { [session] () throws -> Void in
+            switch draft.subject {
+            case .vault(let id):
+                try session.editVault(id, name: draft.newName, icon: draft.newIcon)
+            case .account:
+                if let name = draft.newName { try session.setAccountName(name) }
+            }
+        } then: { [weak self] _ in
+            guard let self else { return }
+            await refresh()
+            guard era == generation else { return }
+            naming = nil
+        } failed: { [weak self] error in
+            if case ObsidianError.NameTooLong = error {
+                self?.naming?.refusal = .tooLong
+            } else {
+                self?.naming?.refusal = .notSaved
+            }
         }
     }
 

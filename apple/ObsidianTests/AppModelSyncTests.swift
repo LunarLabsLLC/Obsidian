@@ -131,6 +131,47 @@ final class AppModelSyncTests: XCTestCase {
         }
     }
 
+    func testANameSavedDuringASyncWaitsAndKeepsTheNameFromAnotherDevice() async throws {
+        let vault = linkedVault()
+        let model = await opened(vault)
+        await model.selectVault("vault-1")
+        model.renameVault()
+        model.naming?.icon = .plane
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        vault.catalog[0].name = "Home base"
+        let save = Task { await model.saveName() }
+        for _ in 0..<100 where !model.savingName {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.savingName)
+        XCTAssertTrue(vault.nameEdits.isEmpty)
+        XCTAssertEqual(model.naming?.icon, .plane)
+
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(vault.nameEdits, [.init(vaultId: "vault-1", icon: .plane)])
+        XCTAssertNil(model.naming)
+        XCTAssertEqual(model.vaults.first?.name, "Home base")
+        XCTAssertEqual(model.glyph(for: "vault-1"), .vaultTravel)
+    }
+
+    func testASyncLeavesTheTypedNameAlone() async {
+        let vault = linkedVault()
+        let model = await opened(vault)
+        model.changeName()
+        model.naming?.name = "Mara"
+        vault.duringSync = { [unowned vault] in vault.savedName = "Mara Demo" }
+
+        await model.syncNow()
+
+        XCTAssertEqual(model.accountName, "Mara Demo")
+        XCTAssertEqual(model.naming?.name, "Mara")
+        await model.saveName()
+        XCTAssertEqual(model.accountName, "Mara")
+    }
+
     func testSyncRefreshesTheCatalogWithoutChangingScopeQueryOrDraft() async {
         let vault = linkedVault()
         let work = VaultView(id: "work", name: "Work", personal: false)
