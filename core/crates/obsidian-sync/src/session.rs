@@ -552,14 +552,27 @@ impl<T: Transport> Session<T> {
     ) -> Result<bool, SessionError> {
         self.settle_recovery_confirmation(client, store)?;
         let local = store.sync_state()?;
-        let pending: Vec<VaultId> = local
+        let mut pending: Vec<VaultId> = local
             .vault_ids()
             .filter(|vault| !synced(client, &local, *vault))
             .collect();
+        let mut unsent = pending.clone();
         let mut outcome = Ok(false);
-        for vault in pending {
+        while !pending.is_empty() {
+            let mut order = pending.iter();
+            let next = match order.position(|vault| !store.moved_items_into(*vault, &unsent)) {
+                Some(next) => next,
+                None if outcome.is_err() => break,
+                None => {
+                    let waits = |vault: &VaultId| {
+                        unanswered_push(client, store, *vault).is_ok_and(|sent| sent.is_some())
+                    };
+                    pending.iter().position(waits).unwrap_or(0)
+                }
+            };
+            let vault = pending.remove(next);
             match self.push_vault(client, store, vault) {
-                Ok(false) => {}
+                Ok(false) => unsent.retain(|other| *other != vault),
                 Err(SessionError::Contended) => outcome = Err(SessionError::Contended),
                 stopped => return stopped,
             }

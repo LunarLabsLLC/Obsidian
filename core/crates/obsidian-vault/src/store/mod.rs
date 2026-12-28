@@ -1982,6 +1982,18 @@ impl VaultStore {
                 .is_ok_and(|state| state.receipt(vault).is_some())
     }
 
+    pub fn moved_items_into(&self, vault: VaultId, targets: &[VaultId]) -> bool {
+        self.outbox.get(&vault).is_some_and(|outbox| {
+            outbox.items.iter().any(|(id, item)| {
+                matches!(item.local, Presence::Deleted)
+                    && targets
+                        .iter()
+                        .filter_map(|target| self.vaults.get(target))
+                        .any(|target| target.entries.contains_key(id))
+            })
+        })
+    }
+
     pub(crate) fn holds_unsent(&self, vault: VaultId) -> bool {
         self.outbox.get(&vault).is_some_and(|outbox| {
             outbox

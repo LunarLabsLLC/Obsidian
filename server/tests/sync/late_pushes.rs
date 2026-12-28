@@ -2,7 +2,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::crossing_changes::{everything, second_vault};
+use super::devices::{revoke, three_devices};
 use super::epochs::{reopen, rotate_keys};
+use super::first_uploads::on_each;
 use super::kept_originals::{Check, LATER, Step, delete, on_both, title};
 use super::*;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
@@ -535,6 +537,9 @@ fn other_vaults_sync_while_one_waits_for_its_push() {
         let personal = a.vault;
         let work = second_vault(&mut session, &mut a, &mut b);
         for (waiting, other) in [(personal, work), (work, personal)] {
+            a.vault = other;
+            let unwanted = add_entry(&mut a, "unwanted", "JBSWY3DPEHPK3PXP");
+            sync(&mut session, &mut a).unwrap();
             a.vault = waiting;
             let item = add_entry(&mut a, "sent", "JBSWY3DPEHPK3PXP");
             let held = hold_push(&mut session, &mut a);
@@ -543,10 +548,12 @@ fn other_vaults_sync_while_one_waits_for_its_push() {
             refuse_the_repeat(&mut session, &mut a, &held, answer);
             a.vault = other;
             add_entry(&mut a, "elsewhere", "JBSWY3DPEHPK3PXP");
+            delete(&mut a, unwanted);
             assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
             sync(&mut session, &mut b).unwrap();
             b.vault = other;
             assert!(titled(&b, "elsewhere").is_some());
+            assert!(titled(&b, "unwanted").is_none());
             a.vault = waiting;
             a.store.mark_refused(waiting, Some(0)).unwrap();
             sync(&mut session, &mut a).unwrap();
@@ -554,6 +561,126 @@ fn other_vaults_sync_while_one_waits_for_its_push() {
             assert_eq!(everything(&a), everything(&b));
         }
     });
+}
+
+fn homes(device: &Device, item: ItemId) -> Vec<VaultId> {
+    let vaults = device.store.vaults().into_iter().map(|(vault, _)| vault);
+    vaults
+        .filter(|vault| device.store.item(*vault, item).is_ok())
+        .collect()
+}
+
+fn move_into_a_waiting_vault(h: &Harness, case @ (waiting_first, swapped, removed): Moves) {
+    let (mut session, mut a, mut b, _) = three_devices(h);
+    let work = second_vault(&mut session, &mut a, &mut b);
+    let mut vaults = [a.vault, work];
+    vaults.sort_unstable();
+    if !waiting_first {
+        vaults.reverse();
+    }
+    let [waiting, other] = vaults;
+    a.vault = other;
+    let moved = add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP");
+    a.vault = waiting;
+    let back = add_entry(&mut a, "back", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    let sent = add_entry(&mut a, "sent", "JBSWY3DPEHPK3PXP");
+    let held = hold_push(&mut session, &mut a);
+    rename(&mut a, sent, "later");
+    let answer = (400, Some(SyncErrorCode::InvalidRequest));
+    refuse_the_repeat(&mut session, &mut a, &held, answer);
+    let store = &mut a.store;
+    store
+        .move_item_to_vault(other, moved, waiting, None)
+        .unwrap();
+    if swapped {
+        store
+            .move_item_to_vault(waiting, back, other, None)
+            .unwrap();
+    }
+    assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(homes(&b, moved), [other], "{case:?}");
+    assert_eq!(homes(&b, back), [waiting], "{case:?}");
+    if removed {
+        revoke(&mut session, &mut b, a.store.device_id());
+        sync(&mut session, &mut a).unwrap_err();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(homes(&b, moved), [other], "{case:?}");
+        assert_eq!(homes(&b, back), [waiting], "{case:?}");
+        return;
+    }
+    a.store.mark_refused(waiting, Some(0)).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{case:?}");
+    assert_eq!(homes(&b, moved), [waiting], "{case:?}");
+    assert_eq!(homes(&b, back), [vaults[usize::from(swapped)]], "{case:?}");
+}
+
+type Moves = (bool, bool, bool);
+
+#[test]
+fn an_item_moved_into_a_waiting_vault_stays_on_the_other_devices() {
+    let cases = [
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+        (false, false, false),
+        (false, false, true),
+        (false, true, false),
+        (false, true, true),
+    ];
+    on_each(&cases, move_into_a_waiting_vault);
+}
+
+fn chain_of_moves(h: &Harness, order: [usize; 3]) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    for _ in 0..2 {
+        second_vault(&mut session, &mut a, &mut b);
+    }
+    let vaults: Vec<_> = a.store.sync_state().unwrap().vault_ids().collect();
+    let [first, middle, last] = order.map(|place| vaults[place]);
+    let items = [first, middle].map(|vault| {
+        a.vault = vault;
+        add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP")
+    });
+    sync(&mut session, &mut a).unwrap();
+    for (item, from, to) in [(items[0], first, middle), (items[1], middle, last)] {
+        a.store.move_item_to_vault(from, item, to, None).unwrap();
+    }
+    for sent in 0..=3 {
+        sync(&mut session, &mut b).unwrap();
+        for item in items {
+            assert!(!homes(&b, item).is_empty(), "{order:?} after {sent}");
+        }
+        let mut pushes = 0;
+        session.transport.intercept = Some(Box::new(move |request| {
+            pushes += usize::from(is_push(request));
+            (pushes > 1).then_some(HttpResponse {
+                status: 504,
+                body: Vec::new(),
+            })
+        }));
+        assert_eq!(sync(&mut session, &mut a).is_ok(), sent >= 2, "{order:?}");
+        session.transport.intercept = None;
+    }
+    assert_eq!(homes(&b, items[0]), [middle], "{order:?}");
+    assert_eq!(homes(&b, items[1]), [last], "{order:?}");
+}
+
+#[test]
+fn moves_across_several_vaults_never_leave_an_item_without_a_home() {
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    on_each(&orders, chain_of_moves);
 }
 
 #[test]
