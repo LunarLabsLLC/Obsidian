@@ -534,7 +534,7 @@ fn password_changed_elsewhere(
 
 const KIT_OUT_OF_DATE: &str = "another device set the current Recovery Key, so a kit saved before that no longer opens this account; use the kit from that device, or run `obsidian account replace-recovery-key` for a new one";
 
-const KIT_DEVICE_REMOVED: &str = "not confirmed: the server does not accept this device; if it was removed from the account, the Recovery Key was replaced too and this kit is out of date";
+const KIT_DEVICE_REFUSED: &str = "not confirmed: the server does not accept this device. Check that its clock is right and try again; if the device was removed from the account, the Recovery Key was replaced too and this kit is out of date";
 
 fn unchecked_kit(store: &mut VaultStore, confirming: bool) -> Result<Option<String>, CliError> {
     if store.linked_server().is_none() {
@@ -546,7 +546,7 @@ fn unchecked_kit(store: &mut VaultStore, confirming: bool) -> Result<Option<Stri
             match session.pull(&mut client, store) {
                 Ok(()) => return Ok(None),
                 Err(SessionError::Refused { status: 401, .. }) if confirming => {
-                    return Err(CliError::Invalid(KIT_DEVICE_REMOVED.to_owned()));
+                    return Err(CliError::Invalid(KIT_DEVICE_REFUSED.to_owned()));
                 }
                 Err(why) => failed(&mut session, why),
             }

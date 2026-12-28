@@ -6943,6 +6943,7 @@ fn a_waiting_recovery_key_is_confirmed_only_while_it_is_the_current_one() {
     assert!(!told.contains("prepared earlier"), "{told}");
     let told = refused(&b, &confirm, &typed(&theirs));
     assert!(told.contains("not confirmed: "), "{told}");
+    assert!(told.contains("Check that its clock is right"), "{told}");
     assert!(told.contains("this kit is out of date"), "{told}");
     let kept: serde_json::Value = serde_json::from_str(&b.ok(&show, &password)).unwrap();
     assert_eq!(kept["checked"], false, "{kept}");
