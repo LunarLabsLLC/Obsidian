@@ -35,12 +35,11 @@ pub struct Landing {
 }
 
 impl Landing {
-    fn new(iat: u64, largest_body: usize) -> Self {
+    fn new(iat: u64, largest_body: usize, (now, started): (u64, Instant)) -> Self {
         let latest = iat + latest_landing_secs(largest_body) - PROOF_CLOCK_WINDOW_SECS;
-        let left = Duration::from_secs(latest.saturating_sub(now_secs()));
         Self {
             latest,
-            deadline: Instant::now() + left,
+            deadline: started + Duration::from_secs(latest.saturating_sub(now)),
         }
     }
 
@@ -84,6 +83,7 @@ async fn verified(
     reject_blocked: bool,
 ) -> Result<Response, SyncFailure> {
     let db = &state.db;
+    let started = (now_secs(), Instant::now());
     let verified = verify(&state, request, limit, |account, device| async move {
         if let Some((key, owner)) = sync::device_key(db, account, device).await? {
             return Ok(Some((key, Some(owner))));
@@ -103,7 +103,7 @@ async fn verified(
         device: verified.device,
         jti: verified.jti,
         owner,
-        landing: Landing::new(verified.iat, limit),
+        landing: Landing::new(verified.iat, limit, started),
     });
     Ok(next
         .run(Request::from_parts(parts, Body::from(verified.body)))
@@ -118,10 +118,11 @@ mod tests {
     fn a_write_closes_when_either_clock_has_passed_the_last_moment() {
         let now = now_secs();
         let allowed = latest_landing_secs(0) - PROOF_CLOCK_WINDOW_SECS;
-        let open = Landing::new(now, 0);
+        let landing = |iat| Landing::new(iat, 0, (now, Instant::now()));
+        let open = landing(now);
         assert!(open.require_open().is_ok());
-        assert!(Landing::new(now - allowed + 5, 0).require_open().is_ok());
-        assert!(Landing::new(now - allowed, 0).require_open().is_err());
+        assert!(landing(now - allowed + 5).require_open().is_ok());
+        assert!(landing(now - allowed).require_open().is_err());
         let system_clock = Landing {
             latest: now,
             ..open
