@@ -4398,6 +4398,8 @@ fn key_change_repeated(database_url: Option<String>, at_once: bool, change: &str
     assert!(!file.exists());
     let repeated = shown(&a.on_a_terminal(&args, &both));
     assert!(repeated.contains(done), "{repeated}");
+    let confirm = repeated.contains("recovery-kit --confirm");
+    assert_eq!(confirm, change != "rotate-keys", "{repeated}");
     assert_eq!(file.exists(), change == "replace-recovery-key");
     a.with_password(&["sync"], "");
     assert_eq!(titles(&a), [TITLE]);
@@ -4435,9 +4437,8 @@ fn told_about_the_recovery_key(database_url: Option<String>, waiting: &str, term
 
     let rotate = ["--password-stdin", "account", "rotate-keys"];
     let told = match waiting {
-        "revoke" => "run `obsidian account recovery-kit` here to see the new one",
         "rotate-keys" => "Another device replaced the Recovery Key",
-        _ => "The new one was never shown: run `obsidian account replace-recovery-key`",
+        _ => "run `obsidian account recovery-kit` here to see the new one",
     };
     let finished = match terminal {
         true => a.on_a_terminal(&rotate, &both),
@@ -6981,6 +6982,71 @@ fn replace_recovery_key(home: &Home) -> String {
     read_kit(&file)["recovery_key"].as_str().unwrap().to_owned()
 }
 
+#[test]
+fn a_waiting_recovery_key_is_confirmed_only_while_it_is_the_current_one() {
+    let server = Server::start(None);
+    let (a, b, _, _) = linked_pair(&server);
+    let file = a.root.join("shown-kit.txt");
+    let show = [
+        "account",
+        "recovery-kit",
+        "--kit-file",
+        file.to_str().unwrap(),
+    ];
+    let show = [&["--json", "--password-stdin"][..], &show].concat();
+    let confirm = ["--password-stdin", "account", "recovery-kit", "--confirm"];
+    let typed = |key: &str| format!("{PASSWORD}\n{key}\n");
+    let refused = |home: &Home, args: &[&str], input: &str| {
+        let output = home.run(args, input);
+        assert!(!output.status.success(), "{}", shown(&output));
+        assert!(!shown(&output).contains("Confirmed"), "{}", shown(&output));
+        shown(&output)
+    };
+    let password = format!("{PASSWORD}\n");
+    let elsewhere = "another device set the current Recovery Key";
+
+    let ours = replace_recovery_key(&a);
+    let current: serde_json::Value = serde_json::from_str(&a.ok(&show, &password)).unwrap();
+    assert_eq!(current["checked"], true, "{current}");
+    assert_eq!(read_kit(&file)["recovery_key"], ours.as_str());
+
+    let missing = b.root.join("missing-directory/kit.txt");
+    kit_file_refusal(&b, "replace-recovery-key", &missing, "recovery-kit");
+    let saved = b.ok(&show, &password);
+    assert!(saved.contains("checked"), "{saved}");
+    let theirs = read_kit(&file)["recovery_key"].as_str().unwrap().to_owned();
+    let told = refused(&a, &confirm, &typed(&ours));
+    assert!(told.contains("not confirmed: "), "{told}");
+    assert!(told.contains(elsewhere), "{told}");
+    let told = refused(&a, &show, &password);
+    assert!(told.contains(elsewhere) && !file.exists(), "{told}");
+
+    execute(&server, "DELETE FROM rate_windows", &[]);
+    let removed = device_id(&b);
+    let revoke = ["--password-stdin", "device", "revoke", &removed];
+    let told = shown(&a.run(&revoke, &password));
+    assert!(told.contains("revoked device"), "{told}");
+    let told = refused(&b, &confirm, &typed(&theirs));
+    assert!(told.contains("not confirmed: "), "{told}");
+    assert!(told.contains("this kit is out of date"), "{told}");
+    let kept: serde_json::Value = serde_json::from_str(&b.ok(&show, &password)).unwrap();
+    assert_eq!(kept["checked"], false, "{kept}");
+    assert_eq!(read_kit(&file)["recovery_key"], theirs.as_str());
+
+    let ours = replace_recovery_key(&a);
+    drop(server);
+    let unchecked = "Could not check whether another device has replaced this Recovery Key";
+    let kept = a.ok(&show[1..], &password);
+    assert!(kept.contains(unchecked), "{kept}");
+    assert_eq!(read_kit(&file)["recovery_key"], ours.as_str());
+    let kept = a.ok(&confirm, &typed(&ours));
+    assert!(kept.contains("on this device only"), "{kept}");
+    assert!(kept.contains(unchecked), "{kept}");
+    let told = refused(&a, &show, &password);
+    assert!(told.contains("already confirmed"), "{told}");
+    assert!(told.contains(unchecked), "{told}");
+}
+
 fn retry_signup_after_lost_registration(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/auth/opaque/register/finish");
     let server = Server::behind(&proxy.url, database_url);
@@ -7037,7 +7103,7 @@ fn refused_rotation(home: &Home, recovery_key: &str) {
     assert!(!refused.status.success());
 }
 
-fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
+fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path, repeat: &str) {
     let output = home.run(
         &[
             "--password-stdin",
@@ -7051,7 +7117,7 @@ fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(&format!("run `obsidian account {command}`")),
+        stderr.contains(&format!("run `obsidian account {repeat}`")),
         "{stderr}"
     );
     assert!(!stderr.contains("S1-"));
@@ -7192,7 +7258,12 @@ fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix(
 
     let home = Home::new();
     home.init();
-    kit_file_refusal(&home, "replace-recovery-key", &missing);
+    kit_file_refusal(
+        &home,
+        "replace-recovery-key",
+        &missing,
+        "replace-recovery-key",
+    );
     let kit_file = home.root.join("kit.txt");
     home.ok(
         &[
@@ -7212,7 +7283,7 @@ fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix(
         .trim();
     assert_eq!(rotate_keys(&home, recovery_key)["synced"], false);
 
-    kit_file_refusal(&home, "rotate-secret-key", &missing);
+    kit_file_refusal(&home, "rotate-secret-key", &missing, "rotate-secret-key");
 }
 
 fn linked_recovery_key_replacement(server: &Server) {
@@ -7259,6 +7330,10 @@ fn linked_recovery_key_replacement(server: &Server) {
     let c = signed_in(server, &account, PASSWORD, &secret_key);
     assert_eq!(titles(&c), titles(&a));
     refused_rotation(&c, &first);
+
+    assert!(!a.confirm_kit(&first).status.success());
+    assert!(a.confirm_kit(&synced).status.success());
+    assert!(!a.confirm_kit(&synced).status.success());
 }
 
 #[test]
