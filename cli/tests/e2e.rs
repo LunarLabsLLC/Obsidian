@@ -4336,6 +4336,7 @@ fn key_change_repeated(database_url: Option<String>, at_once: bool, change: &str
     assert!(!file.exists());
     let repeated = shown(&a.on_a_terminal(&args, &both));
     assert!(repeated.contains(done), "{repeated}");
+    assert!(repeated.contains("prepared earlier"), "{repeated}");
     let confirm = repeated.contains("recovery-kit --confirm");
     assert_eq!(confirm, change != "rotate-keys", "{repeated}");
     assert_eq!(file.exists(), change == "replace-recovery-key");
@@ -6939,6 +6940,7 @@ fn a_waiting_recovery_key_is_confirmed_only_while_it_is_the_current_one() {
     let revoke = ["--password-stdin", "device", "revoke", &removed];
     let told = shown(&a.run(&revoke, &password));
     assert!(told.contains("revoked device"), "{told}");
+    assert!(!told.contains("prepared earlier"), "{told}");
     let told = refused(&b, &confirm, &typed(&theirs));
     assert!(told.contains("not confirmed: "), "{told}");
     assert!(told.contains("this kit is out of date"), "{told}");

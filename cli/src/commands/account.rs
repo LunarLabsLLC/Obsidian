@@ -236,6 +236,8 @@ const KEY_NEVER_SHOWN: &str = " The Recovery Key was replaced too, and the old o
 
 const NEW_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obsidian account recovery-kit --confirm`; until then `obsidian account recovery-kit` shows it again.\n";
 
+const FINISHED_EARLIER: &str = "This finished a key change that was prepared earlier, so an older copy of this vault file may hold the current keys. If someone may have such a copy, run `obsidian account replace-recovery-key` once more to make its keys out of date.\n";
+
 pub const ROTATE_KEYS: &str = "obsidian account rotate-keys";
 const REPLACE_RECOVERY_KEY: &str = "obsidian account replace-recovery-key";
 const RECOVERY_KIT: &str = "obsidian account recovery-kit";
@@ -384,6 +386,9 @@ fn rotate_on_server(
         None => super::server::linked(store)?,
     };
     let before = recovery_id(store);
+    let prepared = store
+        .pending_linked_epoch()?
+        .map(|pending| pending.device());
     let mut session = over(&http);
     let change = KeyChange {
         credential,
@@ -393,7 +398,13 @@ fn rotate_on_server(
         ticket: None,
     };
     let why = match session.change_account_keys(&mut client, store, &change) {
-        Ok(()) => return after_rotation(store),
+        Ok(()) => {
+            let mut report = after_rotation(store)?;
+            if prepared == Some(store.device_id()) {
+                report.text.push_str(FINISHED_EARLIER);
+            }
+            return Ok(report);
+        }
         Err(SessionError::Sync(SyncError::AlreadyRemoved)) => {
             let why = "that device was already removed from this account";
             CliError::Invalid(match store.recovery_key_set_elsewhere() {
