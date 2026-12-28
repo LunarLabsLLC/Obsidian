@@ -430,6 +430,7 @@ pub(super) fn sign_up(
                         error => error,
                     }
                 })?;
+            store.settle_device_labels(obsidian.device_name().as_deref(), true)?;
         }
         sync_session.push(&mut client, store).map_err(|error| {
             sync_session
@@ -542,7 +543,7 @@ pub(super) fn sign_in(
                     .unwrap_or_else(|| error.into())
             })?;
         let anchor = obsidian.bound_anchor();
-        let installed = verified.install(
+        let mut installed = verified.install(
             &obsidian.path,
             Protection::Account(
                 AccountCredential {
@@ -553,6 +554,7 @@ pub(super) fn sign_in(
             ),
             anchor,
         )?;
+        let _ = installed.settle_device_labels(obsidian.device_name().as_deref(), true);
         Ok(Session::new(installed, None))
     })?;
     Ok(server)

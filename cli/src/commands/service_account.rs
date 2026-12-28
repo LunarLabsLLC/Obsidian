@@ -731,7 +731,7 @@ pub fn revoke(
         .partition(|live| keep.contains(&live.grant.token_id()));
     let finish = || -> Result<_, CliError> {
         let (mut client, http) = linked(&store)?;
-        Session::new(&http).sync_unless_maintenance(&mut client, &mut store)?;
+        Session::new(&http).sync_unless_maintenance(&mut client, &mut store, None)?;
         if revoked.grant.token_id() != token_id
             || !std::iter::once(&revoked.grant)
                 .chain(kept.iter().chain(&others).map(|live| &live.grant))

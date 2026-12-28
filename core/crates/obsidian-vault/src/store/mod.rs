@@ -77,6 +77,7 @@ use crate::registry::{
     Entry as RegistryEntry, EntryKind, Hash, RecoveryInfo, Registry, Signer, Via,
 };
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
+pub use crate::store::device_label::DeviceNaming;
 pub(crate) use crate::store::device_label::LabelUse;
 use crate::store::device_label::labels_to_drop;
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};

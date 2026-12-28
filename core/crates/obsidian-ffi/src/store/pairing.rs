@@ -142,7 +142,7 @@ pub fn pairing_accept(
         let paired = offer.run(transport.as_ref(), |join, session| {
             join.finish(session, clock)
         })?;
-        let store = paired.pairing.install(
+        let mut store = paired.pairing.install(
             &destination.path,
             Protection::Account(
                 AccountCredential {
@@ -157,6 +157,7 @@ pub fn pairing_accept(
             store.discard();
             return Err(ObsidianError::PairingUsed);
         }
+        let _ = store.settle_device_labels(destination.device_name().as_deref(), true);
         Ok(Session::new(store, None))
     })
 }

@@ -57,15 +57,15 @@ pub use share_link::{
     ShareLink, is_shareable, shared_copy,
 };
 pub use store::{
-    AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, EmergencyRelease,
-    ForgottenOwner, FreshnessAnchor, ImportEntry, ImportTarget, MAX_EMERGENCY_PINS, MAX_ORG_PINS,
-    MAX_RESEAL_ATTEMPTS, MAX_SERVICE_PIN_LEN, Monotonic, OrgRecoveryKeyTrust, OrgTrustError,
-    OrgView, OwnerHandover, OwnerRestart, PendingEpoch, PendingIdentity, PreparedVault, Protection,
-    RecoverySetter, ReleasedVault, ResealPlan, ResealSwap, RestartedOwner, Rotation,
-    RotationPassword, RotationRecovery, SavedOrg, ServicePin, ServiceReader, SignInBehind,
-    SignInIdentity, SignInReplaced, StagedVault, SyncRecord, SyncRecordState, SyncScope,
-    SyncSigner, SyncState, UnansweredPush, Unlock, UnlockMethods, VaultStore,
-    sign_in_identity_device, sign_in_identity_epoch,
+    AccountCredential, AnchorStamp, AnchorWarning, ByteStore, Clock, DeviceNaming,
+    EmergencyRelease, ForgottenOwner, FreshnessAnchor, ImportEntry, ImportTarget,
+    MAX_EMERGENCY_PINS, MAX_ORG_PINS, MAX_RESEAL_ATTEMPTS, MAX_SERVICE_PIN_LEN, Monotonic,
+    OrgRecoveryKeyTrust, OrgTrustError, OrgView, OwnerHandover, OwnerRestart, PendingEpoch,
+    PendingIdentity, PreparedVault, Protection, RecoverySetter, ReleasedVault, ResealPlan,
+    ResealSwap, RestartedOwner, Rotation, RotationPassword, RotationRecovery, SavedOrg, ServicePin,
+    ServiceReader, SignInBehind, SignInIdentity, SignInReplaced, StagedVault, SyncRecord,
+    SyncRecordState, SyncScope, SyncSigner, SyncState, UnansweredPush, Unlock, UnlockMethods,
+    VaultStore, sign_in_identity_device, sign_in_identity_epoch,
 };
 pub use store::{BreachConsent, BreachScan, BreachSchedule};
 

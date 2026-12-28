@@ -374,6 +374,7 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
+        system_name: Option<&str>,
     ) -> Result<SyncOutcome, SessionError> {
         let status = self.maintenance_status(client);
         self.pull(client, store)?;
@@ -384,6 +385,7 @@ impl<T: Transport> Session<T> {
             });
         }
         let settled = self.receive_service_writes(client, store)?;
+        store.settle_device_labels(system_name, false)?;
         match self.push(client, store) {
             Ok(()) => {
                 self.settle_service_writes(client, store, &settled)?;

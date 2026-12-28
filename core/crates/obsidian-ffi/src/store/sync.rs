@@ -307,6 +307,7 @@ impl ObsidianStore {
                     client.register(invite.map(|invite| invite.bytes().to_vec()), stamp()?)?;
                 let response = self.send_sync(transport.as_ref(), (&request).into())?;
                 client.accept_registration(store, &request, response.body_for(&[200, 201])?)?;
+                store.settle_device_labels(self.device_name().as_deref(), true)?;
             }
             self.run_sync(store, &mut client, transport.as_ref())
         })
@@ -423,7 +424,8 @@ impl ObsidianStore {
             transport,
             failure: None,
         });
-        exchange(&mut session, client, store)
+        let system_name = self.device_name().clone();
+        exchange(&mut session, client, store, system_name.as_deref())
             .map_err(|error| wire_error(error, session.transport.failure.take()))
     }
 }
@@ -432,6 +434,7 @@ fn exchange(
     session: &mut SyncSession<LinkedWire<'_>>,
     client: &mut Client,
     store: &mut VaultStore,
+    system_name: Option<&str>,
 ) -> Result<SyncNowOutcome, SessionError> {
     let status = session.maintenance_status(client);
     if !status.as_ref().is_ok_and(|status| !status.enabled) {
@@ -450,6 +453,7 @@ fn exchange(
     }
     session.pull(client, store)?;
     if !maintenance {
+        store.settle_device_labels(system_name, false)?;
         if !session.push_pending(client, store)? {
             return Ok(SyncNowOutcome::Synced);
         }

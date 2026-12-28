@@ -42,6 +42,7 @@ struct ClientWire {
     older: AtomicBool,
     grants: Mutex<BTreeMap<String, Grant>>,
     log: Mutex<Vec<(String, bool)>>,
+    sent: Mutex<Vec<u8>>,
     loses_reply: Mutex<AfterReply>,
 }
 
@@ -57,6 +58,7 @@ impl ClientWire {
             older: AtomicBool::new(false),
             grants: Mutex::default(),
             log: Mutex::default(),
+            sent: Mutex::default(),
             loses_reply: Mutex::new(Box::new(|_| false)),
         })
     }
@@ -147,6 +149,9 @@ impl SyncTransport for ClientWire {
             .lock()
             .unwrap()
             .push((path.clone(), request.ticket.is_some()));
+        let mut sent = self.sent.lock().unwrap();
+        sent.extend(path.bytes().chain(request.body.iter().copied()));
+        drop(sent);
         let asks = path == KEYS_AT_ONCE && request.body.is_empty();
         let mut headers = Vec::new();
         if !request.body.is_empty() {

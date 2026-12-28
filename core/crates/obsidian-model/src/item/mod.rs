@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use crate::codec::{self, MapWriter, Reader, Unknown};
 use crate::{ID_LEN, ModelError, is_valid_display_text};
 
-pub use field::{Field, MAX_LINE_LEN, MAX_MULTILINE_LEN, is_date};
+pub use field::{Field, MAX_LINE_LEN, MAX_MULTILINE_LEN, date_of, is_date};
 pub use kind::{FieldKind, ItemKind};
 pub use template::{MAX_TEMPLATE_FIELDS, TEMPLATE_VERSION, Template, TemplateField};
 

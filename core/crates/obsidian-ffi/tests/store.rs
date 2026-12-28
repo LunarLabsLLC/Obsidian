@@ -5294,3 +5294,18 @@ fn a_change_after_a_lost_answer_survives_an_edit_on_another_device() {
     local.sync_now(relay.transport()).unwrap();
     assert_eq!(local.item(vault, item).unwrap().summary.title, "first");
 }
+
+#[test]
+fn turning_sync_on_names_and_dates_the_first_device() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("linked.sqlite");
+    store.use_device_name("Kestrel phone".to_owned());
+    create(&store, master_protection());
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+        .unwrap();
+    let listed = store.devices().unwrap();
+    assert_eq!(listed[0].name.as_deref(), Some("Kestrel phone"));
+    assert!(listed[0].added_on.is_some());
+}

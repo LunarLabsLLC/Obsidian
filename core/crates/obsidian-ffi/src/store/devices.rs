@@ -32,6 +32,10 @@ pub struct DeviceView {
 
 #[uniffi::export]
 impl ObsidianStore {
+    pub fn use_device_name(&self, name: String) {
+        *self.device_name() = Some(name);
+    }
+
     pub fn devices(&self) -> Result<Vec<DeviceView>, ObsidianError> {
         self.with(|session| {
             let this = session.store.device_id();
