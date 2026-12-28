@@ -7003,8 +7003,11 @@ fn replace_recovery_key(home: &Home) -> String {
     read_kit(&file)["recovery_key"].as_str().unwrap().to_owned()
 }
 
-fn retry_signup_after_lost_registration(database_url: Option<String>) {
-    let proxy = CommitDrop::start("/v1/auth/opaque/register/finish");
+const PASSWORD_REGISTRATION: &str = "/v1/auth/opaque/register/finish";
+const ACCOUNT_REGISTRATION: &str = "/v1/accounts";
+
+fn retry_signup_after_lost_registration(lost: &'static str, database_url: Option<String>) {
+    let proxy = CommitDrop::start(lost);
     let server = Server::behind(&proxy.url, database_url);
     proxy.front(&server);
     for replace_key in [false, true] {
@@ -7016,6 +7019,10 @@ fn retry_signup_after_lost_registration(database_url: Option<String>) {
         assert!(!home.run(&signup, &input).status.success());
         assert_eq!(proxy.seen.load(Ordering::SeqCst), 1);
         proxy.pass();
+        if lost == ACCOUNT_REGISTRATION {
+            let this = &devices(&home)[0];
+            assert!(this["name"].is_string() && this["added_on"].is_string());
+        }
 
         if replace_key {
             replace_recovery_key(&home);
@@ -7041,13 +7048,17 @@ fn retry_signup_after_lost_registration(database_url: Option<String>) {
 
 #[test]
 fn retry_signup_after_lost_registration_on_sqlite() {
-    retry_signup_after_lost_registration(None);
+    for lost in [PASSWORD_REGISTRATION, ACCOUNT_REGISTRATION] {
+        retry_signup_after_lost_registration(lost, None);
+    }
 }
 
 #[test]
 fn retry_signup_after_lost_registration_on_postgres() {
-    if let Some(database_url) = postgres_url() {
-        retry_signup_after_lost_registration(Some(database_url));
+    for lost in [PASSWORD_REGISTRATION, ACCOUNT_REGISTRATION] {
+        if let Some(database_url) = postgres_url() {
+            retry_signup_after_lost_registration(lost, Some(database_url));
+        }
     }
 }
 

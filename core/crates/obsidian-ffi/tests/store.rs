@@ -5297,6 +5297,8 @@ fn a_change_after_a_lost_answer_survives_an_edit_on_another_device() {
 
 #[test]
 fn turning_sync_on_names_the_first_device_and_dates_it_where_it_is() {
+    use obsidian_ffi::{SyncRequest, SyncTransportError};
+
     let dated = |offset: i32| {
         let directory = TempDir::new();
         let relay = Relay::new();
@@ -5311,12 +5313,26 @@ fn turning_sync_on_names_the_first_device_and_dates_it_where_it_is() {
             );
         }
         create(&store, master_protection());
+        let label = || {
+            let device = store.devices().unwrap().remove(0);
+            assert_eq!(device.name.as_deref(), Some("Kestrel phone"));
+            device.added_on.unwrap()
+        };
+        let wire = relay.transport();
+        let unregistered = Arc::new(SyncCallback(move |request: SyncRequest| {
+            if request.url.ends_with("/v1/accounts") {
+                return Err(SyncTransportError::Failed);
+            }
+            wire.send(request)
+        }));
+        let refused = store.turn_on_sync(SYNC_SERVER.to_owned(), None, unregistered);
+        assert_eq!(refused.err(), Some(ObsidianError::SyncTransport));
+        let named = label();
         store
             .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
             .unwrap();
-        let listed = store.devices().unwrap();
-        assert_eq!(listed[0].name.as_deref(), Some("Kestrel phone"));
-        listed[0].added_on.clone().unwrap()
+        assert_eq!(label(), named);
+        named
     };
     let now = || {
         let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap();

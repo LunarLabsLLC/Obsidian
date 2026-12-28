@@ -152,6 +152,9 @@ fn devices_name_themselves_after_a_pull(h: &Harness) {
     let all = names.map(|name| Some(name.to_owned()));
     for device in [&a, &b, &c] {
         assert_eq!(shown(device), all);
+        for id in first {
+            assert_eq!(device.store.device_label(id).added_on, None);
+        }
     }
 
     revoke(&mut session, &mut a, first[2]);
