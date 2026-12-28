@@ -13,7 +13,7 @@ pub fn whole_registry<E: From<SyncError>>(
         let full = page.len() == MAX_REGISTRY_BATCH_ENTRIES;
         bytes += page.iter().map(|entry| entry.len() as u64).sum::<u64>();
         entries.extend(page);
-        if entries.len() > MAX_REGISTRY_ENTRIES || bytes > MAX_REGISTRY_BYTES {
+        if entries.len() > 2 * MAX_REGISTRY_ENTRIES || bytes > 2 * MAX_REGISTRY_BYTES {
             return Err(SyncError::TooLarge.into());
         }
         if !full {

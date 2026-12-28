@@ -1,5 +1,5 @@
 use obsidian_sync::{MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, whole_registry};
-use obsidian_vault::MAX_REGISTRY_ENTRIES;
+use obsidian_vault::{MAX_REGISTRY_BYTES, MAX_REGISTRY_ENTRIES};
 
 type Whole = Result<Vec<Vec<u8>>, SyncError>;
 
@@ -44,24 +44,35 @@ fn every_page_of_a_registry_is_read_in_order() {
 }
 
 #[test]
-fn reading_stops_at_the_most_entries_an_account_may_have() {
-    let (entries, _) = read(MAX_REGISTRY_ENTRIES);
-    assert_eq!(entries.unwrap().len(), MAX_REGISTRY_ENTRIES);
+fn a_registry_that_removals_took_past_the_limits_is_read() {
+    let held = MAX_REGISTRY_ENTRIES + 600;
+    assert_eq!(read(held).0.unwrap().len(), held);
 
-    let (refused, pages) = read(usize::MAX);
-    assert_eq!(refused, Err(SyncError::TooLarge));
-    assert_eq!(pages.len(), MAX_REGISTRY_ENTRIES / PAGE + 1);
+    let mut sizes = [PAGE, PAGE, PAGE - 1].into_iter();
+    let entries: Whole = whole_registry(|_| page(vec![vec![0; 8_000]; sizes.next().unwrap()]));
+    let bytes: usize = entries.unwrap().iter().map(Vec::len).sum();
+    assert!(bytes as u64 > MAX_REGISTRY_BYTES);
 }
 
 #[test]
-fn reading_stops_at_the_most_bytes_an_account_may_have() {
+fn reading_stops_at_twice_the_entries_a_server_accepts() {
+    let most = 2 * MAX_REGISTRY_ENTRIES;
+    assert_eq!(read(most).0.unwrap().len(), most);
+
+    let (refused, pages) = read(usize::MAX);
+    assert_eq!(refused, Err(SyncError::TooLarge));
+    assert_eq!(pages.len(), most / PAGE + 1);
+}
+
+#[test]
+fn reading_stops_at_twice_the_bytes_a_server_accepts() {
     let mut pages = 0;
     let refused = whole_registry(|_| {
         pages += 1;
         page(vec![vec![0; 8_000]; PAGE])
     });
     assert_eq!(refused, Err(SyncError::TooLarge));
-    assert_eq!(pages, 3);
+    assert_eq!(pages, 5);
 }
 
 #[test]
