@@ -37,6 +37,7 @@ fun inertActions(
     reveal: (String) -> Unit = {},
     copy: (String, String, ItemSummary) -> Unit = { _, _, _ -> },
     copyPassword: (ItemSummary) -> Unit = {},
+    lock: () -> Unit = {},
 ) = VaultActions(
     password = {},
     repeat = {},
@@ -83,7 +84,7 @@ fun inertActions(
     leaveDeviceUnlock = {},
     turnOnDeviceUnlock = {},
     turnOffDeviceUnlock = {},
-    lock = {},
+    lock = lock,
     openBackup = openBackup,
     leaveBackup = leaveBackup,
     makeBackup = makeBackup,
