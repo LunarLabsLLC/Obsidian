@@ -250,7 +250,7 @@ enum TypeStyle: CaseIterable {
     case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret
     case stepTitle, flowBody, action, quietAction, fieldLabel, support, receiptTitle, keyText, lastFour
     case tagline, linkAction, listTitle, listOrder, rowTitle, rowDetail, itemTitle, itemPlace, valueLabel, value
-    case dots, generatedDots, note, pageTitle, sectionTitle, backLink, windowTitle, settingTitle
+    case address, dots, generatedDots, note, pageTitle, sectionTitle, backLink, windowTitle, settingTitle
 
     var spec: (size: CGFloat, weight: Font.Weight, tracking: CGFloat, mono: Bool, relative: Font.TextStyle) {
         switch self {
@@ -272,6 +272,7 @@ enum TypeStyle: CaseIterable {
         case .support: return (14, .regular, -0.017, false, .subheadline)
         case .receiptTitle: return (17, .bold, -0.014, false, .body)
         case .generatedDots: return (12.6, .medium, 0.35, false, .body)
+        case .address: return (17, .medium, 0, true, .body)
         case .keyText: return (15, .medium, 0, true, .subheadline)
         case .lastFour: return (28, .semibold, 0.393, true, .title)
         case .tagline: return (18, .regular, -0.013, false, .body)

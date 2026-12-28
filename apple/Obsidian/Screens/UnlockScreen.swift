@@ -61,7 +61,7 @@ struct UnlockScreen: View {
     private var stage: some View {
         #if os(iOS)
         Stage(
-            tagline: "This device only",
+            tagline: model.linkedServerName ?? "This device only",
             padlock: (phone: 104, wide: landscapePhone ? 96 : 104),
             wordmark: (phone: 168, wide: 168),
             gap: (phone: Space.x20, wide: Space.x20),
@@ -79,7 +79,7 @@ struct UnlockScreen: View {
         }
         #else
         Stage(
-            tagline: "This device only",
+            tagline: model.linkedServerName ?? "This device only",
             padlock: (phone: 112, wide: 112),
             wordmark: (phone: 184, wide: 184),
             gap: (phone: Space.x20, wide: Space.x20),
