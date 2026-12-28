@@ -137,6 +137,7 @@ fn hostile_and_long_names_are_cleaned_when_written_and_when_read() {
         ("Pho\u{206A}n\u{206F}e", "Phone"),
         ("\u{FFF9}Pho\u{FFFA}ne\u{FFFB}", "Phone"),
         ("\u{2800} Pho\u{2800}ne \u{2800}", "Phone"),
+        ("❤\u{FE0F}", "❤\u{FE0F}"),
     ] {
         store.set_device_label(this, &label(given, "")).unwrap();
         assert_eq!(store.device_label(this), label(kept, ""), "{given:?}");
@@ -148,6 +149,9 @@ fn hostile_and_long_names_are_cleaned_when_written_and_when_read() {
         label(" ", ""),
         label("\u{202e}\u{200b}", ""),
         label("\u{2800}\u{E0061}\u{206A}\u{FFF9}", ""),
+        label("\u{FE0F}", ""),
+        label("\u{FE0F}\u{200D}\u{FE0E} \u{180B}", ""),
+        label("\u{E0100}\u{17B4}\u{1D173}", ""),
         label("\n", "2026-12-27"),
         label("Phone", "2026-02-30"),
         label("Phone", "27.12.2026"),
@@ -165,6 +169,7 @@ fn hostile_and_long_names_are_cleaned_when_written_and_when_read() {
         ("2026-13-01 Phone", label("Phone", "")),
         ("2026-12-27", label("", "2026-12-27")),
         ("- \u{202e}", label("", "")),
+        ("2026-12-27 \u{FE0F}", label("", "2026-12-27")),
     ] {
         plant(&mut store, this, planted);
         assert_eq!(store.device_label(this), read, "{planted:?}");

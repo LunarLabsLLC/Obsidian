@@ -1,5 +1,6 @@
 use data_encoding::HEXLOWER;
 use obsidian_model::{cleaned_display_text, is_date};
+use obsidian_otp::is_invisible;
 
 use crate::{DeviceId, VaultError};
 
@@ -38,6 +39,23 @@ fn cleaned_name(name: &str) -> Option<String> {
         })
         .collect();
     cleaned_display_text(&visible, MAX_DEVICE_NAME_LEN)
+        .filter(|name| !name.chars().all(looks_blank))
+}
+
+fn looks_blank(symbol: char) -> bool {
+    symbol.is_whitespace()
+        || is_invisible(symbol)
+        || matches!(
+            symbol,
+            '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
+                | '\u{FE00}'..='\u{FE0F}'
+                | '\u{FFF0}'..='\u{FFF8}'
+                | '\u{1BCA0}'..='\u{1BCA3}'
+                | '\u{1D159}'
+                | '\u{1D173}'..='\u{1D17A}'
+                | '\u{E0080}'..='\u{E0FFF}'
+        )
 }
 
 impl DeviceLabel {
