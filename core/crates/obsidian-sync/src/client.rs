@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use obsidian_vault::{ID_LEN, SyncScope, SyncSigner, SyncState, VaultId, VaultStore};
+use obsidian_vault::{
+    ID_LEN, SyncScope, SyncSigner, SyncState, UnansweredPush, VaultId, VaultStore,
+};
 use percent_encoding::utf8_percent_encode;
 
 use crate::{
@@ -168,6 +170,10 @@ pub struct VaultPush {
 impl VaultPush {
     pub fn request(&self) -> Option<&ClientRequest> {
         self.request.as_ref()
+    }
+
+    pub(crate) fn repeatable(&self) -> Option<(&[u8], &[WireRecord])> {
+        (!self.first_upload).then_some((&self.commit, &self.records))
     }
 
     pub fn chunk_count(&self) -> usize {
@@ -342,12 +348,45 @@ impl Client {
             records.retain(|record| baseline.get(&record.item) != Some(record));
             candidate.receive_vault(vault, std::slice::from_ref(&commit), records.clone())?;
         }
+        let history = if first_upload {
+            signer.first_upload_history(vault, &commit)?
+        } else {
+            Vec::new()
+        };
+        self.write_vault(
+            signer,
+            vault,
+            (commit, records, history),
+            first_upload,
+            stamp,
+        )
+    }
+
+    pub fn repeat_push(
+        &self,
+        signer: &SyncSigner<'_>,
+        vault: VaultId,
+        push: UnansweredPush,
+        stamp: RequestStamp,
+    ) -> Result<VaultPush, SyncError> {
+        let UnansweredPush {
+            commit, records, ..
+        } = push;
+        let mut candidate = self.state.clone();
+        candidate.receive_vault(vault, std::slice::from_ref(&commit), records.clone())?;
+        self.write_vault(signer, vault, (commit, records, Vec::new()), false, stamp)
+    }
+
+    fn write_vault(
+        &self,
+        signer: &SyncSigner<'_>,
+        vault: VaultId,
+        (commit, records, history): (Vec<u8>, Vec<WireRecord>, Vec<Vec<u8>>),
+        first_upload: bool,
+        stamp: RequestStamp,
+    ) -> Result<VaultPush, SyncError> {
         let payload = CommitWriteRequest {
-            history: if first_upload {
-                signer.first_upload_history(vault, &commit)?
-            } else {
-                Vec::new()
-            },
+            history,
             commit,
             records,
             upload: None,
@@ -379,8 +418,8 @@ impl Client {
             sent: 0,
             upload: None,
             first_upload,
-            base,
-            registry,
+            base: self.state.vault_head(vault),
+            registry: self.state.registry_head(),
         })
     }
 

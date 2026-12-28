@@ -1,0 +1,584 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use super::crossing_changes::{everything, second_vault};
+use super::epochs::{reopen, rotate_keys};
+use super::kept_originals::{Check, LATER, Step, delete, on_both, title};
+use super::*;
+use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_sync::{
+    CommitWriteRequest, MAX_COMMIT_REQUEST_LEN, UploadCreateResponse, latest_landing_secs,
+};
+use obsidian_vault::{CounterDrift, UnansweredPush};
+
+type Pushes = Rc<RefCell<Vec<HttpRequest>>>;
+
+fn is_push(request: &HttpRequest) -> bool {
+    request.method == HttpMethod::Post && request.url.ends_with("/commits")
+}
+
+fn commit(request: &HttpRequest) -> Vec<u8> {
+    let body = CommitWriteRequest::from_cbor(&request.body).unwrap();
+    body.commit
+}
+
+fn answer_pushes(session: &mut Session<Wire<'_>>, status: u16, body: &[u8]) -> Pushes {
+    let pushes = Pushes::default();
+    let seen = Rc::clone(&pushes);
+    let body = body.to_vec();
+    session.transport.intercept = Some(Box::new(move |request| {
+        is_push(request).then(|| {
+            seen.borrow_mut().push(request.clone());
+            HttpResponse {
+                status,
+                body: body.clone(),
+            }
+        })
+    }));
+    pushes
+}
+
+fn refusal(status: u16, code: &Option<SyncErrorCode>) -> Result<(), SessionError> {
+    let code = code.clone();
+    Err(SessionError::Refused { status, code })
+}
+
+pub fn hold_push(session: &mut Session<Wire<'_>>, device: &mut Device) -> HttpRequest {
+    let pushes = answer_pushes(session, 504, &[]);
+    assert_eq!(sync(session, device), refusal(504, &None));
+    session.transport.intercept = None;
+    let [held] = pushes.take().try_into().unwrap();
+    held
+}
+
+pub fn arrive(session: &mut Session<Wire<'_>>, device: &Device, held: &HttpRequest) -> u16 {
+    let (_, header) = held
+        .headers
+        .iter()
+        .find(|(n, _)| *n == PROOF_HEADER)
+        .unwrap();
+    let signed_by = RequestProof::from_header(header).unwrap().device();
+    if signed_by != device.store.device_id() {
+        let status = session.send(held.clone()).unwrap().status;
+        assert_eq!(status, 401);
+        return status;
+    }
+    session
+        .send(signed_again(&device.store, held))
+        .unwrap()
+        .status
+}
+
+fn titled(device: &Device, title: &str) -> Option<ItemId> {
+    let items = device.store.items(device.vault).unwrap();
+    let mut items = items.iter();
+    items
+        .find(|(_, record)| record.item().title() == title)
+        .map(|(item, _)| *item)
+}
+
+fn folder_named(device: &Device, name: &str) -> Option<ItemId> {
+    let folders = device.store.folders(device.vault).unwrap();
+    let mut folders = folders.iter();
+    folders
+        .find(|(_, folder)| folder.name() == name)
+        .map(|(folder, _)| *folder)
+}
+
+const OTHERS: [(&str, Step, Step, Check); 4] = [
+    (
+        "only another item changed later",
+        |device, item| rename(device, item, "sent"),
+        |device, _| {
+            add_entry(device, "another", "JBSWY3DPEHPK3PXP");
+        },
+        |device, item, case| {
+            assert_eq!(title(device, item), "sent", "{case}");
+            assert!(titled(device, "another").is_some(), "{case}");
+        },
+    ),
+    (
+        "new item deleted again",
+        |device, _| {
+            add_entry(device, "brief", "JBSWY3DPEHPK3PXP");
+        },
+        |device, _| delete(device, titled(device, "brief").unwrap()),
+        |device, _, case| assert_eq!(titled(device, "brief"), None, "{case}"),
+    ),
+    (
+        "a deletion",
+        |device, item| delete(device, item),
+        |device, _| {
+            add_entry(device, "another", "JBSWY3DPEHPK3PXP");
+        },
+        |device, item, case| assert!(device.store.item(device.vault, item).is_err(), "{case}"),
+    ),
+    (
+        "new folder deleted again",
+        |device, _| {
+            let vault = device.vault;
+            device.store.create_folder(vault, "Brief", None).unwrap();
+        },
+        |device, _| {
+            let brief = folder_named(device, "Brief").unwrap();
+            device.store.delete_folder(device.vault, brief).unwrap();
+        },
+        |device, _, case| assert_eq!(folder_named(device, "Brief"), None, "{case}"),
+    ),
+];
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Arrives {
+    BeforeThePull,
+    AfterThePull,
+    AfterALostRepeat,
+    AfterTheRepeat,
+}
+
+fn late_pushes_merge(h: &Harness, arrives: Arrives) {
+    for (reopened, peer) in [(true, false), (false, true)] {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let shared = folder(&a);
+        a.store.rename_vault(a.vault, "First").unwrap();
+        a.store.rename_folder(a.vault, shared, "First").unwrap();
+        let step = |device: &mut Device| {
+            if reopened {
+                reopen(device);
+            }
+        };
+        for (name, sent, later, check) in LATER.into_iter().chain(OTHERS) {
+            let context = format!("{name}, {arrives:?}, reopened {reopened}, peer {peer}");
+            let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+            sync(&mut session, &mut a).unwrap();
+            sync(&mut session, &mut b).unwrap();
+            sent(&mut a, item);
+            step(&mut a);
+            let held = hold_push(&mut session, &mut a);
+            step(&mut a);
+            later(&mut a, item);
+            step(&mut a);
+            if peer {
+                add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+            }
+            if arrives != Arrives::BeforeThePull {
+                session.pull(&mut a.client, &mut a.store).unwrap();
+                step(&mut a);
+            }
+            match arrives {
+                Arrives::BeforeThePull | Arrives::AfterThePull => {
+                    assert_eq!(arrive(&mut session, &a, &held), 200, "{context}");
+                }
+                Arrives::AfterALostRepeat => {
+                    let repeat = hold_push(&mut session, &mut a);
+                    step(&mut a);
+                    assert_eq!(commit(&repeat), commit(&held), "{context}");
+                    assert_eq!(arrive(&mut session, &a, &repeat), 200, "{context}");
+                    assert_ne!(arrive(&mut session, &a, &held), 200, "{context}");
+                }
+                Arrives::AfterTheRepeat => {}
+            }
+            if peer {
+                sync(&mut session, &mut b).unwrap();
+                add_entry(&mut b, "peer", "JBSWY3DPEHPK3PXP");
+                sync(&mut session, &mut b).unwrap();
+            }
+            assert_eq!(sync(&mut session, &mut a), Ok(()), "{context}");
+            if arrives == Arrives::AfterTheRepeat {
+                assert_ne!(arrive(&mut session, &a, &held), 200, "{context}");
+            }
+            step(&mut a);
+            assert_eq!(sync(&mut session, &mut a), Ok(()), "{context}");
+            sync(&mut session, &mut b).unwrap();
+            assert_eq!(everything(&a), everything(&b), "{context}");
+            check(&a, item, &context);
+        }
+    }
+}
+
+#[test]
+fn a_push_that_lands_before_the_next_pull_is_recognized() {
+    on_both(|h| late_pushes_merge(h, Arrives::BeforeThePull));
+}
+
+#[test]
+fn a_push_that_lands_after_a_pull_is_recognized() {
+    on_both(|h| late_pushes_merge(h, Arrives::AfterThePull));
+}
+
+#[test]
+fn a_push_that_lands_after_a_lost_repeat_is_recognized() {
+    on_both(|h| late_pushes_merge(h, Arrives::AfterALostRepeat));
+}
+
+#[test]
+fn a_push_that_arrives_after_its_repeat_changes_nothing() {
+    on_both(|h| late_pushes_merge(h, Arrives::AfterTheRepeat));
+}
+
+#[test]
+fn many_edits_without_a_connection_wait_behind_the_first_push() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+        let mut pushes = vec![hold_push(&mut session, &mut a)];
+        for round in 0..6 {
+            rename(&mut a, item, &format!("offline{round}"));
+            add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+            if round % 2 == 0 {
+                pushes.push(hold_push(&mut session, &mut a));
+                reopen(&mut a);
+            }
+        }
+        for repeat in &pushes {
+            assert_eq!(commit(repeat), commit(&pushes[0]));
+        }
+        assert_eq!(arrive(&mut session, &a, &pushes[2]), 200);
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(everything(&a), everything(&b));
+        assert_eq!(title(&b, item), "offline5");
+        assert_eq!(b.store.items(b.vault).unwrap().len(), 7);
+    });
+}
+
+fn long_notes(device: &mut Device, count: usize) -> Vec<ItemId> {
+    let vault = device.vault;
+    let add = |n| {
+        let mut item = Item::new(ItemKind::Login, &format!("note{n}")).unwrap();
+        let text = Field::text("Text", FieldKind::Multiline, &"x".repeat(32_000)).unwrap();
+        item.set_fields(vec![text]).unwrap();
+        device.store.add_item(vault, item).unwrap()
+    };
+    (0..count).map(add).collect()
+}
+
+fn answer_uploads(session: &mut Session<Wire<'_>>, start: u16) -> Pushes {
+    let requests = Pushes::default();
+    let seen = Rc::clone(&requests);
+    let created = UploadCreateResponse {
+        id: [7; 16],
+        expires_at: None,
+    };
+    let created = created.to_cbor();
+    session.transport.intercept = Some(Box::new(move |request| {
+        let push = is_push(request);
+        (push || request.url.contains("/uploads")).then(|| {
+            seen.borrow_mut().push(request.clone());
+            HttpResponse {
+                status: if push { 504 } else { start },
+                body: created.clone(),
+            }
+        })
+    }));
+    requests
+}
+
+#[test]
+fn a_push_sent_in_parts_is_repeated_in_parts() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _b) = two_devices(&h);
+    let notes = long_notes(&mut a, 75);
+    let mut sent = Vec::new();
+    for note in &notes[..3] {
+        let requests = answer_uploads(&mut session, 201);
+        assert_eq!(sync(&mut session, &mut a), refusal(504, &None));
+        let bodies = requests.take().into_iter().map(|request| request.body);
+        sent.push(bodies.collect::<Vec<_>>());
+        rename(&mut a, *note, "later");
+        reopen(&mut a);
+    }
+    assert!(sent[0].len() > 3);
+    assert_eq!(sent[0], sent[1]);
+    assert_eq!(sent[0], sent[2]);
+    let requests = answer_uploads(&mut session, 413);
+    assert_eq!(sync(&mut session, &mut a), refusal(413, &None));
+    assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+    assert_eq!(requests.borrow().len(), 1);
+}
+
+fn error_body(code: &Option<SyncErrorCode>) -> Vec<u8> {
+    let Some(error) = code.clone() else {
+        return Vec::new();
+    };
+    let body = SyncErrorBody {
+        error,
+        head: None,
+        retry_after: None,
+    };
+    body.to_cbor().unwrap()
+}
+
+fn sent_and_changed(h: &Harness) -> (Session<Wire<'_>>, [Device; 2], ItemId, HttpRequest) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    rename(&mut a, item, "sent");
+    let held = hold_push(&mut session, &mut a);
+    rename(&mut a, item, "later");
+    add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+    (session, [a, b], item, held)
+}
+
+fn assert_later(session: &mut Session<Wire<'_>>, [a, b]: &mut [Device; 2], item: ItemId) {
+    sync(session, a).unwrap();
+    sync(session, b).unwrap();
+    assert_eq!(everything(a), everything(b));
+    assert_eq!(title(b, item), "later");
+    assert!(titled(b, "more").is_some());
+}
+
+#[test]
+fn an_answer_that_settles_nothing_leads_to_the_same_push_again() {
+    for (status, code) in [
+        (401, Some(SyncErrorCode::Proof)),
+        (408, None),
+        (425, None),
+        (429, Some(SyncErrorCode::RateLimited)),
+        (500, None),
+        (502, None),
+        (503, Some(SyncErrorCode::Other("busy".to_owned()))),
+        (504, None),
+    ] {
+        let h = Harness::sqlite();
+        let (mut session, mut devices, item, held) = sent_and_changed(&h);
+        for _ in 0..2 {
+            let pushes = answer_pushes(&mut session, status, &error_body(&code));
+            let refused = sync(&mut session, &mut devices[0]);
+            assert_eq!(refused, refusal(status, &code));
+            assert_eq!(pushes.borrow().len(), 1, "{status}");
+            assert_eq!(commit(&pushes.borrow()[0]), commit(&held), "{status}");
+            reopen(&mut devices[0]);
+        }
+        session.transport.intercept = None;
+        assert_eq!(arrive(&mut session, &devices[0], &held), 200, "{status}");
+        assert_later(&mut session, &mut devices, item);
+    }
+}
+
+fn refusals() -> [(u16, Option<SyncErrorCode>); 6] {
+    [
+        (400, Some(SyncErrorCode::InvalidRequest)),
+        (403, Some(SyncErrorCode::Unsupported)),
+        (404, Some(SyncErrorCode::NotFound)),
+        (405, None),
+        (409, Some(SyncErrorCode::Conflict)),
+        (413, Some(SyncErrorCode::QuotaExceeded)),
+    ]
+}
+
+fn refuse_the_repeat(
+    session: &mut Session<Wire<'_>>,
+    device: &mut Device,
+    held: &HttpRequest,
+    (status, code): (u16, Option<SyncErrorCode>),
+) {
+    let pushes = answer_pushes(session, status, &error_body(&code));
+    assert_eq!(sync(session, device), refusal(status, &code));
+    assert_eq!(commit(&pushes.borrow()[0]), commit(held), "{status}");
+    reopen(device);
+    for _ in 0..2 {
+        assert_eq!(sync(session, device), Err(SessionError::Contended));
+        assert_eq!(pushes.borrow().len(), 1, "{status}");
+    }
+    session.transport.intercept = None;
+}
+
+#[test]
+fn a_push_whose_repeat_was_refused_is_still_recognized_when_it_arrives() {
+    for answer in refusals() {
+        let h = Harness::sqlite();
+        let (mut session, mut devices, item, held) = sent_and_changed(&h);
+        refuse_the_repeat(&mut session, &mut devices[0], &held, answer);
+        assert_eq!(arrive(&mut session, &devices[0], &held), 200);
+        assert_later(&mut session, &mut devices, item);
+    }
+}
+
+fn unanswered(device: &Device) -> UnansweredPush {
+    let base = head(device).0;
+    let sent = device.store.unanswered_push(device.vault, base).unwrap();
+    sent.unwrap()
+}
+
+fn sent_at(device: &mut Device, sent: &UnansweredPush, times: &[u64]) {
+    device.store.mark_refused(device.vault, None).unwrap();
+    for until in times {
+        let push = (&sent.commit[..], &sent.records[..], *until);
+        device.store.mark_sent(device.vault, Some(push)).unwrap();
+    }
+}
+
+#[test]
+fn a_large_push_is_awaited_as_long_as_the_server_may_still_accept_it() {
+    let landing = latest_landing_secs(MAX_COMMIT_REQUEST_LEN);
+    for ago in [125, landing - 30] {
+        let h = Harness::sqlite();
+        let (mut session, mut devices, item, held) = sent_and_changed(&h);
+        let device = &mut devices[0];
+        let sent = unanswered(device);
+        sent_at(device, &sent, &[sent.until - ago]);
+        let answer = (400, Some(SyncErrorCode::InvalidRequest));
+        refuse_the_repeat(&mut session, device, &held, answer);
+        assert_eq!(arrive(&mut session, device, &held), 200, "{ago}");
+        assert_later(&mut session, &mut devices, item);
+    }
+}
+
+#[test]
+fn a_clock_that_was_ahead_does_not_lengthen_the_wait() {
+    let h = Harness::sqlite();
+    let (mut session, mut devices, _, held) = sent_and_changed(&h);
+    let device = &mut devices[0];
+    let sent = unanswered(device);
+    sent_at(device, &sent, &[sent.until + 1_000_000]);
+    let answer = (400, Some(SyncErrorCode::InvalidRequest));
+    refuse_the_repeat(&mut session, device, &held, answer);
+    assert!(unanswered(device).until <= sent.until + 60);
+}
+
+#[test]
+fn a_refused_repeat_blocks_later_edits_only_until_the_push_has_expired() {
+    for answer in refusals() {
+        let h = Harness::sqlite();
+        let (mut session, mut devices, item, held) = sent_and_changed(&h);
+        refuse_the_repeat(&mut session, &mut devices[0], &held, answer);
+        let device = &mut devices[0];
+        device.store.mark_refused(device.vault, Some(0)).unwrap();
+        assert_later(&mut session, &mut devices, item);
+        assert_ne!(arrive(&mut session, &devices[0], &held), 200);
+        assert_later(&mut session, &mut devices, item);
+    }
+}
+
+#[test]
+fn a_push_that_is_never_answered_is_not_repeated_for_ever() {
+    let h = Harness::sqlite();
+    let (mut session, mut devices, item, held) = sent_and_changed(&h);
+    let device = &mut devices[0];
+    let sent = unanswered(device);
+    for (ago, repeats) in [(590, 1), (605, 0)] {
+        sent_at(device, &sent, &[sent.until - ago, sent.until]);
+        let pushes = answer_pushes(&mut session, 504, &[]);
+        assert!(sync(&mut session, device).is_err());
+        assert_eq!(pushes.borrow().len(), repeats, "{ago}");
+    }
+    session.transport.intercept = None;
+    assert_eq!(sync(&mut session, device), Err(SessionError::Contended));
+    device.store.mark_refused(device.vault, Some(0)).unwrap();
+    assert_later(&mut session, &mut devices, item);
+    assert_ne!(arrive(&mut session, &devices[0], &held), 200);
+}
+
+#[test]
+fn a_first_push_that_was_refused_delays_nothing() {
+    for (status, code) in refusals() {
+        let h = Harness::sqlite();
+        let (mut session, mut a, b) = two_devices(&h);
+        let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+        answer_pushes(&mut session, status, &error_body(&code));
+        assert_eq!(sync(&mut session, &mut a), refusal(status, &code));
+        session.transport.intercept = None;
+        rename(&mut a, item, "later");
+        add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+        assert_later(&mut session, &mut [a, b], item);
+    }
+}
+
+fn set_quota(h: &Harness, query: &'static str) {
+    let update = sqlx::query(query).execute(&h.server.state.db);
+    h.rt.block_on(update).unwrap();
+}
+
+#[test]
+fn a_full_account_refuses_the_repeat_and_syncs_again_once_there_is_room() {
+    on_both(|h| {
+        let full = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
+        let (mut session, mut devices, item, _) = sent_and_changed(h);
+        set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
+        assert_eq!(sync(&mut session, &mut devices[0]), full);
+        set_quota(h, "UPDATE sync_accounts SET quota_bytes = 1000000000");
+        let device = &mut devices[0];
+        assert_eq!(sync(&mut session, device), Err(SessionError::Contended));
+        device.store.mark_refused(device.vault, Some(0)).unwrap();
+        assert_later(&mut session, &mut devices, item);
+    });
+}
+
+#[test]
+fn a_vault_deleted_elsewhere_ends_the_wait_for_its_push() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let personal = a.vault;
+        let work = second_vault(&mut session, &mut a, &mut b);
+        a.vault = work;
+        let item = add_entry(&mut a, "sent", "JBSWY3DPEHPK3PXP");
+        let held = hold_push(&mut session, &mut a);
+        rename(&mut a, item, "later");
+        session
+            .delete_vault(&mut b.client, &mut b.store, work, false)
+            .unwrap();
+        sync(&mut session, &mut a).unwrap();
+        assert_ne!(arrive(&mut session, &a, &held), 200);
+        a.vault = personal;
+        assert!(titled(&a, "later").is_some());
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(everything(&a), everything(&b));
+    });
+}
+
+fn copied(device: &Device) -> Device {
+    let dir = Dir(temp_dir());
+    for file in std::fs::read_dir(&device._dir.0).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), dir.0.join(file.file_name())).unwrap();
+    }
+    let path = dir.0.join("vault.sqlite");
+    let store = VaultStore::unlock(&path, Unlock::Account(credential())).unwrap();
+    Device {
+        client: Client::open(&store).unwrap(),
+        vault: device.vault,
+        store,
+        _dir: dir,
+    }
+}
+
+#[test]
+fn a_copied_device_file_is_still_refused() {
+    on_both(|h| {
+        let rolled_back = SessionError::Sync(SyncError::Counter(CounterDrift::RolledBack));
+        let forked = SessionError::Sync(SyncError::Vault(VaultError::Fork));
+        for (sent, edited) in [(false, false), (false, true), (true, false), (true, true)] {
+            let (mut session, mut a, _b) = two_devices(h);
+            let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
+            sync(&mut session, &mut a).unwrap();
+            if sent {
+                rename(&mut a, item, "sent");
+                hold_push(&mut session, &mut a);
+            }
+            let mut copy = copied(&a);
+            if edited {
+                rename(&mut copy, item, "copy");
+            }
+            rename(&mut a, item, "original");
+            sync(&mut session, &mut a).unwrap();
+            let expected = if edited { &forked } else { &rolled_back };
+            for _ in 0..2 {
+                let refused = sync(&mut session, &mut copy);
+                assert_eq!(refused.as_ref(), Err(expected), "{sent} {edited}");
+                reopen(&mut copy);
+            }
+        }
+    });
+}
+
+#[test]
+fn an_own_key_change_waits_for_the_sent_push() {
+    on_both(|h| {
+        let (mut session, mut devices, item, held) = sent_and_changed(h);
+        rotate_keys(&mut session, &mut devices[0]);
+        assert_ne!(arrive(&mut session, &devices[0], &held), 200);
+        assert_later(&mut session, &mut devices, item);
+    });
+}

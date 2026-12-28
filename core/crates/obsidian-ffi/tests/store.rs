@@ -3234,6 +3234,94 @@ fn maintenance_sync_reports_the_operator_banner_after_a_refused_write() {
 }
 
 #[test]
+fn a_change_elsewhere_during_a_pull_starts_the_pull_again() {
+    use obsidian_ffi::{SyncMethod, SyncRequest};
+    use obsidian_sync::{SyncErrorBody, SyncErrorCode};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (local, _) = linked_store(&directory, &relay, master_protection());
+    let (remote, _, _) = paired_store(
+        &directory,
+        &relay,
+        &local,
+        password_credential(),
+        "remote.sqlite",
+    );
+    let vault = personal_vault(&local);
+    let added = login(&vault, "Added", "user", "password");
+    remote.save_login(added).unwrap();
+    remote.sync_now(relay.transport()).unwrap();
+    let moved = SyncErrorBody {
+        error: SyncErrorCode::HeadMoved,
+        head: None,
+        retry_after: None,
+    };
+    let moved = Mutex::new(Some(moved.to_cbor().unwrap()));
+    let wire = relay.transport();
+    let busy = Arc::new(SyncCallback(move |request: SyncRequest| {
+        let reads = matches!(request.method, SyncMethod::Get) && request.url.contains("/vaults/");
+        match moved.lock().unwrap().take_if(|_| reads) {
+            Some(body) => Ok(relay_response(409, body)),
+            None => wire.send(request),
+        }
+    }));
+    assert_eq!(local.sync_now(busy), Ok(SyncNowOutcome::Synced));
+    assert_eq!(local.items(None).unwrap()[0].title, "Added");
+}
+
+#[test]
+fn a_push_that_arrives_late_is_recognized() {
+    use obsidian_ffi::{SyncMethod, SyncRequest, SyncTransportError};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (local, _) = linked_store(&directory, &relay, master_protection());
+    let vault = personal_vault(&local);
+    let sent = login(&vault, "Sent", "user", "password");
+    let item = local.save_login(sent).unwrap();
+    let held = Arc::new(Mutex::new(Vec::new()));
+    let (pushes, wire) = (held.clone(), relay.transport());
+    let offline = Arc::new(SyncCallback(move |request: SyncRequest| {
+        if matches!(request.method, SyncMethod::Post) && request.url.ends_with("/commits") {
+            pushes.lock().unwrap().push(request);
+            return Err(SyncTransportError::Failed);
+        }
+        wire.send(request)
+    }));
+    for title in ["Later", "Latest"] {
+        let lost = local.sync_now(offline.clone());
+        assert_eq!(lost, Err(ObsidianError::SyncTransport));
+        let mut later = login(&vault, title, "user", "password");
+        later.item_id = Some(item.clone());
+        local.save_login(later).unwrap();
+        local.lock();
+        local.unlock(password_credential()).unwrap();
+    }
+    let [first, repeat] = std::mem::take(&mut *held.lock().unwrap())
+        .try_into()
+        .ok()
+        .unwrap();
+    assert_eq!(first.body, repeat.body);
+    assert_ne!(first.proof, repeat.proof);
+    assert_eq!(relay.transport().send(first).unwrap().status, 200);
+    let synced = local.sync_now(relay.transport());
+    assert_eq!(synced, Ok(SyncNowOutcome::Synced));
+    let (peer, _, _) = paired_store(
+        &directory,
+        &relay,
+        &local,
+        password_credential(),
+        "peer.sqlite",
+    );
+    for store in [local, peer] {
+        let items = store.items(None).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Latest");
+    }
+}
+
+#[test]
 fn maintenance_upload_race_repulls_after_conflict_and_resumes_pending_upload() {
     use obsidian_ffi::{SyncMethod, SyncRequest};
     use obsidian_sync::{SyncErrorBody, SyncErrorCode};

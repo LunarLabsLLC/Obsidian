@@ -516,7 +516,7 @@ fn a_key_change_elsewhere_removes_the_copy_of_a_sent_edit() {
     let mut crossing = change_sent_without_an_answer(|store, folders| {
         let edit = RecordEdit::Tags(vec!["sent".into()]);
         store.edit_item(folders.id, folders.entry, edit).unwrap();
-        store.mark_sent(folders.id).unwrap();
+        store.mark_sent(folders.id, None).unwrap();
     });
     let (id, entry) = (crossing.folders.id, crossing.folders.entry);
     tagged(&mut crossing, entry);
