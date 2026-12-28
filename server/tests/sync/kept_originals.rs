@@ -166,7 +166,7 @@ fn a_folder_deleted_on_both_devices_stays_deleted() {
     assert_eq!(everything(&a), everything(&b));
 }
 
-const ON_TOP: [(&str, Step, Step, Step, Check); 6] = [
+pub const ON_TOP: [(&str, Step, Step, Step, Check); 6] = [
     (
         "title changed back",
         |device, item| rename(device, item, "sent"),

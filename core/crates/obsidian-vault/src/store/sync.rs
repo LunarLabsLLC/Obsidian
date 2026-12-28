@@ -1089,12 +1089,25 @@ impl SyncState {
         Ok(())
     }
 
+    pub fn drop_first_upload(&mut self, vault: VaultId) -> Result<(), VaultError> {
+        if self.receipts.contains_key(&vault) {
+            return Err(VaultError::Stale);
+        }
+        self.vaults.remove(&vault);
+        Ok(())
+    }
+
     pub fn registry_receipt(&self) -> Option<&Receipt> {
         self.registry_receipt.as_ref()
     }
 
     pub fn receipt(&self, vault: VaultId) -> Option<&Receipt> {
         self.receipts.get(&vault)
+    }
+
+    fn confirmed(&self, vault: VaultId) -> Option<&SyncVault> {
+        self.receipts.get(&vault)?;
+        self.vaults.get(&vault)
     }
 
     fn verify_receipt(&self, receipt: &Receipt) -> Result<(), VaultError> {
@@ -1509,12 +1522,13 @@ impl VaultStore {
                 if base_head.is_some()
                     && base.receipt(id).is_none()
                     && local_head != Some(next_head)
+                    && !self.holds_chain(&tx, id, commits.get(..1).unwrap_or_default())?
                 {
                     return Err(VaultError::Stale);
                 }
                 if base_head != Some(next_head) {
                     let first = commits.first().ok_or(VaultError::Rollback)?;
-                    if let Some(previous) = base.vaults.get(&id) {
+                    if let Some(previous) = base.confirmed(id) {
                         first.check_follows(&previous.head)?;
                     } else {
                         first.check_genesis()?;
@@ -1638,7 +1652,8 @@ impl VaultStore {
             .iter()
             .map(|bytes| Commit::from_cbor(bytes))
             .collect::<Result<Vec<_>, _>>()?;
-        let base_head = base.vaults.get(&id).map(|vault| &vault.head);
+        let confirmed = base.confirmed(id);
+        let base_head = confirmed.map(|vault| &vault.head);
         let prefix = match base_head {
             Some(head) => {
                 let count = usize::try_from(next_position(head.header().seq)?)
@@ -1673,7 +1688,16 @@ impl VaultStore {
                 }
             }
         }
-        let Some(pinned) = base.vaults.get(&id) else {
+        let first_upload;
+        let pinned = if let Some(confirmed) = confirmed {
+            confirmed
+        } else if base.vaults.contains_key(&id) {
+            first_upload = SyncVault {
+                head: commits.first().ok_or(VaultError::Rollback)?.clone(),
+                records: BTreeMap::new(),
+            };
+            &first_upload
+        } else {
             return Ok(SyncInstall {
                 base: None,
                 remote,
@@ -1685,7 +1709,6 @@ impl VaultStore {
         let mut changes = Vec::new();
         let mut merged = BTreeMap::new();
         let mut remote_records = BTreeMap::new();
-        let pin = pinned.head.header().seq;
         let local = &local.vaults[&id];
         let unsent = &history[prefix.len()..];
         let landed = commits
@@ -1725,7 +1748,7 @@ impl VaultStore {
             }
         }
         Ok(SyncInstall {
-            base: Some(pin),
+            base: base_head.map(|head| head.header().seq),
             remote,
             changes,
             merged,

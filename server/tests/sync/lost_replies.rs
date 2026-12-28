@@ -8,7 +8,7 @@ fn lose_push_replies() -> Tamper<'static> {
             .url
             .strip_prefix(PUBLIC_URL)
             .is_some_and(|path| path.ends_with("/commits"));
-        if request.method == HttpMethod::Post && commits && response.status == 200 {
+        if request.method == HttpMethod::Post && commits && matches!(response.status, 200 | 201) {
             return HttpResponse {
                 status: LOST,
                 body: Vec::new(),

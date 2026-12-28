@@ -649,6 +649,12 @@ impl<T: Transport> Session<T> {
             if !matches!(response.status, 200 | 201) && !head_moved(&response) {
                 if turned_down(response.status) {
                     store.mark_refused(vault, earlier)?;
+                    if response.status == 400 && client.latest_receipt(vault).is_none() {
+                        self.pull(client, store)?;
+                        if client.latest_receipt(vault).is_some() {
+                            continue;
+                        }
+                    }
                 }
                 return Err(refused(&response));
             }
