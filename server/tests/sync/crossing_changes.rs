@@ -1,4 +1,5 @@
 use super::epochs::{lose_key_change_answer, reopen, rotate_keys, rotation};
+use super::late_pushes::{arrive, hold_push};
 use super::lost_replies::push_without_reply;
 use super::*;
 use obsidian_vault::VaultIcon;
@@ -123,7 +124,7 @@ fn both_edit_after_a_lost_answer(
     assert_eq!(read_field(device, item, peer_field), elsewhere, "{context}");
 }
 
-fn cross(h: &Harness, seed: u64) {
+fn cross(h: &Harness, seed: u64, actions: usize) {
     let mut dice = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let (mut session, mut a, mut b) = two_devices(h);
     let mut items: Vec<ItemId> = (0..4)
@@ -136,10 +137,11 @@ fn cross(h: &Harness, seed: u64) {
     let mut devices = [a, b];
     let mut deleted = Vec::new();
     let mut waiting = [false; 2];
+    let mut late = Vec::new();
     let mut log = Vec::new();
     for step in 0..32 {
         let side = dice.roll(2);
-        let action = dice.roll(20);
+        let action = dice.roll(actions);
         let which = dice.roll(2);
         let (vault, elsewhere) = (vaults[which], vaults[1 - which]);
         let [first, second] = &mut devices;
@@ -282,13 +284,40 @@ fn cross(h: &Harness, seed: u64) {
                     both_edit_after_a_lost_answer(&mut session, pair, item, &mut dice, &context);
                 }
             }
+            (20 | 21, Some(item)) => {
+                rename(device, item, &format!("sent{step}"));
+                late.push((side, hold_push(&mut session, device)));
+                if dice.roll(2) == 0 {
+                    rename(device, item, &format!("later{step}"));
+                    add_entry(device, &format!("more{step}"), "JBSWY3DPEHPK3PXP");
+                }
+                if dice.roll(2) == 0 {
+                    reopen(device);
+                }
+                if dice.roll(2) == 0 {
+                    session
+                        .pull(&mut device.client, &mut device.store)
+                        .expect(&context);
+                }
+            }
+            (22 | 23, _) if !late.is_empty() => {
+                let (from, held) = late.swap_remove(dice.roll(late.len()));
+                let from = if from == side { &*device } else { &*other };
+                assert!(arrive(&mut session, from, &held) < 500, "{context}");
+            }
             _ => sync(&mut session, device).expect(&context),
         }
-        if item == Some(kept[side].0) && matches!(action, 0..=4 | 15..=18) {
+        if item == Some(kept[side].0) && matches!(action, 0..=4 | 15..=18 | 20 | 21) {
             kept[side].1 = owned(device, &vaults, kept[side].0);
         }
     }
     let context = format!("seed {seed} {log:?}");
+    for (from, held) in late {
+        assert!(
+            arrive(&mut session, &devices[from], &held) < 500,
+            "{context}"
+        );
+    }
     for side in [0, 1, 0, 1] {
         let device = &mut devices[side];
         if std::mem::take(&mut waiting[side]) {
@@ -316,31 +345,47 @@ fn cross(h: &Harness, seed: u64) {
 }
 
 macro_rules! crossings {
-    ($($name:ident $first:literal),*) => {$(
+    ($actions:ident: $($name:ident $first:literal),*) => {$(
         #[test]
         fn $name() {
             let h = Harness::sqlite();
             for seed in 0..SEEDS {
-                cross(&h, $first + seed);
+                cross(&h, $first + seed, $actions);
             }
         }
     )*};
 }
 
 const SEEDS: u64 = 4;
+const ANSWERS_LOST: usize = 20;
+const PUSHES_LATE: usize = 24;
 
-crossings!(
+crossings!(ANSWERS_LOST:
     lost_answers_edits_and_key_changes_cross_without_a_refusal_a 5005,
     lost_answers_edits_and_key_changes_cross_without_a_refusal_b 5009,
     lost_answers_edits_and_key_changes_cross_without_a_refusal_c 5013,
     lost_answers_edits_and_key_changes_cross_without_a_refusal_d 5017
 );
 
+crossings!(PUSHES_LATE:
+    late_pushes_edits_and_key_changes_cross_without_a_refusal_a 6001,
+    late_pushes_edits_and_key_changes_cross_without_a_refusal_b 6005
+);
+
 #[test]
 fn lost_answers_edits_and_key_changes_cross_without_a_refusal_on_postgres() {
     if let Some(h) = Harness::postgres() {
         for seed in 0..SEEDS {
-            cross(&h, 5013 + seed);
+            cross(&h, 5013 + seed, ANSWERS_LOST);
+        }
+    }
+}
+
+#[test]
+fn late_pushes_edits_and_key_changes_cross_without_a_refusal_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        for seed in 0..SEEDS {
+            cross(&h, 6009 + seed, PUSHES_LATE);
         }
     }
 }

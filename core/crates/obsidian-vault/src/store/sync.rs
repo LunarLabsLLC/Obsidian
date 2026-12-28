@@ -24,11 +24,11 @@ struct CheckpointVault {
     receipt: ByteBuf,
     vault: ByteArray<{ crate::ID_LEN }>,
     head: ByteBuf,
-    records: Vec<CheckpointRecord>,
+    records: Vec<WireSyncRecord>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct CheckpointRecord {
+pub(crate) struct WireSyncRecord {
     item: ByteArray<{ crate::ID_LEN }>,
     version: u64,
     live: Option<(ByteBuf, ByteBuf)>,
@@ -48,6 +48,41 @@ pub enum SyncRecordState {
         wrapped_key: Vec<u8>,
     },
     Deleted,
+}
+
+impl From<&SyncRecord> for WireSyncRecord {
+    fn from(record: &SyncRecord) -> Self {
+        Self {
+            item: ByteArray::new(record.item.0),
+            version: record.version,
+            live: match &record.state {
+                SyncRecordState::Live {
+                    envelope,
+                    wrapped_key,
+                } => Some((
+                    ByteBuf::from(envelope.clone()),
+                    ByteBuf::from(wrapped_key.clone()),
+                )),
+                SyncRecordState::Deleted => None,
+            },
+        }
+    }
+}
+
+impl From<WireSyncRecord> for SyncRecord {
+    fn from(record: WireSyncRecord) -> Self {
+        Self {
+            item: ItemId(record.item.into_array()),
+            version: record.version,
+            state: match record.live {
+                Some((envelope, wrapped_key)) => SyncRecordState::Live {
+                    envelope: envelope.into_vec(),
+                    wrapped_key: wrapped_key.into_vec(),
+                },
+                None => SyncRecordState::Deleted,
+            },
+        }
+    }
 }
 
 impl SyncRecord {
@@ -1104,24 +1139,7 @@ impl SyncState {
                     receipt: ByteBuf::from(receipt.to_cbor()),
                     vault: ByteArray::new(id.0),
                     head: ByteBuf::from(vault.head.to_cbor()),
-                    records: vault
-                        .records
-                        .values()
-                        .map(|record| CheckpointRecord {
-                            item: ByteArray::new(record.item.0),
-                            version: record.version,
-                            live: match &record.state {
-                                SyncRecordState::Live {
-                                    envelope,
-                                    wrapped_key,
-                                } => Some((
-                                    ByteBuf::from(envelope.clone()),
-                                    ByteBuf::from(wrapped_key.clone()),
-                                )),
-                                SyncRecordState::Deleted => None,
-                            },
-                        })
-                        .collect(),
+                    records: vault.records.values().map(WireSyncRecord::from).collect(),
                 })
             })
             .collect::<Result<Vec<_>, VaultError>>()?;
@@ -1176,19 +1194,8 @@ impl VaultStore {
             }
             let mut records = BTreeMap::new();
             for record in vault.records {
-                let item = ItemId(record.item.into_array());
-                let record = SyncRecord {
-                    item,
-                    version: record.version,
-                    state: match record.live {
-                        Some((envelope, wrapped_key)) => SyncRecordState::Live {
-                            envelope: envelope.into_vec(),
-                            wrapped_key: wrapped_key.into_vec(),
-                        },
-                        None => SyncRecordState::Deleted,
-                    },
-                };
-                if records.insert(item, record).is_some() {
+                let record = SyncRecord::from(record);
+                if records.insert(record.item, record).is_some() {
                     return Err(VaultError::Tampered);
                 }
             }
@@ -1517,6 +1524,10 @@ impl VaultStore {
                     || (base_head == Some(next_head)
                         && local_head.is_some_and(|head| head.0 <= next_head.0.saturating_add(1)))
                     || self.holds_chain(&tx, id, commits)?
+                    || (base_head == Some(next_head)
+                        && self
+                            .sent_on(&tx, id, next_head.0)?
+                            .is_some_and(|(_, sent)| authenticated / 1000 <= sent.until))
                 {
                     continue;
                 }

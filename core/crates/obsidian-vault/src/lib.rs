@@ -63,8 +63,8 @@ pub use store::{
     RecoverySetter, ReleasedVault, ResealPlan, ResealSwap, RestartedOwner, Rotation,
     RotationPassword, RotationRecovery, SavedOrg, ServicePin, ServiceReader, SignInBehind,
     SignInIdentity, SignInReplaced, StagedVault, SyncRecord, SyncRecordState, SyncScope,
-    SyncSigner, SyncState, Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
-    sign_in_identity_epoch,
+    SyncSigner, SyncState, UnansweredPush, Unlock, UnlockMethods, VaultStore,
+    sign_in_identity_device, sign_in_identity_epoch,
 };
 pub use store::{BreachConsent, BreachScan, BreachSchedule};
 

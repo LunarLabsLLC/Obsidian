@@ -1,12 +1,13 @@
 use super::crossing_changes::{everything, second_vault};
 use super::epochs::{reopen, rotate_keys};
+use super::late_pushes::{arrive, hold_push};
 use super::lost_replies::push_without_reply;
 use super::*;
 
-type Step = fn(&mut Device, ItemId);
-type Check = fn(&Device, ItemId, &str);
+pub type Step = fn(&mut Device, ItemId);
+pub type Check = fn(&Device, ItemId, &str);
 
-fn on_both(run: fn(&Harness)) {
+pub fn on_both(run: fn(&Harness)) {
     run(&Harness::sqlite());
     if let Some(h) = Harness::postgres() {
         run(&h);
@@ -23,7 +24,7 @@ fn favour(device: &mut Device, item: ItemId, favourite: bool) {
     device.store.set_favourite(vault, item, favourite).unwrap();
 }
 
-fn delete(device: &mut Device, item: ItemId) {
+pub fn delete(device: &mut Device, item: ItemId) {
     device.store.trash_item(device.vault, item).unwrap();
     device.store.delete_forever(device.vault, item).unwrap();
 }
@@ -36,7 +37,7 @@ fn rename_shared_folder(device: &mut Device, name: &str) {
         .unwrap();
 }
 
-fn title(device: &Device, item: ItemId) -> String {
+pub fn title(device: &Device, item: ItemId) -> String {
     let record = device.store.item(device.vault, item).unwrap();
     record.item().title().to_owned()
 }
@@ -51,7 +52,7 @@ fn favourite(device: &Device, item: ItemId) -> bool {
     record.favourite().is_some()
 }
 
-const LATER: [(&str, Step, Step, Check); 8] = [
+pub const LATER: [(&str, Step, Step, Check); 8] = [
     (
         "deleted",
         |device, item| rename(device, item, "sent"),
@@ -236,21 +237,42 @@ const ENDINGS: [(&str, Ending); 4] = [
     ("keys changed here", |session, a, _| rotate_keys(session, a)),
 ];
 
-fn edits_on_top_merge(h: &Harness, pulled: bool, new: bool) {
+#[derive(Clone, Copy, Debug)]
+enum Arrival {
+    AtOnce,
+    Late,
+}
+
+fn send_unanswered(
+    session: &mut Session<Wire<'_>>,
+    device: &mut Device,
+    arrival: Arrival,
+) -> Option<HttpRequest> {
+    match arrival {
+        Arrival::AtOnce => push_without_reply(session, device),
+        Arrival::Late => return Some(hold_push(session, device)),
+    }
+    None
+}
+
+fn edits_on_top_merge(h: &Harness, arrival: Arrival, pulled: bool, new: bool) {
     let (mut session, mut a, mut b) = two_devices(h);
     for (ending, end) in ENDINGS {
         for (name, sent, later, peer, check) in ON_TOP {
-            let context = format!("{name}, {ending}, pulled {pulled}, new {new}");
+            let context = format!("{name}, {ending}, {arrival:?}, pulled {pulled}, new {new}");
             let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
             if !new {
                 sync(&mut session, &mut a).unwrap();
             }
             sent(&mut a, item);
-            push_without_reply(&mut session, &mut a);
+            let held = send_unanswered(&mut session, &mut a, arrival);
             later(&mut a, item);
             add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
             if pulled {
                 session.pull(&mut a.client, &mut a.store).unwrap();
+            }
+            if let Some(held) = held {
+                assert_eq!(arrive(&mut session, &a, &held), 200, "{context}");
             }
             sync(&mut session, &mut b).unwrap();
             peer(&mut b, item);
@@ -266,17 +288,27 @@ fn edits_on_top_merge(h: &Harness, pulled: bool, new: bool) {
 
 #[test]
 fn an_edit_elsewhere_on_top_of_a_sent_one_merges_with_the_later_change() {
-    on_both(|h| edits_on_top_merge(h, true, false));
+    on_both(|h| edits_on_top_merge(h, Arrival::AtOnce, true, false));
 }
 
 #[test]
 fn an_edit_elsewhere_that_arrives_with_the_sent_one_merges_with_the_later_change() {
-    on_both(|h| edits_on_top_merge(h, false, false));
+    on_both(|h| edits_on_top_merge(h, Arrival::AtOnce, false, false));
 }
 
 #[test]
 fn an_edit_elsewhere_of_an_item_never_confirmed_merges_with_the_later_change() {
-    on_both(|h| edits_on_top_merge(h, false, true));
+    on_both(|h| edits_on_top_merge(h, Arrival::AtOnce, false, true));
+}
+
+#[test]
+fn an_edit_elsewhere_on_top_of_a_push_that_arrives_late_merges_with_the_later_change() {
+    on_both(|h| edits_on_top_merge(h, Arrival::Late, true, false));
+}
+
+#[test]
+fn an_edit_elsewhere_on_top_of_a_late_new_item_merges_with_the_later_change() {
+    on_both(|h| edits_on_top_merge(h, Arrival::Late, true, true));
 }
 
 type Same = fn(&Device, ItemId) -> bool;
@@ -311,14 +343,18 @@ const UNDONE_THERE: [(&str, Step, Step, Same); 4] = [
     ),
 ];
 
-fn undone_there_stays_undone(h: &Harness) {
+fn undone_there_stays_undone(h: &Harness, arrival: Arrival) {
     let (mut session, mut a, mut b) = two_devices(h);
     for (name, sent, undone, check) in UNDONE_THERE {
         let item = add_entry(&mut a, "first", "JBSWY3DPEHPK3PXP");
         sync(&mut session, &mut a).unwrap();
         sent(&mut a, item);
-        push_without_reply(&mut session, &mut a);
+        let held = send_unanswered(&mut session, &mut a, arrival);
         add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+        if let Some(held) = held {
+            session.pull(&mut a.client, &mut a.store).unwrap();
+            assert_eq!(arrive(&mut session, &a, &held), 200, "{name}");
+        }
         sync(&mut session, &mut b).unwrap();
         undone(&mut b, item);
         sync(&mut session, &mut b).unwrap();
@@ -331,7 +367,12 @@ fn undone_there_stays_undone(h: &Harness) {
 
 #[test]
 fn a_sent_edit_undone_elsewhere_stays_undone_while_other_items_wait() {
-    on_both(undone_there_stays_undone);
+    on_both(|h| undone_there_stays_undone(h, Arrival::AtOnce));
+}
+
+#[test]
+fn a_late_edit_undone_elsewhere_stays_undone_while_other_items_wait() {
+    on_both(|h| undone_there_stays_undone(h, Arrival::Late));
 }
 
 fn items_moved_back_stay(h: &Harness) {

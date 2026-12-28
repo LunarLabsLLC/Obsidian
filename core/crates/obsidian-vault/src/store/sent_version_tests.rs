@@ -39,7 +39,7 @@ fn kept(store: &VaultStore) -> Vec<Vec<String>> {
 fn sent_and_changed_again(fixture: &Fixture) -> (Synced, Folders) {
     let (mut synced, folders) = synced(&fixture.path);
     tag(&mut synced.store, &folders, "sent");
-    synced.store.mark_sent(folders.id).unwrap();
+    synced.store.mark_sent(folders.id, None).unwrap();
     assert!(kept(&synced.store).is_empty());
     let peer_path = fixture.path.with_file_name("after-sent.sqlite");
     std::fs::copy(&fixture.path, &peer_path).unwrap();
@@ -75,7 +75,7 @@ fn a_sent_copy_survives_a_lock_and_is_replaced_by_the_next_one_sent() {
     let (mut synced, folders) = sent_and_changed_again(&fixture);
     reopen(&mut synced, &fixture.path);
     assert_eq!(kept(&synced.store), [["sent"]]);
-    synced.store.mark_sent(folders.id).unwrap();
+    synced.store.mark_sent(folders.id, None).unwrap();
     reopen(&mut synced, &fixture.path);
     assert_eq!(kept(&synced.store), [["sent"]]);
     tag(&mut synced.store, &folders, "latest");
@@ -86,9 +86,9 @@ fn a_sent_copy_survives_a_lock_and_is_replaced_by_the_next_one_sent() {
 fn sending_the_same_changes_again_writes_nothing() {
     let fixture = fixture();
     let (mut synced, folders) = sent_and_changed_again(&fixture);
-    synced.store.mark_sent(folders.id).unwrap();
+    synced.store.mark_sent(folders.id, None).unwrap();
     let generation = synced.store.account.generation;
-    synced.store.mark_sent(folders.id).unwrap();
+    synced.store.mark_sent(folders.id, None).unwrap();
     assert_eq!(synced.store.account.generation, generation);
 }
 
@@ -98,7 +98,10 @@ fn an_edit_from_another_window_is_not_overwritten_when_marking_what_was_sent() {
     let (mut synced, folders) = sent_and_changed_again(&fixture);
     let mut window = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
     tag(&mut window, &folders, "window");
-    assert_eq!(synced.store.mark_sent(folders.id), Err(VaultError::Stale));
+    assert_eq!(
+        synced.store.mark_sent(folders.id, None),
+        Err(VaultError::Stale)
+    );
     reopen(&mut synced, &fixture.path);
     assert_eq!(tags(&synced.store, &folders), ["window"]);
 }
@@ -142,7 +145,7 @@ fn a_pull_without_the_sent_edit_removes_the_copy_unused() {
     let fixture = fixture();
     let (mut synced, folders) = synced(&fixture.path);
     tag(&mut synced.store, &folders, "sent");
-    synced.store.mark_sent(folders.id).unwrap();
+    synced.store.mark_sent(folders.id, None).unwrap();
     tag(&mut synced.store, &folders, "later");
     favour_elsewhere(&mut synced, &folders);
     pull(&mut synced, folders.id, 1).unwrap();
@@ -210,7 +213,7 @@ fn a_file_with_a_pending_edit_from_1_1_0_opens_and_starts_keeping_sent_copies() 
     assert_eq!(pending.sent, crate::merge::Sent::default());
     let tags = |store: &VaultStore| store.item(id, ITEM_IN_1_1_0).unwrap().tags().to_vec();
     assert_eq!(tags(&store), ["later"]);
-    store.mark_sent(id).unwrap();
+    store.mark_sent(id, None).unwrap();
     let edit = RecordEdit::Tags(vec!["latest".into()]);
     store.edit_item(id, ITEM_IN_1_1_0, edit).unwrap();
     drop(store);

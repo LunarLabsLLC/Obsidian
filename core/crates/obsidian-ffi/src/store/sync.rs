@@ -8,10 +8,10 @@ use obsidian_sync::session::{
 };
 use obsidian_sync::{
     BreachSource, Client, ClientRequest, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_INVITE_LEN,
-    PushOutcome, RequestStamp, ServerInfo, SignupMode, SyncErrorBody, SyncErrorCode, WIRE_VERSION,
+    RequestStamp, ServerInfo, SignupMode, SyncErrorBody, SyncErrorCode, WIRE_VERSION,
     validate_server_url,
 };
-use obsidian_vault::{DeviceId, VaultId};
+use obsidian_vault::DeviceId;
 use zeroize::Zeroizing;
 
 #[derive(uniffi::Enum)]
@@ -98,16 +98,6 @@ pub struct SyncResponse {
 }
 
 impl SyncResponse {
-    fn head_moved(&self) -> bool {
-        self.status == 409
-            && SyncErrorBody::from_cbor(&self.body).is_ok_and(|body| {
-                matches!(
-                    body.error,
-                    SyncErrorCode::HeadMoved | SyncErrorCode::EpochRequired
-                )
-            })
-    }
-
     fn body_for(&self, statuses: &[u16]) -> Result<&[u8], ObsidianError> {
         if self.body.len() > MAX_COMMIT_REQUEST_LEN {
             return Err(ObsidianError::InvalidData);
@@ -433,149 +423,41 @@ impl ObsidianStore {
             transport,
             failure: None,
         });
-        match session.maintenance_status(client) {
-            Ok(status) if status.enabled => {
-                self.pull_sync(store, client, transport)?;
-                let banner = (!status.banner.trim().is_empty()).then_some(status.banner);
-                return Ok(SyncNowOutcome::Maintenance { banner });
-            }
-            Ok(_) => {}
-            Err(error) => {
-                self.pull_sync(store, client, transport)?;
-                return Err(session.transport.failure.unwrap_or_else(|| error.into()));
-            }
-        }
-        let first_uploads: Vec<_> = client
-            .state()
-            .vault_ids()
-            .filter(|vault| client.latest_receipt(*vault).is_none())
-            .collect();
-        for vault in first_uploads {
-            match self.push_sync(store, client, transport, vault)? {
-                Some(PushOutcome::Accepted) => {}
-                Some(PushOutcome::HeadMoved) => break,
-                None => {
-                    self.pull_sync(store, client, transport)?;
-                    return Ok(SyncNowOutcome::Maintenance {
-                        banner: maintenance_banner(&mut session, client),
-                    });
-                }
-            }
-        }
-        for _ in 0..2 {
-            self.pull_sync(store, client, transport)?;
-            if let Err(error) = session.settle_recovery_confirmation(client, store) {
-                return Err(session.transport.failure.unwrap_or_else(|| error.into()));
-            }
-            let local = store.sync_state()?;
-            let mut needs_pull = false;
-            for vault in local.vault_ids() {
-                if local.vault_head(vault) == client.state().vault_head(vault) {
-                    continue;
-                }
-                match self.push_sync(store, client, transport, vault)? {
-                    Some(PushOutcome::Accepted) => {}
-                    Some(PushOutcome::HeadMoved) => {
-                        needs_pull = true;
-                        break;
-                    }
-                    None => {
-                        self.pull_sync(store, client, transport)?;
-                        return Ok(SyncNowOutcome::Maintenance {
-                            banner: maintenance_banner(&mut session, client),
-                        });
-                    }
-                }
-            }
-            if !needs_pull {
-                return Ok(SyncNowOutcome::Synced);
-            }
-        }
-        Err(ObsidianError::SyncHeadMoved)
+        exchange(&mut session, client, store)
+            .map_err(|error| wire_error(error, session.transport.failure.take()))
     }
+}
 
-    fn push_sync(
-        &self,
-        store: &mut VaultStore,
-        client: &mut Client,
-        transport: &dyn SyncTransport,
-        vault: VaultId,
-    ) -> Result<Option<PushOutcome>, ObsidianError> {
-        let push = {
-            let signer = store.sync_signer()?;
-            let mut push = client.push_vault(&signer, &store.sync_state()?, vault, stamp()?)?;
-            while let Some(request) = client.next_upload(&signer, &mut push, stamp()?)? {
-                let response = self.send_sync(transport, (&request).into())?;
-                if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
-                    return Ok(None);
-                }
-                if request.starts_upload() && matches!(response.status, 404 | 405) {
-                    return Err(ObsidianError::SyncUploadTooLarge);
-                }
-                client.accept_upload(&mut push, &request, response.body_for(&[200, 201])?)?;
-            }
-            push
-        };
-        store.mark_sent(vault)?;
-        let request = push.request().ok_or(ObsidianError::Internal)?;
-        let response = self.send_sync(transport, request.into())?;
-        if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
-            return Ok(None);
-        }
-        let statuses: &[_] = if response.head_moved() {
-            &[409]
-        } else {
-            &[200, 201]
-        };
-        Ok(Some(client.accept_push(
-            store,
-            push,
-            response.status,
-            response.body_for(statuses)?,
-        )?))
+fn exchange(
+    session: &mut SyncSession<LinkedWire<'_>>,
+    client: &mut Client,
+    store: &mut VaultStore,
+) -> Result<SyncNowOutcome, SessionError> {
+    let status = session.maintenance_status(client);
+    if !status.as_ref().is_ok_and(|status| !status.enabled) {
+        session.pull(client, store)?;
+        let banner = Some(status?.banner).filter(|banner| !banner.trim().is_empty());
+        return Ok(SyncNowOutcome::Maintenance { banner });
     }
-
-    fn pull_sync(
-        &self,
-        store: &mut VaultStore,
-        client: &mut Client,
-        transport: &dyn SyncTransport,
-    ) -> Result<(), ObsidianError> {
-        'retry: for _ in 0..2 {
-            let signer = store.sync_signer()?;
-            let request = client.heads(&signer, stamp()?)?;
-            let response = self.send_sync(transport, (&request).into())?;
-            let mut pull = client.begin_pull(store, &request, response.body_for(&[200])?)?;
-            while let Some(request) = pull.registry(&signer, stamp()?)? {
-                let response = self.send_sync(transport, (&request).into())?;
-                match pull.accept_registry(&request, response.body_for(&[200])?) {
-                    Err(obsidian_sync::SyncError::HeadAdvanced) => continue 'retry,
-                    result => result?,
-                }
-            }
-            if let Some(request) = pull.epoch(&signer, stamp()?)? {
-                let response = self.send_sync(transport, (&request).into())?;
-                pull.accept_epoch(&request, response.body_for(&[200])?)?;
-            }
-            for vault in pull.vault_ids().collect::<Vec<_>>() {
-                while let Some(request) = pull.vault(&signer, vault, stamp()?)? {
-                    let response = self.send_sync(transport, (&request).into())?;
-                    if response.status == 413 && pull.page_vault(&request)? {
-                        continue;
-                    }
-                    if response.head_moved() {
-                        continue 'retry;
-                    }
-                    match pull.accept_vault(&request, response.body_for(&[200])?) {
-                        Err(obsidian_sync::SyncError::HeadAdvanced) => continue 'retry,
-                        result => result?,
-                    }
-                }
-            }
-            return Ok(pull.finish(store)?);
-        }
-        Err(ObsidianError::SyncHeadMoved)
+    let first_uploads: Vec<_> = client
+        .state()
+        .vault_ids()
+        .filter(|vault| client.latest_receipt(*vault).is_none())
+        .collect();
+    let mut maintenance = false;
+    for vault in first_uploads {
+        maintenance = maintenance || session.push_vault(client, store, vault)?;
     }
+    session.pull(client, store)?;
+    if !maintenance {
+        if !session.push_pending(client, store)? {
+            return Ok(SyncNowOutcome::Synced);
+        }
+        session.pull(client, store)?;
+    }
+    Ok(SyncNowOutcome::Maintenance {
+        banner: maintenance_banner(session, client),
+    })
 }
 
 pub(super) fn fetch_server_info(

@@ -38,6 +38,7 @@ pub use service_pin::{MAX_SERVICE_PIN_LEN, ServicePin};
 pub use sign_in::{
     SignInBehind, SignInIdentity, SignInReplaced, sign_in_identity_device, sign_in_identity_epoch,
 };
+pub(crate) use sync::WireSyncRecord;
 pub use sync::{SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState};
 
 use anchor::AnchorHandle;
@@ -67,8 +68,8 @@ use crate::commit::{
 use crate::hlc::Hlc;
 use crate::merge::{
     FieldClock, LiveRecord, MergeFlag, MetaDelta, MetaSides, OUTBOX_LIMIT, OutboxItem, Presence,
-    Rebased, VaultMeta, VaultOutbox, live_from_record, rebase, rerun_vault_delete, stamp_edit,
-    vault_outbox_from_cbor, vault_outbox_to_cbor,
+    Rebased, SentPush, VaultMeta, VaultOutbox, live_from_record, rebase, rerun_vault_delete,
+    stamp_edit, vault_outbox_from_cbor, vault_outbox_to_cbor,
 };
 use crate::model::folder::{RecordKind, record_kind};
 use crate::registry::{
@@ -283,6 +284,14 @@ struct Staged {
     kinds: BTreeMap<(VaultId, ItemId), RecordKind>,
     entry_counts: BTreeMap<VaultId, usize>,
     outbox: BTreeMap<VaultId, VaultOutbox>,
+}
+
+pub struct UnansweredPush {
+    pub commit: Vec<u8>,
+    pub records: Vec<SyncRecord>,
+    pub since: u64,
+    pub until: u64,
+    pub refused: bool,
 }
 
 pub struct VaultStore {
@@ -3172,17 +3181,82 @@ impl VaultStore {
         written.map(FieldClock::at).ok_or(VaultError::NotFound)
     }
 
-    pub fn mark_sent(&mut self, vault: VaultId) -> Result<(), VaultError> {
-        let Some(before) = self.outbox.get(&vault) else {
-            return Ok(());
+    fn sent_on(
+        &self,
+        connection: &Connection,
+        vault: VaultId,
+        base: u64,
+    ) -> Result<Option<(Vec<u8>, &SentPush)>, VaultError> {
+        let sent = self
+            .outbox
+            .get(&vault)
+            .and_then(|out| out.sent_push.as_ref());
+        let Some(sent) = sent else {
+            return Ok(None);
         };
-        let mut outbox = before.clone();
-        for item in outbox.items.values_mut() {
-            if let Presence::Live(local) = &item.local {
-                item.sent.version = Some(local.version);
+        let Some(commit) = db::commit_at(connection, vault, next_position(base)?)? else {
+            return Ok(None);
+        };
+        Ok((Commit::from_cbor(&commit)?.hash() == sent.hash).then_some((commit, sent)))
+    }
+
+    pub fn unanswered_push(
+        &self,
+        vault: VaultId,
+        base: u64,
+    ) -> Result<Option<UnansweredPush>, VaultError> {
+        let sent = self.sent_on(&self.connection, vault, base)?;
+        Ok(sent.map(|(commit, sent)| UnansweredPush {
+            commit,
+            records: sent.records.clone(),
+            since: sent.since,
+            until: sent.until,
+            refused: sent.refused,
+        }))
+    }
+
+    pub fn mark_sent(
+        &mut self,
+        vault: VaultId,
+        push: Option<(&[u8], &[SyncRecord], u64)>,
+    ) -> Result<(), VaultError> {
+        let mut outbox = self.outbox.get(&vault).cloned().unwrap_or_default();
+        let mut repeated = false;
+        if let Some((commit, records, until)) = push {
+            let hash = Commit::from_cbor(commit)?.hash();
+            let head = self.vaults.get(&vault).map(|state| state.head.hash());
+            repeated = head != Some(hash);
+            let earlier = outbox.sent_push.take().filter(|sent| sent.hash == hash);
+            outbox.sent_push = Some(SentPush {
+                hash,
+                records: records.to_vec(),
+                since: earlier.as_ref().map_or(until, |sent| sent.since),
+                until: earlier.map_or(until, |sent| sent.until.max(until)),
+                refused: false,
+            });
+        }
+        if !repeated {
+            for item in outbox.items.values_mut() {
+                if let Presence::Live(local) = &item.local {
+                    item.sent.version = Some(local.version);
+                }
             }
         }
-        if outbox == *before {
+        self.replace_outbox(vault, outbox)
+    }
+
+    pub fn mark_refused(&mut self, vault: VaultId, earlier: Option<u64>) -> Result<(), VaultError> {
+        let mut outbox = self.outbox.get(&vault).cloned().unwrap_or_default();
+        outbox.sent_push = outbox.sent_push.zip(earlier).map(|(sent, until)| SentPush {
+            until,
+            refused: true,
+            ..sent
+        });
+        self.replace_outbox(vault, outbox)
+    }
+
+    fn replace_outbox(&mut self, vault: VaultId, outbox: VaultOutbox) -> Result<(), VaultError> {
+        if self.outbox.get(&vault).unwrap_or(&VaultOutbox::default()) == &outbox {
             return Ok(());
         }
         let mut staged = Staged::default();
@@ -3962,6 +4036,9 @@ mod outbox_binding_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod passkey_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod sent_push_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sent_version_tests;
