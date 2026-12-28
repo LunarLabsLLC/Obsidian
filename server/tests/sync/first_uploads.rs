@@ -405,6 +405,49 @@ fn a_vault_deleted_elsewhere_before_its_first_upload_was_confirmed_is_let_go() {
     on_each(&cases, work_deleted_elsewhere);
 }
 
+fn moved_out_of_an_unconfirmed_vault(h: &Harness) {
+    let mut session = h.session();
+    let mut a = registered_device(h, &mut session, &h.owner(), |store| {
+        store.create_vault("Work").unwrap();
+    });
+    let personal = a.vault;
+    let mut vaults = a.store.vaults().into_iter().map(|(vault, _)| vault);
+    let work = vaults.find(|vault| *vault != personal).unwrap();
+    a.vault = work;
+    let item = add_entry(&mut a, "sent", SECRET);
+    session
+        .push_vault(&mut a.client, &mut a.store, personal)
+        .unwrap();
+    let held = hold_first_upload(&mut session, &mut a);
+    assert_eq!(arrive(&mut session, &a, &held), 201);
+    let mut informed = copied(&a);
+    sync(&mut session, &mut informed).unwrap();
+    let mut b = pair(&mut session, &mut informed);
+    rename(&mut a, item, "later");
+    let store = &mut a.store;
+    store
+        .move_item_to_vault(work, item, personal, None)
+        .unwrap();
+    session
+        .delete_vault(&mut b.client, &mut b.store, work, false)
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b));
+    let record = a.store.item(personal, item).unwrap();
+    let history = record.history().iter();
+    let mut titles: Vec<_> = history
+        .map(|revision| revision.item().unwrap().title().to_owned())
+        .collect();
+    titles.push(record.item().title().to_owned());
+    assert!(titles.contains(&"later".to_owned()), "{titles:?}");
+}
+
+#[test]
+fn an_edit_and_a_move_out_of_an_unconfirmed_vault_survive_its_deletion_elsewhere() {
+    on_both(moved_out_of_an_unconfirmed_vault);
+}
+
 const EDITS: [(&str, Step, Same); 4] = [
     (
         "tags",

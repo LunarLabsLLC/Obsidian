@@ -428,6 +428,54 @@ fn an_item_moved_back_after_a_lost_answer_stays() {
     on_both(items_moved_back_stay);
 }
 
+fn moved_out_of_a_deleted_vault(h: &Harness, moved_first: bool, into_trash: bool) {
+    let case = format!("moved first {moved_first}, into trash {into_trash}");
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let work = second_vault(&mut session, &mut a, &mut b);
+    (a.vault, b.vault) = (work, work);
+    let item = add_entry(&mut a, "old", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    for step in [moved_first, !moved_first] {
+        if step {
+            let store = &mut a.store;
+            store
+                .move_item_to_vault(work, item, personal, None)
+                .unwrap();
+            a.vault = personal;
+        } else {
+            rename(&mut a, item, "new");
+            tag(&mut a, item, &["mine"]);
+        }
+    }
+    favour(&mut b, item, true);
+    session
+        .delete_vault(&mut b.client, &mut b.store, work, into_trash)
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{case}");
+    let shown = a.store.items(personal).unwrap().len();
+    assert_eq!(shown, usize::from(!into_trash), "{case}");
+    assert_eq!(title(&a, item), "new", "{case}");
+    assert_eq!(tags(&a, item), ["mine"], "{case}");
+    let record = a.store.item(personal, item).unwrap();
+    assert!(record.favourite().is_some(), "{case}");
+    assert_eq!(record.trashed().is_some(), into_trash, "{case}");
+}
+
+#[test]
+fn an_edit_to_an_item_moved_out_of_a_vault_survives_its_deletion_elsewhere() {
+    on_both(|h| {
+        for moved_first in [false, true] {
+            for into_trash in [false, true] {
+                moved_out_of_a_deleted_vault(h, moved_first, into_trash);
+            }
+        }
+    });
+}
+
 fn moved_back_elsewhere_stays(h: &Harness) {
     let (mut session, mut a, mut b) = two_devices(h);
     let work = second_vault(&mut session, &mut a, &mut b);

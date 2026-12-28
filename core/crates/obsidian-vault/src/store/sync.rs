@@ -1744,7 +1744,7 @@ impl VaultStore {
                     (previous, &remote),
                     (prefix, commits),
                     &landed_versions,
-                    commits[..landed].last().unwrap_or(&pinned.head),
+                    (base, commits[..landed].last().unwrap_or(&pinned.head)),
                     authenticated,
                 )?;
             }
@@ -1792,13 +1792,23 @@ fn confirmed_item(
 }
 
 impl VaultStore {
+    pub(super) fn moved_from(&self, synced: &SyncState, item: ItemId) -> Option<LiveRecord> {
+        self.outbox.iter().find_map(|(vault, outbox)| {
+            let moved = outbox.items.get(&item)?;
+            let origin = moved.base.as_ref()?;
+            let confirmed = synced.confirmed(*vault)?.records.get(&item)?;
+            let known = moved.local == Presence::Deleted && origin.version == confirmed.version;
+            known.then(|| origin.clone())
+        })
+    }
+
     fn rebase_sync_vault(
         &self,
         snapshots: (&SyncVault, &SyncVault, &SyncVault),
         opened: (&VaultState, &VaultState),
         history: (&[Commit], &[Commit]),
         landed: &BTreeMap<ItemId, u64>,
-        confirmed: &Commit,
+        (synced, confirmed): (&SyncState, &Commit),
         authenticated: u64,
     ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
@@ -1851,7 +1861,7 @@ impl VaultStore {
                 }
                 let kept = edited.base.as_ref().map(|kept| kept.version);
                 match before.map(|record| record.row(id)).transpose()?.flatten() {
-                    None => edited.base = None,
+                    None => edited.base = self.moved_from(synced, *item),
                     Some(row) if kept != Some(row.version) && same_epoch => {
                         edited.base = confirmed_item(base, &row, &previous.key, history.0)?;
                     }
