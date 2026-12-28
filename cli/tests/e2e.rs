@@ -6895,6 +6895,67 @@ fn replace_recovery_key(home: &Home) -> String {
     read_kit(&file)["recovery_key"].as_str().unwrap().to_owned()
 }
 
+#[test]
+fn a_waiting_recovery_key_is_confirmed_only_while_it_is_the_current_one() {
+    let server = Server::start(None);
+    let (a, b, _, _) = linked_pair(&server);
+    let file = a.root.join("shown-kit.txt");
+    let show = [
+        "account",
+        "recovery-kit",
+        "--kit-file",
+        file.to_str().unwrap(),
+    ];
+    let show = [&["--json", "--password-stdin"][..], &show].concat();
+    let confirm = ["--password-stdin", "account", "recovery-kit", "--confirm"];
+    let typed = |key: &str| format!("{PASSWORD}\n{key}\n");
+    let refused = |home: &Home, args: &[&str], input: &str| {
+        let output = home.run(args, input);
+        assert!(!output.status.success(), "{}", shown(&output));
+        assert!(!shown(&output).contains("Confirmed"), "{}", shown(&output));
+        shown(&output)
+    };
+    let password = format!("{PASSWORD}\n");
+    let elsewhere = "another device set the current Recovery Key";
+
+    let ours = replace_recovery_key(&a);
+    let current: serde_json::Value = serde_json::from_str(&a.ok(&show, &password)).unwrap();
+    assert_eq!(current["checked"], true, "{current}");
+    assert_eq!(read_kit(&file)["recovery_key"], ours.as_str());
+
+    let theirs = replace_recovery_key(&b);
+    let told = refused(&a, &confirm, &typed(&ours));
+    assert!(told.contains("not confirmed: "), "{told}");
+    assert!(told.contains(elsewhere), "{told}");
+    let told = refused(&a, &show, &password);
+    assert!(told.contains(elsewhere) && !file.exists(), "{told}");
+
+    execute(&server, "DELETE FROM rate_windows", &[]);
+    let removed = device_id(&b);
+    let revoke = ["--password-stdin", "device", "revoke", &removed];
+    let told = shown(&a.run(&revoke, &password));
+    assert!(told.contains("revoked device"), "{told}");
+    let told = refused(&b, &confirm, &typed(&theirs));
+    assert!(told.contains("not confirmed: "), "{told}");
+    assert!(told.contains("this kit is out of date"), "{told}");
+    let kept: serde_json::Value = serde_json::from_str(&b.ok(&show, &password)).unwrap();
+    assert_eq!(kept["checked"], false, "{kept}");
+    assert_eq!(read_kit(&file)["recovery_key"], theirs.as_str());
+
+    let ours = replace_recovery_key(&a);
+    drop(server);
+    let unchecked = "Could not check whether another device has replaced this Recovery Key";
+    let kept = a.ok(&show[1..], &password);
+    assert!(kept.contains(unchecked), "{kept}");
+    assert_eq!(read_kit(&file)["recovery_key"], ours.as_str());
+    let kept = a.ok(&confirm, &typed(&ours));
+    assert!(kept.contains("on this device only"), "{kept}");
+    assert!(kept.contains(unchecked), "{kept}");
+    let told = refused(&a, &show, &password);
+    assert!(told.contains("already confirmed"), "{told}");
+    assert!(told.contains(unchecked), "{told}");
+}
+
 fn retry_signup_after_lost_registration(database_url: Option<String>) {
     let proxy = CommitDrop::start("/v1/auth/opaque/register/finish");
     let server = Server::behind(&proxy.url, database_url);

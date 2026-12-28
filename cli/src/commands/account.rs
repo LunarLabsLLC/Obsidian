@@ -520,6 +520,33 @@ fn password_changed_elsewhere(
     ))
 }
 
+const KIT_OUT_OF_DATE: &str = "another device set the current Recovery Key, so a kit saved before that no longer opens this account; use the kit from that device, or run `obsidian account replace-recovery-key` for a new one";
+
+const KIT_DEVICE_REMOVED: &str = "not confirmed: the server does not accept this device; if it was removed from the account, the Recovery Key was replaced too and this kit is out of date";
+
+fn unchecked_kit(store: &mut VaultStore, confirming: bool) -> Result<Option<String>, CliError> {
+    if store.linked_server().is_none() {
+        return Ok(None);
+    }
+    let why = match super::server::linked(store) {
+        Ok((mut client, http)) => {
+            let mut session = over(&http);
+            match session.pull(&mut client, store) {
+                Ok(()) => return Ok(None),
+                Err(SessionError::Refused { status: 401, .. }) if confirming => {
+                    return Err(CliError::Invalid(KIT_DEVICE_REMOVED.to_owned()));
+                }
+                Err(why) => failed(&mut session, why),
+            }
+        }
+        Err(why @ CliError::KeysWaiting(_)) => return Err(why),
+        Err(why) => why,
+    };
+    Ok(Some(format!(
+        "Could not check whether another device has replaced this Recovery Key ({why}); if one has, this kit is out of date."
+    )))
+}
+
 pub fn recovery_kit(
     paths: &Paths,
     password: &str,
@@ -539,12 +566,25 @@ pub fn recovery_kit(
             password,
         },
     )?;
-    let pending = store.pending_recovery_key()?.ok_or_else(|| {
-        CliError::Invalid(
-            "the recovery kit is already confirmed and is never shown again; run `obsidian account replace-recovery-key` for a new one"
-                .to_owned(),
-        )
-    })?;
+    let linked = store.linked_server().is_some();
+    let unchecked = unchecked_kit(&mut store, typed.is_some())?;
+    let checked = |mut reply: Reply| {
+        if let (true, Some(fields)) = (linked, reply.json.0.as_object_mut()) {
+            fields.insert("checked".to_owned(), unchecked.is_none().into());
+        }
+        reply
+    };
+    let Some(pending) = store.pending_recovery_key()? else {
+        let why = match (store.recovery_key_set_elsewhere(), typed) {
+            (true, Some(_)) => format!("not confirmed: {KIT_OUT_OF_DATE}"),
+            (true, None) => KIT_OUT_OF_DATE.to_owned(),
+            (false, _) => "the recovery kit is already confirmed and is never shown again; run `obsidian account replace-recovery-key` for a new one".to_owned(),
+        };
+        return Err(CliError::Invalid(match unchecked {
+            Some(unchecked) => format!("{why}. {unchecked}"),
+            None => why,
+        }));
+    };
     let Some(typed) = typed else {
         return kit(
             "Saved the recovery kit",
@@ -555,9 +595,13 @@ pub fn recovery_kit(
             None,
         )
         .map(|reply| {
-            reply.with_hint(match store.linked_server() {
-                Some(_) => NEW_KEY_HINT,
-                None => super::init::CONFIRM_HINT,
+            let reply = reply.with_hint(match linked {
+                true => NEW_KEY_HINT,
+                false => super::init::CONFIRM_HINT,
+            });
+            checked(match &unchecked {
+                Some(unchecked) => reply.with_hint(&format!("{unchecked}\n")),
+                None => reply,
             })
         });
     };
@@ -570,10 +614,13 @@ pub fn recovery_kit(
             password,
         }),
     )?;
-    Ok(Reply::new(
-        "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
-        json!({"confirmed": true}),
-    ))
+    let text = match &unchecked {
+        Some(unchecked) => format!(
+            "Confirmed the recovery kit on this device only; it is not shown again. {unchecked} Run `obsidian account recovery-kit` when the server is reachable to check.\n"
+        ),
+        None => "Confirmed the recovery kit. It is not shown again.\n".to_owned(),
+    };
+    Ok(checked(Reply::new(text, json!({"confirmed": true}))))
 }
 
 pub fn replace_recovery_key(

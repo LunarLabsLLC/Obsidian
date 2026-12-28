@@ -158,6 +158,48 @@ fn a_new_recovery_key_reaches_every_device_and_waits_for_the_kit() {
 }
 
 #[test]
+fn a_waiting_recovery_key_is_checked_with_the_server_before_it_counts_as_current() {
+    everywhere(|place| {
+        let checked = |phone: &Phone, wire: Arc<dyn SyncTransport>| {
+            let current = phone.store.checked_new_recovery_key(wire);
+            current.map(|key| key.grouped())
+        };
+        let (other, device) = place.paired();
+        assert_eq!(
+            checked(&place.phone, place.wire.clone()),
+            Err(ObsidianError::NoPendingRecoveryKey)
+        );
+        let ours = place.replace(&place.phone).unwrap().grouped();
+        let offline = place.between(|_, _| Err(SyncTransportError::Failed));
+        assert_eq!(
+            checked(&place.phone, offline),
+            Err(ObsidianError::SyncTransport)
+        );
+        assert_eq!(waiting(&place.phone), Some(ours.clone()));
+        assert_eq!(checked(&place.phone, place.wire.clone()), Ok(ours.clone()));
+
+        let theirs = place.replace(&other).unwrap().grouped();
+        assert_eq!(
+            checked(&place.phone, place.wire.clone()),
+            Err(ObsidianError::RecoveryKeyReplacedElsewhere)
+        );
+        assert_eq!(waiting(&place.phone), None);
+        assert_eq!(
+            place.confirm_key(&place.phone, &ours),
+            Err(ObsidianError::NotFound)
+        );
+        assert_eq!(checked(&other, place.wire.clone()), Ok(theirs.clone()));
+
+        place.remove(&place.phone, &device).unwrap();
+        assert_eq!(
+            checked(&other, place.wire.clone()),
+            Err(ObsidianError::SyncHttp { status: 401 })
+        );
+        assert_eq!(waiting(&other), Some(theirs));
+    });
+}
+
+#[test]
 fn a_new_recovery_key_the_app_never_showed_is_shown_after_a_restart() {
     everywhere(|place| {
         let sent = place.replace(&place.phone).unwrap().grouped();

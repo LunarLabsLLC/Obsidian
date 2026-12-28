@@ -11,6 +11,23 @@ type Credentials = (
     Option<SecretBytes>,
 );
 
+#[uniffi::export]
+impl ObsidianStore {
+    pub fn checked_new_recovery_key(
+        &self,
+        transport: Arc<dyn SyncTransport>,
+    ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
+        self.with_released_write(|session| {
+            let store = &mut session.store;
+            self.over_sync(store, transport.as_ref(), |sync, client, store| {
+                sync.pull(client, store)
+            })?;
+            new_recovery_key(store, ObsidianError::NoPendingRecoveryKey)
+                .map(|recovery_key| RecoveryKeyDisplay::of(&recovery_key))
+        })
+    }
+}
+
 impl ObsidianStore {
     pub(super) fn change_keys(
         &self,
