@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,8 +24,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
@@ -92,7 +89,7 @@ fun VaultListScreen(
     val shown = state.items
         .filter { kind == null || it.kind == kind }
         .let { items -> if (alphabetical) items.sortedBy { it.title.lowercase() } else items }
-    val head = @Composable {
+    val bar = @Composable {
         TopBar(
             titleBelowActions = LocalDensity.current.fontScale >= 1.3f,
             titleContent = {
@@ -109,6 +106,8 @@ fun VaultListScreen(
         ) {
             GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
         }
+    }
+    val head = @Composable {
         state.deviceUnlockOff?.let {
             DeviceUnlockOff(
                 reason = it,
@@ -127,24 +126,10 @@ fun VaultListScreen(
     }
     val selectedItem = if (state.draft != null) state.draft.itemId else state.detail?.summary?.itemId
     val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
-    var touched by remember { mutableStateOf(false) }
-    BoxWithConstraints(
-        Modifier.weight(1f).pointerInput(Unit) {
-            awaitPointerEventScope {
-                while (true) touched = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed }
-            }
-        },
-    ) {
-        val low = maxHeight < SHORT_LIST * LocalDensity.current.fontScale
-        var short by remember { mutableStateOf(low) }
-        if (!touched) short = low
-        DisposableEffect(short) {
-            if (short && listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
-                listState.requestScrollToItem(0)
-            }
-            onDispose {}
-        }
+    BoxWithConstraints(Modifier.weight(1f)) {
+        val short = maxHeight < SHORT_LIST * LocalDensity.current.fontScale
         Column {
+            bar()
             if (!short) head()
             LazyColumn(modifier = Modifier.fillMaxWidth(), state = listState) {
                 if (short) item(key = "head") { Column { head() } }

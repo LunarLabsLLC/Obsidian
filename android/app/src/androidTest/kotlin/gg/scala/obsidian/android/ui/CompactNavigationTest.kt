@@ -35,6 +35,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -76,6 +77,7 @@ class CompactNavigationTest {
 
     private val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
     private val first = ItemSummary("vault", "1", "login", "Login 1", "", null, 0UL)
+    private val many = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") }
 
     private val source = "https://api.pwnedpasswords.com"
     private val pending = BreachPlanView(source, null, false, false, BreachConsentState.PENDING, 3u, 2u, 1uL)
@@ -95,7 +97,7 @@ class CompactNavigationTest {
             VaultUiState(
                 route = Route.LIST,
                 query = "Login",
-                items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") },
+                items = many,
             ),
         )
         val actions = inertActions(
@@ -129,7 +131,7 @@ class CompactNavigationTest {
         val window = mutableStateOf(DpSize(412.dp, 780.dp))
         val state = VaultUiState(
             route = Route.LIST,
-            items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") },
+            items = many,
         )
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
@@ -157,20 +159,17 @@ class CompactNavigationTest {
     }
 
     @Test
-    fun lockStaysOnScreenWhenSettingsCloseIntoAShortList() {
-        val items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") }
-        val state = mutableStateOf(VaultUiState(route = Route.LIST, items = items))
+    fun lockStaysOnScreenWhileAShortListScrolls() {
         val height = mutableStateOf(TALL)
-        showResizable(state, height)
-        compose.runOnIdle { state.value = state.value.copy(route = Route.SETTINGS) }
-        compose.runOnIdle {
-            height.value = SHORT
-            state.value = state.value.copy(route = Route.LIST)
-        }
-        for (next in listOf(SHORT, TALL, SHORT)) {
-            compose.runOnIdle { height.value = next }
-            compose.onNodeWithContentDescription("Lock").assertIsDisplayed()
-        }
+        showResizable(mutableStateOf(VaultUiState(route = Route.LIST, items = many)), height)
+        val list = compose.onNode(hasScrollToIndexAction())
+        val lock = compose.onNodeWithContentDescription("Lock")
+        list.performTouchInput { swipeUp(startY = centerY, endY = centerY - viewConfiguration.touchSlop - 4) }
+        compose.runOnIdle { height.value = SHORT }
+        lock.assertIsDisplayed()
+        list.performScrollToIndex(20)
+        lock.assertIsDisplayed()
+        compose.onNodeWithText("Recent").assertDoesNotExist()
     }
 
     @Test
@@ -188,6 +187,15 @@ class CompactNavigationTest {
             compose.onNodeWithContentDescription("Lock").performTouchInput { up() }
             compose.runOnIdle { assertEquals(tap + 1, locked) }
         }
+    }
+
+    @Test
+    fun theVaultMenuStaysOpenWhenTheListGetsTall() {
+        val height = mutableStateOf(SHORT)
+        showResizable(mutableStateOf(VaultUiState(route = Route.LIST, items = listOf(first))), height)
+        compose.onNodeWithText("All items").performClick()
+        compose.runOnIdle { height.value = TALL }
+        compose.onNodeWithText("Security check").assertIsDisplayed()
     }
 
     private fun showResizable(
