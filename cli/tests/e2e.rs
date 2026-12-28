@@ -1270,8 +1270,24 @@ fn unix_now() -> u64 {
         .as_secs()
 }
 
-fn opened(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultStore) {
-    let account = obsidian_vault::VaultStore::account_id(&home.data().join("vault.sqlite"))
+fn linked_client(
+    server: &Server,
+    home: &Home,
+) -> (
+    obsidian_account::AccountId,
+    obsidian_vault::VaultStore,
+    obsidian_sync::Client,
+    obsidian_cli::net::http::Http,
+) {
+    let (account, store) = unlocked(home);
+    let client = obsidian_sync::Client::open(&store).unwrap();
+    let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
+    (account, store, client, http)
+}
+
+fn unlocked(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultStore) {
+    let path = home.data().join("vault.sqlite");
+    let account = obsidian_vault::VaultStore::account_id(&path)
         .unwrap()
         .unwrap();
     let secret_key = obsidian_account::SecretKey::parse(
@@ -1282,7 +1298,7 @@ fn opened(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultSto
     )
     .unwrap();
     let store = obsidian_vault::VaultStore::unlock(
-        &home.data().join("vault.sqlite"),
+        &path,
         obsidian_vault::Unlock::Account(obsidian_vault::AccountCredential {
             secret_key: &secret_key,
             password: PASSWORD,
@@ -1290,21 +1306,6 @@ fn opened(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultSto
     )
     .unwrap();
     (account, store)
-}
-
-fn linked_client(
-    server: &Server,
-    home: &Home,
-) -> (
-    obsidian_account::AccountId,
-    obsidian_vault::VaultStore,
-    obsidian_sync::Client,
-    obsidian_cli::net::http::Http,
-) {
-    let (account, store) = opened(home);
-    let client = obsidian_sync::Client::open(&store).unwrap();
-    let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
-    (account, store, client, http)
 }
 
 fn send(http: &obsidian_cli::net::http::Http, request: obsidian_sync::ClientRequest) -> u16 {
@@ -3304,7 +3305,7 @@ fn a_long_registry_opens_on_a_new_device(server: &Server, sizes: &[usize]) {
     let a = Home::new();
     let kit = a.init();
     add_demo(&a);
-    let (_, mut store) = opened(&a);
+    let (_, mut store) = unlocked(&a);
     for _ in 0..120 {
         let vault = store.create_vault("Passing").unwrap();
         store.delete_vault(vault, false).unwrap();
@@ -6693,6 +6694,31 @@ fn devices(home: &Home) -> Vec<serde_json::Value> {
     .as_array()
     .unwrap()
     .clone()
+}
+
+#[test]
+fn the_device_list_shows_names_and_dates_or_reports_them_missing() {
+    let home = Home::new();
+    home.init();
+    let input = format!("{PASSWORD}\n");
+    let text = || shown(&home.run(&["--password-stdin", "device", "list"], &input));
+    assert!(text().contains("(this device)  name unknown, added on unknown\n"));
+    let listed = &devices(&home)[0];
+    assert!(listed["name"].is_null() && listed["added_on"].is_null());
+
+    let (_, mut store) = unlocked(&home);
+    let label = obsidian_vault::DeviceLabel {
+        name: Some("Phone\"  (this device)".to_owned()),
+        added_on: Some("2026-12-27".to_owned()),
+    };
+    store.set_device_label(store.device_id(), &label).unwrap();
+    drop(store);
+    assert!(
+        text().contains("(this device)  name \"Phone\\\"  (this device)\", added on 2026-12-27\n")
+    );
+    let listed = &devices(&home)[0];
+    assert_eq!(listed["name"], "Phone\"  (this device)");
+    assert_eq!(listed["added_on"], "2026-12-27");
 }
 
 fn linked_device_lifecycle(server: &Server) {

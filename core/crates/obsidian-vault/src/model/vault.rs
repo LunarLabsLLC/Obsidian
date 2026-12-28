@@ -1,6 +1,8 @@
-use crate::VaultError;
+use crate::model::device_label::{self, DeviceLabel};
 use crate::model::record::MAX_RECORD_LEN;
+use crate::{DeviceId, VaultError};
 use obsidian_model::{UnknownFields, VaultMetadata, is_valid_display_text};
+use obsidian_otp::MAX_TEXT_LEN;
 
 const ICON: &str = "icon";
 const ACCOUNT_NAME: &str = "account_name";
@@ -121,6 +123,31 @@ impl Vault {
         Ok(())
     }
 
+    pub(crate) fn device_label(&self, device: DeviceId) -> Option<DeviceLabel> {
+        let text = self.unknown.text(&device_label::key(device))?;
+        Some(DeviceLabel::from_text(text))
+    }
+
+    pub(crate) fn set_device_label(
+        &mut self,
+        device: DeviceId,
+        text: Option<&str>,
+    ) -> Result<(), VaultError> {
+        let labelled = self.unknown.with_text(&device_label::key(device), text)?;
+        if text.is_some() {
+            labelled
+                .with_text(ACCOUNT_NAME, Some(&"x".repeat(MAX_TEXT_LEN)))?
+                .with_text(ICON, Some(VaultIcon::Briefcase.name()))?;
+        }
+        self.unknown = labelled;
+        Ok(())
+    }
+
+    pub(crate) fn without_device_labels(mut self) -> Self {
+        self.unknown = self.unknown.without_prefix(device_label::KEY_PREFIX);
+        self
+    }
+
     pub(crate) fn set_name(&mut self, name: String) -> Result<(), VaultError> {
         self.name = Self::new(self.kind, name, self.order)?.name;
         Ok(())
@@ -138,12 +165,10 @@ impl Vault {
         Self { unknown, ..self }
     }
 
-    pub(crate) fn filled_from(self, backup: &Self) -> Self {
+    pub(crate) fn fill_from(&mut self, backup: &Self) -> Result<(), VaultError> {
         let empty = UnknownFields::default();
-        match UnknownFields::merged(&empty, &self.unknown, &backup.unknown, false) {
-            Ok(unknown) => self.with_unknown(unknown),
-            Err(_) => self,
-        }
+        self.unknown = UnknownFields::merged(&empty, &self.unknown, &backup.unknown, false)?;
+        Ok(())
     }
 
     pub(crate) fn meta_to_cbor(&self) -> zeroize::Zeroizing<Vec<u8>> {

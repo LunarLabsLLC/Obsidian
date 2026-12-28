@@ -26,6 +26,8 @@ pub struct DeviceView {
     pub joined_by: Option<DeviceJoin>,
     pub added_at_entry: u64,
     pub removed_at_entry: Option<u64>,
+    pub name: Option<String>,
+    pub added_on: Option<String>,
 }
 
 #[uniffi::export]
@@ -37,12 +39,17 @@ impl ObsidianStore {
                 .store
                 .devices()
                 .into_iter()
-                .map(|listed| DeviceView {
-                    device_id: hex(&listed.device.0),
-                    this_device: listed.device == this,
-                    joined_by: listed.joined.map(Into::into),
-                    added_at_entry: listed.added,
-                    removed_at_entry: listed.revoked,
+                .map(|listed| {
+                    let label = session.store.device_label(listed.device);
+                    DeviceView {
+                        device_id: hex(&listed.device.0),
+                        this_device: listed.device == this,
+                        joined_by: listed.joined.map(Into::into),
+                        added_at_entry: listed.added,
+                        removed_at_entry: listed.revoked,
+                        name: label.name,
+                        added_on: label.added_on,
+                    }
                 })
                 .collect())
         })

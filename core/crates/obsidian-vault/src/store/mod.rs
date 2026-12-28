@@ -2,6 +2,7 @@ mod account;
 mod anchor;
 mod db;
 mod device;
+mod device_label;
 mod emergency;
 mod epoch;
 mod identity;
@@ -76,6 +77,8 @@ use crate::registry::{
     Entry as RegistryEntry, EntryKind, Hash, RecoveryInfo, Registry, Signer, Via,
 };
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
+pub(crate) use crate::store::device_label::LabelUse;
+use crate::store::device_label::labels_to_drop;
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 pub use crate::store::recovery_confirmation::RecoverySetter;
@@ -1244,6 +1247,7 @@ impl VaultStore {
         let items = outbox
             .map(|outbox| outbox.items.clone())
             .unwrap_or_default();
+        let fields = [&local.unknown, &remote_meta.unknown];
         let mut rebased = rebase(
             &items,
             snapshot,
@@ -1252,6 +1256,7 @@ impl VaultStore {
                 base: &base,
                 local: &local,
                 remote: remote_meta,
+                labels: &labels_to_drop(&self.registry, &fields, LabelUse::Active),
             },
             self.authenticated_ms,
         );
@@ -1841,7 +1846,9 @@ impl VaultStore {
             updated.set_name(name.to_owned())?;
         }
         if let Some(icon) = icon {
-            updated.set_icon((icon != self.default_icon(vault)).then_some(icon))?;
+            let icon = (icon != self.default_icon(vault)).then_some(icon);
+            updated =
+                self.with_label_room(updated, LabelUse::Active, |vault| vault.set_icon(icon))?;
         }
         self.replace_vault(vault, updated)
     }
@@ -1866,8 +1873,10 @@ impl VaultStore {
 
     pub fn set_account_name(&mut self, name: Option<&str>) -> Result<(), VaultError> {
         let personal = self.personal_vault();
-        let mut updated = self.personal_state(personal)?.vault.clone();
-        updated.set_account_name(name)?;
+        let vault = self.personal_state(personal)?.vault.clone();
+        let updated = self.with_label_room(vault, LabelUse::Active, |vault| {
+            vault.set_account_name(name)
+        })?;
         self.replace_vault(personal, updated)
     }
 
@@ -4053,6 +4062,9 @@ mod receiver_tests;
 mod rebase_folder_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod vault_unknown_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod device_label_tests;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod strength_tests;
