@@ -609,6 +609,10 @@ fn move_into_a_waiting_vault(h: &Harness, case: Moves) {
     rename(&mut a, sent, "later");
     let answer = (400, Some(SyncErrorCode::InvalidRequest));
     refuse_the_repeat(&mut session, &mut a, &held, answer);
+    if swapped {
+        a.vault = other;
+        leave_unanswered(&mut session, &mut a);
+    }
     let store = &mut a.store;
     store
         .move_item_to_vault(other, moved, waiting, None)
@@ -664,6 +668,17 @@ const ORDERS: [[usize; 3]; 6] = [
     [2, 1, 0],
 ];
 
+fn lose_all_after_one_push(session: &mut Session<Wire<'_>>) {
+    let mut pushes = 0;
+    session.transport.intercept = Some(Box::new(move |request| {
+        pushes += usize::from(is_push(request));
+        (pushes > 1).then_some(HttpResponse {
+            status: 504,
+            body: Vec::new(),
+        })
+    }));
+}
+
 fn chain_of_moves(h: &Harness, order: [usize; 3]) {
     let (mut session, mut a, mut b) = two_devices(h);
     for _ in 0..2 {
@@ -684,14 +699,7 @@ fn chain_of_moves(h: &Harness, order: [usize; 3]) {
         for item in items {
             assert!(!homes(&b, item).is_empty(), "{order:?} after {sent}");
         }
-        let mut pushes = 0;
-        session.transport.intercept = Some(Box::new(move |request| {
-            pushes += usize::from(is_push(request));
-            (pushes > 1).then_some(HttpResponse {
-                status: 504,
-                body: Vec::new(),
-            })
-        }));
+        lose_all_after_one_push(&mut session);
         assert_eq!(sync(&mut session, &mut a).is_ok(), sent >= 2, "{order:?}");
         session.transport.intercept = None;
     }
@@ -702,6 +710,39 @@ fn chain_of_moves(h: &Harness, order: [usize; 3]) {
 #[test]
 fn moves_across_several_vaults_never_leave_an_item_without_a_home() {
     on_each(&ORDERS, chain_of_moves);
+}
+
+fn swap_with_an_unanswered_vault(h: &Harness, unanswered: usize) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let mut vaults = [a.vault, second_vault(&mut session, &mut a, &mut b)];
+    vaults.sort_unstable();
+    let items = vaults.map(|vault| {
+        a.vault = vault;
+        add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP")
+    });
+    sync(&mut session, &mut a).unwrap();
+    a.vault = vaults[unanswered];
+    leave_unanswered(&mut session, &mut a);
+    for (item, from, to) in [(items[0], 0, 1), (items[1], 1, 0)] {
+        a.store
+            .move_item_to_vault(vaults[from], item, vaults[to], None)
+            .unwrap();
+    }
+    lose_all_after_one_push(&mut session);
+    sync(&mut session, &mut a).unwrap_err();
+    session.transport.intercept = None;
+    sync(&mut session, &mut b).unwrap();
+    for item in items {
+        assert!(!homes(&b, item).is_empty(), "{unanswered}");
+    }
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{unanswered}");
+}
+
+#[test]
+fn a_swap_begins_with_the_vault_whose_push_was_not_answered() {
+    on_each(&[0, 1], swap_with_an_unanswered_vault);
 }
 
 fn moved_into_a_third_vault(h: &Harness) -> (Session<Wire<'_>>, [Device; 2], [VaultId; 3], ItemId) {

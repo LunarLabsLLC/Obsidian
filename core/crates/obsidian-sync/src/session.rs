@@ -562,10 +562,11 @@ impl<T: Transport> Session<T> {
             let pending = || unsent.iter().filter(|vault| !tried.contains(*vault));
             let next = match pending().find(|vault| !store.moved_items_into(**vault, &unsent)) {
                 None if outcome.is_ok() => {
-                    let waits = |vault: &&VaultId| {
-                        unanswered_push(client, store, **vault).is_ok_and(|sent| sent.is_some())
-                    };
-                    pending().find(waits).or_else(|| pending().next())
+                    pending().min_by_key(|vault| match unanswered_push(client, store, **vault) {
+                        Ok(Some(sent)) if sent.refused => 0,
+                        Ok(Some(_)) => 1,
+                        _ => 2,
+                    })
                 }
                 free => free,
             };
