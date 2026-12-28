@@ -8,6 +8,7 @@ use super::first_uploads::on_each;
 use super::kept_originals::{Check, LATER, Step, delete, on_both, title};
 use super::*;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_sync::session::MAX_SYNC_ATTEMPTS;
 use obsidian_sync::{
     CommitWriteRequest, MAX_COMMIT_REQUEST_LEN, UploadCreateResponse, latest_landing_secs,
 };
@@ -807,6 +808,83 @@ fn an_item_moved_into_a_vault_deleted_during_another_push_stays_on_the_other_dev
         assert_eq!(homes(b, item), [personal]);
         assert_eq!(everything(&a), everything(b));
     });
+}
+
+fn vaults_deleted_while_others_are_pushed(h: &Harness, deletions: usize) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let mut vaults: Vec<_> = (0..2 * deletions + 1)
+        .map(|_| second_vault(&mut session, &mut a, &mut b))
+        .collect();
+    vaults.sort_unstable();
+    let early: Vec<_> = vaults
+        .iter()
+        .map(|vault| {
+            a.vault = *vault;
+            add_entry(&mut a, "early", "JBSWY3DPEHPK3PXP")
+        })
+        .collect();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let (work, item, last) = (vaults[deletions], early[deletions], vaults[2 * deletions]);
+    for (vault, early) in vaults.iter().zip(early) {
+        let target = if early == item { last } else { personal };
+        a.store
+            .move_item_to_vault(*vault, early, target, None)
+            .unwrap();
+    }
+    for vault in &vaults[deletions + 1..] {
+        a.vault = *vault;
+        add_entry(&mut a, "unsent", "JBSWY3DPEHPK3PXP");
+    }
+    let mut left: Vec<_> = (0..deletions)
+        .map(|n| (vaults[n], vaults[deletions + 1 + n]))
+        .collect();
+    let mut others = h.session();
+    let peer = Rc::new(RefCell::new(b));
+    let deleting = Rc::clone(&peer);
+    session.transport.intercept = Some(Box::new(move |request| {
+        let pushed = left.iter().position(|(vault, _)| {
+            let vault = data_encoding::HEXLOWER.encode(&vault.0);
+            is_push(request) && request.url.contains(&vault)
+        });
+        if let Some(pushed) = pushed {
+            let (vault, gone) = left.remove(pushed);
+            let b = &mut *deleting.borrow_mut();
+            b.vault = vault;
+            add_entry(b, "theirs", "JBSWY3DPEHPK3PXP");
+            others
+                .delete_vault(&mut b.client, &mut b.store, gone, false)
+                .unwrap();
+        }
+        None
+    }));
+    let (synced, home) = match deletions <= MAX_SYNC_ATTEMPTS {
+        true => (Ok(()), personal),
+        false => (Err(SessionError::Contended), work),
+    };
+    assert_eq!(sync(&mut session, &mut a), synced, "{deletions}");
+    session.transport.intercept = None;
+    let b = &mut *peer.borrow_mut();
+    sync(&mut session, b).unwrap();
+    assert_eq!(homes(b, item), [home], "{deletions}");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, b).unwrap();
+    assert_eq!(homes(b, item), [personal], "{deletions}");
+    assert_eq!(everything(&a), everything(b), "{deletions}");
+}
+
+#[test]
+fn an_item_rescued_after_personal_was_sent_stays_on_the_other_devices() {
+    on_each(&[1, 2], vaults_deleted_while_others_are_pushed);
+}
+
+#[test]
+fn a_push_that_keeps_being_interrupted_ends_and_deletes_nothing_too_early() {
+    on_each(
+        &[MAX_SYNC_ATTEMPTS + 2],
+        vaults_deleted_while_others_are_pushed,
+    );
 }
 
 fn a_full_account(h: &Harness, order: [usize; 3]) {

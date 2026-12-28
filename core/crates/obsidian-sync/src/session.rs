@@ -552,6 +552,7 @@ impl<T: Transport> Session<T> {
     ) -> Result<bool, SessionError> {
         self.settle_recovery_confirmation(client, store)?;
         let mut tried = BTreeSet::new();
+        let mut repeats = 0;
         let mut outcome = Ok(false);
         loop {
             let local = store.sync_state()?;
@@ -559,6 +560,12 @@ impl<T: Transport> Session<T> {
                 .vault_ids()
                 .filter(|vault| !synced(client, &local, *vault))
                 .collect();
+            if outcome.is_ok() {
+                repeats += unsent.iter().filter(|vault| tried.remove(*vault)).count();
+                if repeats > MAX_SYNC_ATTEMPTS {
+                    outcome = Err(SessionError::Contended);
+                }
+            }
             let pending = || unsent.iter().filter(|vault| !tried.contains(*vault));
             let next = match pending().find(|vault| !store.moved_items_into(**vault, &unsent)) {
                 None if outcome.is_ok() => {
