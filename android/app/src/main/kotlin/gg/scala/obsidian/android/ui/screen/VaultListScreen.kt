@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +91,7 @@ fun VaultListScreen(
     val shown = state.items
         .filter { kind == null || it.kind == kind }
         .let { items -> if (alphabetical) items.sortedBy { it.title.lowercase() } else items }
-    val head = @Composable {
+    val bar = @Composable {
         TopBar(
             titleBelowActions = LocalDensity.current.fontScale >= 1.3f,
             titleContent = {
@@ -108,6 +109,8 @@ fun VaultListScreen(
         ) {
             GlyphButton(R.drawable.ic_action_lock, "Lock", onLock)
         }
+    }
+    val head = @Composable {
         state.deviceUnlockOff?.let {
             DeviceUnlockOff(
                 reason = it,
@@ -128,7 +131,14 @@ fun VaultListScreen(
     val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
     BoxWithConstraints(Modifier.weight(1f)) {
         val short = maxHeight < SHORT_LIST * LocalDensity.current.fontScale
+        DisposableEffect(short, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
+            if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
+                listState.requestScrollToItem(0)
+            }
+            onDispose {}
+        }
         Column {
+            bar()
             if (!short) head()
             LazyColumn(modifier = Modifier.fillMaxWidth(), state = listState) {
                 if (short) item(key = "head") { Column { head() } }
