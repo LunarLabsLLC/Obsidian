@@ -779,9 +779,13 @@ impl VaultStore {
 
     pub fn note_linked_epoch_sent_alone(&mut self, now_secs: u64) -> Result<(), VaultError> {
         let earlier = self.linked_epoch_sent_alone()?.unwrap_or_default();
+        self.reset_linked_epoch_sent_alone(now_secs.max(earlier))
+    }
+
+    pub fn reset_linked_epoch_sent_alone(&mut self, now_secs: u64) -> Result<(), VaultError> {
         let pending =
             db::slot(&self.connection, PENDING_ROTATION_SLOT)?.ok_or(VaultError::NotFound)?;
-        self.apply(vec![sent_alone_at(&pending, now_secs.max(earlier))])
+        self.apply(vec![sent_alone_at(&pending, now_secs)])
     }
 
     pub fn complete_linked_epoch(&mut self, rotation: Rotation<'_>) -> Result<(), VaultError> {

@@ -554,14 +554,17 @@ impl<T: Transport> Session<T> {
         let local = store.sync_state()?;
         let pending: Vec<VaultId> = local
             .vault_ids()
-            .filter(|vault| local.vault_head(*vault).is_some() && !synced(client, &local, *vault))
+            .filter(|vault| !synced(client, &local, *vault))
             .collect();
+        let mut outcome = Ok(false);
         for vault in pending {
-            if self.push_vault(client, store, vault)? {
-                return Ok(true);
+            match self.push_vault(client, store, vault) {
+                Ok(false) => {}
+                Err(SessionError::Contended) => outcome = Err(SessionError::Contended),
+                stopped => return stopped,
             }
         }
-        Ok(false)
+        outcome
     }
 
     pub fn settle_recovery_confirmation(
@@ -1015,8 +1018,9 @@ impl<T: Transport> Session<T> {
 }
 
 fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
-    client.latest_receipt(vault).is_some()
-        && local.vault_head(vault) == client.state().vault_head(vault)
+    let head = local.vault_head(vault);
+    head.is_none()
+        || (client.latest_receipt(vault).is_some() && head == client.state().vault_head(vault))
 }
 
 fn unanswered_push(
@@ -1052,8 +1056,9 @@ fn credential_refused(response: &HttpResponse) -> bool {
 
 fn may_land_without_credential(store: &mut VaultStore) -> Result<bool, SessionError> {
     let now = stamp()?.now_secs;
-    let Some(sent) = store.linked_epoch_sent_alone()? else {
-        store.note_linked_epoch_sent_alone(now)?;
+    let sent = store.linked_epoch_sent_alone()?;
+    let Some(sent) = sent.filter(|sent| *sent <= now) else {
+        store.reset_linked_epoch_sent_alone(now)?;
         return Ok(true);
     };
     Ok(now <= sent.saturating_add(latest_landing_secs(MAX_KEY_CHANGE_REQUEST_LEN)))

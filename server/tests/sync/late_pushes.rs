@@ -528,6 +528,76 @@ fn a_vault_deleted_elsewhere_ends_the_wait_for_its_push() {
     });
 }
 
+#[test]
+fn other_vaults_sync_while_one_waits_for_its_push() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let personal = a.vault;
+        let work = second_vault(&mut session, &mut a, &mut b);
+        for (waiting, other) in [(personal, work), (work, personal)] {
+            a.vault = waiting;
+            let item = add_entry(&mut a, "sent", "JBSWY3DPEHPK3PXP");
+            let held = hold_push(&mut session, &mut a);
+            rename(&mut a, item, "later");
+            let answer = (400, Some(SyncErrorCode::InvalidRequest));
+            refuse_the_repeat(&mut session, &mut a, &held, answer);
+            a.vault = other;
+            add_entry(&mut a, "elsewhere", "JBSWY3DPEHPK3PXP");
+            assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+            sync(&mut session, &mut b).unwrap();
+            b.vault = other;
+            assert!(titled(&b, "elsewhere").is_some());
+            a.vault = waiting;
+            a.store.mark_refused(waiting, Some(0)).unwrap();
+            sync(&mut session, &mut a).unwrap();
+            sync(&mut session, &mut b).unwrap();
+            assert_eq!(everything(&a), everything(&b));
+        }
+    });
+}
+
+#[test]
+fn a_vault_deleted_while_another_one_is_pushed_is_not_pushed() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let personal = a.vault;
+        for _ in 0..2 {
+            second_vault(&mut session, &mut a, &mut b);
+        }
+        let vaults: Vec<_> = a.store.sync_state().unwrap().vault_ids().collect();
+        for vault in &vaults {
+            a.vault = *vault;
+            add_entry(&mut a, "unsent", "JBSWY3DPEHPK3PXP");
+        }
+        let last = *vaults.iter().rfind(|vault| **vault != personal).unwrap();
+        b.vault = vaults[0];
+        add_entry(&mut b, "theirs", "JBSWY3DPEHPK3PXP");
+        let mut others = h.session();
+        let peer = Rc::new(RefCell::new(b));
+        let deleting = Rc::clone(&peer);
+        let mut deleted = false;
+        session.transport.intercept = Some(Box::new(move |request| {
+            if is_push(request) && !std::mem::replace(&mut deleted, true) {
+                let b = &mut *deleting.borrow_mut();
+                sync(&mut others, b).unwrap();
+                others
+                    .delete_vault(&mut b.client, &mut b.store, last, false)
+                    .unwrap();
+            }
+            None
+        }));
+        sync(&mut session, &mut a).unwrap();
+        session.transport.intercept = None;
+        a.vault = personal;
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut peer.borrow_mut()).unwrap();
+        assert_eq!(everything(&a), everything(&peer.borrow()));
+        let items = a.store.items(personal).unwrap();
+        let rescued = items.iter().filter(|(_, r)| r.item().title() == "unsent");
+        assert_eq!(rescued.count(), 2);
+    });
+}
+
 pub fn copied(device: &Device) -> Device {
     let dir = Dir(temp_dir());
     for file in std::fs::read_dir(&device._dir.0).unwrap() {
