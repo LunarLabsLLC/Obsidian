@@ -6923,7 +6923,11 @@ fn a_waiting_recovery_key_is_confirmed_only_while_it_is_the_current_one() {
     assert_eq!(current["checked"], true, "{current}");
     assert_eq!(read_kit(&file)["recovery_key"], ours.as_str());
 
-    let theirs = replace_recovery_key(&b);
+    let missing = b.root.join("missing-directory/kit.txt");
+    kit_file_refusal(&b, "replace-recovery-key", &missing, "recovery-kit");
+    let saved = b.ok(&show, &password);
+    assert!(saved.contains("checked"), "{saved}");
+    let theirs = read_kit(&file)["recovery_key"].as_str().unwrap().to_owned();
     let told = refused(&a, &confirm, &typed(&ours));
     assert!(told.contains("not confirmed: "), "{told}");
     assert!(told.contains(elsewhere), "{told}");
@@ -7012,7 +7016,7 @@ fn refused_rotation(home: &Home, recovery_key: &str) {
     assert!(!refused.status.success());
 }
 
-fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
+fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path, repeat: &str) {
     let output = home.run(
         &[
             "--password-stdin",
@@ -7026,7 +7030,7 @@ fn kit_file_refusal(home: &Home, command: &str, kit_file: &Path) {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains(&format!("run `obsidian account {command}`")),
+        stderr.contains(&format!("run `obsidian account {repeat}`")),
         "{stderr}"
     );
     assert!(!stderr.contains("S1-"));
@@ -7167,7 +7171,12 @@ fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix(
 
     let home = Home::new();
     home.init();
-    kit_file_refusal(&home, "replace-recovery-key", &missing);
+    kit_file_refusal(
+        &home,
+        "replace-recovery-key",
+        &missing,
+        "replace-recovery-key",
+    );
     let kit_file = home.root.join("kit.txt");
     home.ok(
         &[
@@ -7187,7 +7196,7 @@ fn an_unwritable_kit_file_never_prints_the_kit_off_a_terminal_and_names_the_fix(
         .trim();
     assert_eq!(rotate_keys(&home, recovery_key)["synced"], false);
 
-    kit_file_refusal(&home, "rotate-secret-key", &missing);
+    kit_file_refusal(&home, "rotate-secret-key", &missing, "rotate-secret-key");
 }
 
 fn linked_recovery_key_replacement(server: &Server) {

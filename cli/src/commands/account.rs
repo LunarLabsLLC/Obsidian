@@ -238,6 +238,7 @@ const NEW_KEY_HINT: &str = "Save the new Recovery Key, then confirm it with `obs
 
 pub const ROTATE_KEYS: &str = "obsidian account rotate-keys";
 const REPLACE_RECOVERY_KEY: &str = "obsidian account replace-recovery-key";
+const RECOVERY_KIT: &str = "obsidian account recovery-kit";
 
 pub struct Replaced {
     store: VaultStore,
@@ -672,7 +673,10 @@ pub fn replace_recovery_key(
         &secret_key.encode(account),
         Some(&recovery_key.encode()),
         kit_file,
-        Some(REPLACE_RECOVERY_KEY),
+        Some(match store.pending_recovery_key()? {
+            Some(_) => RECOVERY_KIT,
+            None => REPLACE_RECOVERY_KEY,
+        }),
     )
     .map_err(|why| orgs.with_failure(why))?;
     let reply = match store.pending_recovery_key()? {
