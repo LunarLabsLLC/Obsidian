@@ -607,10 +607,14 @@ impl Client {
         {
             return Err(SyncError::StaleResponse);
         }
+        let mut candidate = self.state.clone();
+        let mut landed = self.landed_first_uploads(store, &mut candidate, &receipt)?;
         let mut local = None;
-        let mut landed = Vec::new();
         for head in &receipt.vaults {
-            if let Some((seq, hash, counter)) = self.state.vault_head(head.vault) {
+            if landed.iter().any(|first| first.vault == head.vault) {
+                continue;
+            }
+            if let Some((seq, hash, counter)) = candidate.vault_head(head.vault) {
                 check_pin((seq, hash), (head.seq, head.hash))?;
                 if let Some(drift) = counter_drift(counter, head.counter) {
                     if counter >= head.counter {
@@ -627,7 +631,11 @@ impl Client {
                     });
                     if !matches_pending {
                         let (own_seq, own_hash) = store
-                            .own_commit_with_counter(head.vault, seq, head.counter)?
+                            .own_commit_with_counter(
+                                head.vault,
+                                seq.saturating_add(1),
+                                head.counter,
+                            )?
                             .filter(|(own_seq, _)| *own_seq <= head.seq)
                             .ok_or(SyncError::Counter(drift))?;
                         landed.push(crate::ReceiptVault {
@@ -651,7 +659,6 @@ impl Client {
         if self.state.registry_head() == receipt.registry {
             check_vault_set(&self.state, &self.state, &receipt)?;
         }
-        let candidate = self.state.clone();
         Ok(Pull {
             client: self,
             local_epoch: store.epoch(),
@@ -660,6 +667,48 @@ impl Client {
             paged: None,
             landed,
         })
+    }
+
+    fn landed_first_uploads(
+        &self,
+        store: &VaultStore,
+        candidate: &mut SyncState,
+        receipt: &ServerReceipt,
+    ) -> Result<Vec<crate::ReceiptVault>, SyncError> {
+        let mut landed = Vec::new();
+        let unconfirmed: Vec<_> = self
+            .state
+            .vault_ids()
+            .filter(|vault| self.state.receipt(*vault).is_none())
+            .filter_map(|vault| Some((vault, self.state.vault_head(vault)?)))
+            .collect();
+        if unconfirmed.is_empty() {
+            return Ok(landed);
+        }
+        let local = store.sync_state()?;
+        for (vault, staged) in unconfirmed {
+            let held = local.vault_head(vault).unwrap_or(staged);
+            let head = receipt.vaults.iter().find(|head| head.vault == vault);
+            if let Some(head) = head.filter(|head| held != (head.seq, head.hash, head.counter)) {
+                let (seq, hash) = store
+                    .own_commit_with_counter(vault, 0, head.counter)?
+                    .filter(|(seq, _)| *seq <= head.seq)
+                    .ok_or_else(|| match counter_drift(held.2, head.counter) {
+                        Some(drift) => SyncError::Counter(drift),
+                        None => obsidian_vault::VaultError::Rollback.into(),
+                    })?;
+                landed.push(crate::ReceiptVault {
+                    vault,
+                    seq,
+                    hash,
+                    counter: head.counter,
+                });
+                candidate.drop_first_upload(vault)?;
+            } else if held != staged && local.registry_head() == candidate.registry_head() {
+                candidate.stage_first_upload(&local, vault)?;
+            }
+        }
+        Ok(landed)
     }
 
     pub(crate) fn url(&self, path: &str) -> Result<String, SyncError> {

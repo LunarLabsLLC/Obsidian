@@ -11,7 +11,7 @@ use obsidian_sync::{
 };
 use obsidian_vault::{CounterDrift, UnansweredPush};
 
-type Pushes = Rc<RefCell<Vec<HttpRequest>>>;
+pub type Pushes = Rc<RefCell<Vec<HttpRequest>>>;
 
 fn is_push(request: &HttpRequest) -> bool {
     request.method == HttpMethod::Post && request.url.ends_with("/commits")
@@ -22,7 +22,7 @@ fn commit(request: &HttpRequest) -> Vec<u8> {
     body.commit
 }
 
-fn answer_pushes(session: &mut Session<Wire<'_>>, status: u16, body: &[u8]) -> Pushes {
+pub fn answer_pushes(session: &mut Session<Wire<'_>>, status: u16, body: &[u8]) -> Pushes {
     let pushes = Pushes::default();
     let seen = Rc::clone(&pushes);
     let body = body.to_vec();
@@ -38,7 +38,7 @@ fn answer_pushes(session: &mut Session<Wire<'_>>, status: u16, body: &[u8]) -> P
     pushes
 }
 
-fn refusal(status: u16, code: &Option<SyncErrorCode>) -> Result<(), SessionError> {
+pub fn refusal(status: u16, code: &Option<SyncErrorCode>) -> Result<(), SessionError> {
     let code = code.clone();
     Err(SessionError::Refused { status, code })
 }
@@ -528,7 +528,7 @@ fn a_vault_deleted_elsewhere_ends_the_wait_for_its_push() {
     });
 }
 
-fn copied(device: &Device) -> Device {
+pub fn copied(device: &Device) -> Device {
     let dir = Dir(temp_dir());
     for file in std::fs::read_dir(&device._dir.0).unwrap() {
         let file = file.unwrap();
