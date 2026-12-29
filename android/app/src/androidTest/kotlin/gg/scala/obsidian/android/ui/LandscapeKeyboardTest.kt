@@ -17,6 +17,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipeUp
@@ -64,6 +66,7 @@ class LandscapeKeyboardTest {
     private var window by mutableStateOf(WINDOW)
     private var keyboardHeight by mutableStateOf(KEYBOARD)
     private var extraPixels by mutableIntStateOf(0)
+    private var note by mutableStateOf("")
 
     @Test
     fun theUnlockButtonStaysReachableWithAndWithoutTheKeyboard() {
@@ -161,6 +164,22 @@ class LandscapeKeyboardTest {
     }
 
     @Test
+    fun theNotesStayInViewWithEveryLetter() {
+        show(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")),
+            actions = inertActions(changeDraft = { change -> note = change(LoginDraft(note = note)).note }),
+        )
+        keyboard = true
+        val notes = compose.onNodeWithContentDescription("Notes").requestFocus()
+        for (typed in listOf("a", "ab", "abc")) {
+            notes.performTextInput(typed.takeLast(1))
+            compose.waitForIdle()
+            assertEquals(typed, note)
+            assertEquals(typed, notes.getUnclippedBoundsInRoot(), notes.getBoundsInRoot())
+        }
+    }
+
+    @Test
     fun aSlowTapCountsWhenItStartsWhileTheEditorScrolls() {
         var presses = 0
         show(
@@ -246,7 +265,7 @@ class LandscapeKeyboardTest {
                 ) {
                     InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
                         ObsidianTheme {
-                            ObsidianApp(state, actions, ZoneOffset.UTC, insets = WindowInsets.ime)
+                            ObsidianApp(state.copy(draft = state.draft?.copy(note = note)), actions, ZoneOffset.UTC, insets = WindowInsets.ime)
                         }
                     }
                 }
