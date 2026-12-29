@@ -844,9 +844,11 @@ final class AppModel: ObservableObject {
 
     private func write(_ draft: LoginDraft, era: Int, selection: Int) async -> Bool {
         let revision = editorRevision
-        let opened = draft.itemId == nil ? nil : savedDraft.map {
+        let saved = draft.itemId == nil ? nil : savedDraft
+        let opened = saved.map {
             OpenedLogin(title: $0.title, username: $0.username, website: $0.url, note: $0.note)
         }
+        let keepsStored = draft.password.isEmpty ? !draft.removesPassword : draft.password == saved?.password
         var written = false
         await work(era, finishWhenStale: true) { [session] in
             let input = LoginInput(
@@ -854,7 +856,7 @@ final class AppModel: ObservableObject {
                 itemId: draft.itemId,
                 title: draft.title,
                 username: draft.username,
-                password: draft.password.isEmpty && !draft.removesPassword ? nil : Data(draft.password.utf8),
+                password: keepsStored ? nil : Data(draft.password.utf8),
                 website: draft.url,
                 note: draft.note,
                 opened: opened
