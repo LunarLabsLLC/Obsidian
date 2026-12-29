@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Locator, type Page, test } from '@playwright/test';
 import { FAKE_KIT, type FakeOptions, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
 
 const SECRET = 'Tidal-Gravel-Orbit-52';
@@ -499,4 +499,64 @@ test('scrolling the page closes a menu and scrolling the menu keeps it', async (
   await page.mouse.wheel(0, 60);
   await expect(menu).toHaveCount(0);
   await expect(page.getByRole('listbox')).toBeFocused();
+});
+
+const overlays: Record<string, (page: Page) => Promise<Locator>> = {
+  'a right-click menu': async page => {
+    await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
+    return page.getByRole('menu', { name: 'Example Mail' });
+  },
+  'a button menu': async page => {
+    await page.getByRole('button', { name: 'Filter: All types' }).click();
+    return page.getByRole('menu', { name: 'Filter by type' });
+  },
+  'a popover': async page => {
+    await page.getByRole('button', { name: 'New item' }).first().click();
+    return page.getByRole('dialog', { name: 'New item' });
+  },
+  'a popover in a form': async page => {
+    await page.getByRole('button', { name: 'New item' }).first().click();
+    await page.getByRole('option', { name: 'Login' }).click();
+    await page.getByRole('button', { name: 'Generate' }).click();
+    return page.getByRole('dialog', { name: 'Password generator' });
+  },
+  'a dialog': async page => {
+    await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'History' }).click();
+    return page.locator('dialog[open]');
+  }
+};
+
+for (const [name, open] of Object.entries(overlays)) {
+  for (const keys of ['Control+Shift+L', 'Meta+Shift+L']) {
+    test(`${keys} locks the vault while ${name} is open`, async ({ page }) => {
+      await openVault(page);
+      const overlay = await open(page);
+      await expect(overlay).toBeVisible();
+      await page.keyboard.press(keys);
+      await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+      await expect(overlay).toHaveCount(0);
+      await expect(page.locator('.menu, .popover, dialog')).toHaveCount(0);
+      expect(await calls(page, 'lock')).toHaveLength(1);
+    });
+  }
+}
+
+test('other shortcuts do nothing behind an open menu or popover', async ({ page }) => {
+  await openVault(page);
+  for (const name of ['a right-click menu', 'a popover']) {
+    const overlay = await overlays[name](page);
+    await expect(overlay).toBeVisible();
+    for (const keys of ['Control+f', '/', 'Control+n', 'Control+\\', 'Control+e', 'F6']) {
+      await page.keyboard.press(keys);
+      await expect(overlay).toBeVisible();
+      await expect(page.locator('.menu, .popover')).toHaveCount(1);
+      await expect(page.locator('.vault')).toHaveAttribute('data-sidebar', 'expanded');
+      await expect(page.getByRole('searchbox')).not.toBeFocused();
+      await expect(page.locator('.detail__head .btn--primary')).toHaveCount(0);
+    }
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+  }
+  expect(await calls(page, 'lock')).toEqual([]);
 });
