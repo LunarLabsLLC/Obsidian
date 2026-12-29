@@ -48,6 +48,7 @@ export interface FakeOptions {
   stuckSignOuts?: number;
   holdDiscard?: boolean;
   holdSave?: boolean;
+  holdTrash?: boolean;
   exportFails?: boolean;
   backupResults?: ({ saved: string | null } | { error: ErrorCode })[];
   holdBackup?: boolean;
@@ -930,7 +931,8 @@ export function installFakeBackend(options: FakeOptions) {
       if (item) item.favourite = Boolean(args.favourite);
       return null;
     },
-    trash_items: args => {
+    trash_items: async args => {
+      if (options.holdTrash) await new Promise(resolve => Object.assign(window, { __finishTrash: resolve }));
       for (const handle of args.handles as number[]) {
         const item = find(handle);
         if (item) item.trashed = true;
