@@ -66,7 +66,7 @@ class VaultViewModel(
     private var itemsRequest = 0L
     private var editorRequest = 0L
     private var draftWriteFrozen = false
-    private var committedCreateEditor: Long? = null
+    private var committedEditor: Long? = null
     private var generation = 0
     private var holder = -1
     private var nativeUnlockGeneration: ULong? = null
@@ -1306,8 +1306,10 @@ class VaultViewModel(
     fun cancelDraft() = synchronized(gate) {
         val current = state.value
         if (current.route != Route.EDIT || (current.draftSaving && draftWriteFrozen)) return@synchronized
+        val written = current.draft?.takeIf { committedEditor == editorRequest }
         editorRequest++
         concealReveal()
+        if (written != null) closeDetail()
         state.update {
             it.copy(
                 route = Route.LIST,
@@ -1316,6 +1318,9 @@ class VaultViewModel(
                 error = null,
                 errorField = null,
             )
+        }
+        if (written?.vaultId != null && written.itemId != null) {
+            open(written.vaultId, written.itemId, current.securityOpen)
         }
     }
 
@@ -1333,7 +1338,7 @@ class VaultViewModel(
         }
         val editor = editorRequest
         val itemId = draft.itemId
-        val committedCreate = committedCreateEditor == editor
+        val committed = committedEditor == editor
         draftWriteFrozen = !current.syncing || !itemWrites.isLocked
         state.update { it.copy(draftSaving = true) }
         work(savingDraft = true) {
@@ -1345,7 +1350,7 @@ class VaultViewModel(
                 val shown = state.value
                 val activeEdit = shown.detail?.summary?.itemId == itemId && shown.editVaultId == vaultId &&
                     shown.securityOpen == current.securityOpen
-                if ((!committedCreate && !activeEdit) || !canEditLogin(vaultId, itemId)) {
+                if ((!committed && !activeEdit) || !canEditLogin(vaultId, itemId)) {
                     update { it.copy(editableVaultId = null, error = "This item can no longer be edited.") }
                     return@work
                 }
@@ -1369,16 +1374,17 @@ class VaultViewModel(
             } finally {
                 typed?.fill(0)
             }
-            val savedDraft = draft.copy(itemId = saved).asOpened.takeIf { it != draft } ?: draft
+            val savedDraft = draft.copy(
+                itemId = saved,
+                savedPassword = draft.keepPassword || draft.password.isNotEmpty(),
+            ).asOpened.takeIf { it != draft } ?: draft
             update {
                 if (it.activeDraft(editor) !== draft) return@update it
-                if (draft.isNew) committedCreateEditor = editor
+                committedEditor = editor
                 it.copy(draft = savedDraft)
             }
-            if (!isCurrent { it.activeDraft(editor) === savedDraft }) {
-                refreshCurrentItems()
-                return@work
-            }
+            refreshCurrentItems()
+            if (!isCurrent { it.activeDraft(editor) === savedDraft }) return@work
             val view = if (current.securityOpen) null else session.item(vaultId, saved)
             val editable = view?.summary?.let(::editableVault)
             update {
@@ -1397,7 +1403,6 @@ class VaultViewModel(
                     notice = if (draft.isNew) "Login saved" else "Changes saved",
                 )
             }
-            refreshCurrentItems()
             if (current.securityOpen) refreshReport()
         }
     }
