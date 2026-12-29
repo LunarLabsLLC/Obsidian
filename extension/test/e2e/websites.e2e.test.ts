@@ -123,13 +123,16 @@ for (const name of browsers) {
         await popup.evaluate<void>(
           `(() => { const el = document.querySelector("[role=searchbox]"); el.value = ${JSON.stringify(query)}; el.dispatchEvent(new Event("input", { bubbles: true })); })()`,
         );
-        await until(
-          () =>
-            popup.evaluate<string>(
-              `document.querySelector(".empty__title")?.textContent ?? String(document.querySelectorAll(".popup-row").length)`,
-            ),
-          (text) => (found ? text === "1" : text.includes(query)),
-        );
+        const shown = found ? "1" : `No items match "${query}".`;
+        expect(
+          await until(
+            () =>
+              popup.evaluate<string>(
+                `document.querySelector(".empty__title")?.textContent ?? String(document.querySelectorAll(".popup-row").length)`,
+              ),
+            (text) => text === shown,
+          ),
+        ).toBe(shown);
       }
       await popup.evaluate<void>(
         `(() => { const el = document.querySelector("[role=searchbox]"); el.value = ""; el.dispatchEvent(new Event("input", { bubbles: true })); })()`,
@@ -137,20 +140,31 @@ for (const name of browsers) {
       await popup.waitForSelector(".popup__fill:not([hidden]) .btn--primary");
       expect(await popup.evaluate<string>("document.querySelector('.popup__fill .btn--primary').textContent")).toBe("Fill on bank.example");
       await popup.click(".popup__fill .btn--primary");
-      await until(
-        () => page.evaluate<string>("document.getElementById('p').value"),
-        (value) => value === BANK.password,
-      );
+      expect(
+        await until(
+          () => page.evaluate<string>("document.getElementById('p').value"),
+          (value) => value === BANK.password,
+        ),
+      ).toBe(BANK.password);
+      const closed = () =>
+        popup.evaluate("1").then(
+          () => false,
+          () => true,
+        );
+      expect(await until(closed, Boolean)).toBe(true);
       await page.close();
     }, 60000);
 
     test("the exact address setting holds on each website", async () => {
       const on = await details();
       await on.click("#exact");
-      await until(
-        () => on.evaluate<string>("document.getElementById('exact-desc').textContent"),
-        (text) => text.endsWith(" only."),
-      );
+      const onText = `Fills on mail.example:${server.port} only.`;
+      expect(
+        await until(
+          () => on.evaluate<string>("document.getElementById('exact-desc').textContent"),
+          (text) => text === onText,
+        ),
+      ).toBe(onText);
       await on.close();
       for (const [host, offered] of [
         ["mail.example", true],
@@ -160,10 +174,13 @@ for (const name of browsers) {
         expect({ host, offered: await offeredOn(host) }).toEqual({ host, offered });
       const off = await details();
       await off.click("#exact");
-      await until(
-        () => off.evaluate<string>("document.getElementById('exact-desc').textContent"),
-        (text) => text.startsWith("Fills on any address"),
-      );
+      const offText = "Fills on any address at mail.example.";
+      expect(
+        await until(
+          () => off.evaluate<string>("document.getElementById('exact-desc').textContent"),
+          (text) => text === offText,
+        ),
+      ).toBe(offText);
       await off.close();
     }, 120000);
 
