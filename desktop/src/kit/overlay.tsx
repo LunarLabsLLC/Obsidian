@@ -124,6 +124,7 @@ function Floating({
     const press = new AbortController();
     const pressing = { capture: true, signal: press.signal };
     addEventListener('pointerdown', () => press.abort(), pressing);
+    addEventListener('keydown', () => press.abort(), pressing);
     addEventListener(
       'pointerup',
       () => {
