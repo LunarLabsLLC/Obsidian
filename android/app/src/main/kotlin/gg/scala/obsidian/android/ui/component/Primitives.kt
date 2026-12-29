@@ -78,6 +78,7 @@ private const val PRESSED_SCALE = 0.975f
 private const val PRESS_MILLIS = 120
 private const val SPIN_MILLIS = 1000
 private val NOTE_GLYPH = 14.sp
+private val BANNER_GLYPH = 20.sp
 
 @Composable
 fun Label(
@@ -328,6 +329,7 @@ fun Banner(
         icon,
         null,
         modifier = Modifier.padding(top = Space.hair),
+        size = with(LocalDensity.current) { BANNER_GLYPH.toDp() },
         tint = when {
             error -> colors.statusDangerFg
             warning -> colors.statusWarningFg
