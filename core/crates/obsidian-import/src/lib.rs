@@ -9,7 +9,7 @@ use obsidian_model::Item;
 use obsidian_otp::UriError;
 use obsidian_vault::chunked::{MAX_CHUNKED_LEN, MAX_CONTENTS_ITEMS, MAX_CONTENTS_LEN};
 
-pub use duplicate::{DuplicateKey, duplicate_key};
+pub use duplicate::KnownItems;
 pub use export::{EXPORT_LABEL, ExportItem, ExportVault, export};
 pub use format::{needs_password, parse};
 
