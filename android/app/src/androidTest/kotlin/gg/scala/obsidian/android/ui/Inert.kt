@@ -1,5 +1,6 @@
 package gg.scala.obsidian.android.ui
 
+import gg.scala.obsidian.android.LoginDraft
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
@@ -14,6 +15,7 @@ fun inertActions(
     turnOffBreaches: (BreachPlanView) -> Unit = {},
     openFinding: (SecurityEntryView) -> Unit = {},
     toggleFinding: (SecurityFindingView) -> Unit = {},
+    changeDraft: ((LoginDraft) -> LoginDraft) -> Unit = {},
     saveDraft: () -> Unit = {},
     biometricUnlock: () -> Unit = {},
     openGenerator: () -> Unit = {},
@@ -73,7 +75,7 @@ fun inertActions(
     closeDetail = closeDetail,
     newLogin = {},
     editDetail = editDetail,
-    changeDraft = {},
+    changeDraft = changeDraft,
     cancelDraft = cancelDraft,
     saveDraft = saveDraft,
     reveal = reveal,
