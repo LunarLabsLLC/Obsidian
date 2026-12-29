@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useState } from 'react';
 import { api, errorText, type FieldView, type Detail as ItemDetail, type ItemSummary, type VaultView } from '../api';
 import { CopyButton, Totp } from '../kit/controls';
-import { announce, openDialog } from '../kit/overlay';
+import { announce, openDialog, watchClosing } from '../kit/overlay';
 import { Icon, Secret, Strength } from '../kit/visual';
 import { type Finding, findingSummary, isFair, severity } from '../security/model';
 import { fieldKey, fieldLabel, formatDate, typeOf, versionText } from './model';
@@ -26,8 +26,10 @@ function UrlValue({ value }: { value: string }) {
 const plural = (count: number) => `${count} ${count === 1 ? 'version' : 'versions'}`;
 
 export async function showHistory(item: Pick<ItemSummary, 'handle' | 'title' | 'kind'>) {
+  const closed = watchClosing();
   try {
     const versions = await api.history(item.handle);
+    if (closed()) return;
     openDialog({
       title: 'History',
       body: () => (
