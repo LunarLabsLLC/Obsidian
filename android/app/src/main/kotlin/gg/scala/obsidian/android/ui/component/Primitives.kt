@@ -66,6 +66,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import gg.scala.obsidian.android.R
 import gg.scala.obsidian.android.ui.theme.Radius
 import gg.scala.obsidian.android.ui.theme.Sizes
@@ -76,8 +77,7 @@ import gg.scala.obsidian.android.ui.theme.text
 private const val PRESSED_SCALE = 0.975f
 private const val PRESS_MILLIS = 120
 private const val SPIN_MILLIS = 1000
-private val NOTE_GLYPH = 14.dp
-private val NOTE_GLYPH_TOP = 3.dp
+private val NOTE_GLYPH = 14.sp
 
 @Composable
 fun Label(
@@ -435,6 +435,9 @@ internal fun FieldNotes(
     val shown = remember { BringIntoViewRequester() }
     LaunchedEffect(error) { if (error != null) shown.bringIntoView() }
     if (error != null) {
+        val density = LocalDensity.current
+        val glyph = with(density) { NOTE_GLYPH.toDp() }
+        val line = with(density) { text.fieldLabel.lineHeight.toDp() }
         Row(
             modifier = modifier.bringIntoViewRequester(shown).semantics {
                 liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
@@ -444,8 +447,8 @@ internal fun FieldNotes(
             Glyph(
                 R.drawable.ic_status_danger,
                 null,
-                modifier = Modifier.padding(top = NOTE_GLYPH_TOP),
-                size = NOTE_GLYPH,
+                modifier = Modifier.padding(top = (line - glyph) / 2),
+                size = glyph,
                 tint = colors.statusDangerFg,
             )
             Label(error, style = text.fieldLabel, color = colors.statusDangerFg)

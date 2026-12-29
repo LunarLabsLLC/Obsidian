@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android.ui
 
 import android.content.res.Configuration
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
@@ -20,13 +21,19 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -38,6 +45,7 @@ import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -72,7 +80,68 @@ class NameScreenTest {
         compose.onNodeWithText("Rename vault").performClick()
         compose.runOnIdle { assertEquals(listOf("rename"), calls) }
         compose.onNodeWithText("Show items from").assertDoesNotExist()
+
+        compose.runOnIdle { state = state.copy(vaults = listOf(homelab.copy(organisation = true))) }
+        compose.onNodeWithText("Homelab").performClick()
+        compose.onNodeWithText("Security check").assertIsDisplayed()
+        compose.onNodeWithText("Rename vault").assertDoesNotExist()
     }
+
+    @Test
+    fun theMenuTilesAndTheErrorIconGrowWithTheText() {
+        state = VaultUiState(route = Route.LIST, vaults = listOf(homelab))
+        compose.setContent { App() }
+        val resources = compose.activity.resources
+        val original = resources.configuration.fontScale
+        fun scaleText(scale: Float) = compose.runOnUiThread {
+            val scaled = Configuration(resources.configuration).apply { fontScale = scale }
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(scaled, resources.displayMetrics)
+        }
+        fun menuLabels(): List<Dp> {
+            compose.onNodeWithText("All items").performClick()
+            val lefts = listOf("Homelab", "Settings").map { left(it) }
+            compose.onNodeWithContentDescription("Close").performClick()
+            return lefts
+        }
+        val usual = menuLabels()
+        val large = try {
+            scaleText(2f)
+            menuLabels()
+        } finally {
+            scaleText(original)
+        }
+        assertEquals(usual[0], usual[1])
+        assertEquals(large[0], large[1])
+        assertTrue("$usual $large", large[0] - usual[0] >= 8.dp)
+
+        compose.runOnIdle { state = naming(NameDraft("", homelab.id, VaultIcon.SERVER)) }
+        val before = left("Give the vault a name.")
+        compose.runOnIdle { fontScale = 2f }
+        val after = left("Give the vault a name.")
+        assertTrue("$before $after", after - before >= 8.dp)
+    }
+
+    @Test
+    fun theMenuKeepsClearOfTheNavigationBarInAShortWideWindow() {
+        window = DpSize(700.dp, 640.dp)
+        state = VaultUiState(
+            route = Route.LIST,
+            vaults = (1..40).map { homelab.copy(id = "$it", name = "Vault $it") },
+        )
+        compose.setContent { App() }
+        compose.onNodeWithText("All items").performClick()
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("Vaults"))).performScrollToIndex(44)
+        val end = compose.onNodeWithText("Settings").fetchSemanticsNode().boundsInWindow.bottom
+        compose.activityRule.scenario.onActivity {
+            val view = it.window.decorView
+            val bar = view.rootWindowInsets.getInsets(WindowInsets.Type.navigationBars()).bottom
+            assertTrue("$end $bar ${view.height}", bar > 0 && end <= view.height - bar)
+        }
+    }
+
+    private fun left(value: String): Dp =
+        compose.onNodeWithText(value, useUnmergedTree = true).getUnclippedBoundsInRoot().left
 
     @Test
     fun everyControlIsReachableInEverySizeAndTheBackGestureLeaves() {
