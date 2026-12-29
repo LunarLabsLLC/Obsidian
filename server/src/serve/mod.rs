@@ -21,6 +21,7 @@ use tower::Layer;
 use connections::Connections;
 
 pub const HEADER_TIMEOUT: Duration = Duration::from_secs(30);
+const READ_BUFFER_LEN: usize = 64 * 1024;
 #[cfg(target_os = "linux")]
 const UNREAD_RESPONSE_LIMIT_MS: u32 = 30_000;
 const REFUSAL_LOG_INTERVAL: Duration = Duration::from_secs(60);
@@ -33,7 +34,8 @@ pub async fn serve(
 ) {
     let mut http = http1::Builder::new();
     http.timer(TokioTimer::new())
-        .header_read_timeout(HEADER_TIMEOUT);
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_buf_size(READ_BUFFER_LEN);
     let serving = GracefulShutdown::new();
     let mut next_refusal_log = Instant::now();
     let mut shutdown = pin!(shutdown);

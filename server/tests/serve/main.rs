@@ -4,6 +4,7 @@ mod common;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -160,6 +161,67 @@ async fn an_upload_with_pauses_shorter_than_the_idle_limit_finishes() {
     assert_eq!(status, StatusCode::OK);
 }
 
+struct Buffer(Vec<u8>, #[expect(dead_code)] Arc<()>);
+
+impl AsRef<[u8]> for Buffer {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+struct Crumbs {
+    left: usize,
+    alive: Arc<()>,
+    most: usize,
+    told: Option<oneshot::Sender<usize>>,
+}
+
+impl HttpBody for Crumbs {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.most = self.most.max(Arc::strong_count(&self.alive) - 1);
+        if self.left == 0 {
+            let most = self.most;
+            self.told.take().unwrap().send(most).unwrap();
+            return Poll::Ready(None);
+        }
+        self.left -= 1;
+        let buffer = Buffer(vec![self.left as u8; 8192], self.alive.clone());
+        let crumb = Bytes::from_owner(buffer).slice(..1);
+        Poll::Ready(Some(Ok(Frame::data(crumb))))
+    }
+}
+
+#[tokio::test]
+async fn a_body_in_small_pieces_does_not_keep_the_buffers_it_arrived_in() {
+    let app = Router::new()
+        .route("/", post(async |body: Body| body))
+        .layer(from_fn(refuse_slow_bodies));
+    let (told, most) = oneshot::channel();
+    let sent = 100_000;
+    let body = Crumbs {
+        left: sent,
+        alive: Arc::new(()),
+        most: 0,
+        told: Some(told),
+    };
+    let request = Request::post("/").body(Body::new(body)).unwrap();
+    let mut body = app.oneshot(request).await.unwrap().into_body();
+    let mut pieces = Vec::new();
+    while let Some(frame) = body.frame().await {
+        pieces.push(frame.unwrap().into_data().unwrap());
+    }
+    let expected: Vec<u8> = (0..sent).rev().map(|left| left as u8).collect();
+    assert_eq!(pieces.concat(), expected);
+    assert!(pieces.len() <= 2, "{}", pieces.len());
+    assert!(most.await.unwrap() <= 1);
+}
+
 #[tokio::test]
 async fn every_route_that_reads_a_body_refuses_one_that_stalls() {
     let server = sqlite_server().await;
@@ -260,6 +322,23 @@ async fn a_connection_that_never_finishes_its_headers_is_closed() {
             answer.starts_with(b"HTTP/1.1 200"),
             sent.ends_with("\r\n\r\n")
         );
+    }
+}
+
+#[tokio::test]
+async fn a_connection_does_not_buffer_more_than_a_generous_header() {
+    let router = Router::new().route("/", get(|| async {}));
+    let (address, _stop, _server) = listen(router, untrusting()).await;
+    for (header, status) in [(32 * 1024, "200"), (256 * 1024, "431")] {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\nx: {}\r\n\r\n",
+            "7".repeat(header)
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(answer, format!("HTTP/1.1 {status}").as_bytes());
     }
 }
 
