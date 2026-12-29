@@ -305,7 +305,7 @@ fn a_push_sent_in_parts_is_repeated_in_parts() {
     assert_eq!(requests.borrow().len(), 1);
 }
 
-fn error_body(code: &Option<SyncErrorCode>) -> Vec<u8> {
+pub fn error_body(code: &Option<SyncErrorCode>) -> Vec<u8> {
     let Some(error) = code.clone() else {
         return Vec::new();
     };
@@ -418,8 +418,9 @@ fn unanswered(device: &Device) -> UnansweredPush {
 fn sent_at(device: &mut Device, sent: &UnansweredPush, times: &[u64]) {
     device.store.mark_refused(device.vault, None).unwrap();
     for until in times {
-        let push = (&sent.commit[..], &sent.records[..], *until);
-        device.store.mark_sent(device.vault, Some(push)).unwrap();
+        let push = (&sent.commit[..], &sent.records[..]);
+        let store = &mut device.store;
+        store.mark_sent(device.vault, Some(push), *until).unwrap();
     }
 }
 

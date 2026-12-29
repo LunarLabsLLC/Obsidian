@@ -636,6 +636,13 @@ impl<T: Transport> Session<T> {
             let unanswered = unanswered_push(client, store, vault)?;
             let expiry = stamp()?.now_secs + PUSH_LANDING_SECS;
             let earlier = unanswered.as_ref().map(|sent| sent.until.min(expiry));
+            if store.awaits_first_upload(vault, expiry)? {
+                self.pull(client, store)?;
+                if store.awaits_first_upload(vault, expiry)? {
+                    return Err(SessionError::Contended);
+                }
+                continue;
+            }
             let signer = store.sync_signer()?;
             let (mut push, repeated) = match client.push_vault(&signer, &local, vault, stamp()?) {
                 Err(SyncError::StaleResponse) => match unanswered {
@@ -667,11 +674,7 @@ impl<T: Transport> Session<T> {
                 client.accept_upload(&mut push, &request, &response.body)?;
             }
             let until = stamp()?.now_secs + PUSH_LANDING_SECS;
-            let sent = push.repeatable();
-            store.mark_sent(
-                vault,
-                sent.map(|(commit, records)| (commit, records, until)),
-            )?;
+            let marks = store.mark_sent(vault, push.repeatable(), until)?;
             let request = push.request().ok_or(SyncError::InvalidField)?;
             let response = self.send(HttpRequest::from_client(request))?;
             if SyncErrorBody::is_maintenance_response(response.status, &response.body) {
@@ -679,6 +682,9 @@ impl<T: Transport> Session<T> {
             }
             if !matches!(response.status, 200 | 201) && !head_moved(&response) {
                 settle_refusal(store, vault, earlier, &response)?;
+                if turned_down(response.status) {
+                    store.unmark_sent(vault, marks)?;
+                }
                 if response.status == 400 && client.latest_receipt(vault).is_none() {
                     self.pull(client, store)?;
                     if client.latest_receipt(vault).is_some() {

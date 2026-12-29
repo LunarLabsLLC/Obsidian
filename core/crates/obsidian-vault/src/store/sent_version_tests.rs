@@ -31,7 +31,7 @@ fn kept(store: &VaultStore) -> Vec<Vec<String>> {
         .outbox
         .values()
         .flat_map(|outbox| outbox.items.values())
-        .filter_map(|item| item.sent.copy.as_ref())
+        .flat_map(|item| item.sent.copies())
         .map(|copy| copy.fields.tags.clone())
         .collect()
 }
@@ -39,7 +39,7 @@ fn kept(store: &VaultStore) -> Vec<Vec<String>> {
 fn sent_and_changed_again(fixture: &Fixture) -> (Synced, Folders) {
     let (mut synced, folders) = synced(&fixture.path);
     tag(&mut synced.store, &folders, "sent");
-    synced.store.mark_sent(folders.id, None).unwrap();
+    synced.store.mark_sent(folders.id, None, 0).unwrap();
     assert!(kept(&synced.store).is_empty());
     let peer_path = fixture.path.with_file_name("after-sent.sqlite");
     std::fs::copy(&fixture.path, &peer_path).unwrap();
@@ -90,25 +90,85 @@ fn an_edit_that_was_never_sent_keeps_no_copy() {
 }
 
 #[test]
-fn a_sent_copy_survives_a_lock_and_is_replaced_by_the_next_one_sent() {
+fn every_sent_copy_survives_a_lock() {
     let fixture = fixture();
     let (mut synced, folders) = sent_and_changed_again(&fixture);
     reopen(&mut synced, &fixture.path);
     assert_eq!(kept(&synced.store), [["sent"]]);
-    synced.store.mark_sent(folders.id, None).unwrap();
+    synced.store.mark_sent(folders.id, None, 0).unwrap();
     reopen(&mut synced, &fixture.path);
     assert_eq!(kept(&synced.store), [["sent"]]);
     tag(&mut synced.store, &folders, "latest");
-    assert_eq!(kept(&synced.store), [["later"]]);
+    assert_eq!(kept(&synced.store), [["sent"], ["later"]]);
+    reopen(&mut synced, &fixture.path);
+    assert_eq!(kept(&synced.store), [["sent"], ["later"]]);
+    synced.store.trash_item(folders.id, folders.entry).unwrap();
+    synced
+        .store
+        .delete_forever(folders.id, folders.entry)
+        .unwrap();
+    assert_eq!(kept(&synced.store), [["sent"], ["later"]]);
+}
+
+#[test]
+fn a_pull_that_brings_only_sent_edits_removes_their_copies() {
+    let fixture = fixture();
+    let (mut synced, folders) = sent_and_changed_again(&fixture);
+    synced.store.mark_sent(folders.id, None, u64::MAX).unwrap();
+    tag(&mut synced.store, &folders, "latest");
+    assert_eq!(kept(&synced.store), [["sent"], ["later"]]);
+    pull(&mut synced, folders.id, 1).unwrap();
+    for _ in 0..2 {
+        assert_eq!(kept(&synced.store), [["later"]]);
+        assert_eq!(synced.store.outbox[&folders.id].sent_until, None);
+        assert_eq!(tags(&synced.store, &folders), ["latest"]);
+        reopen(&mut synced, &fixture.path);
+    }
+}
+
+#[test]
+fn a_refused_upload_leaves_no_copy() {
+    let fixture = fixture();
+    let (mut synced, folders) = sent_and_changed_again(&fixture);
+    let id = folders.id;
+    for again in ["again", "and again"] {
+        let marks = synced.store.mark_sent(id, None, 1).unwrap();
+        synced.store.unmark_sent(id, marks).unwrap();
+        tag(&mut synced.store, &folders, again);
+        assert_eq!(kept(&synced.store), [["sent"]]);
+    }
+    synced.store.mark_sent(id, None, 1).unwrap();
+    let marks = synced.store.mark_sent(id, None, 1).unwrap();
+    synced.store.unmark_sent(id, marks).unwrap();
+    tag(&mut synced.store, &folders, "last");
+    assert_eq!(kept(&synced.store), [["sent"], ["and again"]]);
+}
+
+#[test]
+fn uploads_wait_at_the_limit_of_copies_but_no_longer_than_asked() {
+    let fixture = fixture();
+    let (mut synced, folders) = synced(&fixture.path);
+    let store = &mut synced.store;
+    tag(store, &folders, "first");
+    for n in 0..crate::merge::MAX_SENT_COPIES {
+        assert_eq!(store.awaits_first_upload(folders.id, 50), Ok(false), "{n}");
+        store.mark_sent(folders.id, None, 90).unwrap();
+        tag(store, &folders, &format!("later{n}"));
+    }
+    assert_eq!(kept(store).len(), crate::merge::MAX_SENT_COPIES);
+    for (latest, until) in [(100, 90), (50, 50), (70, 50)] {
+        assert_eq!(store.awaits_first_upload(folders.id, latest), Ok(true));
+        assert_eq!(store.outbox[&folders.id].sent_until, Some(until));
+    }
 }
 
 #[test]
 fn sending_the_same_changes_again_writes_nothing() {
     let fixture = fixture();
     let (mut synced, folders) = sent_and_changed_again(&fixture);
-    synced.store.mark_sent(folders.id, None).unwrap();
+    synced.store.mark_sent(folders.id, None, 0).unwrap();
     let generation = synced.store.account.generation;
-    synced.store.mark_sent(folders.id, None).unwrap();
+    synced.store.mark_sent(folders.id, None, 0).unwrap();
     assert_eq!(synced.store.account.generation, generation);
 }
 
@@ -119,7 +179,7 @@ fn an_edit_from_another_window_is_not_overwritten_when_marking_what_was_sent() {
     let mut window = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
     tag(&mut window, &folders, "window");
     assert_eq!(
-        synced.store.mark_sent(folders.id, None),
+        synced.store.mark_sent(folders.id, None, 0),
         Err(VaultError::Stale)
     );
     reopen(&mut synced, &fixture.path);
@@ -165,7 +225,7 @@ fn a_pull_without_the_sent_edit_removes_the_copy_unused() {
     let fixture = fixture();
     let (mut synced, folders) = synced(&fixture.path);
     tag(&mut synced.store, &folders, "sent");
-    synced.store.mark_sent(folders.id, None).unwrap();
+    synced.store.mark_sent(folders.id, None, 0).unwrap();
     tag(&mut synced.store, &folders, "later");
     favour_elsewhere(&mut synced, &folders);
     pull(&mut synced, folders.id, 1).unwrap();
@@ -233,7 +293,7 @@ fn a_file_with_a_pending_edit_from_1_1_0_opens_and_starts_keeping_sent_copies() 
     assert_eq!(pending.sent, crate::merge::Sent::default());
     let tags = |store: &VaultStore| store.item(id, ITEM_IN_1_1_0).unwrap().tags().to_vec();
     assert_eq!(tags(&store), ["later"]);
-    store.mark_sent(id, None).unwrap();
+    store.mark_sent(id, None, 0).unwrap();
     let edit = RecordEdit::Tags(vec!["latest".into()]);
     store.edit_item(id, ITEM_IN_1_1_0, edit).unwrap();
     drop(store);
