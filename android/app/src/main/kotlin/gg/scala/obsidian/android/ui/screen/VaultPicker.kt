@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -32,11 +35,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -62,7 +67,8 @@ import gg.scala.obsidian.ffi.VaultView
 private val HEAD_TOP = 6.dp
 private val CHOICE_PADDING = 10.dp
 private val CHOICE_LINE = 22.sp
-private val TILE_GLYPH = 14.dp
+private val LEADING = 24.sp
+private const val TILE_GLYPH_SCALE = 14f / 24f
 
 @Composable
 internal fun VaultPicker(
@@ -120,7 +126,7 @@ internal fun VaultPicker(
         }
         item { Divider(Modifier.padding(vertical = Space.tiny)) }
         for ((label, icon, action) in listOfNotNull(
-            Triple("Rename vault", R.drawable.ic_action_edit, onRename).takeIf { current != null },
+            Triple("Rename vault", R.drawable.ic_action_edit, onRename).takeIf { current?.organisation == false },
             Triple("Security check", R.drawable.ic_nav_security, onSecurity),
             Triple("Settings", R.drawable.ic_action_settings, onSettings),
         )) {
@@ -158,12 +164,14 @@ internal fun ChoiceSheet(title: String, onDismiss: () -> Unit, choices: LazyList
         } else {
             RoundedCornerShape(topStart = Radius.key, topEnd = Radius.key)
         }
+        val bars = WindowInsets.systemBars.asPaddingValues()
+        val edge = maxOf(Space.xlarge, bars.calculateTopPadding(), bars.calculateBottomPadding())
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(colors.scrim)
                 .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
-                .then(if (wide) Modifier.padding(vertical = Space.xlarge) else Modifier.statusBarsPadding()),
+                .then(if (wide) Modifier.padding(vertical = edge) else Modifier.statusBarsPadding()),
             contentAlignment = if (wide) Alignment.Center else Alignment.BottomCenter,
         ) {
             Column(
@@ -222,13 +230,24 @@ internal fun Choice(
 }
 
 @Composable
-private fun MenuGlyph(@DrawableRes icon: Int) =
-    Glyph(icon, null, Modifier.padding(Space.hair), tint = colors.textSecondary)
+private fun leadingSize(): Dp = with(LocalDensity.current) { LEADING.toDp() }
 
 @Composable
-private fun VaultTile(vault: VaultView) = Box(
-    modifier = Modifier.size(Sizes.iconLarge).background(colors.databaseTile, RoundedCornerShape(Radius.large)),
-    contentAlignment = Alignment.Center,
-) {
-    Glyph(vaultGlyph(vault), null, size = TILE_GLYPH, tint = colors.databaseTileFg)
+private fun MenuGlyph(@DrawableRes icon: Int) = Glyph(
+    icon,
+    null,
+    modifier = Modifier.padding(Space.hair),
+    size = leadingSize() - Space.hair * 2,
+    tint = colors.textSecondary,
+)
+
+@Composable
+private fun VaultTile(vault: VaultView) {
+    val size = leadingSize()
+    Box(
+        modifier = Modifier.size(size).background(colors.databaseTile, RoundedCornerShape(size / 3)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Glyph(vaultGlyph(vault), null, size = size * TILE_GLYPH_SCALE, tint = colors.databaseTileFg)
+    }
 }

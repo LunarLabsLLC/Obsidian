@@ -41,7 +41,7 @@ use obsidian_otp::MAX_TEXT_LEN;
 use obsidian_vault::{
     AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
     RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
-    VaultStore, Via,
+    VaultKind, VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
@@ -1507,6 +1507,7 @@ fn vault_views(session: &Session) -> Vec<VaultView> {
             name: vault.name().to_owned(),
             personal: id == session.store.personal_vault(),
             icon: vault.icon().map(Into::into),
+            organisation: vault.kind() == VaultKind::Organisation,
         })
         .collect()
 }
