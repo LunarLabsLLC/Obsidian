@@ -291,10 +291,10 @@ impl VaultStore {
         device: DeviceId,
         dsk: VerifyingKey,
         dek: SealingPublicKey,
-        credential: Unlock<'_>,
+        credential: ProvenCredential<'_>,
     ) -> Result<SymmetricKey, VaultError> {
         self.check_pairing_state(state)?;
-        let opened = self.reauthenticated(&credential)?;
+        let opened = self.proven(credential)?;
         let mut registry = state.registry.clone();
         let entry = registry.append(
             EntryKind::AddDevice {
@@ -322,7 +322,7 @@ impl VaultStore {
         device: DeviceId,
         dsk: VerifyingKey,
         dek: SealingPublicKey,
-        credential: Unlock<'_>,
+        credential: ProvenCredential<'_>,
     ) -> Result<SymmetricKey, VaultError> {
         self.check_pairing_state(state)?;
         if state.registry.active(device) != Some(dsk)
@@ -343,7 +343,7 @@ impl VaultStore {
         {
             return Err(VaultError::Tampered);
         }
-        let opened = self.reauthenticated(&credential)?;
+        let opened = self.proven(credential)?;
         self.check_current()?;
         Ok(opened.user_key)
     }

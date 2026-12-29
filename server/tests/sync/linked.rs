@@ -327,3 +327,35 @@ fn a_vault_with_a_registry_over_64_kib_can_be_linked() {
     assert_eq!(snapshot(&a), snapshot(&b));
     sync(&mut session, &mut b).unwrap();
 }
+
+fn a_wrong_password_never_starts_an_identity_rotation(h: Harness) {
+    let mut session = h.session();
+    let owner = h.owner();
+    let mut device = first_device(&h, &mut session, &owner);
+    let before = device.store.device_id();
+    session.transport.log.clear();
+    let wrong = AccountCredential {
+        password: "not the master password",
+        ..credential()
+    };
+    assert!(matches!(
+        session.rotate_identity(&mut device.client, &mut device.store, wrong, None),
+        Err(SessionError::Sync(SyncError::WrongCredential))
+    ));
+    assert!(session.transport.log.is_empty());
+    assert!(device.store.pending_identity_rotation().unwrap().is_none());
+    assert_eq!(device.store.device_id(), before);
+    sync(&mut session, &mut device).unwrap();
+}
+
+#[test]
+fn a_wrong_password_never_starts_an_identity_rotation_on_sqlite() {
+    a_wrong_password_never_starts_an_identity_rotation(Harness::sqlite());
+}
+
+#[test]
+fn a_wrong_password_never_starts_an_identity_rotation_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        a_wrong_password_never_starts_an_identity_rotation(h);
+    }
+}
