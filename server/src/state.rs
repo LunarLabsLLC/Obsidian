@@ -54,6 +54,7 @@ pub const RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE: u32 = 30;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
 pub const LINKS_PER_HOUR: u32 = 60;
+pub const NEW_DEVICES_PER_HOUR: u32 = 10;
 pub const DELETION_OPERATIONS_PER_HOUR: u32 = 60;
 pub const OPERATOR_REQUESTS_PER_MINUTE: u32 = 300;
 pub const LINK_REQUESTS_PER_SOURCE_PER_MINUTE: u32 = 240;
@@ -150,6 +151,7 @@ pub struct Inner {
     pub mailbox_limiter: RateLimit,
     pub attachment_limiter: RateLimit,
     pub link_limiter: RateLimit,
+    pub device_limiter: RateLimit,
     pub deletion_operation_limiter: RateLimit,
     pub link_source_limiter: RateLimit,
     pub link_passcode_limiter: RateLimit,
@@ -267,6 +269,11 @@ impl AppState {
                 minute,
             ),
             link_limiter: RateLimit::new("link", LINKS_PER_HOUR, Duration::from_secs(3600)),
+            device_limiter: RateLimit::new(
+                "device",
+                NEW_DEVICES_PER_HOUR,
+                Duration::from_secs(3600),
+            ),
             deletion_operation_limiter: RateLimit::new(
                 "deletion-operation",
                 DELETION_OPERATIONS_PER_HOUR,

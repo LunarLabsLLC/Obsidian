@@ -2,6 +2,7 @@ use super::common::hex;
 use super::devices::{revoke, three_devices};
 use super::epochs::{rotate_keys, rotation};
 use super::held_requests::signed;
+use super::orgs::refusal;
 use super::*;
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -18,6 +19,7 @@ use obsidian_server::serve::slow_body::{MIN_BYTES_PER_SEC, RATE_GRACE};
 use obsidian_server::serve::uploads::{
     Held, OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES_PER_DEVICE, Uploads, own_share,
 };
+use obsidian_server::state::NEW_DEVICES_PER_HOUR;
 use obsidian_sync::attachment::{
     AttachmentCreateRequest, AttachmentStatus, PART_LEN, part_to_cbor,
 };
@@ -456,6 +458,66 @@ fn a_device_can_be_removed_while_the_others_hold_all_they_can() {
             }
         });
     }
+}
+
+#[test]
+fn many_new_devices_leave_room_for_a_large_key_change() {
+    both(|h| {
+        let (mut session, mut a, b, lost) = three_devices(&h);
+        let reset = |scope: &str| {
+            let reset = "UPDATE rate_windows SET expires_at = 0 WHERE scope = $1";
+            let query = sqlx::query(reset).bind(scope.to_owned());
+            h.rt.block_on(query.execute(&h.server.state.db)).unwrap();
+        };
+        let new: Vec<_> = (2..NEW_DEVICES_PER_HOUR)
+            .map(|_| {
+                reset("pairing");
+                reset("mailbox");
+                pair(&mut session, &mut a)
+            })
+            .collect();
+        reset("pairing");
+        let refused = try_pairing(&mut session, &mut a).err().unwrap();
+        assert_eq!(refusal(&refused), (429, "rate-limited".to_owned()));
+
+        let mut held = Vec::new();
+        for device in [&lost, &b].into_iter().chain(&new) {
+            for path in [EPOCHS, MAILBOXES] {
+                held.extend(std::iter::from_fn(|| {
+                    upload(&h, device, path, None, &[]).ok()
+                }));
+            }
+        }
+        let large = 6 * 1024 * 1024;
+        upload(&h, &a, EPOCHS, Some(large), &[]).unwrap().cancel(&h);
+        let target = lost.client.state().device();
+        revoke(&mut session, &mut a, obsidian_vault::DeviceId(target.0));
+        for upload in held {
+            upload.cancel(&h);
+        }
+
+        let device_id = |device: &Device| device.client.state().device().0;
+        let ids: Vec<_> = new.iter().map(device_id).collect();
+        for unknown in &ids[1..3] {
+            let forget = "UPDATE sync_devices SET active = 0 WHERE device_id = $1";
+            let query = sqlx::query(forget).bind(unknown.to_vec());
+            h.rt.block_on(query.execute(&h.server.state.db)).unwrap();
+        }
+        let mut change = || {
+            let rotation = super::devices::rotation();
+            let target = Some(obsidian_vault::DeviceId(ids[0]));
+            session.rotate_keys(&mut a.client, &mut a.store, rotation, None, target)
+        };
+        let refused = SessionError::Refused {
+            status: 429,
+            code: Some(SyncErrorCode::RateLimited),
+        };
+        assert_eq!(change(), Err(refused));
+        reset("device");
+        reset("pairing");
+        assert_eq!(change(), Ok(()));
+        pair(&mut session, &mut a);
+    });
 }
 
 #[test]

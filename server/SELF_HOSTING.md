@@ -120,7 +120,7 @@ The server also limits how much unfinished upload data it holds in memory:
 - 16 MiB more for small requests while the 256 MiB are full, and at most 64 KiB for one device.
 - 128 MiB for all requests without a sign-in, and at most 16 MiB for one IPv4 address or IPv6 `/48` network.
 - One account or address can never hold more than is still free.
-- Every device of an account has a part of its own that the other devices cannot use, so a device can still be removed while others are uploading. This covers any vault with up to 6 devices, and vaults up to 2 MiB with 50.
+- Every device of an account has a part of its own that the other devices cannot use, so a device can still be removed while others are uploading. This covers any vault with up to 6 devices, and vaults up to 2 MiB with 50. An account can add up to 10 devices an hour, so that these parts do not shrink quickly.
 
 An upload has to start within 10 seconds and then arrive at 1 KiB per second or more on average, and at 16 KiB per second or more after the first minute. A pause of up to 30 seconds is fine once enough has arrived. When there is no room, the server answers `busy`. The apps keep the change and send it again with the next sync.
 

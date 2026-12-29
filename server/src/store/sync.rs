@@ -293,6 +293,19 @@ pub async fn store_devices(
     Ok(())
 }
 
+pub async fn active_devices<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+) -> Result<usize, sqlx::Error> {
+    let devices: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM sync_devices WHERE account_id = $1 AND active = 1",
+    )
+    .bind(account.to_vec())
+    .fetch_one(db)
+    .await?;
+    Ok(uint(devices) as usize)
+}
+
 pub async fn device_key<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
