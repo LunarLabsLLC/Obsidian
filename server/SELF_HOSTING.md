@@ -117,6 +117,7 @@ The server also limits all connections together: to its open file limit, minus 1
 The server also limits how much unfinished upload data it holds in memory:
 
 - 256 MiB for all signed-in devices together, and at most 20 MiB for one device.
+- 16 MiB more for small requests while the 256 MiB are full, and at most 64 KiB for one device.
 - 128 MiB for all requests without a sign-in, and at most 16 MiB for one IPv4 address or IPv6 `/48` network.
 - One account or address can never hold more than is still free.
 - Every device of an account has a part of its own that the other devices cannot use, so a device can still be removed while others are uploading. This covers any vault with up to 6 devices, and vaults up to 2 MiB with 50.

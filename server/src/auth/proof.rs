@@ -158,15 +158,15 @@ where
         || [b"deleted".as_slice(), &account].concat(),
         |owner| owner.0.to_vec(),
     );
-    let held = state
-        .uploads
-        .hold(
-            (owner, [account.as_slice(), device.as_slice()].concat()),
-            signer.upload_share,
-            &body,
-            limit,
-        )
-        .map_err(|_| ProofRejected::Busy)?;
+    let sender = (owner, [account.as_slice(), device.as_slice()].concat());
+    let share = signer.upload_share;
+    let held = match state.uploads.hold(sender.clone(), share, &body, limit) {
+        Err(Rejected::Crowded) if share > MAX_BODY_LEN => {
+            state.small_uploads.hold(sender, share, &body, limit)
+        }
+        held => held,
+    }
+    .map_err(|_| ProofRejected::Busy)?;
     let ClientIp(ip) = ClientIp::from_request_parts(&mut parts, state)
         .await
         .map_err(|_| ProofRejected::Unauthorized)?;

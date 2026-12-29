@@ -16,7 +16,7 @@ use obsidian_server::api::cbor::MAX_BODY_LEN;
 use obsidian_server::auth::pending::Rejected;
 use obsidian_server::serve::slow_body::{MIN_BYTES_PER_SEC, RATE_GRACE};
 use obsidian_server::serve::uploads::{
-    Held, OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES_PER_DEVICE, own_share,
+    Held, OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES_PER_DEVICE, Uploads, own_share,
 };
 use obsidian_sync::attachment::{
     AttachmentCreateRequest, AttachmentStatus, PART_LEN, part_to_cbor,
@@ -218,18 +218,35 @@ fn all_free(h: &Harness, owner: &Owner, device: &Device) -> bool {
     matches!(hold_everything(h, owner, device), Ok(Some(_)))
 }
 
-fn hold_everything(h: &Harness, owner: &Owner, device: &Device) -> Result<Option<Held>, Rejected> {
-    let whole = Body::new(Fed {
+fn unsized_body() -> Body {
+    Body::new(Fed {
         pieces: mpsc::unbounded_channel().1,
         declared: None,
         reached: None,
-    });
+    })
+}
+
+fn hold_the_rest(uploads: &Uploads, most: usize) -> Vec<Held> {
+    let mut size = most;
+    let mut held = Vec::new();
+    for person in 0u32.. {
+        let sender = (person.to_be_bytes().to_vec(), Vec::new());
+        match uploads.hold(sender, most, &unsized_body(), size) {
+            Ok(one) => held.extend(one),
+            Err(_) if size > 1 => size /= 2,
+            Err(_) => break,
+        }
+    }
+    held
+}
+
+fn hold_everything(h: &Harness, owner: &Owner, device: &Device) -> Result<Option<Held>, Rejected> {
     let state = device.client.state();
     let sender = [state.account().0, state.device().0].concat();
     h.server.state.uploads.hold(
         (owner.account.id.0.to_vec(), sender),
         own_share(1),
-        &whole,
+        &unsized_body(),
         UPLOAD_BYTES_PER_DEVICE,
     )
 }
@@ -439,6 +456,50 @@ fn a_device_can_be_removed_while_the_others_hold_all_they_can() {
             }
         });
     }
+}
+
+#[test]
+fn a_small_removal_finds_room_while_the_server_is_full() {
+    both(|h| {
+        let (mut session, mut a, b, lost) = three_devices(&h);
+        let state = &h.server.state;
+        let everything = hold_the_rest(&state.uploads, MAX_KEY_CHANGE_REQUEST_LEN);
+        assert_busy(upload(&h, &a, EPOCHS, None, &[]));
+        assert_busy(upload(&h, &a, MAILBOXES, Some(MAX_BODY_LEN + 1), &[]));
+        let held = [&b, &lost].map(|device| {
+            let small = upload(&h, device, MAILBOXES, Some(MAX_BODY_LEN), &[]);
+            assert_busy(upload(&h, device, MAILBOXES, Some(1), &[]));
+            small.unwrap()
+        });
+        let target = lost.client.state().device();
+        revoke(&mut session, &mut a, obsidian_vault::DeviceId(target.0));
+        assert_eq!(sync(&mut session, &mut a), Ok(()));
+
+        let small = hold_the_rest(&state.small_uploads, MAX_BODY_LEN);
+        assert_busy(upload(&h, &a, MAILBOXES, Some(1), &[]));
+        drop((everything, small));
+        for upload in held {
+            upload.cancel(&h);
+        }
+        upload(&h, &a, EPOCHS, None, &[]).unwrap().cancel(&h);
+    });
+}
+
+#[test]
+fn a_sign_in_key_gets_no_room_beyond_the_shared_one() {
+    both(|h| {
+        let owner = h.owner();
+        let login = Signer {
+            key: owner.key,
+            account: owner.account.id,
+            device: owner.device,
+        };
+        login.upload(&h, "/v1/accounts", 1).unwrap().cancel(&h);
+        let everything = hold_the_rest(&h.server.state.uploads, MAX_KEY_CHANGE_REQUEST_LEN);
+        let refused = login.upload(&h, "/v1/accounts", 1).unwrap_err();
+        assert_eq!(refused.status, 503);
+        drop(everything);
+    });
 }
 
 #[test]

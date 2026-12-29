@@ -8,6 +8,7 @@ use obsidian_sync::{JTI_LEN, PROOF_CLOCK_WINDOW_SECS};
 use sqlx::AnyPool;
 use tokio::sync::{Mutex, MutexGuard};
 
+use crate::api::cbor::MAX_BODY_LEN;
 use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
 use crate::audit::{AuditRetention, StartCheck};
@@ -18,8 +19,8 @@ use crate::auth::setup_key;
 use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimum};
 use crate::mail::{MailError, Mailer};
 use crate::serve::uploads::{
-    OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, SHARED_UPLOAD_BYTES, UPLOAD_BYTES,
-    UPLOAD_BYTES_PER_DEVICE, Uploads,
+    OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, SHARED_UPLOAD_BYTES, SMALL_UPLOAD_BYTES,
+    UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, Uploads,
 };
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
@@ -137,6 +138,7 @@ pub struct Inner {
     pub credential_changes: Expiring<[u8; LOGIN_ID_LEN], ()>,
     pub replays: Expiring<ReplayKey, ()>,
     pub uploads: Uploads,
+    pub small_uploads: Uploads,
     pub open_uploads: Uploads,
     pub sealer: Sealer,
     pub login_limiter: RateLimit,
@@ -237,6 +239,7 @@ impl AppState {
                 REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
             uploads: Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, SHARED_UPLOAD_BYTES),
+            small_uploads: Uploads::new(SMALL_UPLOAD_BYTES, MAX_BODY_LEN, 0),
             open_uploads: Uploads::new(OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, 0),
             sealer,
             login_limiter: RateLimit::new("login", LOGIN_ATTEMPTS_PER_MINUTE, minute),

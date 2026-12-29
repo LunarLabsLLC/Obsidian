@@ -19,6 +19,7 @@ use crate::sync::error::SyncFailure;
 pub const UPLOAD_BYTES: usize = 256 * 1024 * 1024;
 pub const UPLOAD_BYTES_PER_DEVICE: usize = MAX_KEY_CHANGE_REQUEST_LEN + 2 * MAX_COMMIT_REQUEST_LEN;
 pub const SHARED_UPLOAD_BYTES: usize = MAX_KEY_CHANGE_REQUEST_LEN;
+pub const SMALL_UPLOAD_BYTES: usize = 16 * 1024 * 1024;
 pub const OPEN_UPLOAD_BYTES: usize = 128 * 1024 * 1024;
 pub const OPEN_UPLOAD_BYTES_PER_SOURCE: usize = CONNECTIONS_PER_ADDRESS * MAX_BODY_LEN;
 const IPV6_NETWORK_LEN: usize = 6;
