@@ -2933,6 +2933,12 @@ impl obsidian_crypto::DeviceWrappingKey for RawKey {
     }
 }
 
+fn unreachable_transport() -> Arc<dyn obsidian_ffi::SyncTransport> {
+    Arc::new(SyncCallback(|_: obsidian_ffi::SyncRequest| {
+        panic!("a request was sent")
+    }))
+}
+
 fn paired_store(
     directory: &TempDir,
     relay: &Arc<Relay>,
@@ -3722,6 +3728,18 @@ fn a_linked_store_replaces_its_recovery_key_over_sync() {
         replace(&store, b"wrong horse battery"),
         Err(ObsidianError::WrongCredential)
     );
+    assert_eq!(
+        store
+            .replace_synced_recovery_key(
+                recovery_credential(&old_key),
+                None,
+                Some(b"wrong horse battery".to_vec().into()),
+                unreachable_transport(),
+                None,
+            )
+            .err(),
+        Some(ObsidianError::WrongCredential)
+    );
     assert_eq!(relay.registry().epoch(), 0);
     for (landed, fault) in [(1, Fault::Before), (2, Fault::After)] {
         relay.fail(fault, "/v1/epochs");
@@ -4013,6 +4031,91 @@ fn a_linked_store_removes_device_unlock_over_sync_and_survives_a_lost_reply() {
 }
 
 #[test]
+fn a_master_password_change_without_an_answer_keeps_the_old_password_and_sync() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let change = || {
+        store.set_master_password(
+            password_credential(),
+            b"another long master password".to_vec().into(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+            Some(relay.transport()),
+        )
+    };
+    relay.fail(Fault::After, "/v1/registry");
+    assert_eq!(change(), Err(ObsidianError::SyncTransport));
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    change().unwrap();
+    store.lock();
+    assert_eq!(
+        store.unlock(password_credential()),
+        Err(ObsidianError::WrongCredential)
+    );
+    store
+        .unlock(Credential::Password {
+            password: b"another long master password".to_vec().into(),
+        })
+        .unwrap();
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+}
+
+#[test]
+fn a_failed_turn_off_never_decides_a_later_change() {
+    for enrols in [false, true] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let (store, _) = linked_store(&directory, &relay, master_protection());
+        store
+            .enrol_device(
+                wrapping(&key),
+                Some(password_credential()),
+                Some(relay.transport()),
+            )
+            .unwrap();
+        assert_eq!(
+            store.remove_device(password_credential(), None),
+            Err(ObsidianError::SyncRequired)
+        );
+        relay.fail(Fault::After, "/v1/registry");
+        let changed = if enrols {
+            let next = TestKey::new(Ok(ProtectionLevel::Tee));
+            store.enrol_device(wrapping(&next), Some(device(&key)), Some(relay.transport()))
+        } else {
+            store.set_master_password(
+                device(&key),
+                b"another long master password".to_vec().into(),
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None,
+                Some(relay.transport()),
+            )
+        };
+        assert_eq!(changed, Err(ObsidianError::SyncTransport));
+        assert_eq!(
+            store.sync_now(relay.transport()),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+        assert!(store.unlock_methods().unwrap().device_key);
+        store.lock();
+        store.unlock(device(&key)).unwrap();
+    }
+}
+
+#[test]
 fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhere() {
     let directory = TempDir::new();
     let relay = Relay::new();
@@ -4080,6 +4183,15 @@ fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
         Some(ObsidianError::RotationRequired)
     );
     assert!(store.unlock_methods().unwrap().device_key);
+    assert_eq!(
+        store.resume_rotation(
+            Some(wrapping(&key)),
+            Some(b"wrong horse battery".to_vec().into()),
+            None,
+            Some(unreachable_transport()),
+        ),
+        Err(ObsidianError::WrongCredential)
+    );
     store
         .resume_rotation(
             Some(wrapping(&key)),
