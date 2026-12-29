@@ -105,6 +105,7 @@ internal fun EditorPage(
                 deep = true,
             )
         }
+        val fieldSpec = LocalBringIntoViewSpec.current
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {
             Column(
                 modifier = Modifier
@@ -115,11 +116,13 @@ internal fun EditorPage(
                     .padding(top = if (spread) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(Modifier.widthIn(max = if (card) Sizes.formPane else Sizes.detailPane)) {
-                    content()
-                    if (!pinned) {
-                        Spacer(Modifier.height(Space.large))
-                        action()
+                CompositionLocalProvider(LocalBringIntoViewSpec provides fieldSpec) {
+                    Column(Modifier.widthIn(max = if (card) Sizes.formPane else Sizes.detailPane)) {
+                        content()
+                        if (!pinned) {
+                            Spacer(Modifier.height(Space.large))
+                            action()
+                        }
                     }
                 }
             }
