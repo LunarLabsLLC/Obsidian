@@ -395,3 +395,17 @@ test('a right-click with unsaved text asks first and opens no menu over the ques
   await expect(page.getByRole('menu', { name: 'Example Mail' }).getByRole('menuitem').first()).toBeFocused();
   await expect(username).toHaveCount(0);
 });
+
+test('scrolling the page closes a menu and scrolling the menu keeps it', async ({ page }) => {
+  await openVault(page);
+  await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: 'Example Mail' });
+  await menu.hover();
+  await page.mouse.wheel(0, 60);
+  await page.waitForTimeout(200);
+  await expect(menu).toBeVisible();
+  await page.mouse.move(1000, 700);
+  await page.mouse.wheel(0, 60);
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole('listbox')).toBeFocused();
+});

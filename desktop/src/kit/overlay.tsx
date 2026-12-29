@@ -117,6 +117,10 @@ function Floating({
       if ((event as ToggleEvent).newState === 'closed') onClosed();
     };
     el.addEventListener('toggle', toggled);
+    const wheeled = (event: Event) => {
+      if (role === 'menu' && !el.contains(event.target as Node)) el.hidePopover();
+    };
+    addEventListener('wheel', wheeled, { passive: true });
     const press = new AbortController();
     const pressing = { capture: true, signal: press.signal };
     addEventListener('pointerdown', () => press.abort(), pressing);
@@ -132,6 +136,7 @@ function Floating({
     );
     return () => {
       press.abort();
+      removeEventListener('wheel', wheeled);
       el.removeEventListener('toggle', toggled);
       expandable?.setAttribute('aria-expanded', 'false');
       const active = document.activeElement;
