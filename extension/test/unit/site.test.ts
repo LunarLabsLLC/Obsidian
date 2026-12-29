@@ -158,6 +158,28 @@ describe("a login with several websites", () => {
     });
   });
 
+  test("an https and an http website on one host: https wins in both orders", () => {
+    for (const [secure, open, page] of [
+      ["https://example.com", "http://example.com", "http://example.com/login"],
+      ["https://example.com:8443", "http://example.com:8080", "http://example.com:8080/"],
+      ["https://10.0.0.1:5001", "http://10.0.0.1:5000", "http://10.0.0.1:5000/"],
+      ["https://nas:5001", "http://nas:5000", "http://nas:5000/"],
+    ] as const)
+      for (const urls of [
+        [secure, open],
+        [open, secure],
+      ])
+        for (const exact of [false, true]) {
+          expect({ urls, exact, ...siteFor(urls, exact, page) }).toEqual({ urls, exact, url: secure, fills: false });
+          expect({ urls, exact, fills: fills(urls, secure, exact) }).toEqual({ urls, exact, fills: true });
+        }
+    for (const urls of [
+      ["https://accounts.example.com", "http://old.example.com"],
+      ["http://old.example.com", "https://accounts.example.com"],
+    ])
+      expect(siteFor(urls, false, "http://old.example.com/")).toEqual({ url: "http://old.example.com", fills: true });
+  });
+
   test("the exact address setting and ports hold for each website", () => {
     const urls = ["https://example.com:8443", "https://mail.example.org", "http://10.0.0.1:8080"];
     expect(fills(urls, "https://example.com:8443/", true)).toBe(true);
