@@ -1,17 +1,16 @@
-use std::sync::mpsc;
 use std::time::Duration;
 
 use obsidian_sync::session::{HttpRequest, Session, SessionError, stamp};
 use obsidian_sync::{
-    PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError, SyncedDevicesResponse,
+    Client, PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError, SyncedDevicesResponse,
 };
 use obsidian_vault::{
-    AccountCredential, DeviceId, SignInReplaced, Unlock, VaultError, VaultStore, Via,
+    AccountCredential, DeviceId, ListedDevice, SignInReplaced, Unlock, VaultError, VaultStore, Via,
 };
 use serde_json::{Value, json};
 
 use super::init::read_secret_key;
-use super::server::{connect, expect_ok, install, linked, now_ms};
+use super::server::{expect_ok, install, linked, now_ms};
 use super::{Reply, hex};
 use crate::error::CliError;
 use crate::net::http::{self, Http, Wire, over};
@@ -19,7 +18,7 @@ use crate::paths::Paths;
 use crate::secret::prompt;
 
 const POLL: Duration = Duration::from_secs(2);
-const ANSWER_WAIT: Duration = Duration::from_secs(10);
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 pub fn sign_in_warning(replaced: Option<&SignInReplaced>) -> String {
     let Some(replaced) = replaced else {
@@ -68,17 +67,13 @@ pub fn dismiss_warning(store: &mut VaultStore) -> Result<Reply, CliError> {
     ))
 }
 
-fn synced_devices(store: &VaultStore) -> Option<Vec<DeviceId>> {
-    let (client, http) = connect(store).ok()?;
+fn synced_devices(store: &VaultStore) -> Option<SyncedDevicesResponse> {
+    let client = Client::open(store).ok()?;
+    let http = Http::within(store.linked_server()?, ANSWER_WAIT).ok()?;
     let signer = store.sync_signer().ok()?;
     let request = client.synced_devices(&signer, stamp().ok()?).ok()?;
-    let request = HttpRequest::from_client(&request);
-    let (answer, answered) = mpsc::channel();
-    std::thread::spawn(move || answer.send(http.exchange(request)));
-    let response = answered.recv_timeout(ANSWER_WAIT).ok()?.ok()?;
-    SyncedDevicesResponse::from_cbor(&expect_ok(response).ok()?)
-        .ok()
-        .map(|response| response.devices)
+    let response = http.exchange(HttpRequest::from_client(&request)).ok()?;
+    SyncedDevicesResponse::from_cbor(&expect_ok(response).ok()?).ok()
 }
 
 pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
@@ -86,7 +81,14 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
     let replaced = store.sign_in_replaced()?;
     let devices = store.devices();
     let known = synced_devices(store);
-    let synced = |device| known.as_ref().map(|known| known.contains(&device));
+    let synced = |listed: &ListedDevice| {
+        let known = known.as_ref()?;
+        if known.synced.contains(&listed.device) {
+            return Some(true);
+        }
+        let unsynced = known.unsynced.contains(&listed.device);
+        (unsynced && listed.joined != Some(Via::PasswordCredential)).then_some(false)
+    };
     let mut text = String::new();
     for listed in &devices {
         let status = match listed.revoked {
@@ -103,10 +105,9 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
         let missing = || "unknown".to_owned();
         let shown =
             listed.revoked.is_none() && listed.device != this && store.linked_server().is_some();
-        let sync = match synced(listed.device) {
+        let sync = match synced(listed) {
             _ if !shown => "",
             Some(true) => ", sync recorded by server",
-            Some(false) if listed.joined == Some(Via::PasswordCredential) => "",
             Some(false) => ", no sync recorded by server",
             None => ", sync unknown",
         };
@@ -139,7 +140,7 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
                     "revoked": listed.revoked,
                     "name": label.name,
                     "added_on": label.added_on,
-                    "synced": synced(listed.device),
+                    "synced": synced(listed),
                     "suspicious": suspicious(listed.device),
                 }))
                 .collect::<Vec<_>>()

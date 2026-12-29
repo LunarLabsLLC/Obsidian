@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use obsidian_http::{HttpClient, HttpError, ProxyMode};
 use obsidian_sync::auth::ErrorBody;
 use obsidian_sync::cbor::{decode_canonical, encode};
@@ -37,6 +39,13 @@ impl Http {
     pub fn named(server: &str, user_agent: &str) -> Result<Self, CliError> {
         Ok(Self {
             client: HttpClient::new(user_agent),
+            server: checked_server(server)?,
+        })
+    }
+
+    pub fn within(server: &str, timeout: Duration) -> Result<Self, CliError> {
+        Ok(Self {
+            client: HttpClient::within(CLI_USER_AGENT, timeout),
             server: checked_server(server)?,
         })
     }

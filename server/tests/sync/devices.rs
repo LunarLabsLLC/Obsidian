@@ -1109,12 +1109,14 @@ fn asked_synced(session: &mut Session<Wire<'_>>, device: &Device) -> HttpRespons
     session.send(HttpRequest::from_client(&request)).unwrap()
 }
 
-fn synced(session: &mut Session<Wire<'_>>, device: &Device) -> Vec<DeviceId> {
+fn told_synced(session: &mut Session<Wire<'_>>, device: &Device) -> SyncedDevicesResponse {
     let response = asked_synced(session, device);
     assert_eq!(response.status, 200);
-    SyncedDevicesResponse::from_cbor(&response.body)
-        .unwrap()
-        .devices
+    SyncedDevicesResponse::from_cbor(&response.body).unwrap()
+}
+
+fn synced(session: &mut Session<Wire<'_>>, device: &Device) -> Vec<DeviceId> {
+    told_synced(session, device).synced
 }
 
 fn only_own_devices_that_synced_are_listed(h: &Harness) {
@@ -1132,9 +1134,13 @@ fn only_own_devices_that_synced_are_listed(h: &Harness) {
 
     let first = a.store.device_id();
     let mut d = pair(&mut session, &mut a);
-    assert_eq!(synced(&mut session, &d), ids(&[&a, &b, &c]));
+    let told = told_synced(&mut session, &d);
+    assert_eq!(told.synced, ids(&[&a, &b, &c]));
+    assert_eq!(told.unsynced, ids(&[&d]));
     sync(&mut session, &mut d).unwrap();
-    assert_eq!(synced(&mut session, &b), ids(&[&a, &b, &c, &d]));
+    let told = told_synced(&mut session, &b);
+    assert_eq!(told.synced, ids(&[&a, &b, &c, &d]));
+    assert!(told.unsynced.is_empty());
 
     revoke(&mut session, &mut a, c.store.device_id());
     let replaced = synced(&mut session, &a);
@@ -1156,5 +1162,26 @@ fn only_own_devices_that_synced_are_listed_on_sqlite() {
 fn only_own_devices_that_synced_are_listed_on_postgres() {
     if let Some(h) = Harness::postgres() {
         only_own_devices_that_synced_are_listed(&h);
+    }
+}
+
+#[test]
+fn the_synced_devices_are_not_told_for_a_query_or_a_body() {
+    let h = Harness::sqlite();
+    let (mut session, a, ..) = three_devices(&h);
+    let mut asked = |path: &str, body: &[u8]| {
+        let proof = signed_proof(&a, HttpMethod::Get, path, body);
+        let request = HttpRequest {
+            method: HttpMethod::Get,
+            url: format!("{PUBLIC_URL}{path}"),
+            headers: vec![("obsidian-proof", proof.to_header())],
+            body: body.to_vec(),
+        };
+        session.send(request).unwrap().status
+    };
+    for path in ["/v1/account/synced-devices", "/v1/heads"] {
+        assert_eq!(asked(path, b""), 200);
+        assert_eq!(asked(&format!("{path}?all=1"), b""), 400);
+        assert_eq!(asked(path, b"all"), 400);
     }
 }

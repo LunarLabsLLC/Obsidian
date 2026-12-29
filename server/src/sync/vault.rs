@@ -8,10 +8,10 @@ use axum::response::Response;
 use obsidian_sync::{
     CommitWriteRequest, CommitWriteResponse, CommitsReadResponse, HeadRef, HeadsResponse,
     MAX_COMMIT_BATCH, MAX_COMMIT_REQUEST_LEN, MAX_RECORDS_PER_VAULT, SnapshotPageResponse,
-    SyncedDevicesResponse, VaultHead,
+    VaultHead,
 };
 use obsidian_vault::relay::{CommitWrite, RelayError};
-use obsidian_vault::{DeviceId, ItemId, VaultId};
+use obsidian_vault::{ItemId, VaultId};
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
@@ -71,16 +71,15 @@ pub async fn heads(
 pub async fn synced_devices(
     State(state): State<AppState>,
     Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
 ) -> Result<Response, SyncFailure> {
-    let devices = db::synced_devices(&state.db, principal.account)
-        .await?
-        .into_iter()
-        .map(DeviceId)
-        .collect();
-    Ok(cbor(
-        StatusCode::OK,
-        SyncedDevicesResponse { devices }.to_cbor(),
-    ))
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let devices = db::synced_devices(&state.db, principal.account).await?;
+    Ok(cbor(StatusCode::OK, devices.to_cbor()))
 }
 
 enum ReadMode {

@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 
 use obsidian_server::StartError;
-use obsidian_server::store::{Dialect, connect};
+use obsidian_server::store::{Dialect, connect, sync};
+use obsidian_vault::DeviceId;
 use sqlx::AnyPool;
 use sqlx::migrate::MigrateError;
 
@@ -454,6 +455,55 @@ async fn migration_0009_adds_recovery_columns_an_existing_account_has_not_cached
             .await
             .unwrap();
         assert_eq!(backfilled, vec![account], "{}", dialect.name());
+        pool.close().await;
+    }
+}
+
+#[tokio::test]
+async fn migration_0048_leaves_the_first_sync_of_older_devices_open() {
+    let mut urls = vec![super::sqlite_url()];
+    match super::common::postgres_url().await {
+        Some(url) => urls.push(url),
+        None => eprintln!("postgres skipped: OBSIDIAN_TEST_POSTGRES_URL is not set"),
+    }
+    for url in urls {
+        let dialect = Dialect::from_url(&url).unwrap();
+        sqlx::any::install_default_drivers();
+        let pool = AnyPool::connect(&url).await.unwrap();
+        let migrations = match dialect {
+            Dialect::Sqlite => &SQLITE_0009,
+            Dialect::Postgres => &POSTGRES_0009,
+        };
+        migrations.run_to(46, &pool).await.unwrap();
+        let account = seed_sync_account(&pool).await;
+        let [older, synced] = [DeviceId([1; 16]), DeviceId([2; 16])];
+        for device in [older, synced] {
+            sqlx::query(
+                "INSERT INTO sync_devices (account_id, device_id, signing_key, active) \
+                 VALUES ($1, $2, $3, 1)",
+            )
+            .bind(account.to_vec())
+            .bind(device.0.to_vec())
+            .bind(vec![3u8; 32])
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        migrations.run_to(47, &pool).await.unwrap();
+        sync::record_first_sync(&pool, account, synced.0, 5)
+            .await
+            .unwrap();
+
+        migrations.run(&pool).await.unwrap();
+
+        let told = sync::synced_devices(&pool, account).await.unwrap();
+        assert_eq!(told.synced, [synced], "{}", dialect.name());
+        assert_eq!(told.unsynced, [], "{}", dialect.name());
+        sync::record_first_sync(&pool, account, older.0, 6)
+            .await
+            .unwrap();
+        let told = sync::synced_devices(&pool, account).await.unwrap();
+        assert_eq!(told.synced, [older, synced], "{}", dialect.name());
         pool.close().await;
     }
 }
