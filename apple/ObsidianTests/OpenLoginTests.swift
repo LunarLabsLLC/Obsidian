@@ -179,6 +179,20 @@ final class OpenLoginTests: XCTestCase {
         XCTAssertEqual(try stored(), ["Remote", "remote", "remote.example", "typed", "remote password"])
     }
 
+    func testAPasswordThatOnlyLooksLikeTheWrittenOneIsWritten() async throws {
+        let model = try await openLogin()
+        model.editSelected()
+        model.editing?.passwordField = "caf\u{e9}"
+        try await save(model) { $0.note = "typed" }
+        XCTAssertEqual(Array(try stored()[4].utf8), Array("caf\u{e9}".utf8))
+
+        model.editing?.passwordField = "cafe\u{301}"
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertNil(model.editing)
+        XCTAssertEqual(Array(try stored()[4].utf8), Array("cafe\u{301}".utf8))
+    }
+
     func testAPasswordFromAFailedSaveIsWrittenTheNextTime() async throws {
         for typed in ["typed password", ""] {
             let model = try await openLogin()
