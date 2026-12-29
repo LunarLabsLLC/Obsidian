@@ -84,6 +84,7 @@ impl ObsidianStore {
                 }
                 match (revoke.filter(|_| !linked), transport.as_deref()) {
                     (Some(device), _) => {
+                        require_master_password(&session.store, rotation.password.is_some())?;
                         Ok(session.store.revoke_device(device, unlock, rotation)?)
                     }
                     (None, None) => Err(ObsidianError::SyncRequired),
@@ -155,6 +156,16 @@ impl ObsidianStore {
             Err(error) => Err(error),
         }
     }
+}
+
+pub(super) fn require_master_password(
+    store: &VaultStore,
+    given: bool,
+) -> Result<(), ObsidianError> {
+    if !given && store.has_master_password()? {
+        return Err(ObsidianError::MasterPasswordRequired);
+    }
+    Ok(())
 }
 
 pub(super) fn new_recovery_key(

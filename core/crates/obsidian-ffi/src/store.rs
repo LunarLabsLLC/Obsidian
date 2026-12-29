@@ -484,6 +484,11 @@ impl ObsidianStore {
         password: Option<SecretBytes>,
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
+            if session.pending_recovery_key.is_some()
+                && !session.store.pending_rotation_replaces_recovery_key()?
+            {
+                key_change::require_master_password(&session.store, password.is_some())?;
+            }
             let recovery_key = session
                 .pending_recovery_key
                 .take()

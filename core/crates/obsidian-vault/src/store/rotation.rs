@@ -345,6 +345,13 @@ impl VaultStore {
         Ok(db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some())
     }
 
+    pub fn pending_rotation_replaces_recovery_key(&self) -> Result<bool, VaultError> {
+        let plan = db::slot(&self.connection, PENDING_EPOCH_SLOT)?
+            .map(|plan| Plan::from_cbor(&plan))
+            .transpose()?;
+        Ok(plan.is_some_and(|plan| plan.reason == Reason::ReplaceRecoveryKey))
+    }
+
     pub fn epoch(&self) -> u64 {
         self.registry.epoch()
     }

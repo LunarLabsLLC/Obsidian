@@ -103,14 +103,23 @@ impl Linked {
     }
 
     fn change_keys_without_an_answer(&self) {
+        let password = Some(RotationPassword::Current(MASTER_PASSWORD));
+        self.start_without_an_answer(RotationRecovery::None, password);
+    }
+
+    fn start_without_an_answer(
+        &self,
+        recovery: RotationRecovery<'_>,
+        password: Option<RotationPassword<'_>>,
+    ) {
         self.phone.store.lock();
         let path = self.phone._dir.0.join("vault.sqlite");
         let mut store = VaultStore::unlock(&path, Unlock::Password(MASTER_PASSWORD)).unwrap();
         let mut client = Client::open(&store).unwrap();
         let rotation = Rotation {
-            recovery: RotationRecovery::None,
+            recovery,
             device_key: Some(&RawKey(self.key.clone())),
-            password: Some(RotationPassword::Current(MASTER_PASSWORD)),
+            password,
         };
         self.wire.lose_reply_once(EPOCHS);
         assert_eq!(
@@ -242,47 +251,49 @@ fn device_unlock_alone_replaces_the_recovery_key_and_still_opens(h: Harness) {
     let device = || Credential::Device {
         key: linked.device_key(),
     };
+    let unlock = || {
+        store.lock();
+        store.unlock(device()).unwrap();
+    };
+    let replace = |wire| {
+        store
+            .replace_synced_recovery_key(device(), Some(linked.device_key()), None, wire, None)
+            .map(|shown| shown.grouped())
+    };
+    let opens = |shown: String| {
+        let recovery_key = shown.into_bytes().into();
+        store.lock();
+        store
+            .unlock(Credential::RecoveryKey { recovery_key })
+            .unwrap();
+        unlock();
+        linked.syncs();
+    };
+    unlock();
+    let head = linked.registry_head();
+    linked.wire.paths();
+    assert_eq!(
+        replace(linked.wire.clone()),
+        Err(ObsidianError::MasterPasswordRequired)
+    );
+    assert_eq!(linked.wire.paths(), Vec::<String>::new());
+    assert_eq!(linked.registry_head(), head);
+    linked.opens(MASTER_PASSWORD);
+
+    linked.start_without_an_answer(RotationRecovery::New, None);
+    let head = linked.registry_head();
+    unlock();
+    let shown = replace(linked.wire.clone()).unwrap();
+    assert_eq!(linked.registry_head(), head);
+    assert!(!store.unlock_methods().unwrap().password);
+    opens(shown);
+
     for answered in [false, true] {
         for at in 0.. {
-            store.lock();
-            store.unlock(device()).unwrap();
-            let replace = |wire| {
-                store
-                    .replace_synced_recovery_key(
-                        device(),
-                        Some(linked.device_key()),
-                        None,
-                        wire,
-                        None,
-                    )
-                    .map(|shown| shown.grouped())
-            };
             let (cut, sent) = cut_at(&linked.wire, at, answered);
             let replaced = replace(cut);
-            store.lock();
-            store.unlock(device()).unwrap();
-            let shown = replaced.unwrap_or_else(|_| replace(linked.wire.clone()).unwrap());
-            let recovery_key = shown.into_bytes().into();
-            for credential in [Credential::RecoveryKey { recovery_key }, device()] {
-                store.lock();
-                store.unlock(credential).unwrap();
-            }
-            linked.syncs();
-            store
-                .set_master_password(
-                    device(),
-                    MASTER_PASSWORD.to_vec().into(),
-                    PasswordProfile::Standard,
-                    false,
-                    None,
-                    None,
-                    Some(linked.wire.clone()),
-                )
-                .unwrap();
-            linked.opens(MASTER_PASSWORD);
-            store
-                .confirm_new_recovery_key(MASTER_PASSWORD.to_vec().into())
-                .unwrap();
+            unlock();
+            opens(replaced.unwrap_or_else(|_| replace(linked.wire.clone()).unwrap()));
             if sent.load(Ordering::SeqCst) <= at {
                 assert!(at > 2);
                 break;

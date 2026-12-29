@@ -391,7 +391,11 @@ impl ObsidianStore {
         if revoke == Some(store.device_id()) {
             return Err(ObsidianError::NotFound);
         }
-        store.rotation_seals(&rotation)?;
+        let given = rotation.password.is_some();
+        if store.pending_linked_epoch()?.is_none() {
+            key_change::require_master_password(store, given)?;
+        }
+        let seals = store.rotation_seals(&rotation)?;
         if !matches!(
             (&credential, rotation.password),
             (Unlock::Password(given), Some(RotationPassword::Current(password))) if *given == password
@@ -399,17 +403,26 @@ impl ObsidianStore {
             store.reauthenticate(credential)?;
         }
         let before = store.recovery_target().map(|(_, current)| current);
-        self.over_sync(store, transport, |sync, client, store| {
-            sync.rotate_keys(client, store, rotation, None, revoke)?;
-            let unchanged = match revoke {
-                Some(device) => store.active_devices().contains(&device),
-                None => !store.new_recovery_key_waits(before)?,
-            };
-            if unchanged {
+        let unchanged = |store: &VaultStore| match revoke {
+            Some(device) => Ok(store.active_devices().contains(&device)),
+            None => store.new_recovery_key_waits(before).map(|waits| !waits),
+        };
+        let finishes = !given && store.has_master_password()?;
+        if finishes {
+            self.over_sync(store, transport, |sync, client, store| {
+                sync.resume_key_rotation(client, store, &seals)
+            })?;
+        }
+        if !finishes || unchanged(store)? {
+            key_change::require_master_password(store, given)?;
+            self.over_sync(store, transport, |sync, client, store| {
                 sync.rotate_keys(client, store, rotation, None, revoke)?;
-            }
-            Ok(())
-        })?;
+                if unchanged(store)? {
+                    sync.rotate_keys(client, store, rotation, None, revoke)?;
+                }
+                Ok(())
+            })?;
+        }
         key_change::new_recovery_key(store, ObsidianError::Tampered)
     }
 
