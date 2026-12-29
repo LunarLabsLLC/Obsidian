@@ -15,6 +15,7 @@ export OBSIDIAN_WASM_CACHE=/var/cache/obsidian-wasm
 
 core/crates/obsidian-wasm/build.sh vault
 core/crates/obsidian-wasm/build.sh setup
+web/share/build.sh
 cd extension
 bun install --frozen-lockfile --ignore-scripts
 bun run lint
