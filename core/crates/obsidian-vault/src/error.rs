@@ -7,6 +7,8 @@ pub enum VaultError {
     TooLarge,
     #[error("this restore would take the account over its vault limit")]
     VaultLimit,
+    #[error("this vault has too much history to connect to a server")]
+    TooMuchHistory,
     #[error("the data is not valid CBOR or misses a field")]
     Malformed,
     #[error("the data is not in deterministic CBOR encoding")]

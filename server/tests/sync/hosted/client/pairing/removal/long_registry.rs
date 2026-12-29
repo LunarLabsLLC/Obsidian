@@ -1,4 +1,5 @@
 use obsidian_sync::MAX_REGISTRY_BATCH_ENTRIES;
+use obsidian_vault::{MAX_REGISTRY_ENTRIES, SIGN_UP_RESERVED_ENTRIES};
 
 use super::*;
 
@@ -125,6 +126,115 @@ fn an_account_with_more_entries_than_a_page_signs_up() {
         let fresh = account.sign_in(|_, _| {}).unwrap();
         assert_eq!(fresh.vault_ids(), phone.vault_ids());
         assert_eq!(place.titles(&fresh), ["kept"]);
+    });
+}
+
+struct Local {
+    phone: Phone,
+    created: AccountCreated,
+}
+
+impl Local {
+    fn new() -> Self {
+        let (phone, created) = Phone::with_vault();
+        phone.store.lock();
+        Self { phone, created }
+    }
+
+    fn path(&self) -> PathBuf {
+        self.phone._dir.0.join("vault.sqlite")
+    }
+
+    fn grow(&self, entries: usize) {
+        let account = AccountId::parse(&self.created.account_id).unwrap();
+        let text = std::str::from_utf8(self.created.secret_key.bytes()).unwrap();
+        let credential = AccountCredential {
+            secret_key: &SecretKey::parse(text, account).unwrap(),
+            password: std::str::from_utf8(MASTER_PASSWORD).unwrap(),
+        };
+        let mut store = VaultStore::unlock(&self.path(), Unlock::Account(credential)).unwrap();
+        let held = store.sync_state().unwrap().registry_entries().len();
+        let mut passing = None;
+        for _ in held..entries {
+            passing = match passing {
+                None => Some(store.create_vault("Passing").unwrap()),
+                Some(vault) => {
+                    store.delete_vault(vault, false).unwrap();
+                    None
+                }
+            };
+        }
+        let grown = store.sync_state().unwrap().registry_entries().len();
+        assert_eq!(grown, entries);
+    }
+
+    fn copy(&self) -> Phone {
+        let phone = Phone::new();
+        std::fs::copy(self.path(), phone._dir.0.join("vault.sqlite")).unwrap();
+        let credential = Credential::Account {
+            secret_key: again(&self.created.secret_key),
+            password: password(),
+        };
+        phone.store.unlock(credential).unwrap();
+        phone
+    }
+}
+
+impl Place {
+    fn signs_up(&self, phone: &Phone, local: &Local, sub: [u8; 16]) -> Result<(), ObsidianError> {
+        self.rest();
+        if self.hosted {
+            let (sign_in, _) = entered(&self.wire, sub);
+            self.wire.paths();
+            return phone.sign_up(&sign_in, &local.created, &self.wire);
+        }
+        self.wire.paths();
+        let secret_key = again(&local.created.secret_key);
+        let (server, wire) = (PUBLIC_URL.to_owned(), self.wire.clone());
+        let signed_up = phone
+            .store
+            .sign_up_server(server, None, secret_key, password(), wire);
+        signed_up.map(drop)
+    }
+
+    fn held(&self) -> [i64; 4] {
+        [
+            "SELECT COUNT(*) FROM accounts",
+            "SELECT COUNT(*) FROM sync_accounts",
+            "SELECT COUNT(*) FROM sync_registry_entries",
+            "SELECT COUNT(*) FROM audit_log WHERE event = 'sync.account.created'",
+        ]
+        .map(|query| self.count(query))
+    }
+}
+
+#[test]
+fn a_vault_with_too_much_history_is_refused_before_anything_is_sent() {
+    let most = MAX_REGISTRY_ENTRIES - SIGN_UP_RESERVED_ENTRIES;
+    let local = Local::new();
+    local.grow(most);
+    let fits = Mutex::new(Vec::from_iter((0..4).map(|_| local.copy())));
+    local.grow(most + 1);
+    let local = &local;
+    everywhere(|place| {
+        let before = place.held();
+        let full = local.copy();
+        let refused = Err(ObsidianError::TooMuchHistory);
+        assert_eq!(place.signs_up(&full, local, person()), refused);
+        let server = place.wire.server.to_owned();
+        let turned_on = full.store.turn_on_sync(server, None, place.wire.clone());
+        assert_eq!(turned_on.err(), Some(ObsidianError::TooMuchHistory));
+        assert_eq!(place.wire.paths(), Vec::<String>::new());
+        assert_eq!(place.held(), before);
+
+        let phone = fits.lock().unwrap().pop().unwrap();
+        let person = person();
+        assert_eq!(place.signs_up(&phone, local, person), Ok(()));
+        let used = place.entries(&local.created).len();
+        assert!(used > most && used < MAX_REGISTRY_ENTRIES);
+        pass(&phone, || Some(place.wire.clone()));
+        assert_eq!(place.entries(&local.created).len(), used + 2);
+        assert_eq!(place.signs_up(&phone, local, person), Ok(()));
     });
 }
 
