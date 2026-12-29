@@ -1363,7 +1363,10 @@ class VaultViewModel(
             } finally {
                 typed?.fill(0)
             }
-            val savedDraft = if (draft.isNew) draft.copy(itemId = saved) else draft
+            val savedDraft = draft.copy(
+                itemId = saved,
+                savedPassword = draft.keepPassword || draft.password.isNotEmpty(),
+            ).takeIf { it != draft } ?: draft
             update {
                 if (it.activeDraft(editor) !== draft) return@update it
                 if (draft.isNew) committedCreateEditor = editor

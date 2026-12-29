@@ -2086,6 +2086,36 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aPasswordClearedAfterAFailedDetailReadIsRemoved() = runTest(dispatcher) {
+        for (existing in listOf(true, false)) {
+            val vault = FakeVault(created = true)
+            val model = unlocked(vault)
+            if (existing) {
+                addLogin(model, "")
+                model.editDetail()
+            } else {
+                model.newLogin()
+                model.draft { it.copy(title = "Saved once") }
+            }
+            model.draft { it.withPassword("first") }
+            vault.itemFailure = ObsidianException.NotAllowed()
+            model.saveDraft()
+            advanceUntilIdle()
+            val item = vault.items(null).single().itemId
+            assertEquals("first", vault.savedPassword(item))
+            assertEquals("first", model.ui.value.draft!!.passwordField)
+
+            vault.itemFailure = null
+            model.draft { it.withPassword("") }
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals("Changes saved", model.ui.value.notice)
+            assertEquals(item, vault.items(null).single().itemId)
+            assertNull(vault.savedPassword(item), "existing: $existing")
+        }
+    }
+
+    @Test
     fun failedSyncRefreshesTheCurrentQueryWithoutDiscardingDrafts() = runTest(dispatcher) {
         val vault = linkedVault().apply { syncResponse = { maintenance("Scheduled work") } }
         val model = unlocked(vault)
