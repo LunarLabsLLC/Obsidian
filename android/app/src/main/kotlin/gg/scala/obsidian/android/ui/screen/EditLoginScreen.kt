@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -45,6 +43,7 @@ import gg.scala.obsidian.android.ui.component.PrimaryButton
 import gg.scala.obsidian.android.ui.component.RevealToggle
 import gg.scala.obsidian.android.ui.component.TitleInput
 import gg.scala.obsidian.android.ui.component.TopBar
+import gg.scala.obsidian.android.ui.component.pageScroll
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -108,7 +107,7 @@ internal fun EditorPage(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
+                    .pageScroll()
                     .padding(horizontal = Space.large)
                     .padding(top = if (spread) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
                 horizontalAlignment = Alignment.CenterHorizontally,

@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Parcel
 import android.view.Surface
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ApplicationProvider
@@ -137,10 +139,10 @@ class EditorGeneratorTest {
     }
 
     private fun passwordField(): String {
-        compose.onNodeWithContentDescription("Show password").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Show password").performSemanticsAction(SemanticsActions.OnClick)
         val value = compose.onNodeWithContentDescription("Password").fetchSemanticsNode()
             .config[SemanticsProperties.EditableText].text
-        compose.onNodeWithContentDescription("Hide password").performClick()
+        compose.onNodeWithContentDescription("Hide password").performSemanticsAction(SemanticsActions.OnClick)
         return value
     }
 
