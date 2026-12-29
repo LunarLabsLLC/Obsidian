@@ -1,4 +1,6 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind, edited, is_valid_display_text};
+use obsidian_model::{
+    Field, FieldKind, Item, ItemKind, WEBSITE_FIELD, edited, is_valid_display_text,
+};
 use obsidian_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultError, VaultIcon, VaultId, VaultKind};
 use qrcode::{Color, EcLevel, QrCode, types::QrError};
@@ -184,7 +186,7 @@ fn summary(handles: &mut Handles, vault: VaultId, id: ItemId, record: &Record) -
         .fields()
         .iter()
         .filter(|field| field.as_text().is_some_and(|text| !text.is_empty()))
-        .map(|field| field.name().to_owned())
+        .map(|field| item.shown_name(field).to_owned())
         .collect();
     ItemSummary {
         handle: handles.mint(vault, id),
@@ -193,9 +195,8 @@ fn summary(handles: &mut Handles, vault: VaultId, id: ItemId, record: &Record) -
         title: item.title().to_owned(),
         sub: subtitle(item),
         host: item
-            .fields()
-            .iter()
-            .filter(|field| *field.kind() == FieldKind::Url)
+            .urls()
+            .into_iter()
             .find_map(Field::as_text)
             .and_then(host),
         favourite: record.favourite().is_some(),
@@ -217,8 +218,8 @@ fn same(a: &Field, b: &Field) -> bool {
 }
 
 fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
-    let change = |field: &Field, change| FieldChange {
-        name: field.name().to_owned(),
+    let change = |item: &Item, field: &Field, change| FieldChange {
+        name: item.shown_name(field).to_owned(),
         kind: field.kind().name().to_owned(),
         change,
     };
@@ -226,8 +227,8 @@ fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
         .fields()
         .iter()
         .filter_map(|field| match before.field(field.name()) {
-            None => Some(change(field, "added")),
-            Some(old) if !same(old, field) => Some(change(field, "changed")),
+            None => Some(change(after, field, "added")),
+            Some(old) if !same(old, field) => Some(change(after, field, "changed")),
             Some(_) => None,
         })
         .collect();
@@ -236,7 +237,7 @@ fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
             .fields()
             .iter()
             .filter(|field| after.field(field.name()).is_none())
-            .map(|field| change(field, "removed")),
+            .map(|field| change(before, field, "removed")),
     );
     found
 }
@@ -355,7 +356,7 @@ impl Session {
                     let concealed = field.kind().is_concealed();
                     FieldView {
                         id: open.handles.field(field),
-                        name: field.name().to_owned(),
+                        name: record.item().shown_name(field).to_owned(),
                         kind: field.kind().name().to_owned(),
                         concealed,
                         value: if concealed {
@@ -427,12 +428,11 @@ impl Session {
             let record = open.store.item(vault, id)?;
             record
                 .item()
-                .fields()
-                .iter()
-                .filter(|field| *field.kind() == FieldKind::Url)
+                .urls()
+                .into_iter()
                 .filter(|field| {
                     name.is_none_or(|name| {
-                        field.name() == name || open.handles.field(field) == name
+                        record.item().shown_name(field) == name || open.handles.field(field) == name
                     })
                 })
                 .find_map(|field| field.as_text().and_then(website))
@@ -561,14 +561,23 @@ impl Session {
                 })
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| title.to_owned());
-            let mut stored = item.take_fields();
-            let current: Vec<OpenedField> = stored
+            let current: Vec<OpenedField> = item
+                .fields()
                 .iter()
                 .map(|field| OpenedField {
                     id: open.handles.field(field),
-                    name: field.name().to_owned(),
+                    name: item.shown_name(field).to_owned(),
                 })
                 .collect();
+            let names = current.iter().map(|field| field.name.clone());
+            let mut stored: Vec<(String, Field)> = names.zip(item.take_fields()).collect();
+            let renamed = |field: Field, wanted: &str| {
+                if wanted == WEBSITE_FIELD && item.is_website(&field) {
+                    Ok(field)
+                } else {
+                    field.renamed(wanted)
+                }
+            };
             let shown = input.opened.as_ref().map_or(&current, |form| &form.fields);
             let single = |name: &str| {
                 [shown, &current]
@@ -581,7 +590,7 @@ impl Session {
                 .map(|origin| {
                     let index = ids.iter().position(|id| *id == origin.id)?;
                     ids.remove(index);
-                    Some(stored.remove(index))
+                    Some(stored.remove(index).1)
                 })
                 .collect();
             let mut origins: Vec<Origin> = shown
@@ -590,8 +599,9 @@ impl Session {
                 .map(|(opened, unchanged)| Origin {
                     opened,
                     certain: unchanged.is_some() || single(&opened.name),
-                    field: unchanged
-                        .or_else(|| take(&mut stored, |field| field.name() == opened.name)),
+                    field: unchanged.or_else(|| {
+                        take(&mut stored, |(name, _)| *name == opened.name).map(|(_, field)| field)
+                    }),
                 })
                 .collect();
             let claimed: Vec<Option<Origin>> = input
@@ -610,14 +620,14 @@ impl Session {
                     Some(origin) => (origin.field, origin.certain),
                     None if wanted.added => (None, true),
                     None => (
-                        take(&mut stored, |field| field.name() == wanted.name),
+                        take(&mut stored, |(name, _)| *name == wanted.name).map(|(_, field)| field),
                         single(&wanted.name),
                     ),
                 };
                 let field = if certain || wanted.value.is_none() {
                     field
                 } else {
-                    stored.extend(field);
+                    stored.extend(field.map(|field| (field.name().to_owned(), field)));
                     None
                 };
                 match &wanted.value {
@@ -631,7 +641,7 @@ impl Session {
                         };
                         fields.push(match field {
                             Some(field) if *field.kind() == kind && field.as_text().is_some() => {
-                                let mut field = field.renamed(&wanted.name)?;
+                                let mut field = renamed(field, &wanted.name)?;
                                 field.set_text(&text)?;
                                 field
                             }
@@ -646,7 +656,7 @@ impl Session {
                     }
                     None => {
                         if let Some(field) = field {
-                            fields.push(field.renamed(&wanted.name)?);
+                            fields.push(renamed(field, &wanted.name)?);
                         }
                     }
                 }
@@ -659,7 +669,7 @@ impl Session {
                             .field
                             .filter(|field| !origin.certain || field.as_text().is_none())
                     })
-                    .chain(stored),
+                    .chain(stored.into_iter().map(|(_, field)| field)),
             );
             item.set_fields(fields)?;
             let (vault, id) = match existing {
@@ -1779,6 +1789,157 @@ pub mod tests {
             twins.scratch.session.website_of(twins.handle, second),
             Ok(sites[1].to_owned())
         );
+    }
+
+    #[test]
+    fn a_website_from_the_command_line_is_shown_and_edited_in_place() {
+        let sites = ["https://one.example.com", "https://two.example.com"];
+        let login = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("website", FieldKind::Url, sites[0]),
+                    ("website-2", FieldKind::Url, sites[1]),
+                ],
+            )
+        };
+        let twins = login("command-line-shown");
+        let session = &twins.scratch.session;
+        let detail = session.detail(twins.handle).unwrap();
+        let shown = detail.fields.iter().map(|field| {
+            let value = field.value.as_deref().unwrap();
+            (field.name.as_str(), value)
+        });
+        assert_eq!(
+            shown.collect::<Vec<_>>(),
+            [("url", sites[0]), ("website-2", sites[1])]
+        );
+        assert_eq!(detail.summary.copyable, ["url", "website-2"]);
+        assert_eq!(
+            session.website_of(twins.handle, Some("url")),
+            Ok(sites[0].to_owned())
+        );
+        assert_eq!(
+            text_of(session, twins.handle, "url").as_deref(),
+            Some(sites[0])
+        );
+        assert_eq!(
+            twins.save(|_| {}),
+            [
+                format!("website={}", sites[0]),
+                format!("website-2={}", sites[1])
+            ]
+        );
+        assert_eq!(
+            login("command-line-typed").save(|rows| rows[0].value = Some("typed".to_owned())),
+            [
+                "website=typed".to_owned(),
+                format!("website-2={}", sites[1])
+            ]
+        );
+        assert_eq!(
+            login("command-line-cleared").save(|rows| rows[0].value = Some(String::new())),
+            [format!("website-2={}", sites[1])]
+        );
+        assert_eq!(
+            login("command-line-renamed").save(|rows| rows[0].name = "sign-in".to_owned())[0],
+            format!("sign-in={}", sites[0])
+        );
+        let twins = login("command-line-elsewhere").elsewhere(|fields| {
+            fields[0].set_text("elsewhere").unwrap();
+        });
+        assert_eq!(
+            twins.save(|_| {}),
+            [
+                "website=elsewhere".to_owned(),
+                format!("website-2={}", sites[1])
+            ]
+        );
+    }
+
+    #[test]
+    fn a_login_with_both_website_names_keeps_them() {
+        let sites = ["https://shop.example.com", "https://pay.example.com"];
+        let login = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("website", FieldKind::Url, sites[0]),
+                    ("url", FieldKind::Url, sites[1]),
+                ],
+            )
+        };
+        let twins = login("both-names");
+        let session = &twins.scratch.session;
+        let names = twins.rows.iter().map(|row| row.name.as_str());
+        assert_eq!(names.collect::<Vec<_>>(), ["website", "url"]);
+        let host = session.snapshot().unwrap().items[0].host.clone();
+        assert_eq!(host.as_deref(), Some("pay.example.com"));
+        assert_eq!(
+            session.website_of(twins.handle, None),
+            Ok(sites[1].to_owned())
+        );
+        assert_eq!(
+            twins.save(|_| {}),
+            [format!("website={}", sites[0]), format!("url={}", sites[1])]
+        );
+        assert_eq!(
+            login("both-names-typed").save(|rows| rows[1].value = Some("typed".to_owned())),
+            [format!("website={}", sites[0]), "url=typed".to_owned()]
+        );
+    }
+
+    #[test]
+    fn websites_added_and_removed_keep_the_names_older_desktops_keep() {
+        let login = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("url", FieldKind::Url, "one"),
+                    ("website-2", FieldKind::Url, "two"),
+                ],
+            )
+        };
+        assert_eq!(
+            login("numbered-typed").save(|rows| rows[1].value = Some("typed".to_owned())),
+            ["url=one", "website-2=typed"]
+        );
+        assert_eq!(
+            login("numbered-removed").save(|rows| {
+                rows.pop();
+            }),
+            ["url=one"]
+        );
+        assert_eq!(
+            login("numbered-added").save(|rows| rows.push(add("website-3", "url", "three"))),
+            ["url=one", "website-2=two", "website-3=three"]
+        );
+        let elsewhere = login("numbered-elsewhere").elsewhere(|fields| {
+            fields.remove(0);
+        });
+        assert_eq!(elsewhere.save(|_| {}), ["website-2=two"]);
+        let elsewhere = login("numbered-first").elsewhere(|fields| {
+            fields.insert(0, Field::text("url", FieldKind::Url, "new").unwrap());
+        });
+        assert_eq!(
+            elsewhere.save(|_| {}),
+            ["url=one", "website-2=two", "url=new"]
+        );
+    }
+
+    #[test]
+    fn a_changed_website_from_the_command_line_has_its_label_in_the_history() {
+        let twins = Twins::new(
+            "command-line-history",
+            &[("website", FieldKind::Url, "one")],
+        );
+        edit_fields(&twins.scratch.session, twins.handle, |fields| {
+            fields[0].set_text("two").unwrap();
+        });
+        let versions = twins.scratch.session.history(twins.handle).unwrap();
+        assert_eq!(versions[0].fields.len(), 1);
+        assert_eq!(versions[0].fields[0].name, "url");
+        assert_eq!(versions[0].fields[0].change, "changed");
     }
 
     #[test]
