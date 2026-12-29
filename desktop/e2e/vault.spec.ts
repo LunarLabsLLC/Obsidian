@@ -189,7 +189,7 @@ test('custom fields move with the keyboard and menu and reopen in saved order', 
   await expect(labels.last()).toHaveValue('branch');
 });
 
-const holdForm = async (page: Page) => {
+const openVault = async (page: Page) => {
   await page.addInitScript(installFakeBackend, {
     password: MASTER_PASSWORD,
     ...FAKE_KIT,
@@ -205,6 +205,10 @@ const holdForm = async (page: Page) => {
     }))
   });
   await page.goto('/');
+};
+
+const holdForm = async (page: Page) => {
+  await openVault(page);
   await page.locator('.row', { hasText: 'Example Bank' }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const username = page.getByLabel('Username or email');
@@ -339,4 +343,55 @@ test('importing into an empty vault waits for a save and asks before dropping ty
     .click();
   await expect(page.getByRole('region', { name: 'Import' })).toBeVisible();
   await expect(title).toHaveCount(0);
+});
+
+test('a right-click menu stays open after the release until it is dismissed', async ({ page }) => {
+  await openVault(page);
+  const mail = page.locator('.row', { hasText: 'Example Mail' });
+  const menu = page.getByRole('menu', { name: 'Example Mail' });
+  const outside = () => page.mouse.click(1000, 700);
+  await mail.hover();
+  await page.mouse.down({ button: 'right' });
+  await expect(menu).toBeVisible();
+  await page.mouse.up({ button: 'right' });
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+
+  await mail.click({ button: 'right' });
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
+  await outside();
+  await expect(menu).toHaveCount(0);
+
+  await mail.click({ button: 'right' });
+  await page.locator('.row', { hasText: 'Example Bank' }).click({ button: 'right' });
+  await expect(menu).toHaveCount(0);
+  await expect(page.getByRole('menu', { name: 'Example Bank' })).toBeVisible();
+  await outside();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+
+  await page.getByRole('listbox').press('Shift+F10');
+  await expect(page.getByRole('menu')).toBeVisible();
+  await outside();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Filter: All types' }).click();
+  await expect(page.getByRole('menu', { name: 'Filter by type' })).toBeVisible();
+  await outside();
+  await expect(page.getByRole('menu')).toHaveCount(0);
+});
+
+test('a right-click with unsaved text asks first and opens no menu over the question', async ({ page }) => {
+  const { username } = await holdForm(page);
+  const mail = page.locator('.row', { hasText: 'Example Mail' });
+  const dialog = page.getByRole('dialog', { name: 'Discard this item?' });
+  await mail.click({ button: 'right' });
+  await expect(dialog.getByRole('button', { name: 'Keep editing' })).toBeFocused();
+  await expect(page.locator('.menu')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(username).toHaveValue('mara@example.com');
+
+  await mail.click({ button: 'right' });
+  await dialog.getByRole('button', { name: 'Discard' }).click();
+  await expect(page.getByRole('menu', { name: 'Example Mail' }).getByRole('menuitem').first()).toBeFocused();
+  await expect(username).toHaveCount(0);
 });
