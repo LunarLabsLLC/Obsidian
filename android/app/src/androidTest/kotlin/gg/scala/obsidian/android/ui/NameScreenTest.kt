@@ -88,7 +88,7 @@ class NameScreenTest {
     }
 
     @Test
-    fun theMenuTilesAndTheErrorIconGrowWithTheText() {
+    fun theMenuTilesAndTheErrorIconsGrowWithTheText() {
         state = VaultUiState(route = Route.LIST, vaults = listOf(homelab))
         compose.setContent { App() }
         val resources = compose.activity.resources
@@ -115,11 +115,12 @@ class NameScreenTest {
         assertEquals(large[0], large[1])
         assertTrue("$usual $large", large[0] - usual[0] >= 8.dp)
 
-        compose.runOnIdle { state = naming(NameDraft("", homelab.id, VaultIcon.SERVER)) }
-        val before = left("Give the vault a name.")
+        compose.runOnIdle { state = naming(NameDraft("", homelab.id, VaultIcon.SERVER, failure = "Not saved")) }
+        val errors = listOf("Give the vault a name.", "Not saved")
+        val before = errors.map(::left)
         compose.runOnIdle { fontScale = 2f }
-        val after = left("Give the vault a name.")
-        assertTrue("$before $after", after - before >= 8.dp)
+        val after = errors.map(::left)
+        assertTrue("$before $after", before.zip(after).all { (old, new) -> new - old >= 8.dp })
     }
 
     @Test
