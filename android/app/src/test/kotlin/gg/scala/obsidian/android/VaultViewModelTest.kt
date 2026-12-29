@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ObsidianException
+import gg.scala.obsidian.ffi.OpenedLogin
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
 import gg.scala.obsidian.ffi.SecurityCheck
@@ -2063,6 +2064,33 @@ class VaultViewModelTest {
         model.lock()
         assertNull(model.ui.value.accountName)
         assertTrue(model.ui.value.vaults.isEmpty())
+    }
+
+    @Test
+    fun anEditTellsTheLibraryWhatItOpenedWith() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Old", username = "old", website = "old.example", note = "old note") }
+        model.saveDraft()
+        advanceUntilIdle()
+        val id = vault.items(null).single().itemId
+        assertNull(vault.savedLogin(id).opened)
+
+        model.editDetail()
+        model.draft { it.copy(title = "Written") }
+        vault.itemFailure = ObsidianException.NotAllowed()
+        model.saveDraft()
+        advanceUntilIdle()
+        val opened = OpenedLogin("Old", "old", model.ui.value.draft!!.website, model.ui.value.draft!!.note)
+        assertEquals(opened, vault.savedLogin(id).opened)
+
+        vault.itemFailure = null
+        model.draft { it.copy(title = "Old") }
+        model.saveDraft()
+        advanceUntilIdle()
+        assertEquals(opened.copy(title = "Written"), vault.savedLogin(id).opened)
+        assertNull(model.ui.value.draft)
     }
 
     @Test
