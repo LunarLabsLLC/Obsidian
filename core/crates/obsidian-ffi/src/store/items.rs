@@ -1,4 +1,4 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, edited};
 use obsidian_otp::{OtpKind, OtpUri};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultId};
 
@@ -44,6 +44,16 @@ pub struct LoginInput {
     pub title: String,
     pub username: String,
     pub password: Option<SecretBytes>,
+    pub website: String,
+    pub note: String,
+    #[uniffi(default = None)]
+    pub opened: Option<OpenedLogin>,
+}
+
+#[derive(uniffi::Record)]
+pub struct OpenedLogin {
+    pub title: String,
+    pub username: String,
     pub website: String,
     pub note: String,
 }
@@ -201,15 +211,18 @@ impl ObsidianStore {
                 .map(|id| session.store.item(target, id))
                 .transpose()?
                 .map(Record::item);
+            let opened = previous.and(input.opened.as_ref());
             let mut built = match previous {
                 Some(current) => {
                     let mut copy = Item::from_cbor(&current.to_cbor()?)?;
-                    copy.set_title(title)?;
+                    if let Some(title) = edited(title, opened.map(|opened| opened.title.as_str())) {
+                        copy.set_title(title)?;
+                    }
                     copy
                 }
                 None => Item::new(ItemKind::Login, title)?,
             };
-            let fields = login_fields(&input, built.take_fields())?;
+            let fields = login_fields(&input, opened, built.take_fields())?;
             built.set_fields(fields)?;
             match existing {
                 Some(id) => {
@@ -238,14 +251,36 @@ fn code_period(field: &Field) -> Option<u32> {
     }
 }
 
-fn login_fields(input: &LoginInput, mut stored: Vec<Field>) -> Result<Vec<Field>, ObsidianError> {
+fn login_fields(
+    input: &LoginInput,
+    opened: Option<&OpenedLogin>,
+    mut stored: Vec<Field>,
+) -> Result<Vec<Field>, ObsidianError> {
     let password = input.password.as_ref().map(SecretBytes::text).transpose()?;
     let mut fields = Vec::new();
     for (name, kind, value) in [
-        (USERNAME, FieldKind::Text, Some(input.username.trim())),
+        (
+            USERNAME,
+            FieldKind::Text,
+            edited(
+                input.username.trim(),
+                opened.map(|opened| opened.username.as_str()),
+            ),
+        ),
         (PASSWORD, FieldKind::Hidden, password),
-        (URL, FieldKind::Url, Some(input.website.trim())),
-        (NOTE, FieldKind::Multiline, Some(input.note.trim())),
+        (
+            URL,
+            FieldKind::Url,
+            edited(
+                input.website.trim(),
+                opened.map(|opened| opened.website.as_str()),
+            ),
+        ),
+        (
+            NOTE,
+            FieldKind::Multiline,
+            edited(input.note.trim(), opened.map(|opened| opened.note.as_str())),
+        ),
     ] {
         let field = stored
             .iter()
@@ -361,6 +396,7 @@ mod tests {
                 password: None,
                 website: String::new(),
                 note: "Renew in May".to_owned(),
+                opened: None,
             })
             .unwrap();
         let encoded = store

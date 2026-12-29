@@ -6,9 +6,9 @@ use obsidian_crypto::{NONCE_LEN, Nonce, Purpose, SubKey, SymmetricKey};
 use obsidian_ffi::{
     AgreementKey, AnchorError, AnchorPoint, AnchorWarning, BackupInfo, Credential, DeviceKey,
     DeviceKeyError, FreshnessAnchor, LoginInput, NewProtection, ObsidianError, ObsidianStore,
-    PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay, SecretBytes,
-    SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, VaultIcon, WrappingKey,
-    inspect_backup, password_strength, sync_server_info,
+    OpenedLogin, PasswordProfile, PasswordStrength, ProtectionLevel, RecoveryKeyDisplay,
+    SecretBytes, SyncBreachSource, SyncNowOutcome, SyncServerInfo, SyncSignupMode, VaultIcon,
+    WrappingKey, inspect_backup, password_strength, sync_server_info,
 };
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
@@ -4417,6 +4417,7 @@ fn login(vault_id: &str, title: &str, username: &str, password: &str) -> LoginIn
         password: Some(password.as_bytes().to_vec().into()),
         website: String::new(),
         note: String::new(),
+        opened: None,
     }
 }
 
@@ -5359,4 +5360,202 @@ fn a_change_after_a_lost_answer_survives_an_edit_on_another_device() {
     remote.sync_now(relay.transport()).unwrap();
     local.sync_now(relay.transport()).unwrap();
     assert_eq!(local.item(vault, item).unwrap().summary.title, "first");
+}
+
+struct SyncedPair {
+    directory: TempDir,
+    relay: Arc<Relay>,
+    local: Arc<ObsidianStore>,
+    remote: Arc<ObsidianStore>,
+    vault: String,
+    item: String,
+}
+
+impl SyncedPair {
+    fn new() -> Self {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let (local, _) = linked_store(&directory, &relay, master_protection());
+        let (remote, ..) = paired_store(
+            &directory,
+            &relay,
+            &local,
+            password_credential(),
+            "remote.sqlite",
+        );
+        let vault = personal_vault(&local);
+        let mut pair = Self {
+            directory,
+            relay,
+            local,
+            remote,
+            vault,
+            item: String::new(),
+        };
+        let mut added = pair.whole(["Old", "old", "old.example", "old note", "old password"]);
+        added.item_id = None;
+        pair.item = pair.local.save_login(added).unwrap();
+        pair.sync(&pair.local);
+        pair.sync(&pair.remote);
+        pair
+    }
+
+    fn sync(&self, store: &ObsidianStore) {
+        store.sync_now(self.relay.transport()).unwrap();
+    }
+
+    fn whole(&self, [title, username, website, note, password]: [&str; 5]) -> LoginInput {
+        LoginInput {
+            item_id: Some(self.item.clone()),
+            website: website.to_owned(),
+            note: note.to_owned(),
+            ..login(&self.vault, title, username, password)
+        }
+    }
+
+    fn values(&self, store: &ObsidianStore) -> [String; 5] {
+        let view = store.item(self.vault.clone(), self.item.clone()).unwrap();
+        let shown = |name: &str| {
+            let field = view.fields.iter().find(|field| field.name == name);
+            field
+                .and_then(|field| field.value.clone())
+                .unwrap_or_default()
+        };
+        let password = store
+            .reveal_field(self.vault.clone(), self.item.clone(), "password".to_owned())
+            .unwrap();
+        [
+            view.summary.title.clone(),
+            shown("username"),
+            shown("url"),
+            shown("note"),
+            String::from_utf8(password.bytes().to_vec()).unwrap(),
+        ]
+    }
+
+    fn opened(&self) -> OpenedLogin {
+        opened_from(self.values(&self.local))
+    }
+
+    fn edit(&self, opened: OpenedLogin, field: usize, text: &str) -> LoginInput {
+        let mut shown = [
+            opened.title.as_str(),
+            &opened.username,
+            &opened.website,
+            &opened.note,
+            "",
+        ];
+        shown[field] = text;
+        let mut input = self.whole(shown);
+        if field != 4 {
+            input.password = None;
+        }
+        input.opened = Some(opened);
+        input
+    }
+
+    fn on_remote(&self, change: impl FnOnce(&mut obsidian_vault::VaultStore)) {
+        self.remote.lock();
+        let path = self.directory.0.join("remote.sqlite");
+        let unlock = obsidian_vault::Unlock::Password(MASTER_PASSWORD);
+        let mut peer = obsidian_vault::VaultStore::unlock(&path, unlock).unwrap();
+        change(&mut peer);
+        drop(peer);
+        self.remote.unlock(password_credential()).unwrap();
+        self.sync(&self.remote);
+        self.sync(&self.local);
+    }
+}
+
+const REMOTE: [&str; 5] = [
+    "Remote",
+    "remote",
+    "remote.example",
+    "remote note",
+    "remote password",
+];
+
+#[test]
+fn a_save_changes_only_the_typed_field_after_another_device_synced() {
+    let pair = SyncedPair::new();
+    for field in 0..5 {
+        let old = ["Old", "old", "old.example", "old note", "old password"];
+        pair.local.save_login(pair.whole(old)).unwrap();
+        pair.sync(&pair.local);
+        pair.sync(&pair.remote);
+        let opened = pair.opened();
+        pair.remote.save_login(pair.whole(REMOTE)).unwrap();
+        pair.sync(&pair.remote);
+        pair.sync(&pair.local);
+        assert_eq!(pair.values(&pair.local), REMOTE);
+
+        pair.local
+            .save_login(pair.edit(opened, field, "typed"))
+            .unwrap();
+        pair.sync(&pair.local);
+        pair.sync(&pair.remote);
+
+        let mut merged = REMOTE;
+        merged[field] = "typed";
+        assert_eq!(pair.values(&pair.local), merged);
+        assert_eq!(pair.values(&pair.remote), merged);
+    }
+}
+
+#[test]
+fn a_field_removed_on_either_device_stays_removed() {
+    let pair = SyncedPair::new();
+    let opened = pair.opened();
+    let mut without_website = REMOTE;
+    without_website[2] = "";
+    pair.remote.save_login(pair.whole(without_website)).unwrap();
+    pair.sync(&pair.remote);
+    pair.sync(&pair.local);
+
+    pair.local.save_login(pair.edit(opened, 3, "")).unwrap();
+
+    let kept = ["Remote", "remote", "", "", "remote password"];
+    assert_eq!(pair.values(&pair.local), kept);
+}
+
+#[test]
+fn a_login_trashed_or_deleted_on_another_device_is_not_saved() {
+    let pair = SyncedPair::new();
+    let before = pair.values(&pair.local);
+    let id = |peer: &obsidian_vault::VaultStore| {
+        let vault = peer.personal_vault();
+        let item = peer.items(vault).unwrap()[0].0;
+        (vault, item)
+    };
+    let mut found = None;
+    let edit = || {
+        pair.local
+            .save_login(pair.edit(opened_from(before.clone()), 0, "typed"))
+    };
+    pair.on_remote(|peer| {
+        let (vault, item) = id(peer);
+        found = Some((vault, item));
+        peer.trash_item(vault, item).unwrap();
+    });
+    let (vault, item) = found.unwrap();
+    assert_eq!(edit(), Err(ObsidianError::NotAllowed));
+
+    pair.on_remote(|peer| peer.restore_item(vault, item).unwrap());
+    assert_eq!(pair.values(&pair.local), before);
+
+    pair.on_remote(|peer| {
+        peer.trash_item(vault, item).unwrap();
+        peer.delete_forever(vault, item).unwrap();
+    });
+    assert_eq!(edit(), Err(ObsidianError::NotFound));
+    assert!(pair.local.items(None).unwrap().is_empty());
+}
+
+fn opened_from([title, username, website, note, _]: [String; 5]) -> OpenedLogin {
+    OpenedLogin {
+        title,
+        username,
+        website,
+        note,
+    }
 }

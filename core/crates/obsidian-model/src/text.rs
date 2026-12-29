@@ -16,6 +16,10 @@ pub fn is_valid_display_text(text: &str) -> bool {
     is_bounded_text(text) && !previous_joiner
 }
 
+pub fn edited<'a>(text: &'a str, opened: Option<&str>) -> Option<&'a str> {
+    (opened.map(str::trim) != Some(text.trim())).then_some(text)
+}
+
 pub fn is_bounded_text(text: &str) -> bool {
     !text.is_empty()
         && text.len() <= MAX_TEXT_LEN

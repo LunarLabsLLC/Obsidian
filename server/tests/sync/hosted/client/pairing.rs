@@ -329,6 +329,7 @@ impl Place {
                 password: None,
                 website: String::new(),
                 note: String::new(),
+                opened: None,
             })
             .unwrap();
         phone.store.sync_now(self.wire.clone()).unwrap();

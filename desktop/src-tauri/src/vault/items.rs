@@ -1,4 +1,4 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind, is_valid_display_text};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, edited, is_valid_display_text};
 use obsidian_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultError, VaultIcon, VaultId, VaultKind};
 use qrcode::{Color, EcLevel, QrCode, types::QrError};
@@ -507,9 +507,10 @@ impl Session {
             let previous = existing
                 .map(|(vault, id)| open.store.item(vault, id).map(|record| record.item()))
                 .transpose()?;
-            let title = match (&input.opened, &previous) {
-                (Some(opened), Some(current)) if opened.title.trim() == title => current.title(),
-                _ => title,
+            let opened = input.opened.as_ref().map(|opened| opened.title.as_str());
+            let title = match previous {
+                Some(current) => edited(title, opened).unwrap_or(current.title()),
+                None => title,
             };
             let mut item = match previous {
                 Some(current) => {
