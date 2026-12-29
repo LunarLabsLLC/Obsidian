@@ -181,6 +181,12 @@ impl From<obsidian_sync::session::SessionError> for CliError {
                 status: 403,
                 code: Some(obsidian_sync::SyncErrorCode::AccountBlocked),
             } => Self::AccountBlocked,
+            SessionError::Refused {
+                code: Some(obsidian_sync::SyncErrorCode::Other(code)),
+                ..
+            } if code == "busy" => {
+                Self::Server("the server refused: it is busy; try again in a moment".to_owned())
+            }
             error => Self::Server(error.to_string()),
         }
     }
@@ -223,5 +229,17 @@ mod tests {
         let text = error.to_string();
         assert!(text.contains("blocked on the server"));
         assert!(text.contains("view and export"));
+    }
+
+    #[test]
+    fn busy_error_says_to_try_again() {
+        let error = CliError::from(SessionError::Refused {
+            status: 503,
+            code: Some(SyncErrorCode::Other("busy".to_owned())),
+        });
+        assert_eq!(
+            error.to_string(),
+            "server: the server refused: it is busy; try again in a moment"
+        );
     }
 }
