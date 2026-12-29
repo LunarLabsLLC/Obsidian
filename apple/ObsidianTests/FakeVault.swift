@@ -261,6 +261,7 @@ final class FakeVault: Vault, @unchecked Sendable {
 
     @discardableResult
     func saveLogin(_ input: LoginInput) throws -> String {
+        if input.title.trimmingCharacters(in: .whitespaces).isEmpty { throw ObsidianError.InvalidInput }
         do {
             try checkSyncAccess()
         } catch ObsidianError.Busy {
