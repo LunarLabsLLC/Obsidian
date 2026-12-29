@@ -102,11 +102,81 @@ test('a field renamed and changed in one edit says which field it was', async ({
   await expect(page.getByRole('region', { name: 'Item details' }).getByText('Mill Lane')).toBeVisible();
 
   const [saved] = await calls(page, 'save_item');
-  expect((saved.args.item as { fields: unknown[] }).fields).toContainEqual({
+  const { fields, opened } = saved.args.item as {
+    fields: unknown[];
+    opened: { fields: { id: string; name: string }[] };
+  };
+  expect(opened.fields).toEqual([{ id: expect.any(String), name: 'branch' }]);
+  expect(fields).toContainEqual({
     name: 'office',
     kind: 'text',
     value: 'Mill Lane',
-    previousName: 'branch'
+    origin: opened.fields[0].id,
+    added: false
+  });
+});
+
+async function editTwins(page: Page) {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    items: [
+      {
+        kind: 'login',
+        title: 'Example Bank',
+        fields: [
+          { name: 'branch', kind: 'hidden', value: 'Harbour Street' },
+          { name: 'branch', kind: 'hidden', value: 'Mill Lane' },
+          { name: 'branch', kind: 'multiline', value: 'Closed on Sundays' },
+          { name: 'url', kind: 'url', value: 'https://one.example.com' },
+          { name: 'url', kind: 'url', value: 'https://two.example.com' }
+        ]
+      }
+    ]
+  });
+  await page.goto('/');
+  await page.getByText('Example Bank').first().click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Label' })).toHaveCount(2);
+}
+
+test('removing the first of two fields with one name keeps the second', async ({ page }) => {
+  await editTwins(page);
+  await page.getByRole('button', { name: 'Remove field' }).first().click();
+  await page.getByRole('button', { name: 'Show branch' }).click();
+  await expect(page.getByRole('textbox', { name: 'Hidden', exact: true })).toHaveValue('Mill Lane');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  const details = page.getByRole('region', { name: 'Item details' });
+  await details.getByRole('button', { name: 'Show branch' }).click();
+  await expect(details.getByText('Mill Lane')).toBeVisible();
+  await expect(details.getByText('Closed on Sundays')).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Open two.example.com' })).toBeVisible();
+});
+
+test('a new field does not bring back removed ones of the same name', async ({ page }) => {
+  await editTwins(page);
+  const remove = page.getByRole('button', { name: 'Remove field' });
+  await remove.first().click();
+  await remove.click();
+  await page.getByRole('button', { name: 'Add field' }).click();
+  await page.getByRole('menuitem', { name: 'Text', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Label' }).fill('branch');
+  await page.getByRole('textbox', { name: 'Text', exact: true }).fill('North Pier');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  const details = page.getByRole('region', { name: 'Item details' });
+  await expect(details.getByText('North Pier')).toBeVisible();
+  await expect(details.getByText('Closed on Sundays')).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Open two.example.com' })).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Show branch' })).toHaveCount(0);
+  const [saved] = await calls(page, 'save_item');
+  expect((saved.args.item as { fields: unknown[] }).fields).toContainEqual({
+    name: 'branch',
+    kind: 'text',
+    value: 'North Pier',
+    added: true
   });
 });
 

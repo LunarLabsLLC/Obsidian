@@ -1,9 +1,18 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import { api, type Detail, errorText, type FieldInput, SCORED_FIELDS, type VaultView } from '../api';
+import { api, type Detail, errorText, type FieldInput, type FieldView, SCORED_FIELDS, type VaultView } from '../api';
 import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
 import { announce, openMenu, openPopover } from '../kit/overlay';
 import { Icon, MASK, Strength, Tile } from '../kit/visual';
-import { CUSTOM_KINDS, editedValue, fieldLabel, isTemplateField, lowerType, openedFrom, typeOf } from './model';
+import {
+  CUSTOM_KINDS,
+  editedValue,
+  fieldKey,
+  fieldLabel,
+  isTemplateField,
+  lowerType,
+  openedFrom,
+  typeOf
+} from './model';
 import { VaultTile } from './VaultTile';
 
 interface Value {
@@ -11,12 +20,12 @@ interface Value {
   value: string | null;
   opened: string | null;
   concealed: boolean;
+  origin?: FieldView;
 }
 
 interface Custom extends Value {
   key: number;
   name: string;
-  previousName: string | null;
 }
 
 export type FormMode = { kind: 'new'; type: string; vault: string } | { kind: 'edit'; detail: Detail };
@@ -125,7 +134,7 @@ export function ItemForm({
       const existing = detail?.fields.find(field => field.name === name);
       const value = existing ? (existing.concealed ? null : (existing.value ?? '')) : '';
       initial[name] = existing
-        ? { kind: existing.kind, value, opened: value, concealed: existing.concealed }
+        ? { kind: existing.kind, value, opened: value, concealed: existing.concealed, origin: existing }
         : { kind: fieldKind, value, opened: value, concealed: CONCEALED.has(fieldKind) };
     }
     return initial;
@@ -136,7 +145,7 @@ export function ItemForm({
       .map(field => ({
         key: ++customSeq,
         name: field.name,
-        previousName: field.name,
+        origin: field,
         kind: field.kind,
         value: field.concealed ? null : (field.value ?? ''),
         opened: field.concealed ? null : (field.value ?? ''),
@@ -188,9 +197,10 @@ export function ItemForm({
   };
 
   const reveal = (name: string) => async () => {
-    if (!detail) return true;
+    const { origin } = values[name];
+    if (!detail || !origin) return true;
     try {
-      const value = await api.reveal(detail.handle, name);
+      const value = await api.reveal(detail.handle, fieldKey(detail, origin));
       setValues(current => ({ ...current, [name]: { ...current[name], value, opened: value } }));
       return true;
     } catch {
@@ -199,9 +209,9 @@ export function ItemForm({
   };
 
   const revealCustom = (row: Custom) => async () => {
-    if (!detail) return true;
+    if (!detail || !row.origin) return true;
     try {
-      const value = await api.reveal(detail.handle, row.previousName ?? row.name);
+      const value = await api.reveal(detail.handle, fieldKey(detail, row.origin));
       setCustom(current => current.map(entry => (entry.key === row.key ? { ...entry, value, opened: value } : entry)));
       return true;
     } catch {
@@ -220,7 +230,8 @@ export function ItemForm({
     const fields: FieldInput[] = Object.entries(values).map(([name, entry]) => ({
       name,
       kind: entry.kind,
-      value: sent(entry)
+      value: sent(entry),
+      origin: entry.origin?.id
     }));
     for (const row of custom) {
       if (row.name.trim()) {
@@ -228,14 +239,16 @@ export function ItemForm({
           name: row.name.trim(),
           kind: row.kind,
           value: sent(row),
-          previousName: row.previousName
+          origin: row.origin?.id,
+          added: !row.origin
         });
       }
     }
-    const listed = new Set(fields.map(field => field.name));
     for (const field of detail?.fields ?? []) {
-      const dropped = !isTemplateField(kind, field.name) && CUSTOM_KINDS.some(([id]) => id === field.kind);
-      if (!listed.has(field.name) && !dropped) fields.push({ name: field.name, kind: field.kind, value: null });
+      const shown = isTemplateField(kind, field.name)
+        ? values[field.name].origin === field
+        : CUSTOM_KINDS.some(([id]) => id === field.kind);
+      if (!shown) fields.push({ name: field.name, kind: field.kind, value: null, origin: field.id });
     }
     setBusy(true);
     setFailure('');
@@ -538,7 +551,7 @@ export function ItemForm({
                           kind={row.kind}
                           label={row.name || (meta?.[1] ?? '')}
                           value={row.value}
-                          existing={row.previousName !== null}
+                          existing={Boolean(row.origin)}
                           onReveal={revealCustom(row)}
                           onChange={value => update({ value })}
                         />
@@ -582,7 +595,6 @@ export function ItemForm({
                             {
                               key: ++customSeq,
                               name: '',
-                              previousName: null,
                               kind: id,
                               value: '',
                               opened: null,

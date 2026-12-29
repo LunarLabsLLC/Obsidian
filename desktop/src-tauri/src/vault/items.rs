@@ -46,6 +46,7 @@ pub struct Snapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FieldView {
+    pub id: String,
     pub name: String,
     pub kind: String,
     pub concealed: bool,
@@ -103,7 +104,9 @@ pub struct FieldInput {
     pub kind: String,
     pub value: Option<String>,
     #[serde(default)]
-    pub previous_name: Option<String>,
+    pub origin: Option<String>,
+    #[serde(default)]
+    pub added: bool,
 }
 
 #[derive(Deserialize)]
@@ -122,7 +125,25 @@ pub struct ItemInput {
 #[serde(rename_all = "camelCase")]
 pub struct Opened {
     pub title: String,
-    pub fields: Vec<String>,
+    pub fields: Vec<OpenedField>,
+}
+
+#[derive(Deserialize)]
+pub struct OpenedField {
+    pub id: String,
+    pub name: String,
+}
+
+struct Origin<'a> {
+    opened: &'a OpenedField,
+    field: Option<Field>,
+    certain: bool,
+}
+
+fn take<T>(from: &mut Vec<T>, matches: impl Fn(&T) -> bool) -> Option<T> {
+    from.iter()
+        .position(matches)
+        .map(|index| from.remove(index))
 }
 
 impl Drop for FieldInput {
@@ -333,6 +354,7 @@ impl Session {
                 .map(|field| {
                     let concealed = field.kind().is_concealed();
                     FieldView {
+                        id: open.handles.field(field),
                         name: field.name().to_owned(),
                         kind: field.kind().name().to_owned(),
                         concealed,
@@ -408,7 +430,11 @@ impl Session {
                 .fields()
                 .iter()
                 .filter(|field| *field.kind() == FieldKind::Url)
-                .filter(|field| name.is_none_or(|name| field.name() == name))
+                .filter(|field| {
+                    name.is_none_or(|name| {
+                        field.name() == name || open.handles.field(field) == name
+                    })
+                })
                 .find_map(|field| field.as_text().and_then(website))
                 .map(str::to_owned)
                 .ok_or_else(|| AppError::Invalid("this item has no website to open".to_owned()))
@@ -419,9 +445,8 @@ impl Session {
         self.with(|open| {
             let (vault, id) = open.resolve(handle)?;
             let record = open.store.item(vault, id)?;
-            let field = record
-                .item()
-                .field(name)
+            let field = open
+                .field(record.item(), name)
                 .ok_or_else(|| AppError::Invalid(format!("no field {name}")))?;
             if *field.kind() == FieldKind::Totp {
                 let otp = record
@@ -439,10 +464,7 @@ impl Session {
     pub fn reveal(&self, handle: u32, name: &str) -> AppResult<Zeroizing<String>> {
         self.with(|open| {
             let (vault, id) = open.resolve(handle)?;
-            open.store
-                .item(vault, id)?
-                .item()
-                .field(name)
+            open.field(open.store.item(vault, id)?.item(), name)
                 .and_then(Field::as_text)
                 .map(|text| Zeroizing::new(text.to_owned()))
                 .ok_or_else(|| AppError::Invalid(format!("no field {name}")))
@@ -539,29 +561,64 @@ impl Session {
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| title.to_owned());
             let mut stored = item.take_fields();
-            let reserved = input
+            let current: Vec<OpenedField> = stored
+                .iter()
+                .map(|field| OpenedField {
+                    id: open.handles.field(field),
+                    name: field.name().to_owned(),
+                })
+                .collect();
+            let shown = input.opened.as_ref().map_or(&current, |form| &form.fields);
+            let single = |name: &str| {
+                [shown, &current]
+                    .iter()
+                    .all(|fields| fields.iter().filter(|field| field.name == name).count() <= 1)
+            };
+            let unchanged: Vec<Option<Field>> = shown
+                .iter()
+                .map(|origin| take(&mut stored, |field| open.handles.field(field) == origin.id))
+                .collect();
+            let mut origins: Vec<Origin> = shown
+                .iter()
+                .zip(unchanged)
+                .map(|(opened, unchanged)| Origin {
+                    opened,
+                    certain: unchanged.is_some() || single(&opened.name),
+                    field: unchanged
+                        .or_else(|| take(&mut stored, |field| field.name() == opened.name)),
+                })
+                .collect();
+            let claimed: Vec<Option<Origin>> = input
                 .fields
                 .iter()
                 .map(|wanted| {
-                    wanted.previous_name.as_deref().and_then(|name| {
-                        stored
-                            .iter()
-                            .position(|field| field.name() == name)
-                            .map(|index| stored.remove(index))
+                    take(&mut origins, |origin| match &wanted.origin {
+                        Some(id) => origin.opened.id == *id,
+                        None => !wanted.added && origin.opened.name == wanted.name,
                     })
                 })
-                .collect::<Vec<_>>();
+                .collect();
             let mut fields = Vec::new();
-            for (wanted, reserved) in input.fields.iter().zip(reserved) {
-                let field = reserved.or_else(|| {
-                    if wanted.previous_name.is_some() {
-                        return None;
+            for (wanted, claimed) in input.fields.iter().zip(claimed) {
+                let (field, certain) = match claimed {
+                    Some(origin) => (origin.field, origin.certain),
+                    None if wanted.added => {
+                        let removed = take(&mut origins, |origin| {
+                            origin.certain && origin.opened.name == wanted.name
+                        });
+                        (removed.and_then(|origin| origin.field), true)
                     }
-                    stored
-                        .iter()
-                        .position(|field| field.name() == wanted.name)
-                        .map(|index| stored.remove(index))
-                });
+                    None => (
+                        take(&mut stored, |field| field.name() == wanted.name),
+                        single(&wanted.name),
+                    ),
+                };
+                let field = if certain || wanted.value.is_none() {
+                    field
+                } else {
+                    stored.extend(field);
+                    None
+                };
                 match &wanted.value {
                     Some(value) if value.trim().is_empty() => {}
                     Some(value) => {
@@ -593,19 +650,16 @@ impl Session {
                     }
                 }
             }
-            fields.extend(stored.into_iter().filter(|field| {
-                let listed = |custom: bool| {
-                    input.fields.iter().any(|wanted| {
-                        wanted.name == field.name() && wanted.previous_name.is_some() == custom
+            fields.extend(
+                origins
+                    .into_iter()
+                    .filter_map(|origin| {
+                        origin
+                            .field
+                            .filter(|field| !origin.certain || field.as_text().is_none())
                     })
-                };
-                let added_since_opened = input
-                    .opened
-                    .as_ref()
-                    .is_some_and(|opened| !opened.fields.iter().any(|name| name == field.name()));
-                listed(false)
-                    || (!listed(true) && (field.as_text().is_none() || added_since_opened))
-            }));
+                    .chain(stored),
+            );
             item.set_fields(fields)?;
             let (vault, id) = match existing {
                 Some((vault, id)) => {
@@ -729,11 +783,11 @@ fn display_text_error(error: VaultError) -> AppError {
 
 #[cfg(test)]
 pub mod tests {
-    use super::{FieldInput, ItemInput, Opened};
+    use super::{FieldInput, ItemInput, Opened, OpenedField};
     use crate::error::AppError;
     use crate::vault::Session;
     use crate::vault::testing::{PASSWORD, Scratch};
-    use obsidian_model::{Field, FieldKind, Item};
+    use obsidian_model::{Field, FieldKind, Item, ItemKind, Template};
     use obsidian_vault::RecordEdit;
 
     const NEWER_LICENSE: &str = "a66176016474797065676c6963656e7365657469746c6563436172666669656c647382a4646e616d6565706c617465647479706564746578746576616c7565664f425320314466636f6c6f757264626c7565a3646e616d65686c6f636174696f6e64747970656367656f6576616c7565a2636c61746535322e3532636c6f6e6531332e34306670696e6e6564f5687a2d6675747572658201a161614100";
@@ -743,7 +797,8 @@ pub mod tests {
             name: name.to_owned(),
             kind: kind.to_owned(),
             value: value.map(str::to_owned),
-            previous_name: None,
+            origin: None,
+            added: false,
         }
     }
 
@@ -994,7 +1049,7 @@ pub mod tests {
             })
             .unwrap();
         let mut renamed = field("recovery-code", "hidden", None);
-        renamed.previous_name = Some("backup-code".to_owned());
+        renamed.origin = origin(session, handle, "backup-code");
         session
             .save_item(&ItemInput {
                 handle: Some(handle),
@@ -1003,7 +1058,7 @@ pub mod tests {
                 title: "Example Bank".to_owned(),
                 fields: vec![
                     field("username", "text", Some("mara.demo@example.com")),
-                    field("backup-code", "hidden", Some("new-backup-value")),
+                    add("backup-code", "hidden", "new-backup-value"),
                     renamed,
                 ],
                 opened: None,
@@ -1053,7 +1108,7 @@ pub mod tests {
         });
         item.unwrap();
         let mut link = field("sign-in", "url", Some("https://travel.example.com/login"));
-        link.previous_name = Some("url".to_owned());
+        link.origin = origin(session, handle, "url");
         session
             .save_item(&ItemInput {
                 handle: Some(handle),
@@ -1097,7 +1152,7 @@ pub mod tests {
             .unwrap();
         let opened = opened(session, handle);
         let mut plate = field("registration", "text", Some("OBS 2E"));
-        plate.previous_name = Some("plate".to_owned());
+        plate.origin = origin(session, handle, "plate");
         session
             .save_item(&ItemInput {
                 handle: Some(handle),
@@ -1385,8 +1440,74 @@ pub mod tests {
         let detail = session.detail(handle).unwrap();
         Opened {
             title: detail.summary.title,
-            fields: detail.fields.into_iter().map(|field| field.name).collect(),
+            fields: detail
+                .fields
+                .into_iter()
+                .map(|field| OpenedField {
+                    id: field.id,
+                    name: field.name,
+                })
+                .collect(),
         }
+    }
+
+    fn origin(session: &Session, handle: u32, name: &str) -> Option<String> {
+        let fields = session.detail(handle).unwrap().fields;
+        Some(fields.into_iter().find(|field| field.name == name)?.id)
+    }
+
+    fn edit_fields(session: &Session, handle: u32, change: impl FnOnce(&mut Vec<Field>)) {
+        session
+            .with(|open| {
+                let (vault, id) = open.resolve(handle)?;
+                let mut item = Item::from_cbor(&open.store.item(vault, id)?.item().to_cbor()?)?;
+                let mut fields = item.take_fields();
+                change(&mut fields);
+                item.set_fields(fields)?;
+                open.store.edit_item(vault, id, RecordEdit::Item(item))?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn untouched(session: &Session, handle: u32) -> Vec<FieldInput> {
+        let fields = session.detail(handle).unwrap().fields;
+        fields
+            .into_iter()
+            .map(|shown| {
+                let mut row = field(&shown.name, &shown.kind, None);
+                row.origin = Some(shown.id);
+                row
+            })
+            .collect()
+    }
+
+    fn add(name: &str, kind: &str, value: &str) -> FieldInput {
+        let mut row = field(name, kind, Some(value));
+        row.added = true;
+        row
+    }
+
+    fn contents(session: &Session, handle: u32) -> Vec<(String, String)> {
+        session
+            .with(|open| {
+                let (vault, id) = open.resolve(handle)?;
+                let fields = open.store.item(vault, id)?.item().fields();
+                Ok(fields
+                    .iter()
+                    .map(|field| {
+                        let value = field
+                            .as_text()
+                            .map_or_else(|| field.as_bool().unwrap().to_string(), str::to_owned);
+                        let section = field.section().map(|name| format!(" in {name}"));
+                        (
+                            field.name().to_owned(),
+                            value + &section.unwrap_or_default(),
+                        )
+                    })
+                    .collect())
+            })
+            .unwrap()
     }
 
     fn edit_elsewhere(session: &Session, handle: u32, title: &str, set: &[(&str, &str)]) {
@@ -1515,72 +1636,344 @@ pub mod tests {
         );
     }
 
-    #[test]
-    fn a_save_keeps_every_website_and_removes_a_deleted_custom_copy() {
-        let websites = |typed: Option<&str>| {
-            let scratch = unlocked("websites");
-            let session = &scratch.session;
-            let vault = session.snapshot().unwrap().vaults[0].id.clone();
-            let handle = add_login(session, "Example Travel");
+    struct Twins {
+        scratch: Scratch,
+        handle: u32,
+        rows: Vec<FieldInput>,
+        opened: Opened,
+    }
+
+    impl Twins {
+        fn new(name: &str, fields: &[(&str, FieldKind, &str)]) -> Self {
+            let scratch = unlocked(name);
+            let handle = add_login(&scratch.session, "Example Travel");
+            edit_fields(&scratch.session, handle, |stored| {
+                stored.clear();
+                for (name, kind, value) in fields {
+                    stored.push(Field::text(name, kind.clone(), value).unwrap());
+                }
+            });
+            Self {
+                rows: untouched(&scratch.session, handle),
+                opened: opened(&scratch.session, handle),
+                scratch,
+                handle,
+            }
+        }
+
+        fn elsewhere(self, change: impl FnOnce(&mut Vec<Field>)) -> Self {
+            edit_fields(&self.scratch.session, self.handle, change);
+            self
+        }
+
+        fn save(self, change: impl FnOnce(&mut Vec<FieldInput>)) -> Vec<String> {
+            let session = &self.scratch.session;
+            let mut rows = self.rows;
+            change(&mut rows);
             session
-                .with(|open| {
-                    let (vault, id) = open.resolve(handle)?;
-                    let mut item = Item::from_cbor(&open.store.item(vault, id)?.item().to_cbor()?)?;
-                    for (name, kind, value) in [
-                        ("url", FieldKind::Url, "https://two.example.com"),
-                        ("url", FieldKind::Url, "https://three.example.com"),
-                        ("branch", FieldKind::Text, "north"),
-                        ("branch", FieldKind::Text, "south"),
-                    ] {
-                        item.push(Field::text(name, kind, value)?)?;
-                    }
-                    open.store.edit_item(vault, id, RecordEdit::Item(item))?;
-                    Ok(())
+                .save_item(&ItemInput {
+                    handle: Some(self.handle),
+                    vault: session.snapshot().unwrap().vaults[0].id.clone(),
+                    kind: "login".to_owned(),
+                    title: "Example Travel".to_owned(),
+                    fields: rows,
+                    opened: Some(self.opened),
                 })
                 .unwrap();
+            contents(session, self.handle)
+                .into_iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect()
+        }
+    }
+
+    #[test]
+    fn a_save_keeps_every_website() {
+        let websites = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("url", FieldKind::Url, "one"),
+                    ("url", FieldKind::Url, "two"),
+                ],
+            )
+        };
+        assert_eq!(websites("sites").save(|_| {}), ["url=one", "url=two"]);
+        assert_eq!(
+            websites("sites-typed").save(|rows| rows[0].value = Some("typed".to_owned())),
+            ["url=typed", "url=two"]
+        );
+        assert_eq!(
+            websites("sites-cleared").save(|rows| rows[0].value = Some(String::new())),
+            ["url=two"]
+        );
+        assert_eq!(
+            websites("sites-added").save(|rows| rows.insert(1, add("url", "url", "new"))),
+            ["url=one", "url=new", "url=two"]
+        );
+        let sites = ["https://one.example.com", "https://two.example.com"];
+        let twins = Twins::new(
+            "sites-open",
+            &sites.map(|site| ("url", FieldKind::Url, site)),
+        );
+        let second = twins.rows[1].origin.as_deref();
+        assert_eq!(
+            twins.scratch.session.website_of(twins.handle, second),
+            Ok(sites[1].to_owned())
+        );
+    }
+
+    #[test]
+    fn fields_of_one_name_are_told_apart() {
+        let codes = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("code", FieldKind::Hidden, "one"),
+                    ("code", FieldKind::Hidden, "two"),
+                    ("code", FieldKind::Multiline, "long"),
+                ],
+            )
+        };
+        let twins = codes("twins-shown");
+        for (key, value) in twins.rows.iter().zip(["one", "two", "long"]) {
+            let key = key.origin.as_deref().unwrap();
+            assert_eq!(
+                text_of(&twins.scratch.session, twins.handle, key).as_deref(),
+                Some(value)
+            );
+        }
+        assert_eq!(
+            codes("twins-first").save(|rows| drop(rows.remove(0))),
+            ["code=two", "code=long"]
+        );
+        assert_eq!(
+            codes("twins-renamed").save(|rows| {
+                rows[1].name = "pin".to_owned();
+                rows.swap(0, 1);
+            }),
+            ["pin=two", "code=one", "code=long"]
+        );
+        assert_eq!(
+            codes("twins-replaced").save(|rows| {
+                rows.drain(..2);
+                rows.insert(0, add("code", "text", "new"));
+            }),
+            ["code=new", "code=long"]
+        );
+    }
+
+    #[test]
+    fn a_field_removed_and_added_again_keeps_its_section() {
+        let mut twins = Twins::new("section", &[]).elsewhere(|fields| {
+            let code = Field::text("code", FieldKind::Text, "one").unwrap();
+            fields.push(code.with_section("Branch").unwrap());
+        });
+        twins.opened = opened(&twins.scratch.session, twins.handle);
+        assert_eq!(
+            twins.save(|rows| rows.push(add("code", "text", "two"))),
+            ["code=two in Branch"]
+        );
+    }
+
+    #[test]
+    fn a_stale_form_keeps_a_field_it_cannot_tell_apart() {
+        let codes = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("code", FieldKind::Hidden, "one"),
+                    ("code", FieldKind::Hidden, "two"),
+                ],
+            )
+        };
+        let third = || Field::text("code", FieldKind::Hidden, "three").unwrap();
+        assert_eq!(
+            codes("stale-shifted")
+                .elsewhere(|fields| {
+                    fields.remove(0);
+                    fields.push(third());
+                })
+                .save(|rows| drop(rows.remove(0))),
+            ["code=two", "code=three"]
+        );
+        assert_eq!(
+            codes("stale-one-left")
+                .elsewhere(|fields| {
+                    fields.remove(0);
+                    fields[0].set_text("changed").unwrap();
+                })
+                .save(|rows| drop(rows.remove(0))),
+            ["code=changed"]
+        );
+        assert_eq!(
+            codes("stale-typed")
+                .elsewhere(|fields| fields[0].set_text("changed").unwrap())
+                .save(|rows| rows[0].value = Some("typed".to_owned())),
+            ["code=typed", "code=two", "code=changed"]
+        );
+        assert_eq!(
+            codes("stale-order")
+                .elsewhere(|fields| fields[0].set_text("changed").unwrap())
+                .save(|_| {}),
+            ["code=changed", "code=two"]
+        );
+        assert_eq!(
+            Twins::new("stale-both", &[("url", FieldKind::Url, "one")])
+                .elsewhere(|fields| fields.push(third()))
+                .save(|rows| rows.push(add("code", "hidden", "mine"))),
+            ["url=one", "code=mine", "code=three"]
+        );
+        let site = |value| Field::text("url", FieldKind::Url, value).unwrap();
+        let typed = |rows: &mut Vec<FieldInput>| rows.push(field("url", "url", Some("typed")));
+        assert_eq!(
+            Twins::new("stale-slot", &[])
+                .elsewhere(|fields| fields.push(site("one")))
+                .save(typed),
+            ["url=typed"]
+        );
+        assert_eq!(
+            Twins::new("stale-slots", &[])
+                .elsewhere(|fields| fields.extend([site("one"), site("two")]))
+                .save(typed),
+            ["url=typed", "url=two", "url=one"]
+        );
+    }
+
+    #[test]
+    fn random_edits_lose_and_bring_back_nothing() {
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut pick = move |below: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % below
+        };
+        let mut serial = 0;
+        let mut fresh = || {
+            serial += 1;
+            format!("value-{serial}")
+        };
+        let kinds = [
+            FieldKind::Text,
+            FieldKind::Hidden,
+            FieldKind::Url,
+            FieldKind::Multiline,
+        ];
+        let scratch = unlocked("random-edits");
+        let session = &scratch.session;
+        let vault = session.snapshot().unwrap().vaults[0].id.clone();
+        for round in 0..6 * ItemKind::KNOWN.len() {
+            let kind = &ItemKind::KNOWN[round % ItemKind::KNOWN.len()];
+            let template = Template::builtin(kind).unwrap();
+            let mut names: Vec<&str> = template.fields().iter().map(|field| field.name()).collect();
+            names.extend(["spare", "extra"]);
+            let mut item = Item::new(kind.clone(), "Example").unwrap();
+            for _ in 0..2 {
+                let name = names[pick(names.len())];
+                for _ in 0..=pick(3) {
+                    let kind = kinds[pick(kinds.len())].clone();
+                    item.push(Field::text(name, kind, &fresh()).unwrap())
+                        .unwrap();
+                }
+            }
+            let handle = session
+                .with(|open| {
+                    let target = super::vault_id(&vault)?;
+                    let id = open.store.add_item(target, item)?;
+                    Ok(open.handle(target, id))
+                })
+                .unwrap();
+            let before = contents(session, handle);
             let opened = opened(session, handle);
-            let mut branch = field("branch", "text", None);
-            branch.previous_name = Some("branch".to_owned());
+            let mut rows: Vec<(usize, FieldInput)> =
+                untouched(session, handle).into_iter().enumerate().collect();
+            if pick(2) == 0 {
+                edit_fields(session, handle, |fields| {
+                    for _ in 0..=pick(2) {
+                        let index = pick(fields.len().max(1));
+                        match pick(4) {
+                            0 if !fields.is_empty() => drop(fields.remove(index)),
+                            1 if !fields.is_empty() => fields[index].set_text(&fresh()).unwrap(),
+                            2 if !fields.is_empty() => fields.rotate_left(index),
+                            _ => {
+                                let name = names[pick(names.len())];
+                                let field = Field::text(name, FieldKind::Text, &fresh()).unwrap();
+                                fields.insert(index.min(fields.len()), field);
+                            }
+                        }
+                    }
+                });
+            }
+            let current = contents(session, handle);
+            let mut added = Vec::new();
+            for _ in 0..pick(4) {
+                let index = pick(rows.len().max(1));
+                match pick(5) {
+                    0 if !rows.is_empty() => drop(rows.remove(index)),
+                    1 if !rows.is_empty() => rows[index].1.value = Some(fresh()),
+                    2 if !rows.is_empty() => {
+                        rows[index].1.name = names[pick(names.len())].to_owned();
+                    }
+                    3 if !rows.is_empty() => rows.rotate_left(index),
+                    _ => added.push(add(names[pick(names.len())], "hidden", &fresh())),
+                }
+            }
+            let mut wanted: Vec<(String, String)> = added
+                .iter()
+                .chain(rows.iter().map(|(_, row)| row))
+                .filter_map(|row| Some((row.name.clone(), row.value.clone()?)))
+                .collect();
+            let mut unwanted = Vec::new();
+            for (index, field) in before.iter().enumerate() {
+                let row = rows.iter().find(|(from, _)| *from == index);
+                match row {
+                    _ if !current.contains(field) => unwanted.push(field.1.clone()),
+                    Some((_, row)) if row.value.is_none() => {
+                        wanted.push((row.name.clone(), field.1.clone()));
+                    }
+                    _ => unwanted.push(field.1.clone()),
+                }
+            }
+            let twins = |name: &str| {
+                [&before, &current]
+                    .iter()
+                    .any(|fields| fields.iter().filter(|field| field.0 == name).count() > 1)
+            };
+            let arrived: Vec<&(String, String)> = current
+                .iter()
+                .filter(|field| !before.contains(field))
+                .filter(|field| twins(&field.0) || !before.iter().any(|old| old.0 == field.0))
+                .collect();
+            rows.extend(added.into_iter().map(|row| (usize::MAX, row)));
             session
                 .save_item(&ItemInput {
                     handle: Some(handle),
-                    vault,
-                    kind: "login".to_owned(),
-                    title: "Example Travel Club".to_owned(),
-                    fields: vec![
-                        field("username", "text", None),
-                        field("password", "hidden", None),
-                        field("url", "url", typed),
-                        field("totp", "totp", None),
-                        branch,
-                    ],
+                    vault: vault.clone(),
+                    kind: kind.name().to_owned(),
+                    title: "Example".to_owned(),
+                    fields: rows.into_iter().map(|(_, row)| row).collect(),
                     opened: Some(opened),
                 })
                 .unwrap();
-            session
-                .detail(handle)
-                .unwrap()
-                .fields
-                .into_iter()
-                .filter(|field| field.name == "url" || field.name == "branch")
-                .filter_map(|field| field.value)
-                .collect::<Vec<_>>()
-        };
-        let further = ["https://two.example.com", "https://three.example.com"];
-        assert_eq!(
-            websites(None),
-            [
-                "https://travel.example.com/sign-in",
-                "north",
-                further[0],
-                further[1]
-            ]
-        );
-        assert_eq!(
-            websites(Some("https://typed.example.com")),
-            ["https://typed.example.com", "north", further[0], further[1]]
-        );
-        assert_eq!(websites(Some("")), ["north", further[0], further[1]]);
+            let after = contents(session, handle);
+            let story = format!("round {round}: {before:?} -> {current:?} -> {after:?}");
+            assert!(wanted.iter().all(|field| after.contains(field)), "{story}");
+            assert!(
+                arrived
+                    .iter()
+                    .all(|field| after.iter().any(|kept| kept.1 == field.1)),
+                "{story}"
+            );
+            assert!(
+                after.iter().all(|field| !unwanted.contains(&field.1)),
+                "{story}"
+            );
+            let mut values: Vec<&String> = after.iter().map(|field| &field.1).collect();
+            values.sort();
+            values.dedup();
+            assert_eq!(values.len(), after.len(), "{story}");
+        }
     }
 
     #[test]

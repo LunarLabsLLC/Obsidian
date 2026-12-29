@@ -10,12 +10,14 @@ pub mod ssh_agent;
 pub mod ssh_approval;
 
 use std::collections::{BTreeSet, HashMap};
+use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use obsidian_keystore::Location;
+use obsidian_model::{Field, Item};
 use obsidian_vault::{ItemId, VaultId, VaultStore};
 use zeroize::Zeroizing;
 
@@ -46,6 +48,14 @@ impl Open {
         self.handles.mint(vault, item)
     }
 
+    pub fn field<'a>(&self, item: &'a Item, name: &str) -> Option<&'a Field> {
+        item.field(name).or_else(|| {
+            item.fields()
+                .iter()
+                .find(|field| self.handles.field(field) == name)
+        })
+    }
+
     pub fn resolve(&self, handle: u32) -> AppResult<(VaultId, ItemId)> {
         self.handles
             .ids
@@ -59,6 +69,7 @@ impl Open {
 pub struct Handles {
     ids: Vec<(VaultId, ItemId)>,
     index: HashMap<(VaultId, ItemId), u32>,
+    fields: RandomState,
 }
 
 impl Handles {
@@ -67,6 +78,19 @@ impl Handles {
             self.ids.push((vault, item));
             u32::try_from(self.ids.len() - 1).expect("fewer than 2^32 items")
         })
+    }
+
+    pub fn field(&self, field: &Field) -> String {
+        let content = (
+            field.name(),
+            field.kind().name(),
+            field.as_text(),
+            field.as_bool(),
+            field.reference_id().map(|id| id.0),
+            field.attachment_id().map(|id| id.0),
+            field.section(),
+        );
+        format!("{:016x}", self.fields.hash_one(content))
     }
 }
 
