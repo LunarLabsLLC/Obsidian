@@ -11,7 +11,7 @@ use crate::chunked::{self, CHUNKED_VERSION, MAX_CONTENTS_ITEMS};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::store::{Change, after_last, next_position};
+use crate::store::{Change, LabelUse, after_last, next_position};
 use crate::{
     FORMAT_VERSION, Folder, ID_LEN, ItemId, MAX_VAULTS, PasswordSlot, PasswordTarget, Record,
     Unlock, Vault, VaultError, VaultId, VaultKind, VaultStore,
@@ -436,7 +436,8 @@ impl BackupContents {
             .map(|vault| {
                 Ok(BackupVault {
                     id: VaultId(vault.id.into_array()),
-                    vault: Vault::from_meta_cbor(VaultKind::Personal, &vault.meta.0)?,
+                    vault: Vault::from_meta_cbor(VaultKind::Personal, &vault.meta.0)?
+                        .without_device_labels(),
                     folders: vault
                         .folders
                         .into_iter()
@@ -562,7 +563,7 @@ impl VaultStore {
         .to_bytes())
     }
 
-    fn backup_contents(&self) -> Result<BackupContents, VaultError> {
+    pub(crate) fn backup_contents(&self) -> Result<BackupContents, VaultError> {
         let vaults = self
             .vaults()
             .into_iter()
@@ -571,7 +572,7 @@ impl VaultStore {
                 let state = self.state(id)?;
                 Ok(BackupVault {
                     id,
-                    vault: vault.clone(),
+                    vault: vault.clone().without_device_labels(),
                     folders: state
                         .folders
                         .iter()
@@ -690,8 +691,12 @@ impl VaultStore {
             } else if backup.id == contents.personal
                 && let Some(state) = existing
             {
-                let filled = state.vault.clone().filled_from(&backup.vault);
-                if filled != state.vault {
+                let filled = self.with_label_room(state.vault.clone(), LabelUse::Active, |vault| {
+                    vault.fill_from(&backup.vault)
+                });
+                if let Ok(filled) = filled
+                    && filled != state.vault
+                {
                     changes.push(Change::Vault(target, filled));
                 }
             }
@@ -1499,6 +1504,21 @@ mod review_regressions {
                 entries,
             }],
         }
+    }
+
+    #[test]
+    fn device_names_in_a_backup_from_an_older_release_are_ignored() {
+        let mut backup = personal_backup(Vec::new(), Vec::new());
+        let vault = &mut backup.vaults[0].vault;
+        vault
+            .set_device_label(crate::DeviceId([1; ID_LEN]), Some("- Phone"))
+            .unwrap();
+        vault.set_account_name(Some("Mara Demo")).unwrap();
+        let read = BackupContents::from_cbor(&backup.to_cbor().unwrap()).unwrap();
+        assert_eq!(
+            read.vaults[0].vault.meta_to_cbor().as_slice(),
+            b"\xa3\x64name\x68Personal\x65order\x00\x6caccount_name\x69Mara Demo"
+        );
     }
 
     fn folder(name: &str, parent: Option<ItemId>) -> Folder {

@@ -27,6 +27,7 @@ import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncSignupMode
 import gg.scala.obsidian.ffi.SyncStatus
+import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 
 class FakeVault(
@@ -46,6 +47,9 @@ class FakeVault(
         }
     var catalog = listOf(VaultView(VAULT, "Personal", true))
     var name: String? = null
+    var failNameWith: ObsidianException? = null
+    val vaultEdits = mutableListOf<Triple<String, String, VaultIcon?>>()
+    val nameEdits = mutableListOf<String?>()
     var readOnlyVaults = emptySet<String>()
     var queries = mutableListOf<String?>()
     val itemReads = mutableListOf<String>()
@@ -184,7 +188,24 @@ class FakeVault(
 
     override fun vaults(): List<VaultView> = catalog
 
+    override fun editVault(vaultId: String, name: String, icon: VaultIcon?) {
+        if (syncing) throw ObsidianException.Busy()
+        interrupted()
+        failNameWith?.let { throw it }
+        if (catalog.none { it.id == vaultId }) throw ObsidianException.NotFound()
+        vaultEdits += Triple(vaultId, name, icon)
+        catalog = catalog.map { if (it.id == vaultId) it.copy(name = name, icon = icon ?: it.icon) else it }
+    }
+
     override fun accountName(): String? = name
+
+    override fun setAccountName(name: String?) {
+        if (syncing) throw ObsidianException.Busy()
+        interrupted()
+        failNameWith?.let { throw it }
+        nameEdits += name
+        this.name = name
+    }
 
     override fun items(query: String?): List<ItemSummary> {
         queries += query

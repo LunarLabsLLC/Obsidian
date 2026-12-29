@@ -65,6 +65,12 @@ impl From<CliError> for AppError {
     }
 }
 
+impl From<obsidian_sync::SyncError> for AppError {
+    fn from(error: obsidian_sync::SyncError) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
 impl From<std::io::Error> for AppError {
     fn from(error: std::io::Error) -> Self {
         Self::Failed(error.to_string())

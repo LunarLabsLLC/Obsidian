@@ -22,3 +22,24 @@ pub fn is_bounded_text(text: &str) -> bool {
         && text.trim() == text
         && !text.chars().any(char::is_control)
 }
+
+pub fn cleaned_display_text(text: &str, max_len: usize) -> Option<String> {
+    clean(text, max_len, false).or_else(|| clean(text, max_len, true))
+}
+
+fn clean(text: &str, max_len: usize, strip_invisible: bool) -> Option<String> {
+    let mut cleaned = String::with_capacity(text.len().min(max_len));
+    for symbol in text.trim().chars() {
+        let symbol = match symbol {
+            symbol if symbol.is_control() => ' ',
+            symbol if strip_invisible && is_invisible(symbol) => continue,
+            symbol => symbol,
+        };
+        if cleaned.len() + symbol.len_utf8() > max_len {
+            break;
+        }
+        cleaned.push(symbol);
+    }
+    let trimmed = cleaned.trim();
+    is_valid_display_text(trimmed).then(|| trimmed.to_owned())
+}

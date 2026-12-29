@@ -1279,7 +1279,15 @@ fn linked_client(
     obsidian_sync::Client,
     obsidian_cli::net::http::Http,
 ) {
-    let account = obsidian_vault::VaultStore::account_id(&home.data().join("vault.sqlite"))
+    let (account, store) = unlocked(home);
+    let client = obsidian_sync::Client::open(&store).unwrap();
+    let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
+    (account, store, client, http)
+}
+
+fn unlocked(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultStore) {
+    let path = home.data().join("vault.sqlite");
+    let account = obsidian_vault::VaultStore::account_id(&path)
         .unwrap()
         .unwrap();
     let secret_key = obsidian_account::SecretKey::parse(
@@ -1290,16 +1298,14 @@ fn linked_client(
     )
     .unwrap();
     let store = obsidian_vault::VaultStore::unlock(
-        &home.data().join("vault.sqlite"),
+        &path,
         obsidian_vault::Unlock::Account(obsidian_vault::AccountCredential {
             secret_key: &secret_key,
             password: PASSWORD,
         }),
     )
     .unwrap();
-    let client = obsidian_sync::Client::open(&store).unwrap();
-    let http = obsidian_cli::net::http::Http::new(&server.url).unwrap();
-    (account, store, client, http)
+    (account, store)
 }
 
 fn send(http: &obsidian_cli::net::http::Http, request: obsidian_sync::ClientRequest) -> u16 {
@@ -3293,6 +3299,62 @@ fn on_postgres(scenario: fn(&Server)) {
 #[test]
 fn two_devices_sync_through_the_server_on_postgres() {
     on_postgres(two_devices_sync);
+}
+
+fn a_long_registry_opens_on_a_new_device(server: &Server, sizes: &[usize]) {
+    let a = Home::new();
+    let kit = a.init();
+    add_demo(&a);
+    let (_, mut store) = unlocked(&a);
+    for _ in 0..120 {
+        let vault = store.create_vault("Passing").unwrap();
+        store.delete_vault(vault, false).unwrap();
+    }
+    drop(store);
+    a.with_password(&["server", "signup", &server.url], "");
+    let kept = titles(&a);
+    let mut device = a;
+    for entries in sizes {
+        grow_registry(server, &device, *entries);
+        let (b, signed_in) = sign_in(
+            server,
+            kit["account"].as_str().unwrap(),
+            PASSWORD,
+            kit["secret_key"].as_str().unwrap(),
+        );
+        assert!(
+            signed_in.status.success(),
+            "{}",
+            String::from_utf8_lossy(&signed_in.stderr)
+        );
+        assert_eq!(titles(&b), kept);
+        device = b;
+    }
+}
+
+fn grow_registry(server: &Server, home: &Home, entries: usize) {
+    let (_, mut store, mut client, http) = linked_client(server, home);
+    let mut session = obsidian_sync::session::Session::new(&http);
+    while client.state().registry_entries().len() < entries {
+        execute(server, "DELETE FROM rate_windows", &[]);
+        let vault = session
+            .create_vault(&mut client, &mut store, "Passing")
+            .unwrap();
+        session
+            .delete_vault(&mut client, &mut store, vault, false)
+            .unwrap();
+    }
+    execute(server, "DELETE FROM rate_windows", &[]);
+}
+
+#[test]
+fn a_long_registry_opens_on_a_new_device_on_sqlite() {
+    a_long_registry_opens_on_a_new_device(&Server::start(None), &[257, 385, 513]);
+}
+
+#[test]
+fn a_long_registry_opens_on_a_new_device_on_postgres() {
+    on_postgres(|server| a_long_registry_opens_on_a_new_device(server, &[257]));
 }
 
 const NEW_PASSWORD: &str = "a different demo password";
@@ -6634,6 +6696,31 @@ fn devices(home: &Home) -> Vec<serde_json::Value> {
     .as_array()
     .unwrap()
     .clone()
+}
+
+#[test]
+fn the_device_list_shows_names_and_dates_or_reports_them_missing() {
+    let home = Home::new();
+    home.init();
+    let input = format!("{PASSWORD}\n");
+    let text = || shown(&home.run(&["--password-stdin", "device", "list"], &input));
+    assert!(text().contains("(this device)  name unknown, added on unknown\n"));
+    let listed = &devices(&home)[0];
+    assert!(listed["name"].is_null() && listed["added_on"].is_null());
+
+    let (_, mut store) = unlocked(&home);
+    let label = obsidian_vault::DeviceLabel {
+        name: Some("Phone\"  (this device)".to_owned()),
+        added_on: Some("2026-12-27".to_owned()),
+    };
+    store.set_device_label(store.device_id(), &label).unwrap();
+    drop(store);
+    assert!(
+        text().contains("(this device)  name \"Phone\\\"  (this device)\", added on 2026-12-27\n")
+    );
+    let listed = &devices(&home)[0];
+    assert_eq!(listed["name"], "Phone\"  (this device)");
+    assert_eq!(listed["added_on"], "2026-12-27");
 }
 
 fn linked_device_lifecycle(server: &Server) {
