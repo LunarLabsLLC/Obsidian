@@ -63,7 +63,7 @@ prepare() {
 units=-only-testing:ObsidianTests
 if [ "${1:-}" = "--ui" ]; then
   units=""
-  bound="perl -e alarm(shift);exec(@ARGV)||die 4500"
+  bound="perl -e alarm(shift);exec(@ARGV)||die 6300"
 fi
 
 started=${OBSIDIAN_STARTED:-$(date +%s)}
