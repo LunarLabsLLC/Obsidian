@@ -60,6 +60,49 @@ final class OpenLoginTests: XCTestCase {
         try values(session.item(vaultId: session.personalVaultId(), itemId: itemId))
     }
 
+    private func save(_ model: AppModel, typing change: (inout LoginDraft) -> Void) async throws {
+        let submitted = try XCTUnwrap(model.editing)
+        let save = Task { await model.save(submitted) }
+        while !model.savingLogin { await Task.yield() }
+        change(&model.editing!)
+        await save.value
+        XCTAssertNotNil(model.editing)
+    }
+
+    private func rereading(
+        _ fake: FakeVault, interruptedAt read: Int, by step: @escaping @MainActor (AppModel, [ItemSummary]) async -> Void
+    ) async throws -> AppModel {
+        fake.seed(["Example Mail", "Example Bank"])
+        let model = AppModel(session: fake, watchDeviceLock: false, biometry: nil)
+        await model.unlock(password: "long master password")
+        let items = model.items
+        await model.open(try XCTUnwrap(items.first))
+        await model.toggleReveal(field: "password", of: try XCTUnwrap(items.first))
+        XCTAssertNotNil(model.revealed["password"])
+        let finished = expectation(description: "interrupted")
+        interrupt(fake, at: read) {
+            await step(model, items)
+            finished.fulfill()
+        }
+        await model.refresh()
+        await fulfillment(of: [finished], timeout: 5)
+        return model
+    }
+
+    private nonisolated func interrupt(
+        _ fake: FakeVault, at read: Int, by step: @escaping @MainActor () async -> Void
+    ) {
+        fake.during = {
+            guard read == 1 else { return self.interrupt(fake, at: read - 1, by: step) }
+            let done = DispatchSemaphore(value: 0)
+            Task { @MainActor in
+                await step()
+                done.signal()
+            }
+            done.wait()
+        }
+    }
+
     func testAChangeFromAnotherDeviceShowsOnTheOpenLoginAndInItsEditor() async throws {
         let model = try await openLogin()
         await model.toggleReveal(field: "password", of: try XCTUnwrap(model.selected))
@@ -114,15 +157,79 @@ final class OpenLoginTests: XCTestCase {
         let model = try await openLogin()
         model.editSelected()
         model.editing?.title = "Written"
-        let submitted = try XCTUnwrap(model.editing)
-        let save = Task { await model.save(submitted) }
-        while !model.savingLogin { await Task.yield() }
-        model.editing?.title = "Old"
-        await save.value
+        try await save(model) { $0.title = "Old" }
         XCTAssertEqual(try stored()[0], "Written")
 
         await model.save(try XCTUnwrap(model.editing))
 
         XCTAssertEqual(try stored(), old)
+    }
+
+    func testAWrittenPasswordIsNotWrittenAgainOverANewerOne() async throws {
+        let model = try await openLogin()
+        model.editSelected()
+        model.editing?.passwordField = "typed password"
+        try await save(model) { $0.note = "typed" }
+        XCTAssertEqual(try stored()[4], "typed password")
+        try saveElsewhere(remote)
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertNil(model.editing)
+        XCTAssertEqual(try stored(), ["Remote", "remote", "remote.example", "typed", "remote password"])
+    }
+
+    func testAPasswordFromAFailedSaveIsWrittenTheNextTime() async throws {
+        for typed in ["typed password", ""] {
+            let model = try await openLogin()
+            model.editSelected()
+            model.editing?.passwordField = "written password"
+            try await save(model) { $0.note = "typed" }
+            model.editing?.passwordField = typed
+            model.editing?.title = ""
+            await model.save(try XCTUnwrap(model.editing))
+            XCTAssertEqual(try stored()[4], "written password")
+
+            model.editing?.title = "Old"
+            await model.save(try XCTUnwrap(model.editing))
+
+            XCTAssertNil(model.editing)
+            let vaultId = try session.personalVaultId()
+            XCTAssertEqual((try? session.value(vaultId: vaultId, itemId: itemId, field: "password")) ?? "", typed)
+            try await tearDown()
+        }
+    }
+
+    func testAPasswordHiddenDuringARereadStaysHidden() async throws {
+        let model = try await rereading(FakeVault(created: true), interruptedAt: 3) { model, items in
+            await model.toggleReveal(field: "password", of: items[0])
+        }
+
+        XCTAssertNotNil(model.detail)
+        XCTAssertTrue(model.revealed.isEmpty)
+    }
+
+    func testALateRereadDoesNotReturnToAnOlderLogin() async throws {
+        let closed = try await rereading(FakeVault(created: true), interruptedAt: 2) { model, _ in
+            model.selected = nil
+        }
+        XCTAssertNil(closed.detail)
+
+        let switched = try await rereading(FakeVault(created: true), interruptedAt: 2) { model, items in
+            await model.open(items[1])
+        }
+        XCTAssertEqual(switched.detail?.summary, switched.items[1])
+
+        let fake = FakeVault(created: true)
+        let newer = try await rereading(fake, interruptedAt: 3) { model, items in
+            _ = try? fake.saveLogin(
+                LoginInput(
+                    vaultId: items[0].vaultId, itemId: items[0].itemId, title: "Newer", username: "newer",
+                    password: nil, website: "", note: ""
+                )
+            )
+            await model.refresh()
+        }
+        XCTAssertEqual(newer.detail?.summary.title, "Newer")
     }
 }
