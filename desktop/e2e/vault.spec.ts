@@ -501,6 +501,17 @@ test('scrolling the page closes a menu and scrolling the menu keeps it', async (
   await expect(page.getByRole('listbox')).toBeFocused();
 });
 
+test('scrolling the page keeps a popover open', async ({ page }) => {
+  await openVault(page);
+  await page.getByRole('button', { name: 'New item' }).first().click();
+  const picker = page.getByRole('dialog', { name: 'New item' });
+  await expect(picker).toBeVisible();
+  await page.mouse.move(1000, 700);
+  await page.mouse.wheel(0, 60);
+  await page.waitForTimeout(200);
+  await expect(picker).toBeVisible();
+});
+
 const overlays: Record<string, (page: Page) => Promise<Locator>> = {
   'a right-click menu': async page => {
     await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
