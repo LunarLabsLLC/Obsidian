@@ -7,6 +7,7 @@ import gg.scala.obsidian.android.KeyPrompt
 import gg.scala.obsidian.android.ObsidianActivity
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultViewModel
+import gg.scala.obsidian.android.backup.BackupStep
 import gg.scala.obsidian.android.ui.obsidianActivityIntent
 import gg.scala.obsidian.android.vault.ScreenLock
 import gg.scala.obsidian.android.vault.VaultKey
@@ -163,6 +164,22 @@ class LinkedDevicesTest {
             assertFalse(VaultKey(ALIAS).exists())
             assertFalse(session.deviceKeyEnrolled())
         }
+    }
+
+    @Test
+    fun aKeyThatWasNotCheckedIsNotShownAfterARecoveryKeyUnlock() {
+        openPhone()
+        remove(laptop())
+        val kept = shown().recoveryKey
+        relay.command("replace-key")
+        restart { unlockWithRecoveryKey(kept) }
+        assertEquals(kept, session.pendingRecoveryKey())
+        onMain { model.skipNewPassword() }
+        onMain { model.openSettings() }
+        onMain { model.openBackup() }
+        assertEquals(BackupStep.KEY_UNCHECKED, model.ui.value.backup?.step)
+        onMain { model.showBackupKit() }
+        assertEquals(Route.BACKUP to "", model.ui.value.run { route to recoveryKey })
     }
 
     @Test

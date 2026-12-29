@@ -6,6 +6,7 @@ enum class BackupStep {
     READY,
     NO_KEY,
     KEY_PENDING,
+    KEY_UNCHECKED,
     MAKING,
     SEALED,
     CHOOSING,

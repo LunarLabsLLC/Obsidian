@@ -762,7 +762,8 @@ class VaultViewModel(
     private fun backupReadiness(): BackupStep = try {
         when {
             !session.hasRecoveryKey() -> BackupStep.NO_KEY
-            session.pendingRecoveryKey().isNotEmpty() -> BackupStep.KEY_PENDING
+            session.pendingRecoveryKey().isNotEmpty() ->
+                if (openedAsNoDevice()) BackupStep.KEY_UNCHECKED else BackupStep.KEY_PENDING
             else -> BackupStep.READY
         }
     } catch (_: ObsidianException) {
@@ -1016,6 +1017,8 @@ class VaultViewModel(
     } catch (_: ObsidianException.NotEnrolled) {
         false
     }
+
+    private fun openedAsNoDevice(): Boolean = refusal { session.syncStatus() } is ObsidianException.NotEnrolled
 
     private fun keyReplacementUnfinished(): Boolean =
         session.unfinishedDeviceRemoval() == null && session.recoveryKeyChangeUnfinished()
@@ -1878,7 +1881,7 @@ class VaultViewModel(
 
     private suspend fun Work.opened() {
         val pending = session.pendingRecoveryKey()
-        if (pending.isNotEmpty() && !managesDevices()) {
+        if (pending.isNotEmpty() && !managesDevices() && !openedAsNoDevice()) {
             update { it.copy(password = "", route = Route.RECOVERY_KEY, recoveryKey = pending) }
             return
         }

@@ -5,6 +5,7 @@ import gg.scala.obsidian.android.Field
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultViewModel
 import gg.scala.obsidian.android.backup.BackupDocument
+import gg.scala.obsidian.android.backup.BackupStep
 import gg.scala.obsidian.ffi.DeviceJoin
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.DeviceView
@@ -220,6 +221,30 @@ class DevicesTest {
         model.skipNewPassword()
         advanceUntilIdle()
         assertEquals(Route.LIST to null, model.ui.value.run { route to error })
+    }
+
+    @Test
+    fun aKeyThatWasNotCheckedIsNeverShownOnALinkedPhone() = runTest(dispatcher) {
+        val vault = vault().apply { pending = newKey }
+        val byRecoveryKey = VaultViewModel(vault, { false }, { _, _ -> }, worker = dispatcher)
+        byRecoveryKey.useRecoveryKey()
+        byRecoveryKey.recoveryKey(vault.newKey)
+        byRecoveryKey.unlockWithRecoveryKey()
+        advanceUntilIdle()
+        byRecoveryKey.skipNewPassword()
+        advanceUntilIdle()
+        vault.deviceMissing = true
+        for (model in listOf(byRecoveryKey, unlocked(vault))) {
+            assertEquals(Route.LIST to "", model.ui.value.run { route to recoveryKey })
+            model.openSettings()
+            advanceUntilIdle()
+            model.openBackup()
+            advanceUntilIdle()
+            assertEquals(BackupStep.KEY_UNCHECKED, model.ui.value.backup?.step)
+            model.showBackupKit()
+            advanceUntilIdle()
+            assertEquals(Route.BACKUP to "", model.ui.value.run { route to recoveryKey })
+        }
     }
 
     @Test

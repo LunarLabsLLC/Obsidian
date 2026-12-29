@@ -133,7 +133,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
-        deviceKnown = true
+        deviceKnown = !deviceMissing
         locked = false
     }
 
@@ -340,6 +340,7 @@ class FakeVault(
     var registry = emptyList<DeviceView>()
     var unfinished: String? = null
     var keyChangeUnfinished = false
+    var deviceMissing = false
     private var deviceKnown = true
     var replacedSignIn: SignInReplaced? = null
     var newKey = RECOVERY_KEY
