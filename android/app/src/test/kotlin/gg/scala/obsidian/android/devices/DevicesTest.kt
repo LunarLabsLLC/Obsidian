@@ -94,6 +94,7 @@ class DevicesTest {
         assertEquals(listOf(laptop.deviceId to PASSWORD), vault.removals)
         val kit = model.ui.value.devices!!
         assertEquals(DevicesStep.KIT, kit.step)
+        assertEquals("", kit.back()?.recoveryKey)
         assertEquals(laptop.deviceId, kit.target?.deviceId)
         assertEquals(vault.newKey, kit.recoveryKey)
         assertEquals("", model.ui.value.password)
@@ -340,15 +341,16 @@ class DevicesTest {
 
     @Test
     fun aSignInWarningStaysUntilItIsEnded() = runTest(dispatcher) {
+        val warning = SignInReplaced(listOf(laptop.deviceId), emptyList())
         val vault = vault().apply {
-            replacedSignIn = SignInReplaced(listOf(laptop.deviceId), emptyList())
+            replacedSignIn = warning
             failCheckWith = ObsidianException.RecoveryKeyReplacedElsewhere()
         }
         val model = opened(vault)
         assertEquals(true, model.ui.value.devices?.keyReplaced)
         vault.failCheckWith = null
         remove(model, laptop)
-        assertEquals(vault.replacedSignIn, model.ui.value.devices?.signInReplaced)
+        assertEquals(warning, model.ui.value.devices?.signInReplaced)
         model.leaveDevices()
         assertEquals(false, model.ui.value.devices?.keyReplaced)
         model.endDevicesWarning()

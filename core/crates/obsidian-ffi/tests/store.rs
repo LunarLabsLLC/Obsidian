@@ -13,6 +13,9 @@ use obsidian_ffi::{
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
 
+#[path = "store/android_relay.rs"]
+mod android_relay;
+
 struct TestKey {
     key: SubKey,
     level: Result<ProtectionLevel, DeviceKeyError>,

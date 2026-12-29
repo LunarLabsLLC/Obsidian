@@ -1,6 +1,8 @@
 package gg.scala.obsidian.android.ui.devices
 
 import android.content.res.Configuration
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -140,6 +142,33 @@ class DevicesScreenTest {
         compose.press("I know all these devices")
         compose.runOnIdle { state = state.copy(devices = listed) }
         compose.onNodeWithText("End this warning?").assertDoesNotExist()
+    }
+
+    @Test
+    fun everyStepAndTheDialogRefuseScreenCapture() {
+        val warned = listed.copy(signInReplaced = SignInReplaced(listOf(laptop.deviceId), emptyList()))
+        compose.setContent { ObsidianTheme { ObsidianApp(state, inertActions(), ZoneOffset.UTC) } }
+        assertEveryWindowIsSecure("settings", 1)
+        for (step in DevicesStep.entries) {
+            compose.runOnIdle {
+                state = VaultUiState(
+                    route = Route.DEVICES,
+                    devices = warned.copy(step = step, target = laptop, recoveryKey = LinkedVault.NEW_KEY),
+                )
+            }
+            assertEveryWindowIsSecure("$step", 1)
+        }
+        compose.runOnIdle { state = VaultUiState(route = Route.DEVICES, devices = warned) }
+        compose.press("I know all these devices")
+        compose.onNodeWithText("End this warning?").assertIsDisplayed()
+        assertEveryWindowIsSecure("dialog", 2)
+    }
+
+    private fun assertEveryWindowIsSecure(shown: String, windows: Int) = compose.runOnIdle {
+        val secure = WindowInspector.getGlobalWindowViews().map {
+            (it.layoutParams as WindowManager.LayoutParams).flags and WindowManager.LayoutParams.FLAG_SECURE != 0
+        }
+        assertEquals(shown, List(windows) { true }, secure)
     }
 
     @Composable
