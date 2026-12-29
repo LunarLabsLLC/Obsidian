@@ -189,18 +189,43 @@ impl Linked {
             self.opens(MASTER_PASSWORD);
         }
     }
+
+    fn refuses_device_unlock_alone(&self) {
+        let key = || self.device_key();
+        let head = self.registry_head();
+        let store = &self.phone.store;
+        store.lock();
+        store.unlock(Credential::Device { key: key() }).unwrap();
+        self.wire.paths();
+        for may_have_leaked in [false, true] {
+            let set = store.set_master_password(
+                Credential::Device { key: key() },
+                NEXT_PASSWORD.to_vec().into(),
+                PasswordProfile::Standard,
+                may_have_leaked,
+                None,
+                Some(key()),
+                Some(self.wire.clone()),
+            );
+            assert_eq!(set, Err(ObsidianError::MasterPasswordRequired));
+        }
+        assert_eq!(self.wire.paths(), Vec::<String>::new());
+        assert_eq!(self.registry_head(), head);
+        self.opens(MASTER_PASSWORD);
+    }
 }
 
 fn a_refused_password_change_leaves_server_and_phone_unchanged(h: Harness) {
     let linked = Linked::on(h);
     linked.refuses(Linked::change);
+    linked.refuses_device_unlock_alone();
     linked.syncs();
     linked.wire.lose_reply_once(REGISTRY);
     assert_eq!(
         linked.change(Some(linked.device_key()), PasswordProfile::Standard),
         Err(ObsidianError::SyncTransport)
     );
-    linked.opens(MASTER_PASSWORD);
+    linked.refuses_device_unlock_alone();
     linked
         .change(Some(linked.device_key()), PasswordProfile::Standard)
         .unwrap();

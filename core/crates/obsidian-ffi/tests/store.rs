@@ -1515,7 +1515,7 @@ fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
             None,
         )
     };
-    assert_eq!(leaked(None).err(), Some(ObsidianError::CredentialTooWeak));
+    assert_eq!(leaked(None), Err(ObsidianError::MasterPasswordRequired));
     let other =
         RecoveryKeyDisplay::grouped(&create(&directory.store("other.sqlite"), new_device(&key)));
     assert_eq!(
@@ -4550,6 +4550,169 @@ fn a_change_finished_by_device_unlock_alone_keeps_the_vault_openable() {
     }
 }
 
+fn sets_by(
+    store: &ObsidianStore,
+    credential: Credential,
+    key: &Arc<TestKey>,
+    may_have_leaked: bool,
+    transport: Option<Arc<dyn obsidian_ffi::SyncTransport>>,
+) -> Result<(), ObsidianError> {
+    store.set_master_password(
+        credential,
+        NEXT_PASSWORD.to_vec().into(),
+        PasswordProfile::Standard,
+        may_have_leaked,
+        None,
+        Some(wrapping(key)),
+        transport,
+    )
+}
+
+#[test]
+fn a_new_master_password_needs_the_old_one_or_the_recovery_key() {
+    for linked in [false, true] {
+        for by_recovery_key in [false, true] {
+            let directory = TempDir::new();
+            let relay = Relay::new();
+            let key = TestKey::new(Ok(ProtectionLevel::Tee));
+            let transport = linked.then(|| relay.transport());
+            let (store, recovery_key) = match linked {
+                true => linked_store(&directory, &relay, master_protection()),
+                false => {
+                    let store = directory.store("local.sqlite");
+                    let recovery_key = create(&store, master_protection()).grouped();
+                    (store, recovery_key)
+                }
+            };
+            store
+                .enrol_device(
+                    wrapping(&key),
+                    Some(password_credential()),
+                    transport.clone(),
+                )
+                .unwrap();
+            store.lock();
+            store.unlock(device(&key)).unwrap();
+            for may_have_leaked in [false, true] {
+                assert_eq!(
+                    sets_by(
+                        &store,
+                        device(&key),
+                        &key,
+                        may_have_leaked,
+                        Some(unreachable_transport()),
+                    ),
+                    Err(ObsidianError::MasterPasswordRequired)
+                );
+            }
+            assert_eq!(
+                store.set_master_password(
+                    device(&key),
+                    NEXT_PASSWORD.to_vec().into(),
+                    PasswordProfile::Standard,
+                    false,
+                    Some(recovery_key.clone().into_bytes().into()),
+                    None,
+                    Some(unreachable_transport()),
+                ),
+                Err(ObsidianError::MasterPasswordRequired)
+            );
+            opens_with(&store, [password_credential(), device(&key)]);
+            let credential = match by_recovery_key {
+                true => recovery_credential(&recovery_key),
+                false => password_credential(),
+            };
+            sets_by(&store, credential, &key, false, transport).unwrap();
+            opens_with(&store, [next_credential(), device(&key)]);
+        }
+    }
+}
+
+fn a_password_change_an_earlier_version_started_finishes(
+    fault: Fault,
+    at: u32,
+    by_recovery_key: bool,
+) -> bool {
+    use obsidian_crypto::Argon2Profile;
+    use obsidian_sync::Client;
+    use obsidian_sync::session::Session;
+    use obsidian_vault::{Unlock, VaultStore, Via};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store.lock();
+    let raw_key = RawKey(key.clone());
+    let mut raw =
+        VaultStore::unlock(&directory.0.join("linked.sqlite"), Unlock::Device(&raw_key)).unwrap();
+    let mut client = Client::open(&raw).unwrap();
+    let checked = raw
+        .check_master_password(NEXT_PASSWORD, Argon2Profile::Standard, Some(&raw_key))
+        .unwrap();
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let started = Session::new(RelayWire(cut)).rotate_identity_then(
+        &mut client,
+        &mut raw,
+        Via::PasswordCredential,
+        |raw| raw.with_landed_identity(|raw| raw.set_checked_master_password(checked)),
+    );
+    let reached = *sent.lock().unwrap() > at;
+    drop(raw);
+    if store.unlock(next_credential()).is_ok() {
+        opens_with(&store, [device(&key), next_credential()]);
+        return reached;
+    }
+    started.err().unwrap();
+    store.unlock(device(&key)).unwrap();
+    assert_eq!(
+        sets_by(
+            &store,
+            device(&key),
+            &key,
+            false,
+            Some(unreachable_transport()),
+        ),
+        Err(ObsidianError::MasterPasswordRequired)
+    );
+    let credential = match by_recovery_key {
+        true => recovery_credential(&recovery_key),
+        false => password_credential(),
+    };
+    sets_by(&store, credential, &key, false, Some(relay.transport())).unwrap();
+    opens_with(&store, [device(&key), next_credential()]);
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    reached
+}
+
+#[test]
+fn a_password_change_started_by_device_unlock_alone_finishes_with_a_stronger_credential() {
+    for fault in [Fault::Before, Fault::After] {
+        for by_recovery_key in [false, true] {
+            let cuts = (0..)
+                .take_while(|at| {
+                    a_password_change_an_earlier_version_started_finishes(
+                        fault,
+                        *at,
+                        by_recovery_key,
+                    )
+                })
+                .count();
+            assert!(cuts > 2);
+        }
+    }
+}
+
 #[test]
 fn a_stronger_profile_from_another_device_refuses_only_a_weaker_password() {
     for by_device in [true, false] {
@@ -4681,7 +4844,7 @@ fn a_failed_turn_off_never_decides_a_later_change() {
         let directory = TempDir::new();
         let relay = Relay::new();
         let key = TestKey::new(Ok(ProtectionLevel::Tee));
-        let (store, _) = linked_store(&directory, &relay, master_protection());
+        let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
         store
             .enrol_device(
                 wrapping(&key),
@@ -4699,12 +4862,12 @@ fn a_failed_turn_off_never_decides_a_later_change() {
             store.enrol_device(wrapping(&next), Some(device(&key)), Some(relay.transport()))
         } else {
             store.set_master_password(
-                device(&key),
+                recovery_credential(&recovery_key),
                 b"another long master password".to_vec().into(),
                 PasswordProfile::Constrained,
                 false,
                 None,
-                None,
+                Some(wrapping(&key)),
                 Some(relay.transport()),
             )
         };

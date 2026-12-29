@@ -673,6 +673,11 @@ impl ObsidianStore {
         }
         self.with_released_write(|session| {
             require_hardware(session, &credential)?;
+            let recovered = may_have_leaked && recovery_key.is_some();
+            key_change::require_master_password(
+                &session.store,
+                recovered || !matches!(credential, Credential::Device { .. }),
+            )?;
             let entered = recovery_key.as_ref().map(recovery).transpose()?;
             let platform = key.as_ref().map(PlatformKey::new);
             let extra = platform
