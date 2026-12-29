@@ -163,7 +163,7 @@ export function ItemForm({
   }, []);
 
   useLayoutEffect(() => {
-    if (!busy && document.activeElement === document.body) focusedRef.current?.focus({ preventScroll: true });
+    if (!busy && document.activeElement?.contains(titleRef.current)) focusedRef.current?.focus({ preventScroll: true });
   }, [busy]);
 
   const scored = JSON.stringify({
@@ -245,9 +245,8 @@ export function ItemForm({
       if (!listed.has(field.name) && !dropped) fields.push({ name: field.name, kind: field.kind, value: null });
     }
     focusedRef.current = document.activeElement as HTMLElement;
-    focusedRef.current.blur();
-    setBusy(true);
     onSaving(true);
+    setBusy(true);
     setFailure('');
     try {
       const handle = await api.saveItem({

@@ -1184,6 +1184,7 @@ export function Vault({
           }}
           onSaving={saving => {
             working.current = saving;
+            if (saving) detailEl.current?.focus({ preventScroll: true });
           }}
           onCancel={() =>
             guard(() => {
