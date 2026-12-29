@@ -20,8 +20,9 @@ same code without pulling in the app.
 ## Typography and icons
 
 Text uses [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1) from `Obsidian/Resources/Fonts`, under the
-[SIL Open Font License](../design/prototypes/shared/fonts/Inter-OFL.txt), scaled with Dynamic Type. Secrets use the system
-monospace font. Shared controls use
+[SIL Open Font License](../design/prototypes/shared/fonts/Inter-OFL.txt), scaled with Dynamic Type. Secrets use
+[JetBrains Mono 2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) under
+[its license](Obsidian/Resources/Fonts/JetBrainsMono-OFL.txt), with joined characters off. Shared controls use
 [semantic icons](../design/icons/manifest.json) from [Iconsax Free Linear, Lucide and Obsidian](../design/icons/NOTICE).
 
 Run `python3 design/tools/icons_build.py` from the repository root to regenerate the Swift
