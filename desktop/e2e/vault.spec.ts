@@ -553,6 +553,27 @@ for (const [name, open] of Object.entries(overlays)) {
   }
 }
 
+const pressL = (page: Page, key: string, code = 'KeyL') =>
+  page.getByRole('listbox', { name: 'Items' }).dispatchEvent('keydown', { key, code, ctrlKey: true, shiftKey: true });
+
+for (const [layout, key] of Object.entries({ Russian: 'Д', Greek: 'Λ', Hebrew: 'ך', Arabic: '/' })) {
+  test(`the lock shortcut works on a ${layout} keyboard`, async ({ page }) => {
+    await openVault(page);
+    await pressL(page, key);
+    await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+    expect(await calls(page, 'lock')).toHaveLength(1);
+  });
+}
+
+test('on another Latin keyboard the lock shortcut follows the letter and not the key', async ({ page }) => {
+  await openVault(page);
+  for (const key of ['I', 'Í', 'R', 'Ľ', 'N']) await pressL(page, key);
+  await expect(page.getByRole('dialog', { name: 'New item' })).toBeVisible();
+  expect(await calls(page, 'lock')).toEqual([]);
+  await pressL(page, 'L', 'KeyP');
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+});
+
 test('other shortcuts do nothing behind an open menu or popover', async ({ page }) => {
   await openVault(page);
   for (const name of ['a right-click menu', 'a popover']) {

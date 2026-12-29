@@ -569,7 +569,9 @@ export function Vault({
 
   useEffect(() => {
     const lockKeys = (event: globalThis.KeyboardEvent) => {
-      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || event.key.toLowerCase() !== 'l') return;
+      const key = event.key.toLowerCase();
+      const pressed = key === 'l' || (event.code === 'KeyL' && !/\p{Script=Latin}/u.test(key));
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || !pressed) return;
       event.preventDefault();
       lock();
     };
