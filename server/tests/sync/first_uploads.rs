@@ -27,7 +27,7 @@ const WAYS: [(&str, Sync); 2] = [
     }),
 ];
 
-fn on_each<C: Copy>(cases: &[C], run: fn(&Harness, C)) {
+pub fn on_each<C: Copy>(cases: &[C], run: fn(&Harness, C)) {
     for case in cases {
         run(&Harness::sqlite(), *case);
         if let Some(h) = Harness::postgres() {
