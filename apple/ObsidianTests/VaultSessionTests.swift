@@ -138,8 +138,11 @@ final class VaultSessionTests: XCTestCase {
         let personal = try session.personalVaultId()
         try session.editVault(personal, name: " Homelab ", icon: nil)
         try session.editVault(personal, name: nil, icon: .plane)
-        XCTAssertThrowsError(try session.editVault("missing", name: nil, icon: .plane)) { error in
-            XCTAssertEqual(error as? ObsidianError, ObsidianError.NotFound)
+        for name in [nil, "Lab"] as [String?] {
+            let deleted = String(repeating: "9", count: personal.count)
+            XCTAssertThrowsError(try session.editVault(deleted, name: name, icon: .plane)) { error in
+                XCTAssertEqual(error as? ObsidianError, ObsidianError.NotFound)
+            }
         }
         try session.setAccountName("Mara Demo")
         let endless = String(repeating: "Mara ", count: 200)

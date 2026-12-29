@@ -151,10 +151,39 @@ final class AppModelSyncTests: XCTestCase {
         await sync.value
         await save.value
 
+        XCTAssertEqual(vault.nameAttempts, 1)
         XCTAssertEqual(vault.nameEdits, [.init(vaultId: "vault-1", icon: .plane)])
         XCTAssertNil(model.naming)
         XCTAssertEqual(model.vaults.first?.name, "Home base")
         XCTAssertEqual(model.glyph(for: "vault-1"), .vaultTravel)
+    }
+
+    func testANameSavedDuringASyncSeesThatItDeletedTheVault() async throws {
+        let vault = linkedVault()
+        vault.catalog.append(VaultView(id: "homelab", name: "Homelab", personal: false))
+        let model = await opened(vault)
+        await model.selectVault("homelab")
+        model.renameVault()
+        model.naming?.name = "Lab"
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        let save = Task { await model.saveName() }
+        for _ in 0..<100 where !model.savingName {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.savingName)
+        XCTAssertNil(model.naming?.notice)
+        vault.catalog.removeLast()
+
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(model.naming?.notice, "This vault was deleted.")
+        XCTAssertEqual(model.naming?.name, "Lab")
+        XCTAssertFalse(model.savingName)
+        XCTAssertNil(model.selectedVaultId)
+        XCTAssertEqual(model.vaults, vault.catalog)
+        XCTAssertTrue(vault.nameEdits.isEmpty)
     }
 
     func testASyncLeavesTheTypedNameAlone() async {

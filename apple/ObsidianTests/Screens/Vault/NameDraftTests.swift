@@ -138,7 +138,7 @@ final class NameDraftTests: XCTestCase {
         let fake = FakeVault(created: true)
         let model = await openModel(fake)
         let refusals: [(ObsidianError, NameDraft.Refusal)] = [
-            (.NameTooLong, .tooLong), (.NameNotAllowed, .notSaved), (.NotFound, .notSaved),
+            (.NameTooLong, .tooLong), (.NameNotAllowed, .notSaved), (.NotFound, .deleted),
         ]
         for (failure, refusal) in refusals {
             fake.nameFailure = failure
@@ -165,6 +165,29 @@ final class NameDraftTests: XCTestCase {
         XCTAssertNil(model.renamableVault)
         model.renameVault()
         XCTAssertNil(model.naming)
+    }
+
+    func testAVaultDeletedElsewhereIsNamedAndLeavesTheList() async {
+        let fake = FakeVault(created: true)
+        fake.seed(["Router"])
+        let model = await openModel(fake)
+        XCTAssertTrue(model.items.isEmpty)
+        model.renameVault()
+        model.naming?.name = "Lab"
+        fake.catalog.removeLast()
+        for _ in 1...2 {
+            await model.saveName()
+            XCTAssertEqual(model.naming?.notice, "This vault was deleted.")
+            XCTAssertEqual(model.naming?.name, "Lab")
+            XCTAssertFalse(model.savingName)
+            XCTAssertEqual(model.vaults, fake.catalog)
+        }
+        model.naming = nil
+        XCTAssertNil(model.selectedVaultId)
+        XCTAssertEqual(model.items.map(\.title), ["Router"])
+        XCTAssertNil(model.toast)
+        XCTAssertTrue(fake.nameEdits.isEmpty)
+        XCTAssertEqual(fake.catalog.map(\.name), ["Personal"])
     }
 
     func testTheAccountNameIsSetChangedAndRemoved() async {
