@@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 private val SHORT_LIST = 240.dp
+private const val HEAD_ITEM = "head"
 private const val MAINTENANCE_ITEM = "server-maintenance"
 internal const val MAINTENANCE_TITLE = "Server maintenance"
 internal const val MAINTENANCE_DETAIL =
@@ -133,8 +134,9 @@ fun VaultListScreen(
     BoxWithConstraints(Modifier.weight(1f)) {
         val needed = if (state.deviceUnlockOff == null) SHORT_LIST else SHORT_LIST * 2
         val short = maxHeight < needed * LocalDensity.current.fontScale
-        DisposableEffect(short, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
-            if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
+        DisposableEffect(short, state.deviceUnlockOff, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
+            val atHead = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key == HEAD_ITEM
+            if (atHead || listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
                 listState.requestScrollToItem(0)
             }
             onDispose {}
@@ -143,7 +145,7 @@ fun VaultListScreen(
             bar()
             if (!short) head()
             LazyColumn(modifier = Modifier.fillMaxWidth(), state = listState) {
-                if (short) item(key = "head") { Column { head() } }
+                if (short) item(key = HEAD_ITEM) { Column { head() } }
                 val maintenance = state.syncOutcome as? SyncNowOutcome.Maintenance
                 val entry = state.maintenanceEntry
                 item(key = MAINTENANCE_ITEM) {
