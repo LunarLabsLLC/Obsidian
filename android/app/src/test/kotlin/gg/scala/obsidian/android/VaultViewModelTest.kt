@@ -2434,6 +2434,26 @@ class VaultViewModelTest {
             assertEquals((typed ?: "newer").ifEmpty { null }, vault.savedPassword(item), typed)
             assertTrue(vault.handed.all { bytes -> bytes.all { it == 0.toByte() } })
         }
+
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        val item = addLogin(model, "old")
+        model.editDetail()
+        vault.itemFailure = ObsidianException.NotAllowed()
+        for (typed in listOf("first", "second", "first")) {
+            model.draft { it.withPassword(typed) }
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals(typed, vault.savedPassword(item))
+        }
+    }
+
+    @Test
+    fun aDraftNeverPrintsItsPasswords() {
+        val draft = LoginDraft(password = "typed password", writtenPassword = "written password")
+        val printed = VaultUiState(draft = draft).toString()
+        assertFalse(printed.contains(draft.password))
+        assertFalse(printed.contains(draft.writtenPassword))
     }
 
     @Test
