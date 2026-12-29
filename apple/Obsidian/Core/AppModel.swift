@@ -801,8 +801,7 @@ final class AppModel: ObservableObject {
     }
 
     func save(_ draft: LoginDraft) async {
-        guard phase == .open, !savingLogin, !Task.isCancelled, editing == draft,
-              vaults.contains(where: { $0.id == draft.vaultId }) else { return }
+        guard phase == .open, !savingLogin, !Task.isCancelled, editing == draft else { return }
         savingLogin = true
         failure = nil
         let era = generation
@@ -840,8 +839,7 @@ final class AppModel: ObservableObject {
             guard era == generation, closedRevision == editorRevision else { return }
             show(Messages.saved(draft.title))
         } whileCurrent: {
-            self.editorRevision == revision && !Task.isCancelled &&
-                self.vaults.contains(where: { $0.id == draft.vaultId })
+            self.editorRevision == revision && !Task.isCancelled
         }
     }
 

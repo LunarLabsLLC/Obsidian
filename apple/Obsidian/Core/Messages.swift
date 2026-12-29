@@ -16,6 +16,8 @@ enum Messages {
         "\(title) has no password."
     }
 
+    static let notFinished = "Obsidian could not finish that. Try again."
+
     static func saved(_ title: String) -> String {
         "\(title.isEmpty ? "Item" : title) saved."
     }
@@ -237,6 +239,8 @@ enum Messages {
                 return "A vault already exists on this device."
             case .Locked:
                 return "The vault is locked."
+            case .NotFound:
+                return notFinished
             case .DeviceKey(let reason):
                 return describe(reason, biometry: biometry)
             default:
