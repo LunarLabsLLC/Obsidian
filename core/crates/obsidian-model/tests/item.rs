@@ -278,3 +278,99 @@ fn a_text_field_takes_a_new_value_only_when_it_fits_its_type() {
     assert_eq!(item.field("enabled").unwrap().as_bool(), Some(true));
     assert!(item.field_mut("missing").is_none());
 }
+
+fn with_urls(kind: ItemKind, urls: &[(&str, &str)]) -> Item {
+    let mut item = Item::new(kind, "Example").unwrap();
+    for (name, value) in urls {
+        item.push(Field::text(name, FieldKind::Url, value).unwrap())
+            .unwrap();
+    }
+    item
+}
+
+#[test]
+fn one_rule_says_which_website_comes_first() {
+    for (urls, websites, shown) in [
+        (vec![("website", "shop")], vec!["shop"], vec!["url"]),
+        (
+            vec![("url", "shop"), ("website-2", "pay")],
+            vec!["shop", "pay"],
+            vec!["url", "website-2"],
+        ),
+        (
+            vec![("website", "shop"), ("url", "pay")],
+            vec!["pay", "shop"],
+            vec!["website", "url"],
+        ),
+        (
+            vec![("website-2", "pay"), ("website", "shop")],
+            vec!["shop", "pay"],
+            vec!["website-2", "url"],
+        ),
+        (
+            vec![("url", "shop"), ("url", "pay")],
+            vec!["shop", "pay"],
+            vec!["url", "url"],
+        ),
+        (
+            vec![
+                ("sign-in", "help"),
+                ("website-two", "help"),
+                ("url", "shop"),
+            ],
+            vec!["shop"],
+            vec!["sign-in", "website-two", "url"],
+        ),
+    ] {
+        let mut item = with_urls(ItemKind::Login, &urls);
+        let ordered: Vec<_> = item.websites().filter_map(Field::as_text).collect();
+        assert_eq!(ordered, websites);
+        assert_eq!(item.urls()[0].as_text(), Some(websites[0]));
+        assert_eq!(item.urls().len(), urls.len());
+        let names: Vec<_> = item
+            .fields()
+            .iter()
+            .map(|field| item.shown_name(field))
+            .collect();
+        assert_eq!(names, shown);
+        let read = item.field_or_website("url").and_then(Field::as_text);
+        assert_eq!(read, Some(websites[0]));
+        let first = item.website_mut(0).unwrap();
+        assert_eq!(first.as_text(), Some(websites[0]));
+        first.set_text("changed").unwrap();
+        let read = item.field_or_website("url").and_then(Field::as_text);
+        assert_eq!(read, Some("changed"));
+    }
+}
+
+#[test]
+fn only_websites_of_the_website_type_count() {
+    let mut item = Item::new(ItemKind::Login, "Example").unwrap();
+    item.push(Field::text("website", FieldKind::Text, "not one").unwrap())
+        .unwrap();
+    assert_eq!(item.websites().count(), 0);
+    assert_eq!(item.shown_name(&item.fields()[0]), "website");
+    assert!(item.field_or_website("url").is_none());
+    let identity = with_urls(ItemKind::Identity, &[("website", "shop")]);
+    assert_eq!(identity.shown_name(&identity.fields()[0]), "website");
+}
+
+#[test]
+fn a_new_website_gets_a_free_name_after_the_last_one() {
+    for (urls, name) in [
+        (vec![], "url"),
+        (vec!["url"], "website-2"),
+        (vec!["website"], "website-2"),
+        (vec!["url", "website-2"], "website-3"),
+        (vec!["website-3"], "website-4"),
+    ] {
+        let urls: Vec<_> = urls.into_iter().map(|name| (name, "shop")).collect();
+        let mut item = with_urls(ItemKind::Login, &urls);
+        assert_eq!(item.new_website_name(), name);
+        item.push(Field::text(name, FieldKind::Text, "taken").unwrap())
+            .unwrap();
+        if name != "url" {
+            assert_ne!(item.new_website_name(), name);
+        }
+    }
+}

@@ -51,7 +51,7 @@ pub fn execute(
             if let Some(name) = copy {
                 let field = record
                     .item()
-                    .field(name)
+                    .field_or_website(name)
                     .and_then(Field::as_text)
                     .ok_or_else(|| CliError::NotFound(format!("field {name}")))?;
                 reply.copy = Some(Zeroizing::new(field.to_owned()));
@@ -362,11 +362,13 @@ fn apply_fields(
         set(item, "password", FieldKind::Hidden, &password)?;
     }
     for (index, url) in fields.urls.iter().enumerate() {
-        let name = match index {
-            0 => "website".to_owned(),
-            _ => format!("website-{}", index + 1),
-        };
-        set(item, &name, FieldKind::Url, url)?;
+        match item.website_mut(index) {
+            Some(website) => website.set_text(url)?,
+            None => {
+                let name = item.new_website_name();
+                set(item, &name, FieldKind::Url, url)?;
+            }
+        }
     }
     if fields.totp {
         let input = secrets.pop_front().ok_or(CliError::NoPassword)?;

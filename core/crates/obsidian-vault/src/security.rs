@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use obsidian_model::FieldKind;
 use obsidian_security::dismiss::{dismiss, dismissed, show};
 use obsidian_security::{
     BreachCheck, Breached, Check, PADDING_HEADER, SecurityError, audit_with, password, range_url,
@@ -215,9 +214,8 @@ impl VaultStore {
                             .unwrap_or("")
                             .to_owned(),
                         host: item
-                            .fields()
-                            .iter()
-                            .filter(|field| *field.kind() == FieldKind::Url)
+                            .urls()
+                            .into_iter()
                             .find_map(|field| field.as_text().and_then(host)),
                         editable: !self.is_read_only(),
                         findings: Vec::new(),
