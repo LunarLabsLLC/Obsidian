@@ -27,6 +27,7 @@ mod registry_changes;
 mod restore;
 mod service_accounts;
 mod snapshot_limit;
+mod upload_room;
 
 use std::path::PathBuf;
 

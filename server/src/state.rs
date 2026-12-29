@@ -17,6 +17,10 @@ use crate::auth::sealed::Sealer;
 use crate::auth::setup_key;
 use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimum};
 use crate::mail::{MailError, Mailer};
+use crate::serve::uploads::{
+    OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES, UPLOAD_BYTES_PER_ACCOUNT,
+    Uploads,
+};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
 use crate::store::hosted::{Registration, TicketKind};
@@ -132,6 +136,8 @@ pub struct Inner {
     pub enrolments: Expiring<[u8; LOGIN_ID_LEN], ()>,
     pub credential_changes: Expiring<[u8; LOGIN_ID_LEN], ()>,
     pub replays: Expiring<ReplayKey, ()>,
+    pub uploads: Uploads,
+    pub open_uploads: Uploads,
     pub sealer: Sealer,
     pub login_limiter: RateLimit,
     pub login_source_limiter: RateLimit,
@@ -230,6 +236,8 @@ impl AppState {
                 REPLAY_CAPACITY,
                 REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
+            uploads: Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_ACCOUNT),
+            open_uploads: Uploads::new(OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE),
             sealer,
             login_limiter: RateLimit::new("login", LOGIN_ATTEMPTS_PER_MINUTE, minute),
             login_source_limiter: RateLimit::new(

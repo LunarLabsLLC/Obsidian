@@ -18,6 +18,7 @@ use crate::AppState;
 use crate::api::cbor::MAX_BODY_LEN;
 use crate::api::client_ip::{ClientIp, source_quotas};
 use crate::api::error::ApiError;
+use crate::serve::uploads::Held;
 use crate::state::{
     REPLAY_TTL_SECS, REPLAYS_PER_ADDRESS, REPLAYS_PER_DEVICE, REPLAYS_PER_NETWORK, ReplayKey,
     now_secs,
@@ -56,6 +57,7 @@ impl From<ProofRejected> for ApiError {
 pub struct Verified<T> {
     pub parts: Parts,
     pub body: Bytes,
+    pub held: Option<Held>,
     pub account: [u8; 16],
     pub device: DeviceId,
     pub jti: [u8; JTI_LEN],
@@ -146,6 +148,10 @@ where
     proof
         .verify_signature(&key)
         .map_err(|_| ProofRejected::Unauthorized)?;
+    let held = state
+        .uploads
+        .hold(account.to_vec(), &body, limit)
+        .map_err(|_| ProofRejected::Busy)?;
     let ClientIp(ip) = ClientIp::from_request_parts(&mut parts, state)
         .await
         .map_err(|_| ProofRejected::Unauthorized)?;
@@ -169,6 +175,7 @@ where
     Ok(Verified {
         parts,
         body,
+        held,
         account,
         device,
         jti,

@@ -15,7 +15,7 @@ use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::routing::{get, post};
 use common::{CLIENT_IP, enrol, log_in, proof, sign_up, sqlite_server};
-use http_body::Frame;
+use http_body::{Frame, SizeHint};
 use http_body_util::{BodyExt, Empty};
 use obsidian_crypto::SigningKey;
 use obsidian_server::api::client_ip::TrustedProxies;
@@ -27,6 +27,7 @@ use obsidian_server::serve::connections::{
 use obsidian_server::serve::slow_body::{
     IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
 };
+use obsidian_server::serve::uploads::{Held, Uploads};
 use obsidian_server::serve::{HEADER_TIMEOUT, serve};
 use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use obsidian_sync::cbor::decode_canonical;
@@ -220,6 +221,43 @@ async fn a_body_in_small_pieces_does_not_keep_the_buffers_it_arrived_in() {
     assert_eq!(pieces.concat(), expected);
     assert!(pieces.len() <= 2, "{}", pieces.len());
     assert!(most.await.unwrap() <= 1);
+}
+
+struct Sized(u64);
+
+impl HttpBody for Sized {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        Poll::Pending
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.0)
+    }
+}
+
+fn take(uploads: &Uploads, owner: u8, bytes: u64) -> Result<Option<Held>, Rejected> {
+    uploads.hold(vec![owner], &Body::new(Sized(bytes)), 100)
+}
+
+#[test]
+fn owners_that_hold_many_bytes_leave_room_for_the_others() {
+    let uploads = Uploads::new(100, 60);
+    let first = take(&uploads, 1, 50).unwrap();
+    assert_eq!(take(&uploads, 1, 1).err(), Some(Rejected::Crowded));
+    assert!(take(&uploads, 1, 0).unwrap().is_none());
+    let second = take(&uploads, 2, 25).unwrap();
+    assert_eq!(take(&uploads, 2, 1).err(), Some(Rejected::Crowded));
+    let third = take(&uploads, 3, 12).unwrap();
+    assert!(first.is_some() && second.is_some() && third.is_some());
+    assert!(take(&uploads, 4, 13).unwrap().is_some());
+    drop((first, second));
+    assert!(take(&uploads, 1, 40).unwrap().is_some());
 }
 
 #[tokio::test]

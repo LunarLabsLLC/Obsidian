@@ -1,5 +1,6 @@
 pub mod connections;
 pub mod slow_body;
+pub mod uploads;
 
 use std::future::Future;
 use std::net::SocketAddr;
