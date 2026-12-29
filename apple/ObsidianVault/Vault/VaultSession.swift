@@ -18,20 +18,36 @@ public final class VaultSession: Vault, @unchecked Sendable {
     public let directory: URL
     public let service: String
     private let store: ObsidianStore
-    private let keys: UnlockKeyStore
+    private let keys: any UnlockKeys
     private let transport: any SyncTransport
 
-    public init(
+    public convenience init(
         directory: URL,
         service: String = "gg.scala.obsidian",
         transport: any SyncTransport = HttpSyncTransport()
     ) throws {
+        try self.init(
+            directory: directory,
+            service: service,
+            transport: transport,
+            keys: UnlockKeyStore(service: service),
+            store: ObsidianStore(path: directory.appendingPathComponent("vault.sqlite").path)
+        )
+    }
+
+    init(
+        directory: URL,
+        service: String,
+        transport: any SyncTransport,
+        keys: any UnlockKeys,
+        store: ObsidianStore
+    ) throws {
         self.directory = directory
         self.service = service
         self.transport = transport
+        self.keys = keys
+        self.store = store
         try VaultSession.prepare(directory)
-        store = ObsidianStore(path: directory.appendingPathComponent("vault.sqlite").path)
-        keys = UnlockKeyStore(service: service)
     }
 
     public static func reset(directory: URL, service: String) {
@@ -118,7 +134,12 @@ public final class VaultSession: Vault, @unchecked Sendable {
     }
 
     public func removeBiometrics(password: String) throws {
-        try store.removeDevice(credential: .password(password: Data(password.utf8)), transport: nil)
+        let enrolled = biometricUnlockReady
+        do {
+            try store.removeDevice(credential: .password(password: Data(password.utf8)), transport: transport)
+        } catch {
+            guard enrolled, (try? store.unlockMethods().deviceKey) == false else { throw error }
+        }
         let status = keys.remove()
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw VaultSessionError.biometricKeyCleanupFailed
@@ -149,11 +170,12 @@ public final class VaultSession: Vault, @unchecked Sendable {
             try store.enrolDevice(
                 key: key,
                 credential: .password(password: Data(password.utf8)),
-                transport: nil
+                transport: transport
             )
         } catch {
-            keys.remove()
-            throw error
+            let enrolled = try? store.unlockMethods().deviceKey
+            if enrolled == false { keys.remove() }
+            guard enrolled == true else { throw error }
         }
         return try? store.deviceProtection()
     }
