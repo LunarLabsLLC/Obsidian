@@ -88,6 +88,8 @@ fun VaultListScreen(
     val current = state.vaults.firstOrNull { it.id == state.selectedVaultId }
     var alphabetical by rememberSaveable { mutableStateOf(false) }
     var kind by rememberSaveable(state.selectedVaultId) { mutableStateOf<String?>(null) }
+    var sorting by remember { mutableStateOf(false) }
+    var filtering by remember { mutableStateOf(false) }
     val shown = state.items
         .filter { kind == null || it.kind == kind }
         .let { items -> if (alphabetical) items.sortedBy { it.title.lowercase() } else items }
@@ -119,11 +121,10 @@ fun VaultListScreen(
             )
         }
         ListHead(
-            kinds = state.items.map { it.kind }.distinct(),
             kind = kind,
             alphabetical = alphabetical,
-            onKind = { kind = it },
-            onAlphabetical = { alphabetical = it },
+            onSort = { sorting = true },
+            onFilter = { filtering = true },
             button = if (wide) Modifier.size(Sizes.tile) else Modifier,
         )
     }
@@ -228,19 +229,44 @@ fun VaultListScreen(
             readOnly = state.draftSaving,
         )
     }
+    if (sorting) {
+        ChoiceSheet("Sort items", { sorting = false }) {
+            for ((label, value) in listOf("Recent" to false, "Alphabetical" to true)) {
+                item {
+                    Choice(label, R.drawable.ic_action_sort, alphabetical == value) {
+                        sorting = false
+                        alphabetical = value
+                    }
+                }
+            }
+        }
+    }
+    if (filtering) {
+        ChoiceSheet("Filter", { filtering = false }) {
+            for (option in listOf(null) + state.items.map { it.kind }.distinct()) {
+                item {
+                    Choice(
+                        label = option?.let(::kindName) ?: "All",
+                        icon = option?.let(::kindGlyph) ?: R.drawable.ic_action_filter,
+                        selected = kind == option,
+                    ) {
+                        filtering = false
+                        kind = option
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun ListHead(
-    kinds: List<String>,
     kind: String?,
     alphabetical: Boolean,
-    onKind: (String?) -> Unit,
-    onAlphabetical: (Boolean) -> Unit,
+    onSort: () -> Unit,
+    onFilter: () -> Unit,
     button: Modifier,
 ) {
-    var sorting by remember { mutableStateOf(false) }
-    var filtering by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -253,35 +279,7 @@ private fun ListHead(
             style = text.group,
             color = colors.textSecondary,
         )
-        GlyphButton(R.drawable.ic_action_sort, "Sort items", { sorting = true }, button)
-        GlyphButton(R.drawable.ic_action_filter, "Filter", { filtering = true }, button)
-    }
-    if (sorting) {
-        ChoiceSheet("Sort items", { sorting = false }) {
-            for ((label, value) in listOf("Recent" to false, "Alphabetical" to true)) {
-                item {
-                    Choice(label, R.drawable.ic_action_sort, alphabetical == value) {
-                        sorting = false
-                        onAlphabetical(value)
-                    }
-                }
-            }
-        }
-    }
-    if (filtering) {
-        ChoiceSheet("Filter", { filtering = false }) {
-            for (option in listOf(null) + kinds) {
-                item {
-                    Choice(
-                        label = option?.let(::kindName) ?: "All",
-                        icon = option?.let(::kindGlyph) ?: R.drawable.ic_action_filter,
-                        selected = kind == option,
-                    ) {
-                        filtering = false
-                        onKind(option)
-                    }
-                }
-            }
-        }
+        GlyphButton(R.drawable.ic_action_sort, "Sort items", onSort, button)
+        GlyphButton(R.drawable.ic_action_filter, "Filter", onFilter, button)
     }
 }
