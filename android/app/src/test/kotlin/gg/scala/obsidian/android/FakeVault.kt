@@ -78,6 +78,8 @@ class FakeVault(
     var duringItems: (() -> Unit)? = null
     var duringItem: (() -> Unit)? = null
     var itemFailure: ObsidianException? = null
+    var revealedAs = "revealed"
+    val trashed = mutableSetOf<String>()
     var whileLocking: (() -> Unit)? = null
     var whileEnrolling: (() -> Unit)? = null
     val handed = mutableListOf<ByteArray>()
@@ -212,6 +214,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         val wanted = query.orEmpty().trim().lowercase()
         val items = stored.entries
+            .filter { (id, _) -> id !in trashed }
             .filter { (_, held) -> wanted.isEmpty() || held.first.title.lowercase().contains(wanted) }
             .map { (id, held) -> summary(id, held.first, held.second) }
         duringItems?.also { duringItems = null }?.invoke()
@@ -222,7 +225,7 @@ class FakeVault(
         itemReads += itemId
         itemFailure?.let { throw it }
         if (syncing) throw ObsidianException.Busy()
-        val held = stored.getValue(itemId)
+        val held = stored[itemId] ?: throw ObsidianException.NotFound()
         check(held.first.vaultId == vaultId)
         return ItemView(
             summary = summary(itemId, held.first, held.second),
@@ -298,7 +301,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         if (expectedGeneration != null && expectedGeneration != unlockGeneration()) throw ObsidianException.Locked()
         interrupted()
-        return "revealed-$field".toByteArray().also { handed += it }
+        return "$revealedAs-$field".toByteArray().also { handed += it }
     }
 
     override fun unlockGeneration(): ULong {
@@ -324,6 +327,16 @@ class FakeVault(
     fun receiveLogin(title: String) {
         check(syncing)
         seedLogin(title)
+    }
+
+    fun receiveChange(itemId: String, change: (LoginInput) -> LoginInput) {
+        check(syncing)
+        storeLogin(change(savedLogin(itemId)))
+    }
+
+    fun receiveDeletion(itemId: String) {
+        check(syncing)
+        stored.remove(itemId)
     }
 
     private fun storeLogin(input: LoginInput): String {
