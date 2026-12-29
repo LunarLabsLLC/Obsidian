@@ -31,6 +31,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var failure: ObsidianError?
     var removalFailure: ObsidianError?
     var valueFailure: ObsidianError?
+    var itemFailure: ObsidianError?
     var passwords: [String] = []
     var queries: [String] = []
     var flagged: [FlaggedItemView] = []
@@ -245,6 +246,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     func item(vaultId: String, itemId: String) throws -> ItemView {
         try checkSyncAccess()
         interrupted()
+        if let itemFailure { throw itemFailure }
         guard let input = syncGate.withLock({ stored[itemId] }), input.vaultId == vaultId else {
             throw VaultSessionError.noValue
         }

@@ -668,6 +668,10 @@ final class AppModel: ObservableObject {
     func open(_ item: ItemSummary) async {
         guard phase == .open, items.contains(where: { $0.matchesDestination(of: item) }) else { return }
         selected = item
+        await loadDetail(of: item)
+    }
+
+    private func loadDetail(of item: ItemSummary) async {
         let request = detailRequest
         await work(generation) { [session] in
             try session.item(vaultId: item.vaultId, itemId: item.itemId)
@@ -849,7 +853,13 @@ final class AppModel: ObservableObject {
                 editing?.recordWrite(of: draft, as: itemId)
             }
             let closedRevision = editorRevision
+            let outdated = !closesEditor && detail?.summary.vaultId == draft.vaultId
+                && detail?.summary.itemId == itemId
+            if outdated { detail = nil }
             await refresh()
+            if outdated, era == generation, selection == detailRequest, let selected {
+                await loadDetail(of: selected)
+            }
             guard closesEditor, era == generation, closedRevision == editorRevision else { return }
             if draft.itemId != nil, selection == detailRequest,
                let saved = items.first(where: { $0.vaultId == draft.vaultId && $0.itemId == itemId }) {
