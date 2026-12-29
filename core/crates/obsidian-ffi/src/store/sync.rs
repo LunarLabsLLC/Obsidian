@@ -317,6 +317,14 @@ impl ObsidianStore {
         transport: Arc<dyn SyncTransport>,
     ) -> Result<SyncNowOutcome, ObsidianError> {
         self.with_released_write(|session| {
+            let finished = self.over_sync(
+                &mut session.store,
+                transport.as_ref(),
+                |sync, client, store| sync.finish_identity_rotation(client, store),
+            )?;
+            if finished {
+                session.protection = None;
+            }
             let mut client = Client::open(&session.store)?;
             self.run_sync(&mut session.store, &mut client, transport.as_ref())
         })
@@ -433,8 +441,18 @@ impl ObsidianStore {
             transport,
             failure: None,
         });
-        exchange(&mut session, client, store)
-            .map_err(|error| wire_error(error, session.transport.failure.take()))
+        let synced = exchange(&mut session, client, store);
+        if matches!(
+            synced,
+            Err(SessionError::Refused {
+                status: 401 | 403,
+                ..
+            })
+        ) && session.waiting_keys_landed(client, store).unwrap_or(false)
+        {
+            return Err(ObsidianError::MasterPasswordRequired);
+        }
+        synced.map_err(|error| wire_error(error, session.transport.failure.take()))
     }
 }
 

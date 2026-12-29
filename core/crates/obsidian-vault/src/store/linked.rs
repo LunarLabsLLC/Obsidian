@@ -336,7 +336,7 @@ impl VaultStore {
         }
         let seals = Seals {
             device: device_key,
-            password: opened.password_identity.as_ref(),
+            password: opened.password_identity.as_deref(),
         };
         let changes = entries.into_iter().map(Change::Registry).collect();
         self.install_identity(
@@ -347,6 +347,63 @@ impl VaultStore {
         )?;
         self.identity_rotated = true;
         Ok(())
+    }
+
+    pub fn hold_identity_key(&mut self, credential: &ProvenCredential<'_>) {
+        if let Some((opened, state)) = &credential.proof
+            && let Some(key) = &opened.password_identity
+        {
+            self.held_identity_key = Some(HeldIdentityKey {
+                key: key.clone(),
+                state: state.clone(),
+                turns_off_device: false,
+            });
+        }
+    }
+
+    pub(super) fn hold_opened_key(
+        &mut self,
+        key: &Arc<SubKey>,
+        unlock: &Unlock<'_>,
+        turns_off_device: bool,
+    ) -> Result<(), VaultError> {
+        self.held_identity_key = unlock
+            .carried_slot()
+            .map(|slot| {
+                Ok::<_, VaultError>(HeldIdentityKey {
+                    key: key.clone(),
+                    state: self.credential_state(slot)?,
+                    turns_off_device,
+                })
+            })
+            .transpose()?;
+        Ok(())
+    }
+
+    pub fn can_finish_identity_rotation(&self) -> Result<bool, VaultError> {
+        let Some(held) = &self.held_identity_key else {
+            return Ok(false);
+        };
+        Ok(db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_some()
+            && (held.turns_off_device || db::slot(&self.connection, DEVICE_SLOT)?.is_none())
+            && self.credential_state(held.state.slot)? == held.state)
+    }
+
+    pub fn finish_identity_rotation(&mut self) -> Result<bool, VaultError> {
+        if !self.can_finish_identity_rotation()? {
+            return Ok(false);
+        }
+        let Some(held) = self.held_identity_key.take() else {
+            return Ok(false);
+        };
+        let seals = Seals {
+            device: None,
+            password: Some(&held.key),
+        };
+        self.with_landed_identity(|store| {
+            store.reseal(seals, Via::PasswordCredential, true, Vec::new())
+        })?;
+        Ok(true)
     }
 
     pub(super) fn open_pending(
