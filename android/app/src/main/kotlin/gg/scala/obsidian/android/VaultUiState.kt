@@ -88,6 +88,8 @@ data class LoginDraft(
     val passwordToWrite: String?
         get() = password.takeIf { if (it.isEmpty()) removesPassword else it != writtenPassword }
 
+    override fun toString() = "LoginDraft"
+
     fun withPassword(typed: String, shown: String? = null): LoginDraft = when {
         typed == passwordField || (keepPassword && typed == shown) -> this
         shown != null -> copy(password = typed, keepPassword = false, revealPassword = true)
