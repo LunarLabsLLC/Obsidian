@@ -194,13 +194,19 @@ impl<'a> From<Unlock<'a>> for ProvenCredential<'a> {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct CredentialState {
     slot: &'static str,
     sealed: Option<Vec<u8>>,
     carried: Option<Vec<u8>>,
     user_key_id: Hash,
     identity: Option<(DeviceId, VerifyingKey)>,
+}
+
+struct HeldIdentityKey {
+    key: Arc<SubKey>,
+    state: CredentialState,
+    turns_off_device: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -293,7 +299,7 @@ struct Seals<'a> {
 struct Opened {
     user_key: SymmetricKey,
     session: Option<Identity>,
-    password_identity: Option<SubKey>,
+    password_identity: Option<Arc<SubKey>>,
     combined_slot: bool,
     carried: Option<&'static str>,
 }
@@ -350,6 +356,7 @@ pub struct VaultStore {
     authenticated_ms: Option<u64>,
     identity_rotated: bool,
     identity_landed: bool,
+    held_identity_key: Option<HeldIdentityKey>,
     time: Arc<dyn Clock>,
     persisted: u64,
 }
@@ -521,6 +528,7 @@ impl VaultStore {
             authenticated_ms: None,
             identity_rotated: false,
             identity_landed: false,
+            held_identity_key: None,
             time,
             persisted: 0,
         };
@@ -677,6 +685,11 @@ impl VaultStore {
         vault_store.check_root_slot(&unlock)?;
         vault_store.anchor = anchor;
         vault_store.reconcile_anchor()?;
+        if let Some(key) = &opened.password_identity
+            && db::slot(&vault_store.connection, PENDING_IDENTITY_SLOT)?.is_some()
+        {
+            vault_store.hold_opened_key(key, &unlock, false)?;
+        }
         let writable = !vault_store
             .connection
             .is_readonly(rusqlite::MAIN_DB)
@@ -791,7 +804,9 @@ impl VaultStore {
         }
         changes.append(&mut entries);
         changes.append(&mut extra);
-        self.apply_with_identity(changes, fresh)
+        self.apply_with_identity(changes, fresh)?;
+        self.held_identity_key = None;
+        Ok(())
     }
 
     fn parts(&self) -> (DeviceId, &SigningKey, &SymmetricKey) {
@@ -1025,6 +1040,7 @@ impl VaultStore {
             authenticated_ms: None,
             identity_rotated: false,
             identity_landed: false,
+            held_identity_key: None,
             time,
             persisted: 0,
         };
@@ -1403,7 +1419,7 @@ impl VaultStore {
             device: Some(device_key),
             password: opened
                 .as_ref()
-                .and_then(|opened| opened.password_identity.as_ref()),
+                .and_then(|opened| opened.password_identity.as_deref()),
         };
         let enrolment = self.reseal(seals, via, enrolled, Vec::new());
         if enrolment.is_err() {
@@ -1437,12 +1453,16 @@ impl VaultStore {
             device: None,
             password: Some(identity_key),
         };
-        self.reseal(
+        let removed = self.reseal(
             seals,
             Via::PasswordCredential,
             enrolled,
             vec![Change::DeleteSlot(DEVICE_SLOT)],
-        )
+        );
+        if removed == Err(VaultError::RotationRequired) {
+            self.hold_opened_key(identity_key, credential, true)?;
+        }
+        removed
     }
 
     pub fn identity_needs_sync(&self, rotate: bool) -> Result<bool, VaultError> {
@@ -1479,7 +1499,7 @@ impl VaultStore {
         }
         let seals = Seals {
             device: None,
-            password: opened.password_identity.as_ref(),
+            password: opened.password_identity.as_deref(),
         };
         self.reseal(seals, Via::PasswordCredential, false, Vec::new())
     }
@@ -4060,7 +4080,7 @@ fn open_credential_slot(
             Opened {
                 user_key,
                 session,
-                password_identity: Some(identity_key),
+                password_identity: Some(Arc::new(identity_key)),
                 combined_slot: false,
                 carried: None,
             }

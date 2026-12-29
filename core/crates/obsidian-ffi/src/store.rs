@@ -401,6 +401,9 @@ impl ObsidianStore {
                 (true, Some(transport)) => {
                     let via = Unlock::enrolment_via(unlock.as_ref());
                     let proven = store.prove_enrolment(unlock)?;
+                    if let Some(proven) = &proven {
+                        store.hold_identity_key(proven);
+                    }
                     self.over_sync(store, transport, |sync, client, store| {
                         sync.rotate_identity_then(client, store, via, |store| {
                             store.with_landed_identity(|store| {
@@ -678,7 +681,7 @@ impl ObsidianStore {
                         Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
                         Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                     };
-                    session.store.reauthenticate(unlock)?;
+                    let proven = session.store.prove(unlock)?;
                     if !may_have_leaked {
                         let store = &mut session.store;
                         let set = |store: &mut VaultStore| {
@@ -690,6 +693,7 @@ impl ObsidianStore {
                                 transport.as_deref(),
                             ) {
                                 (true, Some(transport)) => {
+                                    store.hold_identity_key(&proven);
                                     self.over_sync(store, transport, |sync, client, store| {
                                         sync.rotate_identity_then(
                                             client,

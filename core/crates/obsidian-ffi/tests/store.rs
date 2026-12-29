@@ -4031,6 +4031,47 @@ fn a_linked_store_removes_device_unlock_over_sync_and_survives_a_lost_reply() {
 }
 
 #[test]
+fn a_master_password_change_without_an_answer_keeps_the_old_password_and_sync() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let change = || {
+        store.set_master_password(
+            password_credential(),
+            b"another long master password".to_vec().into(),
+            PasswordProfile::Constrained,
+            false,
+            None,
+            None,
+            Some(relay.transport()),
+        )
+    };
+    relay.fail(Fault::After, "/v1/registry");
+    assert_eq!(change(), Err(ObsidianError::SyncTransport));
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    change().unwrap();
+    store.lock();
+    assert_eq!(
+        store.unlock(password_credential()),
+        Err(ObsidianError::WrongCredential)
+    );
+    store
+        .unlock(Credential::Password {
+            password: b"another long master password".to_vec().into(),
+        })
+        .unwrap();
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+}
+
+#[test]
 fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhere() {
     let directory = TempDir::new();
     let relay = Relay::new();
