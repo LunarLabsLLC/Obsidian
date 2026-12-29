@@ -103,6 +103,13 @@ impl Item {
         )
     }
 
+    pub fn number_website(&mut self, index: usize) -> Result<(), ModelError> {
+        let name = self.new_website_name();
+        let field = self.fields.remove(index).renamed(&name)?;
+        self.fields.insert(index, field);
+        Ok(())
+    }
+
     pub fn field_or_website(&self, name: &str) -> Option<&Field> {
         self.field(name).or_else(|| {
             let index = field::website_number(name)?.saturating_sub(1);

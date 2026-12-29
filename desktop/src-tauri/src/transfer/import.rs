@@ -188,6 +188,8 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    use obsidian_model::{Field, FieldKind, Item, ItemKind};
+
     use crate::vault::testing::{PASSWORD, Scratch};
 
     const BITWARDEN: &str = r#"{"items":[
@@ -257,5 +259,43 @@ mod tests {
         for item in items {
             assert_eq!(session.detail(item.handle).unwrap().versions, 1);
         }
+    }
+
+    #[test]
+    fn a_file_imported_by_an_older_version_adds_nothing() {
+        let scratch = Scratch::new("import-older");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        let names = || {
+            let handle = session.snapshot().unwrap().items[0].handle;
+            let detail = session.detail(handle).unwrap();
+            assert_eq!(detail.versions, 1);
+            let fields = detail.fields.iter().filter(|field| field.kind == "url");
+            fields.map(|field| field.name.clone()).collect::<Vec<_>>()
+        };
+        let file = session.dir.join("bitwarden.json");
+        let uris = ["https://a.example", "https://b.example"];
+        let login = serde_json::json!({
+            "username": "nina",
+            "password": "p",
+            "uris": uris.map(|uri| serde_json::json!({"uri": uri})),
+        });
+        let items = serde_json::json!([{"type": 1, "name": "Shop", "login": login}]);
+        std::fs::write(&file, serde_json::json!({"items": items}).to_string()).unwrap();
+        session
+            .with(|open| {
+                let mut item = Item::new(ItemKind::Login, "Shop")?;
+                item.push(Field::text("username", FieldKind::Text, "nina")?)?;
+                item.push(Field::text("password", FieldKind::Hidden, "p")?)?;
+                for uri in uris {
+                    item.push(Field::text("url", FieldKind::Url, uri)?)?;
+                }
+                let personal = open.store.personal_vault();
+                Ok(open.store.add_item(personal, item)?)
+            })
+            .unwrap();
+        let preview = session.import_read(&file).unwrap();
+        assert_eq!((preview.total, preview.duplicates), (0, 1));
+        assert_eq!(names(), ["url", "url"]);
     }
 }
