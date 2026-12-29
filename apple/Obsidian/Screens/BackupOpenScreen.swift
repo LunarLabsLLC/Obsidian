@@ -42,7 +42,7 @@ struct BackupOpenScreen: View {
             HStack(spacing: Space.x12) {
                 VStack(alignment: .leading, spacing: Space.x2) {
                     Text(file.name)
-                        .textStyle(.secret)
+                        .textStyle(.fileName)
                         .foregroundStyle(palette.textPrimary)
                         .accessibilityIdentifier("backup-name")
                     if let size = file.size {

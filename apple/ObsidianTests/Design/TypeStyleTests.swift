@@ -5,7 +5,7 @@ import XCTest
 
 final class TypeStyleTests: XCTestCase {
     func testEveryTextStyleResolvesToInterAndSecretsToJetBrainsMono() {
-        for style in TypeStyle.allCases {
+        for style in TypeStyle.allCases where style != .fileName {
             for bold in [false, true] {
                 let font = style.font(size: style.spec.size, bold: bold)
                 let family = style.spec.mono ? "JetBrains Mono" : "Inter"
@@ -29,7 +29,7 @@ final class TypeStyleTests: XCTestCase {
         let joining = ["!=", "->", "==", "||", "www", "0xFF"]
         let plain = try XCTUnwrap(PlatformFont(name: "JetBrainsMono-Regular", size: 60))
         XCTAssertNotEqual(glyphs("!=", plain), glyphs("!", plain) + glyphs("=", plain))
-        for style in TypeStyle.allCases where style.spec.mono {
+        for style in TypeStyle.allCases where style.spec.mono && style != .fileName {
             for bold in [false, true] {
                 let font = style.font(size: 60, bold: bold)
                 for text in joining {
@@ -56,6 +56,13 @@ final class TypeStyleTests: XCTestCase {
                 XCTAssertEqual(Int(variation?[0x7767_6874] ?? 400), weight, "\(style)")
                 XCTAssertEqual(font.pointSize, size, accuracy: 0.01, "\(style)")
             }
+        }
+    }
+
+    func testBackupFileNamesUseTheSystemFont() {
+        for (bold, weight) in [(false, PlatformFont.Weight.regular), (true, .semibold)] {
+            let font = TypeStyle.fileName.font(size: 14, bold: bold)
+            XCTAssertEqual(font, .monospacedSystemFont(ofSize: 14, weight: weight))
         }
     }
 

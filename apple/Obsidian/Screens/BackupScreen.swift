@@ -59,7 +59,7 @@ struct BackupScreen: View {
             alignment: .leading
         )
         Text(name)
-            .textStyle(.secret)
+            .textStyle(.fileName)
             .foregroundStyle(palette.textPrimary)
             .accessibilityIdentifier("backup-name")
         BackupExclusions()
