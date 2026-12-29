@@ -130,6 +130,26 @@ final class VaultScopeTests: XCTestCase {
         XCTAssertTrue(model.items.isEmpty)
     }
 
+    func testTheDraftAndTheSearchOutliveTheOpenVault() async {
+        let fake = FakeVault(created: true)
+        fake.seed(["Personal mail", "Router"])
+        let model = await openModel(fake)
+        await model.selectVault(workVault.id)
+        model.newLogin()
+        model.editing?.title = "Work mail"
+        model.editing?.note = "Unfinished"
+        let draft = model.editing
+        model.query = "mail"
+        fake.catalog.removeLast()
+
+        await model.refresh()
+
+        XCTAssertNil(model.selectedVaultId)
+        XCTAssertEqual(model.editing, draft)
+        XCTAssertEqual(model.query, "mail")
+        XCTAssertEqual(model.items.map(\.title), ["Personal mail"])
+    }
+
     func testAnOlderSearchIsDroppedEvenWhenTheQueryReturnsToTheSameText() async {
         let fake = FakeVault(created: true)
         fake.seed(["Personal mail"])

@@ -181,10 +181,10 @@ final class NameDraftTests: XCTestCase {
             XCTAssertEqual(model.naming?.name, "Lab")
             XCTAssertFalse(model.savingName)
             XCTAssertEqual(model.vaults, fake.catalog)
+            XCTAssertNil(model.selectedVaultId)
+            XCTAssertEqual(model.items.map(\.title), ["Router"])
         }
         model.naming = nil
-        XCTAssertNil(model.selectedVaultId)
-        XCTAssertEqual(model.items.map(\.title), ["Router"])
         XCTAssertNil(model.toast)
         XCTAssertTrue(fake.nameEdits.isEmpty)
         XCTAssertEqual(fake.catalog.map(\.name), ["Personal"])
