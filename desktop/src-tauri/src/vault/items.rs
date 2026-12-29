@@ -628,7 +628,7 @@ impl Session {
                 })
                 .collect();
             let mut fields = Vec::new();
-            let mut websites = Vec::new();
+            let mut typed = Vec::new();
             for (wanted, claimed) in input.fields.iter().zip(claimed) {
                 let (field, certain) = match claimed {
                     Some(origin) => (origin.field, origin.certain),
@@ -654,13 +654,12 @@ impl Session {
                             Some(field) if *field.kind() == kind && field.as_text().is_some() => {
                                 let mut field = renamed(field, &wanted.name)?;
                                 field.set_text(&text)?;
+                                typed.push((fields.len(), false));
                                 field
                             }
                             replaced => {
                                 let field = Field::text(&wanted.name, kind, &text)?;
-                                if !wanted.added && item.is_website(&field) {
-                                    websites.push(fields.len());
-                                }
+                                typed.push((fields.len(), true));
                                 match replaced.as_ref().and_then(Field::section) {
                                     Some(section) => field.with_section(section)?,
                                     None => field,
@@ -686,13 +685,7 @@ impl Session {
                     .chain(stored.into_iter().map(|(_, field)| field)),
             );
             item.set_fields(fields)?;
-            for index in websites {
-                let name = item.fields()[index].name();
-                let same = item.fields().iter().filter(|field| field.name() == name);
-                if same.count() > 1 {
-                    item.number_website(index)?;
-                }
-            }
+            item.settle_websites(&typed)?;
             let (vault, id) = match existing {
                 Some((vault, id)) => {
                     open.store.edit_item(vault, id, RecordEdit::Item(item))?;
@@ -1798,7 +1791,7 @@ pub mod tests {
         );
         assert_eq!(
             websites("sites-added").save(|rows| rows.insert(1, add("url", "url", "new"))),
-            ["url=one", "url=new", "url=two"]
+            ["url=one", "website-2=new", "url=two"]
         );
         let sites = ["https://one.example.com", "https://two.example.com"];
         let twins = Twins::new(
@@ -2032,6 +2025,108 @@ pub mod tests {
                 .save(type_first),
             ["url=typed"]
         );
+    }
+
+    #[test]
+    fn a_website_typed_and_stored_elsewhere_is_kept_once() {
+        let site = |name, value| Field::text(name, FieldKind::Url, value).unwrap();
+        let login = |name: &str| {
+            Twins::new(
+                name,
+                &[
+                    ("url", FieldKind::Url, "one"),
+                    ("website-2", FieldKind::Url, "two"),
+                ],
+            )
+        };
+        let type_first = |rows: &mut Vec<FieldInput>| rows[0].value = Some("typed".to_owned());
+        let add_third = |rows: &mut Vec<FieldInput>| rows.push(add("website-3", "url", "typed"));
+        assert_eq!(
+            login("once-changed")
+                .elsewhere(|fields| fields[0].set_text("typed").unwrap())
+                .save(type_first),
+            ["website-2=two", "url=typed"]
+        );
+        assert_eq!(
+            login("once-other-row")
+                .elsewhere(|fields| fields[1].set_text("typed").unwrap())
+                .save(type_first),
+            ["url=typed"]
+        );
+        assert_eq!(
+            login("once-other-name")
+                .elsewhere(|fields| fields.push(site("website-3", "typed")))
+                .save(type_first),
+            ["url=typed", "website-2=two"]
+        );
+        assert_eq!(
+            login("once-added")
+                .elsewhere(|fields| fields.push(site("website-3", "typed")))
+                .save(add_third),
+            ["url=one", "website-2=two", "website-3=typed"]
+        );
+        assert_eq!(
+            login("added-both")
+                .elsewhere(|fields| fields.push(site("website-3", "theirs")))
+                .save(add_third),
+            [
+                "url=one",
+                "website-2=two",
+                "website-4=typed",
+                "website-3=theirs"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_form_sent_again_adds_no_website() {
+        let twins = Twins::new(
+            "sent-again",
+            &[
+                ("url", FieldKind::Url, "one"),
+                ("website-2", FieldKind::Url, "two"),
+            ],
+        );
+        let session = &twins.scratch.session;
+        let send = || {
+            let rows = twins.rows.iter().zip(["mine", "two-mine"]);
+            let rows = rows.map(|(row, value)| {
+                let mut typed = field(&row.name, &row.kind, Some(value));
+                typed.origin = row.origin.clone();
+                typed
+            });
+            let shown = twins.opened.fields.iter().map(|field| OpenedField {
+                id: field.id.clone(),
+                name: field.name.clone(),
+            });
+            let input = ItemInput {
+                handle: Some(twins.handle),
+                vault: session.snapshot().unwrap().vaults[0].id.clone(),
+                kind: "login".to_owned(),
+                title: "Example Travel".to_owned(),
+                fields: rows.chain([add("website-3", "url", "three")]).collect(),
+                opened: Some(Opened {
+                    title: "Example Travel".to_owned(),
+                    fields: shown.collect(),
+                }),
+            };
+            session.save_item(&input).unwrap();
+            let mut stored = contents(session, twins.handle);
+            stored.sort();
+            stored
+        };
+        let first = send();
+        let sites = [
+            ("url", "mine"),
+            ("website-2", "two-mine"),
+            ("website-3", "three"),
+        ];
+        assert_eq!(
+            first,
+            sites.map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+        assert_eq!(send(), first);
+        assert_eq!(send(), first);
     }
 
     #[test]
