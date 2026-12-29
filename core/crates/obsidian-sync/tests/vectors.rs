@@ -1959,11 +1959,13 @@ fn render_api() -> Value {
             "type": "synced_devices_response",
             "fields": {
                 "v": 1,
-                "devices": [hex::encode([0xc8u8; 16]), hex::encode([0xc9u8; 16])],
+                "synced": [hex::encode([0xc8u8; 16]), hex::encode([0xc9u8; 16])],
+                "unsynced": [hex::encode([0xcau8; 16])],
             },
             "cbor_hex": hex::encode(
                 obsidian_sync::SyncedDevicesResponse {
-                    devices: vec![DeviceId([0xc8; 16]), DeviceId([0xc9; 16])],
+                    synced: vec![DeviceId([0xc8; 16]), DeviceId([0xc9; 16])],
+                    unsynced: vec![DeviceId([0xca; 16])],
                 }
                 .to_cbor()
             ),

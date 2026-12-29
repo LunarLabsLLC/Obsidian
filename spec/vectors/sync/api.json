@@ -547,11 +547,14 @@
       "type": "recovery_confirmation_response"
     },
     {
-      "cbor_hex": "a261760167646576696365738250c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c850c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9",
+      "cbor_hex": "a36176016673796e6365648250c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c850c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c968756e73796e6365648150cacacacacacacacacacacacacacacaca",
       "fields": {
-        "devices": [
+        "synced": [
           "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
           "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
+        ],
+        "unsynced": [
+          "cacacacacacacacacacacacacacacaca"
         ],
         "v": 1
       },

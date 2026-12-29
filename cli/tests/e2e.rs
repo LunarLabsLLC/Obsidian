@@ -6775,12 +6775,13 @@ fn device_list_tells_syncs_apart(server: &Server) {
         let (device, sync) = all.find(|(device, _)| device["device"] == id).unwrap();
         (device["joined"].clone(), device["synced"].clone(), sync)
     };
-    let told_as =
-        |joined: &str, synced: bool, text: &str| (joined.into(), synced.into(), text.to_owned());
-    assert_eq!(told(&paired), told_as("pairing", false, NONE));
+    let told_as = |joined: &str, synced: Option<bool>, text: &str| {
+        (joined.into(), synced.into(), text.to_owned())
+    };
+    assert_eq!(told(&paired), told_as("pairing", Some(false), NONE));
     finished.with_password(&["sync"], "");
-    assert_eq!(told(&paired), told_as("pairing", true, RECORDED));
-    assert_eq!(told(&unfinished), told_as("pairing", false, NONE));
+    assert_eq!(told(&paired), told_as("pairing", Some(true), RECORDED));
+    assert_eq!(told(&unfinished), told_as("pairing", Some(false), NONE));
     a.with_password(&["sync"], "");
     let own = told(&device_id(&a));
     assert_eq!(own, (serde_json::Value::Null, true.into(), String::new()));
@@ -6788,7 +6789,7 @@ fn device_list_tells_syncs_apart(server: &Server) {
     let by_password = device_id(&by_password);
     assert_eq!(
         told(&by_password),
-        told_as("password-credential", true, RECORDED)
+        told_as("password-credential", Some(true), RECORDED)
     );
     let known = [paired, unfinished, by_password, device_id(&a)];
     let rest: Vec<_> = syncs(&a)
@@ -6796,7 +6797,7 @@ fn device_list_tells_syncs_apart(server: &Server) {
         .filter(|(device, _)| known.iter().all(|id| device["device"] != id.as_str()))
         .map(|(device, sync)| (device["joined"].clone(), device["synced"].clone(), sync))
         .collect();
-    assert_eq!(rest, [told_as("password-credential", false, "")]);
+    assert_eq!(rest, [told_as("password-credential", None, "sync unknown")]);
 }
 
 #[test]
@@ -6845,6 +6846,34 @@ fn the_device_list_works_with_an_older_server_or_without_one_on_postgres() {
     {
         device_list_without_an_answer(Some(url));
     }
+}
+
+#[test]
+fn a_silent_server_holds_the_device_list_for_three_seconds_and_no_thread_after_it() {
+    let server = Server::start(None);
+    let (a, _, _, _) = linked_pair(&server);
+    let listen = server.listen.clone();
+    drop(server);
+    let _silent = TcpListener::bind(listen).unwrap();
+    a.with_password(&["unlock"], "");
+    let socket = std::os::unix::net::UnixStream::connect(a.runtime.join("obsidian/agent.sock"));
+    let agent = rustix::net::sockopt::socket_peercred(socket.unwrap()).unwrap();
+    let agent = agent.pid.as_raw_nonzero();
+    let threads = || {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::fs::read_dir(format!("/proc/{agent}/task"))
+            .unwrap()
+            .count()
+    };
+    let before = threads();
+    for _ in 0..2 {
+        let started = std::time::Instant::now();
+        let listed = shown(&a.run(&["device", "list"], ""));
+        let taken = started.elapsed().as_secs_f32();
+        assert!(listed.contains(", sync unknown\n"), "{listed}");
+        assert!((2.9..8.0).contains(&taken), "{taken}");
+    }
+    assert_eq!(threads(), before);
 }
 
 fn linked_device_lifecycle(server: &Server) {

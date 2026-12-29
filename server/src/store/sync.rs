@@ -1,6 +1,6 @@
 use obsidian_account::AccountId;
 use obsidian_crypto::VerifyingKey;
-use obsidian_sync::{WireRecord, WireRecordState};
+use obsidian_sync::{SyncedDevicesResponse, WireRecord, WireRecordState};
 use obsidian_vault::relay::{RelayDevice, RelayLeaf, RelayRegistry, commit_counters};
 use obsidian_vault::{DeviceId, ItemId, VaultId};
 use obsidian_vault::{MAX_REGISTRY_BYTES, MAX_REGISTRY_ENTRIES};
@@ -264,7 +264,7 @@ async fn upsert_device<'e>(
     device: &RelayDevice,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO sync_devices (account_id, device_id, signing_key, active) VALUES ($1, $2, $3, $4) \
+        "INSERT INTO sync_devices (account_id, device_id, signing_key, active, first_sync_tracked) VALUES ($1, $2, $3, $4, 1) \
          ON CONFLICT (account_id, device_id) DO UPDATE SET active = excluded.active",
     )
     .bind(account.to_vec())
@@ -347,15 +347,27 @@ pub async fn record_first_sync<'e>(
 pub async fn synced_devices<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
-) -> Result<Vec<[u8; 16]>, sqlx::Error> {
-    let rows: Vec<Vec<u8>> = sqlx::query_scalar(
-        "SELECT device_id FROM sync_devices \
-         WHERE account_id = $1 AND first_synced_at IS NOT NULL ORDER BY device_id",
+) -> Result<SyncedDevicesResponse, sqlx::Error> {
+    let rows: Vec<(Vec<u8>, Option<i64>)> = sqlx::query_as(
+        "SELECT device_id, first_synced_at FROM sync_devices \
+         WHERE account_id = $1 AND (first_synced_at IS NOT NULL OR first_sync_tracked = 1) \
+         ORDER BY device_id",
     )
     .bind(account.to_vec())
     .fetch_all(db)
     .await?;
-    rows.iter().map(|id| array(id)).collect()
+    let mut devices = SyncedDevicesResponse {
+        synced: Vec::new(),
+        unsynced: Vec::new(),
+    };
+    for (id, first_synced_at) in rows {
+        let listed = match first_synced_at {
+            Some(_) => &mut devices.synced,
+            None => &mut devices.unsynced,
+        };
+        listed.push(DeviceId(array(&id)?));
+    }
+    Ok(devices)
 }
 
 pub struct StoredHead {

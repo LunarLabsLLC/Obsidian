@@ -1154,7 +1154,11 @@ def rebuild_api_message(kind, fields):
     if kind == "recovery_confirmation_response":
         return encode({"v": fields["v"], "proof": fields["proof"]})
     if kind == "synced_devices_response":
-        return encode({"v": fields["v"], "devices": [unhex(device) for device in fields["devices"]]})
+        return encode({
+            "v": fields["v"],
+            "synced": [unhex(device) for device in fields["synced"]],
+            "unsynced": [unhex(device) for device in fields["unsynced"]],
+        })
     if kind == "recovery_release":
         obj = {
             "v": fields["v"],
