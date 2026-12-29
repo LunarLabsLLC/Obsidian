@@ -6929,6 +6929,18 @@ fn revoke_interrupted_approval(server: &Server) {
         .unwrap();
     assert!(left["revoked"].is_null());
     let id = left["device"].as_str().unwrap();
+    a.with_password(&["vault", "create", "Between"], "");
+    let again = a.run(
+        &["--password-stdin", "device", "approve", &pairing.request],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!again.status.success());
+    let again = shown(&again);
+    assert!(
+        again.contains("can no longer be finished")
+            && again.contains(&format!("obsidian device revoke {id}")),
+        "{again}"
+    );
     revoke(&a, id, kit["recovery_key"].as_str().unwrap());
     a.with_password(&["sync"], "");
     let revoked = devices(&a)

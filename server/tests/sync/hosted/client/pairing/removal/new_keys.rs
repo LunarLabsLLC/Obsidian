@@ -55,3 +55,34 @@ fn new_keys_before_the_code_is_read_start_again() {
         assert_eq!(place.active(), before);
     });
 }
+
+#[test]
+fn an_unfinished_approval_is_named_after_the_account_moved_on() {
+    everywhere(|place| {
+        let (_, other) = place.paired();
+        for new_keys in [false, true] {
+            let (offer, scan, code) = place.matched();
+            assert_eq!(
+                place.confirm_over(&scan, &code, place.no_mailbox()),
+                Err(ObsidianError::PairingIncomplete)
+            );
+            if new_keys {
+                place.remove(&place.phone, &other).unwrap();
+            } else {
+                let wire = place.wire.clone();
+                let store = &place.phone.store;
+                store
+                    .create_vault("Between".to_owned(), Some(wire))
+                    .unwrap();
+            }
+            let again = place.scan(&offer).unwrap();
+            assert_eq!(
+                place.confirm(&again, &code),
+                Err(ObsidianError::PairingIncomplete)
+            );
+            let device = scan.device_id();
+            assert!(place.is_active(&device));
+            assert_eq!(again.cancel(), Ok(Some(device)));
+        }
+    });
+}

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use obsidian_sync::session::{Session, SessionError};
 use obsidian_sync::{PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError};
-use obsidian_vault::{AccountCredential, DeviceId, SignInReplaced, Unlock, VaultStore};
+use obsidian_vault::{AccountCredential, DeviceId, SignInReplaced, Unlock, VaultError, VaultStore};
 use serde_json::{Value, json};
 
 use super::init::read_secret_key;
@@ -242,6 +242,13 @@ pub fn approve(
         SessionError::Sync(SyncError::Expired) if store.active_devices().contains(&device) => {
             CliError::Invalid(format!(
                 "the pairing request expired; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
+            ))
+        }
+        SessionError::Sync(SyncError::Vault(VaultError::NotFound))
+            if store.active_devices().contains(&device) =>
+        {
+            CliError::Invalid(format!(
+                "this pairing can no longer be finished; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
             ))
         }
         error => failed(session, error),
