@@ -15,6 +15,7 @@ import gg.scala.obsidian.ffi.Credential
 import gg.scala.obsidian.ffi.DeviceKey
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.ObsidianStore
+import gg.scala.obsidian.ffi.SyncNowOutcome
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -132,6 +133,39 @@ class LinkedDevicesTest {
     }
 
     @Test
+    fun deviceUnlockIsTurnedOnAndOffEvenWhenTheDownloadAfterItFails() {
+        for (fault in listOf(null, "lose-download")) {
+            openPhone()
+            withKeyPrompt { screenLock ->
+                fault?.let(relay::command)
+                screenLock.confirm { session.enrolDeviceKey(PASSWORD.toByteArray()) }
+                assertTrue(session.deviceKeyEnrolled())
+                session.lock()
+                screenLock.confirm { session.unlockWithDeviceKey() }
+            }
+            assertEquals(SyncNowOutcome.Synced, session.syncNow())
+            fault?.let(relay::command)
+            session.removeDeviceKey(PASSWORD.toByteArray())
+            assertNull(session.deviceProtection())
+            assertFalse(VaultKey(ALIAS).exists())
+            assertEquals(SyncNowOutcome.Synced, session.syncNow())
+        }
+    }
+
+    @Test
+    fun aRefusedDeviceKeyIsNotKeptForTheLostOne() {
+        openPhone { loseTheDeviceKey(during = "lose-reply") }
+        assertTrue(session.deviceKeyLost())
+        withKeyPrompt { screenLock ->
+            assertThrows(ObsidianException::class.java) {
+                screenLock.confirm { session.enrolDeviceKey(PASSWORD.toByteArray()) }
+            }
+            assertFalse(VaultKey(ALIAS).exists())
+            assertFalse(session.deviceKeyEnrolled())
+        }
+    }
+
+    @Test
     fun aPhoneThatWasRemovedIsNotToldToCheckItsConnection() {
         openPhone()
         relay.command("remove ${shown().active.single { it.thisDevice }.deviceId}")
@@ -147,30 +181,38 @@ class LinkedDevicesTest {
         relay.command("lose-request")
         remove(laptop())
         onMain { model.lock() }
-        onMain {
-            model.useRecoveryKey()
-            model.recoveryKey(recoveryKey)
-            model.unlockWithRecoveryKey()
-        }
+        onMain { unlockWithRecoveryKey(recoveryKey) }
         onMain { model.skipNewPassword() }
         assertEquals(Route.LIST to null, model.ui.value.run { route to error })
         onMain { model.openSettings() }
         assertFalse(model.ui.value.devicesOffered)
     }
 
-    private fun loseTheDeviceKey() {
-        val screenLock = ScreenLock()
-        val store = ObsidianStore(File(directory, VAULT).path)
+    private fun loseTheDeviceKey(during: String? = null) = withKeyPrompt { screenLock ->
         val password = Credential.Password(PASSWORD.toByteArray())
         val key = VaultKey(ALIAS, KeyPrompt)
+        val wrapping = DeviceKey.Wrapping(key)
+        ObsidianStore(File(directory, VAULT).path).use { store ->
+            key.create()
+            store.unlock(password)
+            screenLock.confirm { store.enrolDevice(wrapping, password, relay) }
+            if (during == null) return@use
+            relay.command(during)
+            assertThrows(ObsidianException.SyncTransport::class.java) {
+                screenLock.confirm {
+                    store.revokeDevice(laptop(), password, wrapping, PASSWORD.toByteArray(), null, relay, null)
+                }
+            }
+        }
+    }
+
+    private fun withKeyPrompt(step: (ScreenLock) -> Unit) {
+        val screenLock = ScreenLock()
         ActivityScenario.launch<ObsidianActivity>(obsidianActivityIntent()).use {
             screenLock.set()
             try {
-                key.create()
-                store.unlock(password)
-                screenLock.confirm { store.enrolDevice(DeviceKey.Wrapping(key), password, relay) }
+                step(screenLock)
             } finally {
-                store.close()
                 screenLock.remove()
             }
         }
@@ -188,20 +230,30 @@ class LinkedDevicesTest {
         assertEquals(DevicesStep.LIST, shown().step)
     }
 
-    private fun open() {
+    private fun open(unlock: () -> Unit = ::unlockWithPassword) {
         session = VaultSession(
             path = File(directory, VAULT).path,
             keyAlias = ALIAS,
+            accepts = { true },
             transport = relay,
+            authorize = KeyPrompt,
         )
         onMain {
             model = VaultViewModel(session, { false }, { _, _ -> })
             model.start()
         }
-        onMain {
-            model.password(PASSWORD)
-            model.unlockWithPassword()
-        }
+        onMain(unlock)
+    }
+
+    private fun unlockWithPassword() {
+        model.password(PASSWORD)
+        model.unlockWithPassword()
+    }
+
+    private fun unlockWithRecoveryKey(recoveryKey: String) {
+        model.useRecoveryKey()
+        model.recoveryKey(recoveryKey)
+        model.unlockWithRecoveryKey()
     }
 
     private fun close() {
@@ -209,9 +261,9 @@ class LinkedDevicesTest {
         instrumentation.runOnMainSync(model::onCleared)
     }
 
-    private fun restart() {
+    private fun restart(unlock: () -> Unit = ::unlockWithPassword) {
         instrumentation.runOnMainSync(model::onCleared)
-        open()
+        open(unlock)
     }
 
     private fun remove(deviceId: String) = onMain {

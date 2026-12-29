@@ -11,6 +11,7 @@ const VAULT: &str = "linked.sqlite";
 struct Account {
     directory: TempDir,
     relay: Arc<Relay>,
+    transport: Arc<dyn SyncTransport>,
     other: Arc<ObsidianStore>,
     laptop: String,
     recovery_key: String,
@@ -29,6 +30,7 @@ impl Account {
         drop(phone);
         Self {
             directory,
+            transport: relay.transport(),
             relay,
             other,
             laptop,
@@ -53,6 +55,7 @@ impl Account {
             ("recovery-key", _) => return self.recovery_key.clone().into_bytes(),
             ("lose-request", _) => self.relay.fail(Fault::Before, "/v1/epochs"),
             ("lose-reply", _) => self.relay.fail(Fault::After, "/v1/epochs"),
+            ("lose-download", _) => self.transport = losing_a_download(&self.relay),
             ("replace-key", _) => {
                 self.other_synced()
                     .replace_synced_recovery_key(
@@ -107,7 +110,7 @@ fn serve(account: &mut Account, stream: &mut TcpStream) -> io::Result<()> {
                 ticket: None,
                 json: false,
             };
-            match account.relay.send(request) {
+            match account.transport.send(request) {
                 Ok(response) => (response.status, response.body),
                 Err(_) => (0, Vec::new()),
             }

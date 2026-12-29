@@ -119,17 +119,25 @@ class VaultSession(
         )
     }
 
-    override fun enrolDeviceKey(password: ByteArray) = try {
-        key.create()
-        if (!accepts(key.protectionLevel())) throw UnacceptedProtection()
-        store.enrolDevice(DeviceKey.Wrapping(key), Credential.Password(password), null)
-    } catch (refused: Exception) {
-        key.discard()
-        throw refused
+    override fun enrolDeviceKey(password: ByteArray) {
+        val replacing = deviceSlot()
+        try {
+            key.create()
+            if (!accepts(key.protectionLevel())) throw UnacceptedProtection()
+            store.enrolDevice(DeviceKey.Wrapping(key), Credential.Password(password), transport)
+        } catch (refused: Exception) {
+            if (!replacing && deviceSlot()) return
+            key.discard()
+            throw refused
+        }
     }
 
     override fun removeDeviceKey(password: ByteArray) {
-        store.removeDevice(Credential.Password(password), null)
+        try {
+            store.removeDevice(Credential.Password(password), transport)
+        } catch (refused: ObsidianException) {
+            if (deviceSlot()) throw refused
+        }
         key.discard()
     }
 
