@@ -154,6 +154,7 @@ export function installFakeBackend(options: FakeOptions) {
     : null;
   let stuckSignOuts = options.stuckSignOuts ?? 0;
   let next = 1;
+  let nextField = 0;
   for (const seed of options.items ?? []) {
     items.push({
       ...seed,
@@ -257,6 +258,11 @@ export function installFakeBackend(options: FakeOptions) {
   };
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
+  const fieldIds = new WeakMap<Field, string>();
+  const fieldId = (field: Field) => {
+    if (!fieldIds.has(field)) fieldIds.set(field, `field-${++nextField}`);
+    return fieldIds.get(field) as string;
+  };
   const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
   const audited = () => items.filter(item => !item.trashed && passwordOf(item));
   const isDismissed = (item: Item, check: string) =>
@@ -686,6 +692,7 @@ export function installFakeBackend(options: FakeOptions) {
         versions: item.versions,
         otpAccount: item.trashed ? null : (item.otpAccount ?? null),
         fields: item.fields.map(field => ({
+          id: fieldId(field),
           name: field.name,
           kind: field.kind,
           concealed: concealed.has(field.kind),
@@ -850,7 +857,9 @@ export function installFakeBackend(options: FakeOptions) {
       );
       return null;
     },
-    reveal: args => find(args.handle)?.fields.find(field => field.name === args.field)?.value ?? fail('failed'),
+    reveal: args =>
+      find(args.handle)?.fields.find(field => [field.name, fieldId(field)].includes(String(args.field)))?.value ??
+      fail('failed'),
     copy_field: () => 30,
     copy_text: () => 30,
     totp: () => ({ code: '123456', remaining: 20, period: 30 }),
@@ -876,21 +885,19 @@ export function installFakeBackend(options: FakeOptions) {
         vault: string;
         kind: string;
         title: string;
-        fields: { name: string; kind: string; value: string | null; previousName?: string | null }[];
-        opened?: { title: string; fields: string[] } | null;
+        fields: { name: string; kind: string; value: string | null; origin?: string; added?: boolean }[];
+        opened?: { title: string; fields: { id: string; name: string }[] } | null;
       };
       const previous = input.handle === null ? undefined : find(input.handle);
       const fields = input.fields
         .map(field => ({
           name: field.name,
           kind: field.kind,
-          value:
-            field.value ?? previous?.fields.find(old => old.name === (field.previousName ?? field.name))?.value ?? ''
+          value: field.value ?? previous?.fields.find(old => fieldId(old) === field.origin)?.value ?? ''
         }))
         .filter(field => field.value !== '');
-      const named = new Set(input.fields.flatMap(field => [field.name, field.previousName ?? field.name]));
       for (const old of previous?.fields ?? []) {
-        if (input.opened && !named.has(old.name) && !input.opened.fields.includes(old.name)) fields.push(old);
+        if (input.opened && !input.opened.fields.some(field => field.id === fieldId(old))) fields.push(old);
       }
       if (previous) {
         Object.assign(previous, {
