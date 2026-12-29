@@ -806,10 +806,21 @@ final class AppModel: ObservableObject {
         failure = nil
         let era = generation
         let selection = detailRequest
-        let revision = editorRevision
         defer {
             if era == generation { savingLogin = false }
         }
+        var revision: Int
+        var written: Bool
+        repeat {
+            guard let latest = editing, latest.id == draft.id else { return }
+            revision = editorRevision
+            written = await write(latest, era: era, selection: selection)
+        } while !written && revision != editorRevision
+    }
+
+    private func write(_ draft: LoginDraft, era: Int, selection: Int) async -> Bool {
+        let revision = editorRevision
+        var written = false
         await work(era, finishWhenStale: true) { [session] in
             let input = LoginInput(
                 vaultId: draft.vaultId,
@@ -822,12 +833,15 @@ final class AppModel: ObservableObject {
             )
             return try session.saveLogin(input)
         } then: { [weak self] itemId in
+            written = true
             guard let self else { return }
             let closesEditor = revision == editorRevision && !Task.isCancelled
             if closesEditor {
                 editing = nil
-            } else if draft.itemId == nil, editing?.id == draft.id, editing?.itemId == nil {
-                editing?.itemId = itemId
+            } else if editing?.id == draft.id {
+                savedDraft = draft
+                savedDraft?.itemId = itemId
+                if editing?.itemId == nil { editing?.itemId = itemId }
             }
             let closedRevision = editorRevision
             await refresh()
@@ -841,6 +855,7 @@ final class AppModel: ObservableObject {
         } whileCurrent: {
             self.editorRevision == revision && !Task.isCancelled
         }
+        return written
     }
 
     var renamableVault: VaultView? { vaults.first { $0.id == selectedVaultId && !$0.organisation } }

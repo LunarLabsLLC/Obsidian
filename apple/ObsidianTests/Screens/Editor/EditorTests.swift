@@ -116,6 +116,42 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    func testTypingBackToTheOldTextWhileItIsReplacedStaysUnsaved() async throws {
+        let fake = FakeVault(created: true)
+        let (model, _) = try await editing(fake)
+        let opened = try XCTUnwrap(model.editing)
+        model.editing?.title = "Updated mail"
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing?.title = opened.title }
+            }
+        }
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertTrue(model.items.contains { $0.title == "Updated mail" })
+        XCTAssertEqual(model.editing, opened)
+        XCTAssertTrue(model.draftChanged)
+    }
+
+    func testARefusedSaveIsReportedEvenWhileTyping() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        model.editing?.title = "Updated mail"
+        fake.trashed = [itemId]
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing?.title = "Newer mail" }
+            }
+        }
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+        XCTAssertEqual(model.editing?.title, "Newer mail")
+        XCTAssertFalse(model.savingLogin)
+    }
+
     func testShowingTheSavedPasswordIsNotAnEdit() async throws {
         let fake = FakeVault(created: true)
         let (model, itemId) = try await editing(fake)

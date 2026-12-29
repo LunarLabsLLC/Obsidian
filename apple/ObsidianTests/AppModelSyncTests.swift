@@ -352,7 +352,7 @@ final class AppModelSyncTests: XCTestCase {
         XCTAssertTrue(model.items.isEmpty)
     }
 
-    func testQueuedSaveLeavesNewerAndReplacementDraftsIntact() async throws {
+    func testQueuedSaveWritesTheNewerTextAndLeavesAReplacementDraftIntact() async throws {
         for replace in [false, true] {
             let vault = linkedVault()
             let model = await opened(vault)
@@ -377,10 +377,73 @@ final class AppModelSyncTests: XCTestCase {
             await save.value
 
             XCTAssertEqual(blocked, .completed)
-            XCTAssertEqual(model.editing, remaining)
-            XCTAssertTrue(model.items.isEmpty)
-            XCTAssertNil(model.toast)
+            XCTAssertFalse(model.savingLogin)
+            if replace {
+                XCTAssertEqual(model.editing, remaining)
+                XCTAssertTrue(model.items.isEmpty)
+                XCTAssertNil(model.toast)
+            } else {
+                XCTAssertNil(model.editing)
+                XCTAssertEqual(model.items.map(\.title), ["Newer edit"])
+                XCTAssertEqual(model.toast?.text, "Newer edit saved.")
+            }
         }
+    }
+
+    func testAnEditTypedOnDuringASyncIsSavedAsItIsOnceTheSyncEnds() async throws {
+        let titles = [("Newer edit", "Newer edit saved."), (" ", "Give this item a title before you save it.")]
+        for (title, message) in titles {
+            let vault = linkedVault()
+            vault.seed(["Stored"])
+            let model = await opened(vault)
+            await model.open(try XCTUnwrap(model.items.first))
+            model.editSelected()
+            model.editing?.title = "Submitted"
+            let submitted = try XCTUnwrap(model.editing)
+            let saveBlocked = expectation(description: "Store was busy on save")
+            vault.onSaveBusy = { saveBlocked.fulfill() }
+            let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+            let save = Task { await model.save(submitted) }
+            let blocked = await XCTWaiter.fulfillment(of: [saveBlocked], timeout: 5)
+            model.editing?.title = title
+            model.editing?.passwordField = "typed password"
+            let newer = model.editing
+            resume.signal()
+            await sync.value
+            await save.value
+
+            XCTAssertEqual(blocked, .completed)
+            XCTAssertEqual(model.toast?.text, message)
+            XCTAssertFalse(model.savingLogin)
+            let saved = title == "Newer edit"
+            XCTAssertEqual(model.editing, saved ? nil : newer)
+            XCTAssertEqual(model.items.map(\.title), [saved ? title : "Stored"])
+            let itemId = try XCTUnwrap(model.items.first?.itemId)
+            XCTAssertEqual(vault.savedPassword(itemId), saved ? "typed password" : "secret of Stored")
+        }
+    }
+
+    func testClosingTheEditorDropsAQueuedSave() async throws {
+        let vault = linkedVault()
+        let model = await opened(vault)
+        model.newLogin()
+        model.editing?.title = "Submitted"
+        let submitted = try XCTUnwrap(model.editing)
+        let saveBlocked = expectation(description: "Store was busy on save")
+        vault.onSaveBusy = { saveBlocked.fulfill() }
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        let save = Task { await model.save(submitted) }
+        let blocked = await XCTWaiter.fulfillment(of: [saveBlocked], timeout: 5)
+        model.discardDraft(for: EditorDeparture(vault: nil, proceed: nil))
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(blocked, .completed)
+        XCTAssertNil(model.editing)
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertNil(model.toast)
+        XCTAssertFalse(model.savingLogin)
     }
 
     func testNewerDraftUsesTheItemIDFromAnAlreadyStartedCreate() async throws {
@@ -418,6 +481,7 @@ final class AppModelSyncTests: XCTestCase {
         XCTAssertEqual(model.items.first?.vaultId, work.id)
         newer.itemId = savedID
         XCTAssertEqual(model.editing, newer)
+        XCTAssertTrue(model.draftChanged)
         XCTAssertNil(model.toast)
 
         let revised = try XCTUnwrap(model.editing)
