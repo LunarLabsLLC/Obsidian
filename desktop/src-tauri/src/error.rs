@@ -48,6 +48,9 @@ impl From<VaultError> for AppError {
             VaultError::Crypto(_) => Self::WrongPassword,
             VaultError::VaultLimit => Self::VaultLimit,
             VaultError::PreviewOutdated => Self::RestoreOutdated,
+            VaultError::NotFound => {
+                Self::Failed("Obsidian could not finish that. Try again.".to_owned())
+            }
             other => Self::Failed(other.to_string()),
         }
     }

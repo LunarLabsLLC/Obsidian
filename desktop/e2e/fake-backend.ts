@@ -879,6 +879,9 @@ export function installFakeBackend(options: FakeOptions) {
         fields: { name: string; kind: string; value: string | null; previousName?: string | null }[];
         opened?: { title: string; fields: string[] } | null;
       };
+      if (!vaults.some(vault => vault.id === input.vault)) {
+        return fail('failed', 'Obsidian could not finish that. Try again.');
+      }
       const previous = input.handle === null ? undefined : find(input.handle);
       const fields = input.fields
         .map(field => ({
@@ -960,6 +963,11 @@ export function installFakeBackend(options: FakeOptions) {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
     __fakeCalls: calls,
     __fakeEmit: emit,
+    __fakeDropVault: (id: string) =>
+      vaults.splice(
+        vaults.findIndex(vault => vault.id === id),
+        1
+      ),
     print: () => calls.push({ cmd: 'window.print', args: {} })
   });
 }
