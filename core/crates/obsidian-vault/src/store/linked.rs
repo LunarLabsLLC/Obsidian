@@ -350,6 +350,7 @@ impl VaultStore {
     }
 
     pub fn hold_identity_key(&mut self, credential: &ProvenCredential<'_>) {
+        self.held_identity_key = None;
         if let Some((opened, state)) = &credential.proof
             && let Some(key) = &opened.password_identity
         {
@@ -393,12 +394,12 @@ impl VaultStore {
         if !self.can_finish_identity_rotation()? {
             return Ok(false);
         }
-        let Some(held) = self.held_identity_key.take() else {
+        let Some(key) = self.held_identity_key.as_ref().map(|held| held.key.clone()) else {
             return Ok(false);
         };
         let seals = Seals {
             device: None,
-            password: Some(&held.key),
+            password: Some(&key),
         };
         self.with_landed_identity(|store| {
             store.reseal(seals, Via::PasswordCredential, true, Vec::new())
@@ -523,5 +524,100 @@ mod tests {
         );
         let wrong = SymmetricKey::from_bytes([0x84; KEY_LEN]);
         assert!(open_pending_identity(&wrong, ACCOUNT, STORE, &sealed()).is_err());
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod held_key_tests {
+    use super::*;
+    use crate::store::tests::{FixedKey, fixture};
+
+    const PASSWORD: &[u8] = b"correct horse battery";
+    const NEXT_PASSWORD: &[u8] = b"another long master password";
+
+    fn store_at(path: &std::path::Path) -> VaultStore {
+        let protection = Protection::Password(PASSWORD, Argon2Profile::Constrained);
+        VaultStore::create(path, protection).unwrap()
+    }
+
+    fn hold(store: &mut VaultStore, password: &[u8]) {
+        let proven = store.prove(Unlock::Password(password)).unwrap();
+        store.hold_identity_key(&proven);
+    }
+
+    fn leave_open(store: &mut VaultStore) {
+        let mut registry = store.registry.clone();
+        let (fresh, changes) = store
+            .fresh_identity(&mut registry, Via::PasswordCredential)
+            .unwrap();
+        let entries: Vec<_> = changes
+            .into_iter()
+            .filter_map(|change| match change {
+                Change::Registry(entry) => Some(entry),
+                _ => None,
+            })
+            .collect();
+        let sealed = seal_pending_identity(
+            &store.user_key,
+            store.registry.account(),
+            store.store,
+            &fresh.unwrap(),
+            &entries,
+            Nonce::generate().unwrap(),
+        )
+        .unwrap();
+        store
+            .apply(vec![Change::Slot(PENDING_IDENTITY_SLOT, sealed)])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_key_held_under_an_old_password_never_finishes_a_change() {
+        let fixture = fixture();
+        let mut store = store_at(&fixture.path);
+        let old = store.prove(Unlock::Password(PASSWORD)).unwrap();
+        store
+            .set_master_password(NEXT_PASSWORD, Argon2Profile::Constrained, None)
+            .unwrap();
+        store.hold_identity_key(&old);
+        leave_open(&mut store);
+        assert_eq!(store.finish_identity_rotation(), Ok(false));
+
+        hold(&mut store, NEXT_PASSWORD);
+        assert_eq!(store.finish_identity_rotation(), Ok(true));
+        drop(store);
+        let store = VaultStore::unlock(&fixture.path, Unlock::Password(NEXT_PASSWORD)).unwrap();
+        assert!(!store.needs_device_enrolment());
+    }
+
+    #[test]
+    fn a_held_key_is_dropped_when_an_identity_is_installed() {
+        let fixture = fixture();
+        let mut store = store_at(&fixture.path);
+        hold(&mut store, PASSWORD);
+        assert!(store.held_identity_key.is_some());
+        store
+            .set_device_key(&FixedKey::fixed(), Some(Unlock::Password(PASSWORD)))
+            .unwrap();
+        assert!(store.held_identity_key.is_none());
+    }
+
+    #[test]
+    fn a_change_that_could_not_be_written_is_finished_later() {
+        let fixture = fixture();
+        let mut store = store_at(&fixture.path);
+        hold(&mut store, PASSWORD);
+        leave_open(&mut store);
+        let read_only = |store: &VaultStore, on: bool| {
+            store
+                .connection
+                .pragma_update(None, "query_only", on)
+                .unwrap();
+        };
+        read_only(&store, true);
+        assert!(store.finish_identity_rotation().is_err());
+        read_only(&store, false);
+        assert_eq!(store.finish_identity_rotation(), Ok(true));
+        assert!(store.held_identity_key.is_none());
     }
 }

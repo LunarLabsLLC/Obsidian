@@ -4072,6 +4072,50 @@ fn a_master_password_change_without_an_answer_keeps_the_old_password_and_sync() 
 }
 
 #[test]
+fn a_failed_turn_off_never_decides_a_later_change() {
+    for enrols in [false, true] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let (store, _) = linked_store(&directory, &relay, master_protection());
+        store
+            .enrol_device(
+                wrapping(&key),
+                Some(password_credential()),
+                Some(relay.transport()),
+            )
+            .unwrap();
+        assert_eq!(
+            store.remove_device(password_credential(), None),
+            Err(ObsidianError::SyncRequired)
+        );
+        relay.fail(Fault::After, "/v1/registry");
+        let changed = if enrols {
+            let next = TestKey::new(Ok(ProtectionLevel::Tee));
+            store.enrol_device(wrapping(&next), Some(device(&key)), Some(relay.transport()))
+        } else {
+            store.set_master_password(
+                device(&key),
+                b"another long master password".to_vec().into(),
+                PasswordProfile::Constrained,
+                false,
+                None,
+                None,
+                Some(relay.transport()),
+            )
+        };
+        assert_eq!(changed, Err(ObsidianError::SyncTransport));
+        assert_eq!(
+            store.sync_now(relay.transport()),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+        assert!(store.unlock_methods().unwrap().device_key);
+        store.lock();
+        store.unlock(device(&key)).unwrap();
+    }
+}
+
+#[test]
 fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhere() {
     let directory = TempDir::new();
     let relay = Relay::new();
