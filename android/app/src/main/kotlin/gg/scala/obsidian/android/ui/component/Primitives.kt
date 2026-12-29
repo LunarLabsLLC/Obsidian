@@ -155,6 +155,7 @@ fun PrimaryButton(
     @DrawableRes icon: Int = R.drawable.ic_key_enter,
     description: String? = null,
     done: Boolean = false,
+    muted: Boolean = false,
 ) {
     if (danger) {
         DangerButton(value, onClick, modifier, enabled)
@@ -166,7 +167,7 @@ fun PrimaryButton(
     val focused by interaction.collectIsFocusedAsState()
     val scale by animateFloatAsState(if (pressed) PRESSED_SCALE else 1f, tween(PRESS_MILLIS), label = "key")
     val shape = RoundedCornerShape(Radius.key)
-    val live = enabled || busy
+    val live = (enabled || busy) && !muted
     Row(
         modifier = modifier
             .graphicsLayer {

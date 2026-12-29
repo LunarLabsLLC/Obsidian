@@ -67,7 +67,7 @@ private fun host(website: String): String = website
 @Composable
 internal fun EditorPage(
     title: String,
-    back: String,
+    back: String?,
     onBack: () -> Unit,
     wide: Boolean,
     form: Boolean = false,

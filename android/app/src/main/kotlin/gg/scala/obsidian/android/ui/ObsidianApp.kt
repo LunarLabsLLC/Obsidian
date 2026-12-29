@@ -78,6 +78,8 @@ import gg.scala.obsidian.android.ui.screen.SettingsScreen
 import gg.scala.obsidian.android.ui.screen.UnlockScreen
 import gg.scala.obsidian.android.ui.screen.VaultListScreen
 import gg.scala.obsidian.android.ui.screen.actionBarHeight
+import gg.scala.obsidian.android.ui.screen.devices.DevicesActions
+import gg.scala.obsidian.android.ui.screen.devices.DevicesScreen
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
@@ -170,6 +172,7 @@ class VaultActions(
     val chooseVaultIcon: (VaultIcon) -> Unit = {},
     val saveName: () -> Unit = {},
     val leaveName: () -> Unit = {},
+    val devices: DevicesActions = DevicesActions(),
 )
 
 @Composable
@@ -246,7 +249,7 @@ private fun VaultContent(
 ) {
     val unlocked = when (state.route) {
         Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK,
-        Route.BACKUP, Route.RESTORE, Route.NAME -> true
+        Route.BACKUP, Route.RESTORE, Route.NAME, Route.DEVICES -> true
         else -> false
     }
     val listState = key(unlocked, state.selectedVaultId) { rememberLazyListState() }
@@ -325,6 +328,7 @@ private fun VaultContent(
                         onBackup = actions.openBackup,
                         onRestore = actions.openRestore,
                         onName = actions.changeAccountName,
+                        onDevices = actions.devices.open,
                         returnedFrom = settingsCaller,
                         onSync = actions.syncNow,
                         maintenanceToAnnounce = maintenanceToAnnounce,
@@ -344,6 +348,20 @@ private fun VaultContent(
                             onIcon = actions.chooseVaultIcon,
                             onSave = actions.saveName,
                             onCancel = actions.leaveName,
+                        )
+                    }
+                }
+                Route.DEVICES -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.devices.leave)
+                    val shown = state.devices
+                    if (shown != null) {
+                        DevicesScreen(
+                            state = state,
+                            shown = shown,
+                            actions = actions.devices,
+                            onPassword = actions.password,
+                            onToggleReveal = actions.toggleReveal,
                         )
                     }
                 }
@@ -430,7 +448,7 @@ private fun VaultContent(
 }
 
 private fun inline(route: Route): Boolean =
-    route == Route.UNLOCK || route == Route.DEVICE_UNLOCK
+    route == Route.UNLOCK || route == Route.DEVICE_UNLOCK || route == Route.DEVICES
 
 @Composable
 private fun UnlockSteps(state: VaultUiState, actions: VaultActions) {

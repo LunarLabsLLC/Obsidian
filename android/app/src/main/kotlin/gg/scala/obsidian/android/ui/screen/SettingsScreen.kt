@@ -4,6 +4,7 @@ import androidx.annotation.DrawableRes
 import androidx.activity.compose.BackHandler
 import gg.scala.obsidian.android.R
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +37,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.backup.RESTORE_LINKED
 import gg.scala.obsidian.android.ui.component.AccountRow
@@ -65,6 +67,7 @@ fun SettingsScreen(
     onBackup: () -> Unit,
     onRestore: () -> Unit,
     onName: () -> Unit,
+    onDevices: () -> Unit = {},
     returnedFrom: Route? = null,
     onSync: () -> Unit,
     maintenanceToAnnounce: Long?,
@@ -102,6 +105,15 @@ fun SettingsScreen(
             label = if (state.biometricStrong || !state.screenLockReady) "Biometric unlock" else deviceUnlockLabel(false),
             icon = R.drawable.ic_state_biometric,
         )
+        if (state.devicesOffered) {
+            SettingsRow(
+                icon = R.drawable.ic_finding_devices,
+                title = "Devices",
+                detail = null,
+                returning = returnedFrom == Route.DEVICES,
+                onClick = onDevices,
+            )
+        }
         SettingsRow(
             icon = R.drawable.ic_nav_backup,
             title = "Encrypted backup",
@@ -163,29 +175,37 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsPage(
+internal fun SettingsPage(
     title: String,
     back: String,
     onBack: () -> Unit,
     note: String? = null,
+    noteGap: Dp = Space.hair,
+    action: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) = Column(modifier = Modifier.fillMaxSize().semantics { paneTitle = title }) {
+    val pinned = !wideWindow()
     TopBar(back = back, onBack = onBack)
     Column(
         modifier = Modifier
             .align(Alignment.CenterHorizontally)
             .widthIn(max = Sizes.detailPane + Space.large * 2)
-            .fillMaxSize()
+            .weight(1f)
+            .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = Space.large, vertical = Space.roomy),
     ) {
         Heading(title, style = text.pageTitle)
         if (note != null) {
-            Label(note, Modifier.padding(top = Space.hair), text.support, colors.textSecondary)
+            Label(note, Modifier.padding(top = noteGap), text.support, colors.textSecondary)
         }
         Spacer(Modifier.height(Space.large))
         content()
+        if (action != null && !pinned) {
+            Box(Modifier.padding(top = Space.large).widthIn(max = Sizes.formPane)) { action() }
+        }
     }
+    if (action != null && pinned) ActionBar { action() }
 }
 
 @Composable

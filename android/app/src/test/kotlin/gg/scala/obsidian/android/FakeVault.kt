@@ -400,6 +400,7 @@ class FakeVault(
 
     override fun syncStatus(): SyncStatus {
         syncStatusReads++
+        if (pending.isNotEmpty() && !syncRegistered) throw ObsidianException.NotAllowed()
         return SyncStatus(
             accountId = syncAccountId,
             serverUrl = syncServerUrl,
@@ -433,12 +434,13 @@ class FakeVault(
 
     override fun serverInfo(serverUrl: String): SyncServerInfo = serverInfoResponse
 
-    var hasSecretKey = true
+    var hasSecretKey = false
 
     override fun accountId(): String? = if (created && hasSecretKey) "00000000000000000000000000000000" else null
 
     override fun createAccount(password: ByteArray): AccountCreated {
         handed += password
+        hasSecretKey = true
         created = true
         locked = false
         return AccountCreated(
