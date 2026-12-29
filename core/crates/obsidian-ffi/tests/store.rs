@@ -5496,9 +5496,16 @@ fn a_save_changes_only_the_typed_field_after_another_device_synced() {
         pair.sync(&pair.remote);
 
         let mut merged = REMOTE;
-        merged[field] = "typed";
-        assert_eq!(pair.values(&pair.local), merged);
-        assert_eq!(pair.values(&pair.remote), merged);
+        if field != 2 {
+            merged[field] = "typed";
+        }
+        for store in [&pair.local, &pair.remote] {
+            assert_eq!(pair.values(store), merged);
+            let view = store.item(pair.vault.clone(), pair.item.clone()).unwrap();
+            let mut second = view.fields.iter().filter(|field| field.name == "website-2");
+            let second = second.next().and_then(|field| field.value.as_deref());
+            assert_eq!(second, (field >= 2).then_some("typed"));
+        }
     }
 }
 

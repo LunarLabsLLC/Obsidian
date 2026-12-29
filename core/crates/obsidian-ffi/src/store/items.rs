@@ -221,11 +221,7 @@ impl ObsidianStore {
                 }
                 None => Item::new(ItemKind::Login, title)?,
             };
-            let website = built.websites().next();
-            let website = website.map(|field| field.name().to_owned());
-            let stored = built.take_fields();
-            let fields = login_fields(&input, opened, website.as_deref(), stored)?;
-            built.set_fields(fields)?;
+            set_login_fields(&mut built, &input, opened)?;
             match existing {
                 Some(id) => {
                     session
@@ -253,13 +249,28 @@ fn code_period(field: &Field) -> Option<u32> {
     }
 }
 
-fn login_fields(
+fn set_login_fields(
+    built: &mut Item,
     input: &LoginInput,
     opened: Option<&OpenedLogin>,
-    website: Option<&str>,
-    mut stored: Vec<Field>,
-) -> Result<Vec<Field>, ObsidianError> {
+) -> Result<(), ObsidianError> {
     let password = input.password.as_ref().map(SecretBytes::text).transpose()?;
+    let shown = opened.map(|opened| opened.website.trim());
+    let site = edited(input.website.trim(), shown);
+    let shown = site.and(shown);
+    let website = built
+        .websites()
+        .chain(built.field(WEBSITE_FIELD))
+        .find(|field| shown.is_none_or(|shown| field.as_text() == Some(shown)))
+        .and_then(|field| {
+            let mut stored = built.fields().iter();
+            stored.position(|stored| std::ptr::eq(stored, field))
+        });
+    let mut stored = built.take_fields();
+    let mut website = website.map(|index| stored.remove(index));
+    let mut typed = site
+        .filter(|site| !site.is_empty())
+        .map(|_| (0, website.is_none()));
     let mut fields = Vec::new();
     for (name, kind, value) in [
         (
@@ -271,29 +282,22 @@ fn login_fields(
             ),
         ),
         (PASSWORD, FieldKind::Hidden, password),
-        (
-            WEBSITE_FIELD,
-            FieldKind::Url,
-            edited(
-                input.website.trim(),
-                opened.map(|opened| opened.website.as_str()),
-            ),
-        ),
+        (WEBSITE_FIELD, FieldKind::Url, site),
         (
             NOTE,
             FieldKind::Multiline,
             edited(input.note.trim(), opened.map(|opened| opened.note.as_str())),
         ),
     ] {
-        let field = stored
-            .iter()
-            .position(|field| match website {
-                Some(website) if name == WEBSITE_FIELD => {
-                    field.name() == website && *field.kind() == FieldKind::Url
-                }
-                _ => field.name() == name,
-            })
-            .map(|index| stored.remove(index));
+        let field = if name == WEBSITE_FIELD {
+            typed = typed.map(|(_, added)| (fields.len(), added));
+            website.take()
+        } else {
+            stored
+                .iter()
+                .position(|field| field.name() == name)
+                .map(|index| stored.remove(index))
+        };
         fields.extend(match (value, field) {
             (None, field) => field,
             (Some(""), field) => field.filter(|field| field.as_text().is_none()),
@@ -307,7 +311,8 @@ fn login_fields(
         });
     }
     fields.extend(stored);
-    Ok(fields)
+    built.set_fields(fields)?;
+    Ok(built.settle_websites(typed.as_slice())?)
 }
 
 fn summary(vault: VaultId, id: ItemId, record: &Record) -> ItemSummary {
@@ -499,6 +504,120 @@ mod tests {
         );
         save("");
         assert_eq!(stored(), ["website-2 https://two.example"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_open_editor_changes_only_the_website_it_showed() {
+        let opened = |website: &str| OpenedLogin {
+            title: "Example".to_owned(),
+            username: "mara".to_owned(),
+            website: website.to_owned(),
+            note: String::new(),
+        };
+        let save = |stored: &[(&str, FieldKind, &str)], shown: &str, typed: &str| {
+            let mut built = Item::new(ItemKind::Login, "Example").unwrap();
+            for (name, kind, value) in stored {
+                built
+                    .push(Field::text(name, kind.clone(), value).unwrap())
+                    .unwrap();
+            }
+            let input = LoginInput {
+                vault_id: String::new(),
+                item_id: None,
+                title: "Example".to_owned(),
+                username: "mara".to_owned(),
+                password: None,
+                website: typed.to_owned(),
+                note: String::new(),
+                opened: None,
+            };
+            set_login_fields(&mut built, &input, Some(&opened(shown))).unwrap();
+            let line = |field: &Field| format!("{}={}", field.name(), field.as_text().unwrap());
+            built.fields().iter().map(line).collect::<Vec<_>>()
+        };
+        let url = |name, value| (name, FieldKind::Url, value);
+        let both = [url("url", "one"), url("website-2", "two")];
+        assert_eq!(save(&both, "one", "typed"), ["url=typed", "website-2=two"]);
+        assert_eq!(save(&both, "one", ""), ["website-2=two"]);
+        assert_eq!(save(&both, "one", "one"), ["url=one", "website-2=two"]);
+        assert_eq!(save(&both, "one", "two"), ["url=two"]);
+        assert_eq!(
+            save(&both, "gone", "typed"),
+            ["website-3=typed", "url=one", "website-2=two"]
+        );
+        assert_eq!(save(&both, "gone", ""), ["url=one", "website-2=two"]);
+        assert_eq!(save(&both, "gone", "gone"), ["url=one", "website-2=two"]);
+        assert_eq!(save(&both, "gone", "one"), ["url=one", "website-2=two"]);
+        assert_eq!(
+            save(&[url("website-2", "theirs")], "gone", "typed"),
+            ["url=typed", "website-2=theirs"]
+        );
+        assert_eq!(save(&both, "two", "typed"), ["website-2=typed", "url=one"]);
+        assert_eq!(
+            save(&[url("url", "new")], "", "typed"),
+            ["website-2=typed", "url=new"]
+        );
+        assert_eq!(save(&[], "", "typed"), ["url=typed"]);
+        assert_eq!(save(&[], "gone", "typed"), ["url=typed"]);
+        let text = ("url", FieldKind::Text, "not a url");
+        assert_eq!(save(&[text], "not a url", "typed"), ["url=typed"]);
+    }
+
+    #[test]
+    fn an_editor_saved_late_keeps_a_website_changed_elsewhere() {
+        let name = hex(&obsidian_crypto::random_bytes::<8>().unwrap());
+        let dir = std::env::temp_dir().join(format!("obsidian-ffi-elsewhere-{name}"));
+        std::fs::create_dir(&dir).unwrap();
+        let store = ObsidianStore::new(dir.join("vault.sqlite").to_string_lossy().into_owned());
+        store
+            .create(NewProtection::Password {
+                password: b"long master password".to_vec().into(),
+                profile: PasswordProfile::Standard,
+            })
+            .unwrap();
+        let personal = store.vaults().unwrap()[0].id.clone();
+        let one = "https://one.example";
+        let save =
+            |item_id: Option<&String>, username: &str, website: &str, shown: Option<&str>| {
+                store
+                    .save_login(LoginInput {
+                        vault_id: personal.clone(),
+                        item_id: item_id.cloned(),
+                        title: "Example".to_owned(),
+                        username: username.to_owned(),
+                        password: None,
+                        website: website.to_owned(),
+                        note: String::new(),
+                        opened: shown.map(|website| OpenedLogin {
+                            title: "Example".to_owned(),
+                            username: "mara".to_owned(),
+                            website: website.to_owned(),
+                            note: String::new(),
+                        }),
+                    })
+                    .unwrap()
+            };
+        let id = save(None, "mara", one, None);
+        save(Some(&id), "theirs", "https://theirs.example", Some(one));
+        let shown = || {
+            let fields = store.item(personal.clone(), id.clone()).unwrap().fields;
+            let line = |field: ItemFieldView| format!("{} {}", field.name, field.value.unwrap());
+            let mut lines: Vec<String> = fields.into_iter().map(line).collect();
+            lines.sort();
+            lines
+        };
+        for _ in 0..2 {
+            save(Some(&id), "mine", "https://mine.example", Some(one));
+            assert_eq!(
+                shown(),
+                [
+                    "url https://theirs.example",
+                    "username mine",
+                    "website-2 https://mine.example"
+                ]
+            );
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
