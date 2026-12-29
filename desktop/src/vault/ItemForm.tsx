@@ -390,34 +390,32 @@ export function ItemForm({
           )}
         </div>
         <div className="cluster">
-          {target && (
-            <button
-              type="button"
-              className="btn"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              aria-label={`Vault: ${target.name}`}
-              onClick={event =>
-                openMenu(
-                  event.currentTarget,
-                  vaults.map(entry => ({
-                    label: entry.name,
-                    tile: <VaultTile vault={entry} />,
-                    checked: entry.id === vault,
-                    onSelect: () => {
-                      setVault(entry.id);
-                      onDirty(true);
-                    }
-                  })),
-                  { label: 'Save in vault', align: 'end' }
-                )
-              }
-            >
-              <VaultTile vault={target} />
-              <span className="truncate">{target.name}</span>
-              <Icon name="chevron.down" size={14} />
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label={target ? `Vault: ${target.name}` : 'Save in vault'}
+            onClick={event =>
+              openMenu(
+                event.currentTarget,
+                vaults.map(entry => ({
+                  label: entry.name,
+                  tile: <VaultTile vault={entry} />,
+                  checked: entry.id === vault,
+                  onSelect: () => {
+                    setVault(entry.id);
+                    onDirty(true);
+                  }
+                })),
+                { label: 'Save in vault', align: 'end' }
+              )
+            }
+          >
+            {target && <VaultTile vault={target} />}
+            <span className="truncate">{target?.name ?? 'Vault'}</span>
+            <Icon name="chevron.down" size={14} />
+          </button>
           <button type="button" className="btn" onClick={onCancel}>
             Cancel
           </button>

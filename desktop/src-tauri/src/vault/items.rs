@@ -769,6 +769,32 @@ pub mod tests {
     }
 
     #[test]
+    fn saving_in_a_deleted_vault_is_refused_in_plain_words() {
+        let scratch = unlocked("deleted-vault");
+        let session = &scratch.session;
+        let work = session.create_vault("Work", None).unwrap();
+        let mut input = ItemInput {
+            handle: None,
+            vault: work.clone(),
+            kind: "login".to_owned(),
+            title: "Router".to_owned(),
+            fields: vec![field("username", "text", Some("mara.demo@example.com"))],
+            opened: None,
+        };
+        session
+            .with(|open| Ok(open.store.delete_vault(super::vault_id(&work)?, false)?))
+            .unwrap();
+        assert_eq!(
+            session.save_item(&input),
+            Err(AppError::Failed(
+                "Obsidian could not finish that. Try again.".to_owned()
+            ))
+        );
+        input.vault = session.snapshot().unwrap().vaults[0].id.clone();
+        session.save_item(&input).unwrap();
+    }
+
+    #[test]
     fn concealed_values_stay_out_of_lists_and_details_until_revealed() {
         let scratch = unlocked("items");
         let session = &scratch.session;
