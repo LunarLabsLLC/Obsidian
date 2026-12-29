@@ -217,6 +217,7 @@ pub fn refused(status: u16, code: &str) -> CliError {
         "rate-limited" => "too many attempts; wait a minute and try again",
         "quota-exceeded" => "the account storage quota is used up",
         "too-large" => "the file is larger than this server accepts",
+        "busy" => "it is busy; try again in a moment",
         "maintenance" => "it is in maintenance and accepts changes again when it ends",
         _ => "",
     };
@@ -542,6 +543,11 @@ mod tests {
                 413,
                 SyncErrorCode::TooLarge,
                 "larger than this server accepts",
+            ),
+            (
+                503,
+                SyncErrorCode::Other("busy".to_owned()),
+                "it is busy; try again in a moment",
             ),
         ] {
             let code = Some(code);
