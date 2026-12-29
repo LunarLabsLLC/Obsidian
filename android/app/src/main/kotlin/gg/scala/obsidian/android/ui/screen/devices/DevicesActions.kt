@@ -9,7 +9,6 @@ import gg.scala.obsidian.ffi.DeviceView
 class DevicesActions(
     val open: () -> Unit = {},
     val leave: () -> Unit = {},
-    val recogniseDevice: () -> Unit = {},
     val askToRemove: (DeviceView) -> Unit = {},
     val remove: () -> Unit = {},
     val endWarning: () -> Unit = {},

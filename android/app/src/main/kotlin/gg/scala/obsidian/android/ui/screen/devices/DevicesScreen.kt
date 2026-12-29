@@ -67,7 +67,7 @@ fun DevicesScreen(
         MasterPasswordField(state, hint, onPassword, onToggleReveal, onSubmit)
     }
     when (shown.step) {
-        DevicesStep.LIST -> DeviceList(state, shown, actions, password)
+        DevicesStep.LIST -> DeviceList(state, shown, actions)
         DevicesStep.REMOVE -> RemoveDeviceScreen(state, shown, actions, password)
         DevicesStep.KIT -> NewRecoveryKitScreen(state, shown, actions)
         DevicesStep.CHECK_KIT -> CheckNewRecoveryKitScreen(state, shown, actions, password)
@@ -82,7 +82,6 @@ private fun DeviceList(
     state: VaultUiState,
     shown: DevicesState,
     actions: DevicesActions,
-    password: @Composable (String?, () -> Unit) -> Unit,
 ) {
     val warned = shown.signInReplaced != null
     val hint = when {
@@ -91,7 +90,6 @@ private fun DeviceList(
             "This is your only device. If you lose it, you need your recovery kit to open your account."
         else -> null
     }
-    val asksForPassword = shown.active.isNotEmpty() && !shown.knowsThisDevice
     var ending by rememberSaveable { mutableStateOf(false) }
     val bannered = shown.kitPending || warned || state.failure != null
     SettingsPage(
@@ -103,9 +101,6 @@ private fun DeviceList(
         action = when {
             shown.kitPending -> {
                 { ListButton("Save recovery kit", actions.showNewKit, R.drawable.ic_action_download, !state.busy, state.busy) }
-            }
-            asksForPassword -> {
-                { ListButton("Confirm", actions.recogniseDevice, R.drawable.ic_action_confirm, state.canSubmitPassword, state.busy) }
             }
             warned -> {
                 { ListButton("I know all these devices", { ending = true }, R.drawable.ic_action_confirm, !state.busy) }
@@ -133,7 +128,6 @@ private fun DeviceList(
         shown.active.forEachIndexed { index, device ->
             DeviceRow(shown, device, first = index == 0, enabled = !state.busy) { actions.askToRemove(device) }
         }
-        if (asksForPassword) Box(Modifier.padding(top = Space.medium)) { password(null, actions.recogniseDevice) }
         if (warned) {
             Column(Modifier.padding(top = Space.medium), verticalArrangement = Arrangement.spacedBy(Space.snug)) {
                 shown.devices.filter { it.deviceId in shown.signInReplaced.removed }.forEach {
@@ -193,7 +187,7 @@ private fun DeviceRow(
         }
     }
     val action = @Composable { inset: Boolean ->
-        if (shown.knowsThisDevice && !device.thisDevice) {
+        if (!device.thisDevice) {
             val label = if (unfinished) "Try again" else "Remove"
             val named = "$label ${device.shownName}"
             TextAction(

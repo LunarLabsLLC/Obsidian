@@ -12,12 +12,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.Density
@@ -144,17 +142,6 @@ class DevicesScreenTest {
         compose.onNodeWithText("End this warning?").assertDoesNotExist()
     }
 
-    @Test
-    fun aListWithoutThisDeviceOffersNoRemoval() {
-        state = VaultUiState(route = Route.DEVICES, devices = listed.copy(devices = listOf(unnamed, laptop)))
-        compose.setContent { App() }
-        compose.onNodeWithContentDescription("Remove Sample laptop").assertDoesNotExist()
-        compose.onNodeWithText("Confirm").assertIsNotEnabled()
-        compose.runOnIdle { state = state.copy(password = "typed") }
-        compose.press("Confirm")
-        compose.runOnIdle { assertEquals(listOf("recognise"), calls) }
-    }
-
     @Composable
     private fun App() = DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window)) {
         CompositionLocalProvider(
@@ -170,7 +157,6 @@ class DevicesScreenTest {
                         devices = DevicesActions(
                             open = { calls += "open" },
                             leave = { calls += "leave" },
-                            recogniseDevice = { calls += "recognise" },
                             askToRemove = { calls += "ask ${it.deviceId}" },
                             remove = { calls += "remove" },
                             endWarning = { calls += "end" },

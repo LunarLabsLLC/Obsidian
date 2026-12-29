@@ -818,9 +818,7 @@ class VaultViewModel(
     }
 
     fun askToRemoveDevice(device: DeviceView) = editDevices(DevicesStep.LIST) {
-        if (it.knowsThisDevice && !device.thisDevice) {
-            it.copy(step = DevicesStep.REMOVE, target = device)
-        } else it
+        if (device.thisDevice) it else it.copy(step = DevicesStep.REMOVE, target = device)
     }
 
     fun removeDevice() {
@@ -831,18 +829,6 @@ class VaultViewModel(
     fun replaceRecoveryKey() {
         if (devicesAt(DevicesStep.KEY_REPLACED) == null) return
         withTypedPassword { password -> advance { keyChange { session.replaceRecoveryKey(password) } } }
-    }
-
-    fun recogniseDevice() {
-        if (devicesAt(DevicesStep.LIST)?.knowsThisDevice != false) return
-        withTypedPassword { password ->
-            advance {
-                session.unlockWithPassword(password)
-                val unlocked = session.unlockGeneration()
-                synchronized(gate) { if (isCurrent()) nativeUnlockGeneration = unlocked }
-                DevicesStep.LIST to ""
-            }
-        }
     }
 
     fun endDevicesWarning() {

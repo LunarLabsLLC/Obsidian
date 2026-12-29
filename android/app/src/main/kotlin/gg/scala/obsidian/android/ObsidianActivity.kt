@@ -242,7 +242,6 @@ class ObsidianActivity : FragmentActivity() {
         devices = DevicesActions(
             open = model::openDevices,
             leave = model::leaveDevices,
-            recogniseDevice = model::recogniseDevice,
             askToRemove = model::askToRemoveDevice,
             remove = {
                 KeyPrompt.ask("Remove device", KeyPrompt.CONFIRM_SUBTITLE)

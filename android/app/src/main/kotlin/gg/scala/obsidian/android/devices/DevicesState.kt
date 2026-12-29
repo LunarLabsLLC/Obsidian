@@ -34,9 +34,6 @@ data class DevicesState(
     val active: List<DeviceView>
         get() = devices.filter { it.removedAtEntry == null }.sortedByDescending { it.addedAtEntry }
 
-    val knowsThisDevice: Boolean
-        get() = active.any { it.thisDevice }
-
     val namesUnclear: Boolean
         get() = active.size > 1 && active.any(::unclear)
 

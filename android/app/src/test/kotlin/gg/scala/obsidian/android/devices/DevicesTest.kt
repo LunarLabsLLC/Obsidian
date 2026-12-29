@@ -267,32 +267,6 @@ class DevicesTest {
     }
 
     @Test
-    fun aListWithoutThisDeviceAsksForThePasswordBeforeOfferingRemoval() = runTest(dispatcher) {
-        val vault = vault(laptop, unnamed)
-        val model = opened(vault)
-        model.askToRemoveDevice(laptop)
-        assertEquals(DevicesStep.LIST, model.ui.value.devices?.step)
-
-        vault.failUnlockWith = ObsidianException.WrongCredential()
-        model.password("wrong")
-        model.recogniseDevice()
-        advanceUntilIdle()
-        assertEquals(Field.PASSWORD, model.ui.value.errorField)
-        assertEquals(false, model.ui.value.devices?.knowsThisDevice)
-
-        vault.failUnlockWith = null
-        vault.registry = listOf(laptop, unnamed, phone)
-        model.password(PASSWORD)
-        model.recogniseDevice()
-        advanceUntilIdle()
-        assertEquals(true, model.ui.value.devices?.knowsThisDevice)
-        model.askToRemoveDevice(phone)
-        assertEquals(DevicesStep.LIST, model.ui.value.devices?.step)
-        model.askToRemoveDevice(laptop)
-        assertEquals(DevicesStep.REMOVE, model.ui.value.devices?.step)
-    }
-
-    @Test
     fun aLockAtEveryStepDropsWhatWasShown() = runTest(dispatcher) {
         val steps: List<suspend (VaultViewModel) -> Unit> = listOf(
             {},
