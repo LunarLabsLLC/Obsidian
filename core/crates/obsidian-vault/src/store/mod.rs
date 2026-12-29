@@ -1954,9 +1954,14 @@ impl VaultStore {
                 entry.set_trashed(Some(now));
             }
             entry.touch(now);
-            let target = match only {
-                Some(_) => ItemId(crate::id::random_id()?),
-                None => self.free_id(personal, *item)?,
+            let left_another_vault = self.outbox.values().any(|outbox| {
+                let left = outbox.items.get(item);
+                left.is_some_and(|item| matches!(item.local, Presence::Deleted))
+            });
+            let target = if only.is_none() || left_another_vault {
+                self.free_id(personal, *item)?
+            } else {
+                ItemId(crate::id::random_id()?)
             };
             changes.push(Change::Item(personal, target, Box::new(entry)));
         }
@@ -1964,17 +1969,30 @@ impl VaultStore {
     }
 
     pub(crate) fn rescue_unsent(&mut self, next: &Registry) -> Result<(), VaultError> {
+        let mut removed = self.vaults.iter();
+        if removed.all(|(vault, _)| next.vaults().contains_key(vault)) {
+            return Ok(());
+        }
+        let confirmed = self.sync_checkpoint()?;
         let mut changes = Vec::new();
-        for (vault, outbox) in &self.outbox {
-            if next.vaults().contains_key(vault) || !self.vaults.contains_key(vault) {
+        for (vault, state) in &self.vaults {
+            if next.vaults().contains_key(vault) {
                 continue;
             }
-            let unsent: BTreeSet<ItemId> = outbox
-                .items
-                .iter()
-                .filter(|(_, item)| matches!(item.local, Presence::Live(_)))
-                .map(|(id, _)| *id)
+            let outbox = self.outbox.get(vault);
+            let edited = |id: &ItemId| {
+                let item = outbox.and_then(|outbox| outbox.items.get(id));
+                item.is_some_and(|item| matches!(item.local, Presence::Live(_)))
+            };
+            let unsent: BTreeSet<ItemId> = state
+                .entries
+                .keys()
+                .filter(|id| confirmed.receipt(*vault).is_none() || edited(id))
+                .copied()
                 .collect();
+            if unsent.is_empty() {
+                continue;
+            }
             changes.extend(self.moved_out(*vault, false, Some(&unsent))?);
             changes.extend(unsent.iter().map(|id| Change::Delete(*vault, *id)));
         }
@@ -1990,6 +2008,18 @@ impl VaultStore {
             && self
                 .sync_checkpoint()
                 .is_ok_and(|state| state.receipt(vault).is_some())
+    }
+
+    pub fn moved_items_into(&self, vault: VaultId, targets: &[VaultId]) -> bool {
+        self.outbox.get(&vault).is_some_and(|outbox| {
+            outbox.items.iter().any(|(id, item)| {
+                matches!(item.local, Presence::Deleted)
+                    && targets
+                        .iter()
+                        .filter_map(|target| self.vaults.get(target))
+                        .any(|target| target.entries.contains_key(id))
+            })
+        })
     }
 
     pub(crate) fn holds_unsent(&self, vault: VaultId) -> bool {

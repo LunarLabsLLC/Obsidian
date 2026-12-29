@@ -60,6 +60,26 @@ fn favour_elsewhere(synced: &mut Synced, folders: &Folders) {
 }
 
 #[test]
+fn only_a_confirmed_version_is_the_origin_of_a_moved_item() {
+    for confirmed in [true, false] {
+        let fixture = fixture();
+        let (mut synced, folders) = synced(&fixture.path);
+        let (id, entry) = (folders.id, folders.entry);
+        let store = &mut synced.store;
+        let state = store.sync_checkpoint().unwrap();
+        tag(store, &folders, "later");
+        if !confirmed {
+            let outbox = store.outbox.get_mut(&id).unwrap();
+            outbox.items.get_mut(&entry).unwrap().base = None;
+        }
+        assert!(store.moved_from(&state, entry).is_none());
+        store.trash_item(id, entry).unwrap();
+        store.delete_forever(id, entry).unwrap();
+        assert_eq!(store.moved_from(&state, entry).is_some(), confirmed);
+    }
+}
+
+#[test]
 fn an_edit_that_was_never_sent_keeps_no_copy() {
     let fixture = fixture();
     let (mut synced, folders) = synced(&fixture.path);

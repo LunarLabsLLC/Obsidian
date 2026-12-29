@@ -493,6 +493,8 @@ fn a_key_change_sent_long_ago_without_the_credential_does_not_block_the_next_one
             });
             assert_eq!(place.change_keys_over(wire).is_err(), kept, "{age}");
             assert_eq!(place.waiting(), waiting.filter(|_| kept), "{age}");
+            let sent = place.opened(&place.phone).linked_epoch_sent_alone();
+            assert!(sent.unwrap() <= Some(stamp().now_secs), "{age}");
             assert_eq!(place.change_keys().is_err(), kept && place.hosted, "{age}");
             place.change_keys().unwrap();
             place.fresh_sign_in().unwrap();
