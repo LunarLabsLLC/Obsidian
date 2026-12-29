@@ -498,11 +498,14 @@ fn many_new_devices_leave_room_for_a_large_key_change() {
 
         let device_id = |device: &Device| device.client.state().device().0;
         let ids: Vec<_> = new.iter().map(device_id).collect();
-        for unknown in &ids[1..3] {
+        for unknown in &ids[1..4] {
             let forget = "UPDATE sync_devices SET active = 0 WHERE device_id = $1";
             let query = sqlx::query(forget).bind(unknown.to_vec());
             h.rt.block_on(query.execute(&h.server.state.db)).unwrap();
         }
+        let one_left = "UPDATE rate_windows SET hits = hits - 1 WHERE scope = 'device'";
+        let query = sqlx::query(one_left);
+        h.rt.block_on(query.execute(&h.server.state.db)).unwrap();
         let mut change = || {
             let rotation = super::devices::rotation();
             let target = Some(obsidian_vault::DeviceId(ids[0]));
@@ -538,6 +541,8 @@ fn a_small_removal_finds_room_while_the_server_is_full() {
         assert_eq!(sync(&mut session, &mut a), Ok(()));
 
         let small = hold_the_rest(&state.small_uploads, MAX_BODY_LEN);
+        let room = (held.len() + small.len()) * MAX_BODY_LEN;
+        assert_eq!(room, 16 * 1024 * 1024);
         assert_busy(upload(&h, &a, MAILBOXES, Some(1), &[]));
         drop((everything, small));
         for upload in held {
