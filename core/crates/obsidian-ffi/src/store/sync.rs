@@ -383,6 +383,11 @@ impl ObsidianStore {
         if revoke == Some(store.device_id()) {
             return Err(ObsidianError::NotFound);
         }
+        if let Some(RotationPassword::Current(password)) = rotation.password
+            && !matches!(credential, Unlock::Password(given) if given == password)
+        {
+            store.reauthenticate(Unlock::Password(password))?;
+        }
         store.reauthenticate(credential)?;
         let before = store.recovery_target().map(|(_, current)| current);
         self.over_sync(store, transport, |sync, client, store| {

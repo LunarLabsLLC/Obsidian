@@ -1069,7 +1069,7 @@ fn pairing_refuses_a_payload_from_an_account_other_than_the_verified_approver() 
             DeviceId(*qr.pairing_id()),
             qr.dsk_pub(),
             qr.dek_pub().clone(),
-            Unlock::Password(b"correct horse battery"),
+            Unlock::Password(b"correct horse battery").into(),
         )
         .unwrap();
     let (seq, hash) = candidate.registry_head();

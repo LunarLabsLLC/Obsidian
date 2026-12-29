@@ -324,13 +324,13 @@ impl VaultStore {
 
     pub fn complete_identity_rotation(
         &mut self,
-        credential: Unlock<'_>,
+        credential: ProvenCredential<'_>,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), VaultError> {
         let sealed =
             db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.ok_or(VaultError::NotFound)?;
         let (fresh, entries) = self.open_pending(&sealed)?;
-        let opened = self.reauthenticated_current(&credential)?;
+        let opened = self.proven_current(credential)?;
         if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }

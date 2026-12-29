@@ -6,7 +6,7 @@ use obsidian_crypto::{
     PUBLIC_KEY_LEN, SealingKey, SigningKey, SymmetricKey, VerifyingKey, random_bytes,
 };
 use obsidian_vault::{
-    DeviceId, SyncRecord, SyncScope, SyncState, Unlock, VaultError, VaultId, VaultStore,
+    DeviceId, ProvenCredential, SyncRecord, SyncScope, SyncState, VaultError, VaultId, VaultStore,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use obsidian_vault::{FreshnessAnchor, Protection};
@@ -307,11 +307,11 @@ impl PairingScan {
         Ok(())
     }
 
-    pub fn confirm(
+    pub fn confirm<'a>(
         &self,
         client: &Client,
         store: &VaultStore,
-        credential: Unlock<'_>,
+        credential: impl Into<ProvenCredential<'a>>,
         confirmed_code: VerificationCode,
         now_ms: u64,
         stamp: RequestStamp,
@@ -330,7 +330,7 @@ impl PairingScan {
                 DeviceId(*qr.pairing_id()),
                 qr.dsk_pub(),
                 qr.dek_pub().clone(),
-                credential,
+                credential.into(),
             )
             .map_err(pairing_credential_error)?;
         let mailbox = self.mailbox(store, &candidate, key)?;
@@ -360,11 +360,11 @@ impl PairingScan {
         })
     }
 
-    pub fn resume(
+    pub fn resume<'a>(
         &self,
         client: &Client,
         store: &VaultStore,
-        credential: Unlock<'_>,
+        credential: impl Into<ProvenCredential<'a>>,
         confirmed_code: Option<VerificationCode>,
         now_ms: u64,
         stamp: RequestStamp,
@@ -385,7 +385,7 @@ impl PairingScan {
                 DeviceId(*qr.pairing_id()),
                 qr.dsk_pub(),
                 qr.dek_pub().clone(),
-                credential,
+                credential.into(),
             )
             .map_err(pairing_credential_error)?;
         let mailbox = self.mailbox(store, state, key)?;
