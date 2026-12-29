@@ -200,7 +200,7 @@ internal fun Choice(
     @DrawableRes icon: Int?,
     selected: Boolean?,
     leading: @Composable () -> Unit = {
-        if (icon != null) Glyph(icon, null, size = Sizes.iconLarge, tint = colors.textSecondary)
+        if (icon != null) Glyph(icon, null, size = leadingSize(), tint = colors.textSecondary)
     },
     onSelect: () -> Unit,
 ) = Row(
@@ -226,7 +226,9 @@ internal fun Choice(
         style = (if (selected == true) text.title else text.bodyLarge)
             .copy(lineHeight = CHOICE_LINE, lineHeightStyle = text.navRow.lineHeightStyle),
     )
-    if (selected == true) Glyph(R.drawable.ic_action_confirm, null, tint = colors.textLink)
+    if (selected == true) {
+        Glyph(R.drawable.ic_action_confirm, null, size = leadingSize() - Space.hair * 2, tint = colors.textLink)
+    }
 }
 
 @Composable

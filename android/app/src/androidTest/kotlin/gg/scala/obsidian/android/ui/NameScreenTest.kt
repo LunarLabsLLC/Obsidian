@@ -33,7 +33,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -88,7 +88,7 @@ class NameScreenTest {
     }
 
     @Test
-    fun theMenuTilesAndTheErrorIconsGrowWithTheText() {
+    fun theMenuAndErrorIconsGrowWithTheText() {
         state = VaultUiState(route = Route.LIST, vaults = listOf(homelab))
         compose.setContent { App() }
         val resources = compose.activity.resources
@@ -98,11 +98,14 @@ class NameScreenTest {
             @Suppress("DEPRECATION")
             resources.updateConfiguration(scaled, resources.displayMetrics)
         }
-        fun menuLabels(): List<Dp> {
+        fun menuLabels(): List<DpRect> {
             compose.onNodeWithText("All items").performClick()
-            val lefts = listOf("Homelab", "Settings").map { left(it) }
+            val rows = listOf("Homelab", "Settings").map(::bounds)
             compose.onNodeWithContentDescription("Close").performClick()
-            return lefts
+            compose.onNodeWithContentDescription("Filter").performClick()
+            val filter = bounds("All")
+            compose.onNodeWithContentDescription("Close").performClick()
+            return rows + filter
         }
         val usual = menuLabels()
         val large = try {
@@ -111,16 +114,17 @@ class NameScreenTest {
         } finally {
             scaleText(original)
         }
-        assertEquals(usual[0], usual[1])
-        assertEquals(large[0], large[1])
-        assertTrue("$usual $large", large[0] - usual[0] >= 8.dp)
+        assertEquals(usual[0].left, usual[1].left)
+        assertEquals(large[0].left, large[1].left)
+        assertTrue("$usual $large", usual.zip(large).all { (old, new) -> new.left - old.left >= 8.dp })
+        assertTrue("$usual $large", usual[2].right - large[2].right >= 8.dp)
 
         compose.runOnIdle { state = naming(NameDraft("", homelab.id, VaultIcon.SERVER, failure = "Not saved")) }
         val errors = listOf("Give the vault a name.", "Not saved")
-        val before = errors.map(::left)
+        val before = errors.map(::bounds)
         compose.runOnIdle { fontScale = 2f }
-        val after = errors.map(::left)
-        assertTrue("$before $after", before.zip(after).all { (old, new) -> new - old >= 8.dp })
+        val after = errors.map(::bounds)
+        assertTrue("$before $after", before.zip(after).all { (old, new) -> new.left - old.left >= 8.dp })
     }
 
     @Test
@@ -141,8 +145,8 @@ class NameScreenTest {
         }
     }
 
-    private fun left(value: String): Dp =
-        compose.onNodeWithText(value, useUnmergedTree = true).getUnclippedBoundsInRoot().left
+    private fun bounds(value: String): DpRect =
+        compose.onNodeWithText(value, useUnmergedTree = true).getUnclippedBoundsInRoot()
 
     @Test
     fun everyControlIsReachableInEverySizeAndTheBackGestureLeaves() {
