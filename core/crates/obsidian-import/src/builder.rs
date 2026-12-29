@@ -1,4 +1,4 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind, MAX_FIELDS};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, MAX_FIELDS, WEBSITE_FIELD};
 use obsidian_otp::OtpKind;
 
 use crate::otp::{Names, OtpProblem, normalize};
@@ -135,6 +135,14 @@ impl Builder {
         }
         item.set_fields(self.fields)
             .map_err(|_| SkipReason::TooLarge)?;
+        let websites = item.fields().iter().enumerate();
+        let websites = websites
+            .filter(|(_, field)| item.is_website(field) && field.name() == WEBSITE_FIELD)
+            .map(|(index, _)| index);
+        for index in websites.skip(1).collect::<Vec<_>>() {
+            item.number_website(index)
+                .map_err(|_| SkipReason::TooLarge)?;
+        }
         item.to_cbor().map_err(|_| SkipReason::TooLarge)?;
         Ok(ImportedItem {
             item,
@@ -238,6 +246,37 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn further_websites_of_a_login_get_names_of_their_own() {
+        let built = |kind, urls: &[(&str, &str)]| -> Vec<String> {
+            let mut builder = Builder::new(kind, Some("Site"));
+            for (name, value) in urls {
+                builder.text(name, FieldKind::Url, Some(value));
+            }
+            let item = builder.finish().unwrap().item;
+            let line = |field: &Field| format!("{}={}", field.name(), field.as_text().unwrap());
+            item.fields().iter().map(line).collect()
+        };
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[("url", "one"), ("url", "two"), ("url", "three")]
+            ),
+            ["url=one", "website-2=two", "website-3=three"]
+        );
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[("url", "one"), ("url", "two"), ("website-2", "own")]
+            ),
+            ["url=one", "website-3=two", "website-2=own"]
+        );
+        assert_eq!(
+            built(ItemKind::Server, &[("url", "one"), ("url", "two")]),
+            ["url=one", "url=two"]
+        );
+    }
 
     #[test]
     fn values_that_do_not_fit_their_kind_fall_back_to_text() {
