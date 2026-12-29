@@ -248,6 +248,27 @@ class DevicesTest {
     }
 
     @Test
+    fun theBackupLeadsToAnUnfinishedRemovalInsteadOfTheKeptKit() = runTest(dispatcher) {
+        val vault = vault().apply {
+            pending = newKey
+            unfinished = laptop.deviceId
+        }
+        val model = unlocked(vault)
+        model.leaveDevices()
+        advanceUntilIdle()
+        model.openBackup()
+        advanceUntilIdle()
+        model.showBackupKit()
+        advanceUntilIdle()
+        assertEquals(Route.DEVICES, model.ui.value.route)
+        assertEquals(
+            Triple(DevicesStep.LIST, laptop.deviceId, ""),
+            model.ui.value.devices?.run { Triple(step, unfinished, recoveryKey) },
+        )
+        assertTrue(vault.keyChecks.isEmpty())
+    }
+
+    @Test
     fun aDeviceThatIsNotFoundAgainIsReportedOnce() = runTest(dispatcher) {
         for (refusal in listOf(ObsidianException.NotFound(), ObsidianException.DeviceAlreadyRemoved())) {
             val vault = vault().apply {
