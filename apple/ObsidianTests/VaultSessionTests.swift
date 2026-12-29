@@ -182,6 +182,30 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertTrue(try session.items().isEmpty)
     }
 
+    func testALoginIsNotSavedIntoAnUnknownVault() throws {
+        _ = try create()
+        let id = try saveLogin(title: "Example Mail", username: "mara", password: "secret", url: "")
+        let deleted = String(repeating: "9", count: try session.personalVaultId().count)
+        for itemId in [nil, id] as [String?] {
+            XCTAssertThrowsError(
+                try session.saveLogin(
+                    LoginInput(
+                        vaultId: deleted,
+                        itemId: itemId,
+                        title: "Updated mail",
+                        username: "mara",
+                        password: nil,
+                        website: "",
+                        note: ""
+                    )
+                )
+            ) { error in
+                XCTAssertEqual(error as? ObsidianError, ObsidianError.NotFound)
+            }
+        }
+        XCTAssertEqual(try session.items().map(\.title), ["Example Mail"])
+    }
+
     func testALockedVaultRefusesReads() throws {
         _ = try create()
         _ = try saveLogin(title: "Example Mail", username: "mara", password: "secret", url: "")

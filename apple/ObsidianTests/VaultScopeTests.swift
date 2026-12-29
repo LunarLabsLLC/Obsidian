@@ -108,6 +108,36 @@ final class VaultScopeTests: XCTestCase {
         XCTAssertEqual(model.detail?.summary.title, "Updated mail")
     }
 
+    func testSavingIntoADeletedVaultSaysSoAndKeepsTheText() async throws {
+        for (existing, refreshed) in [(false, false), (false, true), (true, false), (true, true)] {
+            let fake = FakeVault(created: true)
+            fake.seed(["Work mail"], vaultId: workVault.id)
+            let model = await openModel(fake)
+            await model.selectVault(workVault.id)
+            if existing {
+                await model.open(try XCTUnwrap(model.items.first))
+                model.editSelected()
+            } else {
+                model.newLogin()
+            }
+            model.editing?.title = "Updated mail"
+            model.editing?.passwordField = "typed password"
+            let draft = try XCTUnwrap(model.editing)
+            fake.catalog.removeLast()
+            if refreshed { await model.refresh() }
+
+            for _ in 1...2 {
+                model.toast = nil
+                await model.save(draft)
+                XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+                XCTAssertEqual(model.toast?.failure, true)
+                XCTAssertEqual(model.editing, draft)
+                XCTAssertFalse(model.savingLogin)
+            }
+            XCTAssertEqual(try fake.items(query: "").map(\.title), ["Work mail"])
+        }
+    }
+
     func testScopeChangeRequiresDiscardAndInvalidatesTheOldDraft() async throws {
         let fake = FakeVault(created: true)
         let model = await openModel(fake)

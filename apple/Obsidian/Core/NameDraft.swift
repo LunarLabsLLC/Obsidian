@@ -46,7 +46,7 @@ struct NameDraft: Equatable {
     var notice: String? {
         switch refusal {
         case .deleted: return "This vault was deleted."
-        case .notSaved: return "Obsidian could not finish that. Try again."
+        case .notSaved: return Messages.notFinished
         case .tooLong, nil: return nil
         }
     }

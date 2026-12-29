@@ -267,6 +267,7 @@ final class FakeVault: Vault, @unchecked Sendable {
             throw ObsidianError.Busy
         }
         interrupted()
+        guard catalog.contains(where: { $0.id == input.vaultId }) else { throw ObsidianError.NotFound }
         return try storeLogin(input)
     }
 

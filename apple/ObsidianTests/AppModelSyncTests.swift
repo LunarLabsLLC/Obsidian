@@ -324,6 +324,34 @@ final class AppModelSyncTests: XCTestCase {
         XCTAssertEqual(model.syncState, .maintenance(nil))
     }
 
+    func testASaveWaitingOnASyncThatDeletesTheVaultIsReported() async throws {
+        let vault = linkedVault()
+        let work = VaultView(id: "work", name: "Work", personal: false)
+        vault.catalog.append(work)
+        let model = await opened(vault)
+        await model.selectVault(work.id)
+        model.newLogin()
+        model.editing?.title = "Local edit"
+        let draft = try XCTUnwrap(model.editing)
+        let saveBlocked = expectation(description: "Store was busy on save")
+        vault.onSaveBusy = { saveBlocked.fulfill() }
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        let save = Task { await model.save(draft) }
+        let blocked = await XCTWaiter.fulfillment(of: [saveBlocked], timeout: 5)
+        vault.catalog.removeLast()
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(blocked, .completed)
+        XCTAssertEqual(model.vaults, vault.catalog)
+        XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+        XCTAssertEqual(model.toast?.failure, true)
+        XCTAssertEqual(model.editing, draft)
+        XCTAssertFalse(model.savingLogin)
+        XCTAssertTrue(model.items.isEmpty)
+    }
+
     func testQueuedSaveLeavesNewerAndReplacementDraftsIntact() async throws {
         for replace in [false, true] {
             let vault = linkedVault()
