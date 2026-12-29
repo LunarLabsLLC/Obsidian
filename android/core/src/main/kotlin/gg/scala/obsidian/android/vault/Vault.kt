@@ -122,6 +122,8 @@ interface Vault {
 
     fun unfinishedDeviceRemoval(): String?
 
+    fun recoveryKeyChangeUnfinished(): Boolean
+
     fun removeDevice(deviceId: String, password: ByteArray): String
 
     fun replaceRecoveryKey(password: ByteArray): String

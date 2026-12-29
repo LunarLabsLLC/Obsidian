@@ -674,14 +674,14 @@ class VaultViewModel(
 
     fun showBackupKit() = work {
         val pending = session.pendingRecoveryKey()
-        val devices = pendingKit()
+        val devices = unfinishedDevices()
         if (devices != null) {
             val shown = synchronized(gate) {
                 if (backup?.step != BackupStep.KEY_PENDING) return@work
                 show(BackupState())
                 update { it.copy(route = Route.DEVICES, devices = devices, backup = null) }
             }
-            if (shown) withItemWrites { advance { keyChange(session::checkedNewRecoveryKey) } }
+            if (shown && devices.unfinished == null) withItemWrites { showKeptKit() }
             return@work
         }
         synchronized(gate) {
@@ -846,7 +846,12 @@ class VaultViewModel(
 
     fun showNewKit() {
         if (state.value.busy || state.value.devices == null) return
-        work { withItemWrites { advance { keyChange(session::checkedNewRecoveryKey) } } }
+        val cutOff = devicesAt(DevicesStep.LIST)?.run { devices.find { it.deviceId == unfinished } }
+        if (cutOff != null) askToRemoveDevice(cutOff) else work { withItemWrites { showKeptKit() } }
+    }
+
+    private fun Work.showKeptKit() = advance {
+        if (keyReplacementUnfinished()) DevicesStep.KEY_REPLACED to "" else keyChange(session::checkedNewRecoveryKey)
     }
 
     fun chooseKitLocation(launch: () -> Unit) {
@@ -992,7 +997,7 @@ class VaultViewModel(
             server = status.serverUrl.orEmpty(),
             accountId = status.accountId,
             unfinished = session.unfinishedDeviceRemoval(),
-            kitPending = session.pendingRecoveryKey().isNotEmpty(),
+            kitPending = keyUnsaved(),
             signInReplaced = session.signInReplaced(),
         )
     }
@@ -1001,10 +1006,17 @@ class VaultViewModel(
         session.accountId() == null && session.syncStatus().registeredLink() != null
     } catch (_: ObsidianException.NotAllowed) {
         false
+    } catch (_: ObsidianException.NotEnrolled) {
+        false
     }
 
-    private fun pendingKit(): DevicesState? =
-        if (session.pendingRecoveryKey().isNotEmpty() && managesDevices()) readDevices() else null
+    private fun keyReplacementUnfinished(): Boolean =
+        session.unfinishedDeviceRemoval() == null && session.recoveryKeyChangeUnfinished()
+
+    private fun keyUnsaved(): Boolean = session.pendingRecoveryKey().isNotEmpty() || keyReplacementUnfinished()
+
+    private fun unfinishedDevices(): DevicesState? =
+        if ((session.unfinishedDeviceRemoval() != null || keyUnsaved()) && managesDevices()) readDevices() else null
 
     private fun VaultUiState.withoutPassword(): VaultUiState =
         copy(password = "", revealPassword = false, error = null, errorField = null)
@@ -1869,7 +1881,7 @@ class VaultViewModel(
         val vaults = session.vaults()
         val accountName = session.accountName()
         val items = session.items(null)
-        val devices = pendingKit()
+        val devices = unfinishedDevices()
         val shown = update {
             nativeUnlockGeneration = nativeGeneration
             forgetRecoveryKey()

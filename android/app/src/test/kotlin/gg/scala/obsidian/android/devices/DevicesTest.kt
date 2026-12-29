@@ -178,16 +178,46 @@ class DevicesTest {
     fun anUnfinishedRemovalIsMarkedAndCanBeRepeated() = runTest(dispatcher) {
         val vault = vault()
         val model = opened(vault)
+        remove(model, unnamed)
         vault.failKeyChangeWith = ObsidianException.SyncTransport()
-        vault.unfinished = laptop.deviceId
+        model.leaveDevices()
         remove(model, laptop)
         model.leaveDevices()
         assertEquals(laptop.deviceId, model.ui.value.devices?.unfinished)
 
+        for (kitWaits in listOf(true, false)) {
+            if (!kitWaits) vault.pending = ""
+            model.leftForeground()
+            unlock(model)
+            assertEquals(Route.DEVICES, model.ui.value.route)
+            assertEquals(
+                Triple(DevicesStep.LIST, laptop.deviceId, kitWaits),
+                model.ui.value.devices?.run { Triple(step, unfinished, kitPending) },
+            )
+        }
+        model.showNewKit()
+        assertEquals(DevicesStep.REMOVE to laptop, model.ui.value.devices?.run { step to target })
+        assertTrue(vault.keyChecks.isEmpty())
+
         vault.failKeyChangeWith = null
-        remove(model, laptop)
+        model.password(PASSWORD)
+        model.removeDevice()
+        advanceUntilIdle()
         assertEquals(DevicesStep.KIT, model.ui.value.devices?.step)
         assertNull(model.ui.value.devices?.unfinished)
+    }
+
+    @Test
+    fun aRecoveryKeyUnlockThatCannotSyncStillOpensTheVault() = runTest(dispatcher) {
+        val vault = vault().apply { keyChangeUnfinished = true }
+        val model = VaultViewModel(vault, { false }, { _, _ -> }, worker = dispatcher)
+        model.useRecoveryKey()
+        model.recoveryKey(vault.newKey)
+        model.unlockWithRecoveryKey()
+        advanceUntilIdle()
+        model.skipNewPassword()
+        advanceUntilIdle()
+        assertEquals(Route.LIST to null, model.ui.value.run { route to error })
     }
 
     @Test
@@ -235,6 +265,35 @@ class DevicesTest {
         model.replaceRecoveryKey()
         advanceUntilIdle()
         assertEquals(DevicesStep.KIT to laptop, model.ui.value.devices?.run { step to target })
+    }
+
+    @Test
+    fun aNewKeyThatWasCutOffIsOfferedAgainAfterTheUnlock() = runTest(dispatcher) {
+        val vault = vault().apply { failKeyChangeWith = ObsidianException.RecoveryKeyReplacedElsewhere() }
+        val model = opened(vault)
+        remove(model, laptop)
+        vault.failKeyChangeWith = ObsidianException.SyncTransport()
+        model.password(PASSWORD)
+        model.replaceRecoveryKey()
+        advanceUntilIdle()
+        assertEquals(NO_CONNECTION, model.ui.value.error)
+        model.leaveDevices()
+        assertEquals(true, model.ui.value.devices?.kitPending)
+
+        model.leftForeground()
+        unlock(model)
+        assertEquals(Route.DEVICES, model.ui.value.route)
+        assertEquals(DevicesStep.LIST to true, model.ui.value.devices?.run { step to kitPending })
+        model.showNewKit()
+        advanceUntilIdle()
+        assertEquals(DevicesStep.KEY_REPLACED to null, model.ui.value.devices?.run { step to target })
+        assertNull(model.ui.value.error)
+
+        vault.failKeyChangeWith = null
+        model.password(PASSWORD)
+        model.replaceRecoveryKey()
+        advanceUntilIdle()
+        assertEquals(DevicesStep.KIT to vault.newKey, model.ui.value.devices?.run { step to recoveryKey })
     }
 
     @Test
@@ -292,16 +351,20 @@ class DevicesTest {
     }
 
     @Test
-    fun aLockDuringTheRemovalLeavesTheKitToSaveAfterTheUnlock() = runTest(dispatcher) {
+    fun aLockDuringTheRemovalLeadsBackToItAndALockedKitIsSavedAfterTheUnlock() = runTest(dispatcher) {
         val vault = vault()
         val model = opened(vault)
-        vault.during = {
-            vault.pending = vault.newKey
-            model.leftForeground()
-        }
+        vault.during = { model.leftForeground() }
         remove(model, laptop)
         assertEquals(Route.UNLOCK to null, model.ui.value.run { route to devices })
 
+        unlock(model)
+        assertEquals(Route.DEVICES, model.ui.value.route)
+        assertEquals(laptop.deviceId to false, model.ui.value.devices?.run { unfinished to kitPending })
+        remove(model, laptop)
+        assertEquals(DevicesStep.KIT, model.ui.value.devices?.step)
+
+        model.leftForeground()
         unlock(model)
         assertEquals(Route.DEVICES, model.ui.value.route)
         assertEquals(DevicesStep.LIST to true, model.ui.value.devices?.run { step to kitPending })

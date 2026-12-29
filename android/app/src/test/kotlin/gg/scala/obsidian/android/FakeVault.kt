@@ -124,6 +124,7 @@ class FakeVault(
     override fun pendingRecoveryKey(): String = pending
 
     override fun confirmRecoveryKey() {
+        check(!syncRegistered) { "A linked vault confirms its key with the master password" }
         pending = ""
     }
 
@@ -132,6 +133,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
+        deviceKnown = true
         locked = false
     }
 
@@ -147,6 +149,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
+        deviceKnown = !syncRegistered
         locked = false
     }
 
@@ -336,6 +339,8 @@ class FakeVault(
     var namedAs: Pair<String, Int>? = null
     var registry = emptyList<DeviceView>()
     var unfinished: String? = null
+    var keyChangeUnfinished = false
+    private var deviceKnown = true
     var replacedSignIn: SignInReplaced? = null
     var newKey = RECOVERY_KEY
     var failKeyChangeWith: ObsidianException? = null
@@ -351,6 +356,8 @@ class FakeVault(
 
     override fun unfinishedDeviceRemoval(): String? = unlockedRead { unfinished }
 
+    override fun recoveryKeyChangeUnfinished(): Boolean = unlockedRead { keyChangeUnfinished }
+
     override fun signInReplaced(): SignInReplaced? = unlockedRead { replacedSignIn }
 
     override fun dismissSignInReplaced() = unlockedRead { replacedSignIn = null }
@@ -363,27 +370,33 @@ class FakeVault(
 
     override fun removeDevice(deviceId: String, password: ByteArray): String {
         removals += deviceId to String(password)
-        return changeKeys(password) {
+        return changeKeys(password, deviceId) {
             val entries = registry.size.toULong()
             registry = registry.map { if (it.deviceId == deviceId) it.copy(removedAtEntry = entries) else it }
         }
     }
 
-    override fun replaceRecoveryKey(password: ByteArray): String = changeKeys(password) {}
+    override fun replaceRecoveryKey(password: ByteArray): String = changeKeys(password, null) {}
 
-    private fun changeKeys(password: ByteArray, change: () -> Unit): String {
+    private fun changeKeys(password: ByteArray, removed: String?, change: () -> Unit): String {
         handed += password
-        failKeyChangeWith?.let { throw it }
         interrupted()
-        if (locked) throw ObsidianException.Locked()
+        val refused = failKeyChangeWith ?: ObsidianException.Locked().takeIf { locked }
+        if (refused is ObsidianException.SyncTransport || refused is ObsidianException.Locked) {
+            unfinished = removed
+            keyChangeUnfinished = true
+        }
+        if (refused != null) throw refused
         change()
         unfinished = null
+        keyChangeUnfinished = false
         pending = newKey
         return pending
     }
 
     override fun checkedNewRecoveryKey(): String {
         keyChecks += pending
+        if (keyChangeUnfinished) throw ObsidianException.SyncHttp(403.toUShort())
         failCheckWith?.let { throw it }
         if (locked) throw ObsidianException.Locked()
         return pending.ifEmpty { throw ObsidianException.NoPendingRecoveryKey() }
@@ -401,6 +414,7 @@ class FakeVault(
     override fun syncStatus(): SyncStatus {
         syncStatusReads++
         if (pending.isNotEmpty() && !syncRegistered) throw ObsidianException.NotAllowed()
+        if (!deviceKnown) throw ObsidianException.NotEnrolled()
         return SyncStatus(
             accountId = syncAccountId,
             serverUrl = syncServerUrl,

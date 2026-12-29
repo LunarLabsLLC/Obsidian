@@ -4013,6 +4013,45 @@ fn a_linked_store_removes_device_unlock_over_sync_and_survives_a_lost_reply() {
 }
 
 #[test]
+fn a_cut_off_recovery_key_replacement_is_finished_by_asking_again() {
+    for fault in [Fault::Before, Fault::After] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let (store, old_key) = linked_store(&directory, &relay, master_protection());
+        let replace = || {
+            store
+                .replace_synced_recovery_key(
+                    password_credential(),
+                    None,
+                    Some(master_password()),
+                    relay.transport(),
+                    None,
+                )
+                .map(|key| key.grouped())
+        };
+        assert!(!store.recovery_key_change_unfinished().unwrap());
+        relay.fail(fault, "/v1/epochs");
+        assert_eq!(replace().err(), Some(ObsidianError::SyncTransport));
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        assert!(store.recovery_key_change_unfinished().unwrap());
+        assert_eq!(store.unfinished_device_removal().unwrap(), None);
+        assert!(store.pending_new_recovery_key().unwrap().is_none());
+        assert!(store.checked_new_recovery_key(relay.transport()).is_err());
+
+        let new_key = replace().unwrap();
+        assert_eq!(relay.registry().epoch(), 1);
+        assert!(!store.recovery_key_change_unfinished().unwrap());
+        let checked = store.checked_new_recovery_key(relay.transport()).unwrap();
+        assert_eq!(checked.grouped(), new_key);
+        store.confirm_new_recovery_key(master_password()).unwrap();
+        store.lock();
+        assert!(store.unlock(recovery_credential(&old_key)).is_err());
+        store.unlock(recovery_credential(&new_key)).unwrap();
+    }
+}
+
+#[test]
 fn a_lost_device_key_is_dropped_over_sync_before_a_device_is_removed() {
     let directory = TempDir::new();
     let relay = Relay::new();

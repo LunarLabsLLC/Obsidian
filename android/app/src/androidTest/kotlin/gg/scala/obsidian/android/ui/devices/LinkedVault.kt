@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 class LinkedVault(private val local: Vault) : Vault by local {
     @Volatile var registry = listOf(laptop, phone)
     @Volatile var pending = ""
+    @Volatile var unfinished: String? = null
     @Volatile var refusal: ObsidianException? = null
     @Volatile var held: CountDownLatch? = null
 
@@ -25,11 +26,18 @@ class LinkedVault(private val local: Vault) : Vault by local {
 
     override fun devices(): List<DeviceView> = opened { registry }
 
+    override fun unfinishedDeviceRemoval(): String? = opened { unfinished }
+
+    override fun recoveryKeyChangeUnfinished(): Boolean = opened { unfinished != null }
+
     override fun pendingRecoveryKey(): String = opened { pending }
 
     override fun removeDevice(deviceId: String, password: ByteArray): String {
         held?.await(HELD_SECONDS, TimeUnit.SECONDS)
-        refusal?.let { throw it }
+        val refused = refusal ?: ObsidianException.Locked().takeIf { local.isLocked() }
+        if (refused is ObsidianException.SyncTransport || refused is ObsidianException.Locked) unfinished = deviceId
+        if (refused != null) throw refused
+        unfinished = null
         registry = registry.map { if (it.deviceId == deviceId) it.copy(removedAtEntry = 9u) else it }
         pending = NEW_KEY
         return pending

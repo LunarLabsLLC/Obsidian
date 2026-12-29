@@ -28,7 +28,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import gg.scala.obsidian.android.Route
 import gg.scala.obsidian.android.VaultViewModel
 import gg.scala.obsidian.android.backup.BackupDocument
-import gg.scala.obsidian.android.devices.DevicesStep
 import gg.scala.obsidian.android.ui.ObsidianApp
 import gg.scala.obsidian.android.ui.VaultActions
 import gg.scala.obsidian.android.ui.inertActions
@@ -162,9 +161,11 @@ class DevicesFlowTest {
         assertNull(model.ui.value.devices)
 
         unlock()
-        shows("Your new recovery kit is not saved yet. Your old Recovery Key no longer opens your account.")
-        compose.press("Save recovery kit")
-        shows("This kit replaces your old one. Only the Recovery Key in it is new.")
+        shows("Removal not finished")
+        compose.press("Try again Sample laptop")
+        typePassword()
+        compose.press("Remove device")
+        shows("Save your new recovery kit")
     }
 
     @Test
@@ -195,7 +196,9 @@ class DevicesFlowTest {
         compose.runOnUiThread { model.leftForeground() }
         compose.waitUntil(WAIT) { model.ui.value.route == Route.UNLOCK }
         unlock()
-        compose.waitUntil(WAIT) { model.ui.value.devices?.run { step == DevicesStep.LIST && kitPending } == true }
+        shows("Your new recovery kit is not saved yet. Your old Recovery Key no longer opens your account.")
+        compose.press("Save recovery kit")
+        shows("This kit replaces your old one. Only the Recovery Key in it is new.")
     }
 
     private fun actions(devices: DevicesActions): VaultActions = inertActions(

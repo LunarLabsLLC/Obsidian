@@ -196,6 +196,8 @@ class VaultSession(
 
     override fun unfinishedDeviceRemoval(): String? = store.unfinishedDeviceRemoval()
 
+    override fun recoveryKeyChangeUnfinished(): Boolean = store.recoveryKeyChangeUnfinished()
+
     override fun removeDevice(deviceId: String, password: ByteArray): String = store.revokeDevice(
         deviceId = deviceId,
         credential = Credential.Password(password),
