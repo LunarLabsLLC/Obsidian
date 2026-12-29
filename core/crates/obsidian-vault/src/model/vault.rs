@@ -88,6 +88,11 @@ impl Vault {
         }
     }
 
+    #[cfg(feature = "testing")]
+    pub fn organisation(name: &str) -> Result<Self, VaultError> {
+        Self::new(VaultKind::Organisation, name.to_owned(), 0)
+    }
+
     pub fn kind(&self) -> VaultKind {
         self.kind
     }
