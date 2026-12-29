@@ -70,6 +70,7 @@ internal fun EditorPage(
     back: String,
     onBack: () -> Unit,
     wide: Boolean,
+    form: Boolean = false,
     action: @Composable () -> Unit,
     content: @Composable () -> Unit,
 ) = BoxWithConstraints(
@@ -85,16 +86,20 @@ internal fun EditorPage(
             }
         }
     }
-    val pinned = maxHeight >= PINNED_FROM * LocalDensity.current.fontScale
+    val card = wide && form
+    val spread = wide && !form
+    val pinned = !card && maxHeight >= PINNED_FROM * LocalDensity.current.fontScale
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         TopBar(
-            modifier = if (wide) Modifier.padding(horizontal = Space.medium) else Modifier,
+            modifier = if (spread) Modifier.padding(horizontal = Space.medium) else Modifier,
             back = back,
             onBack = onBack,
         ) {
             Padlock(
                 BAR_PADLOCK,
-                Modifier.padding(end = if (wide) Space.none else Space.small).offset(x = BAR_PADLOCK_EDGE),
+                Modifier
+                    .padding(end = if (card) Space.medium else if (spread) Space.none else Space.small)
+                    .offset(x = BAR_PADLOCK_EDGE),
                 deep = true,
             )
         }
@@ -105,10 +110,10 @@ internal fun EditorPage(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = Space.large)
-                    .padding(top = if (wide) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
+                    .padding(top = if (spread) Space.xlarge + Space.small else Space.roomy, bottom = Space.roomy),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(Modifier.widthIn(max = Sizes.detailPane)) {
+                Column(Modifier.widthIn(max = if (card) Sizes.formPane else Sizes.detailPane)) {
                     content()
                     if (!pinned) {
                         Spacer(Modifier.height(Space.large))

@@ -11,7 +11,7 @@ val generatedResources = layout.buildDirectory.dir("generated/designRes")
 
 val iconNames = listOf(
     "action.add", "action.close", "action.conceal", "action.confirm", "action.copy",
-    "action.delete",
+    "action.delete", "action.edit",
     "action.filter", "action.generate", "action.lock", "action.open", "action.regenerate", "action.restore", "action.reveal",
     "action.search", "action.settings", "action.sort", "chevron.down", "chevron.left", "chevron.right", "field.note",
     "field.password", "field.url", "field.username", "item.login", "key.enter", "nav.all-items", "nav.backup", "nav.security",

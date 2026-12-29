@@ -34,6 +34,10 @@ impl UnknownFields {
             .map(|(_, value)| value)
     }
 
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|(key, _)| key.as_str())
+    }
+
     pub fn text(&self, key: &str) -> Option<&str> {
         codec::whole(self.value(key)?, Reader::text).ok()
     }
@@ -43,6 +47,11 @@ impl UnknownFields {
         unknown.retain(|(name, _)| name != key);
         unknown.extend(value.map(|value| (key.to_owned(), codec::text(value))));
         Self::sorted(unknown)
+    }
+
+    pub fn without_prefix(mut self, prefix: &str) -> Self {
+        self.0.retain(|(name, _)| !name.starts_with(prefix));
+        self
     }
 
     pub fn merged(

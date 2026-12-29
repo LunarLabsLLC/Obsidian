@@ -10,8 +10,10 @@ mod at_once;
 mod elsewhere;
 mod kit;
 mod listed;
+mod long_registry;
 mod organization;
 mod posing;
+mod recovery_key;
 mod refused;
 mod replaced;
 mod stalled;
@@ -54,7 +56,7 @@ impl Place {
         (phone, scan.device_id())
     }
 
-    fn rest(&self) {
+    pub(super) fn rest(&self) {
         self.h.rt.block_on(async {
             sqlx::query("DELETE FROM rate_windows")
                 .execute(&self.h.server.state.db)

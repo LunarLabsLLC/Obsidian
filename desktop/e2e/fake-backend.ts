@@ -633,6 +633,9 @@ export function installFakeBackend(options: FakeOptions) {
     },
     set_account_name: args => {
       if (!unlocked) return fail('locked');
+      if (new TextEncoder().encode(String(args.name)).length > 256) {
+        return fail('invalid', 'This name is too long. Use a shorter one.');
+      }
       if (/\p{Cf}/u.test(String(args.name))) {
         return fail('invalid', 'use at most 256 bytes and no hidden or control characters');
       }
