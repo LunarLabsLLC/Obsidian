@@ -69,12 +69,16 @@ pub async fn create(
 ) -> Result<Response, SyncFailure> {
     require_cbor(&headers)?;
     let request = AccountCreateRequest::from_cbor(&body)?;
+    drop(body);
     if request.invite.is_some() || !request.restored_vault_keyring {
         remove_refused(&state, principal.account).await?;
         return Err(SyncFailure::unsupported());
     }
     let entries: Arc<[Vec<u8>]> = request.entries.into();
-    let (registry, signer) = state.registry_cache.register(entries.clone()).await?;
+    let (registry, signer) = state
+        .registry_cache
+        .register(principal.account, entries.clone())
+        .await?;
     if registry.server() != state.public_url
         || registry.receipt_key() != Some(state.receipt_key.verifying_key())
         || !registry
