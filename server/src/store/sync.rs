@@ -611,7 +611,7 @@ pub async fn charge_over<'e>(
     let updated = sqlx::query(
         "UPDATE sync_accounts SET used_bytes = used_bytes + $1 \
          WHERE id = $2 AND used_bytes + $1 >= 0 \
-         AND ($1 <= 0 OR used_bytes + $1 <= quota_bytes + $3)",
+         AND ($1 <= 0 OR used_bytes + $1 - $3 <= quota_bytes)",
     )
     .bind(delta)
     .bind(account.to_vec())

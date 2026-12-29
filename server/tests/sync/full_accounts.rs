@@ -96,3 +96,20 @@ fn an_account_over_its_quota_can_always_free_space() {
         sync(&mut session, &mut b).unwrap();
     });
 }
+
+#[test]
+fn a_huge_quota_still_allows_a_removal() {
+    on_both(|h| {
+        let (mut session, mut a, b, c) = three_devices(h);
+        for (removed, quota) in [(b, i64::MAX - 20_000_000), (c, i64::MAX)] {
+            let update = sqlx::query("UPDATE sync_accounts SET quota_bytes = $1")
+                .bind(quota)
+                .execute(&h.server.state.db);
+            h.rt.block_on(update).unwrap();
+            let removed = Some(removed.store.device_id());
+            for change in [None, removed] {
+                assert_eq!(change_keys(&mut session, &mut a, change), Ok(()), "{quota}");
+            }
+        }
+    });
+}
