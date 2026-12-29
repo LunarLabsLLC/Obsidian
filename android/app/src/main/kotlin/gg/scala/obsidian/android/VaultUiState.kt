@@ -192,6 +192,8 @@ data class VaultUiState(
         get() = detail?.summary?.let { item ->
             report?.entries?.firstOrNull { it.vaultId == item.vaultId && it.itemId == item.itemId }
         }
+
+    override fun toString() = "VaultUiState"
 }
 
 internal val ItemView.password: ItemFieldView?

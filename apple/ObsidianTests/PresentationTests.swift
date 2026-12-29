@@ -116,6 +116,21 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(untouched, opened)
     }
 
+    func testPrintingNeverShowsASecret() {
+        let secret = "marker"
+        var draft = LoginDraft(vaultId: "vault")
+        draft.password = secret
+        var backup = BackupOpen()
+        backup.key = secret
+        for value in [draft, AppModel.Phase.recoveryKey(secret), backup] as [Any] {
+            var dumped = ""
+            dump(value, to: &dumped)
+            for printed in [String(describing: value), String(reflecting: value), dumped] {
+                XCTAssertFalse(printed.contains(secret), "\(type(of: value))")
+            }
+        }
+    }
+
     func testStrengthWordsMatchThePrototype() {
         XCTAssertEqual(Messages.strength(.weak), "Weak")
         XCTAssertEqual(Messages.strength(.fair), "Fair")

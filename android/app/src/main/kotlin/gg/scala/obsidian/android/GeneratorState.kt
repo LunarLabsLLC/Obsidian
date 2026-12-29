@@ -23,4 +23,6 @@ data class GeneratorState(
     val ready: Boolean = false,
     val failed: Boolean = false,
     val revealed: String? = null,
-)
+) {
+    override fun toString() = "GeneratorState"
+}

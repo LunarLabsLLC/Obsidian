@@ -233,7 +233,7 @@ class RestoreBackupTest {
         assertEquals("", model.ui.value.recoveryKey)
         assertNull(model.ui.value.restore?.file)
         assertEquals(listOf(RestorePlace("Work", 1, 1), RestorePlace("Work", 1, 0)), review?.counts?.places)
-        assertFalse(model.ui.value.toString().contains(TITLE))
+        assertFalse(model.ui.value.restore.toString().contains(TITLE))
         assertEquals(listOf("preview"), vault.restoreCalls)
 
         vault.catalog = vault.catalog + VaultView("restored", "Restored", false)
