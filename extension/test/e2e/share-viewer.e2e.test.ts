@@ -119,3 +119,8 @@ for (const name of browsers) {
 test("the built share page ships the licence of the secret font", async () => {
   expect(await Bun.file(join(viewer, "share-viewer/JetBrainsMono-OFL.txt")).text()).toContain("SIL OPEN FONT LICENSE");
 });
+
+test("the built share page ships every file it names", async () => {
+  const page = await Bun.file(join(viewer, "index.html")).text();
+  for (const [path] of page.matchAll(/\/share-viewer\/[\w.-]+/g)) expect(await Bun.file(join(viewer, path)).exists(), path).toBe(true);
+});
