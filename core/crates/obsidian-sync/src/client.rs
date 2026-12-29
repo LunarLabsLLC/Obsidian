@@ -51,6 +51,7 @@ pub(crate) enum Operation {
     LookupAccountDeletion,
     Register,
     Heads,
+    SyncedDevices,
     Registry(HeadRef),
     ReadVault(VaultId, Option<HeadRef>),
     ReadHistory(VaultId, Option<u64>),
@@ -583,6 +584,20 @@ impl Client {
             return Err(SyncError::InvalidField);
         }
         self.request(Some(signer), Operation::Heads, "/heads", stamp, Vec::new())
+    }
+
+    pub fn synced_devices(
+        &self,
+        signer: &SyncSigner<'_>,
+        stamp: RequestStamp,
+    ) -> Result<ClientRequest, SyncError> {
+        self.request(
+            Some(signer),
+            Operation::SyncedDevices,
+            "/account/synced-devices",
+            stamp,
+            Vec::new(),
+        )
     }
 
     pub fn begin_pull(

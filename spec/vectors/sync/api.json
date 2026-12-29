@@ -547,6 +547,18 @@
       "type": "recovery_confirmation_response"
     },
     {
+      "cbor_hex": "a261760167646576696365738250c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c850c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9",
+      "fields": {
+        "devices": [
+          "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8",
+          "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
+        ],
+        "v": 1
+      },
+      "name": "synced devices response",
+      "type": "synced_devices_response"
+    },
+    {
       "cbor_hex": "a6617601656c6f67696e50d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d16773657373696f6e5840d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2686964656e746974795818d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d36d7265636f766572795f626c6f625818d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d46d7265636f766572795f736c6f745818d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5",
       "fields": {
         "identity_hex": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3",

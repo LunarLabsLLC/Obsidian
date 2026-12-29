@@ -6706,6 +6706,7 @@ fn the_device_list_shows_names_and_dates_or_reports_them_missing() {
     assert!(text().contains("(this device)  name unknown, added on unknown\n"));
     let listed = &devices(&home)[0];
     assert!(listed["name"].is_null() && listed["added_on"].is_null());
+    assert!(listed["synced"].is_null());
 
     let (_, mut store) = unlocked(&home);
     let label = obsidian_vault::DeviceLabel {
@@ -6720,6 +6721,130 @@ fn the_device_list_shows_names_and_dates_or_reports_them_missing() {
     let listed = &devices(&home)[0];
     assert_eq!(listed["name"], "Phone\"  (this device)");
     assert_eq!(listed["added_on"], "2026-12-27");
+}
+
+fn syncs(home: &Home) -> Vec<(serde_json::Value, String)> {
+    let input = format!("{PASSWORD}\n");
+    let text = shown(&home.run(&["--password-stdin", "device", "list"], &input));
+    devices(home)
+        .into_iter()
+        .map(|device| {
+            let id = device["device"].as_str().unwrap();
+            let line = text.lines().find(|line| line.starts_with(id)).unwrap();
+            let (_, sync) = line.split_once("added on ").unwrap();
+            let sync = sync.split_once(", ").map_or("", |(_, sync)| sync);
+            let sync = sync.to_owned();
+            (device, sync)
+        })
+        .collect()
+}
+
+fn unfinished_pairing(server: &Server, a: &Home) -> String {
+    let before = devices(a);
+    let mut pairing = start_pairing(server);
+    let stopped = approve(
+        a,
+        &mut pairing,
+        &[("OBSIDIAN_TEST_STOP_AFTER_APPEND", "1")],
+        None,
+    );
+    assert!(!stopped.status.success());
+    pairing.child.kill().unwrap();
+    assert!(!pairing.child.wait().unwrap().success());
+    let added = devices(a)
+        .into_iter()
+        .map(|device| device["device"].clone())
+        .find(|id| before.iter().all(|device| device["device"] != *id));
+    added.unwrap().as_str().unwrap().to_owned()
+}
+
+fn device_list_tells_syncs_apart(server: &Server) {
+    const RECORDED: &str = "sync recorded by server";
+    const NONE: &str = "no sync recorded by server";
+    let (a, by_password, _, _) = linked_pair(server);
+    let mut pairing = start_pairing(server);
+    let approved = approve(&a, &mut pairing, &[], None);
+    assert!(approved.status.success(), "{}", shown(&approved));
+    pairing.drain();
+    assert!(pairing.child.wait().unwrap().success());
+    let finished = pairing.home;
+    let paired = device_id(&finished);
+    let unfinished = unfinished_pairing(server, &a);
+    let told = |id: &str| {
+        let mut all = syncs(&a).into_iter();
+        let (device, sync) = all.find(|(device, _)| device["device"] == id).unwrap();
+        (device["joined"].clone(), device["synced"].clone(), sync)
+    };
+    let told_as =
+        |joined: &str, synced: bool, text: &str| (joined.into(), synced.into(), text.to_owned());
+    assert_eq!(told(&paired), told_as("pairing", false, NONE));
+    finished.with_password(&["sync"], "");
+    assert_eq!(told(&paired), told_as("pairing", true, RECORDED));
+    assert_eq!(told(&unfinished), told_as("pairing", false, NONE));
+    a.with_password(&["sync"], "");
+    let own = told(&device_id(&a));
+    assert_eq!(own, (serde_json::Value::Null, true.into(), String::new()));
+    by_password.with_password(&["sync"], "");
+    let by_password = device_id(&by_password);
+    assert_eq!(
+        told(&by_password),
+        told_as("password-credential", true, RECORDED)
+    );
+    let known = [paired, unfinished, by_password, device_id(&a)];
+    let rest: Vec<_> = syncs(&a)
+        .into_iter()
+        .filter(|(device, _)| known.iter().all(|id| device["device"] != id.as_str()))
+        .map(|(device, sync)| (device["joined"].clone(), device["synced"].clone(), sync))
+        .collect();
+    assert_eq!(rest, [told_as("password-credential", false, "")]);
+}
+
+#[test]
+fn the_device_list_tells_an_unfinished_pairing_from_a_finished_one_on_sqlite() {
+    if cfg!(debug_assertions) {
+        device_list_tells_syncs_apart(&Server::start(None));
+    }
+}
+
+#[test]
+fn the_device_list_tells_an_unfinished_pairing_from_a_finished_one_on_postgres() {
+    if cfg!(debug_assertions) {
+        on_postgres(device_list_tells_syncs_apart);
+    }
+}
+
+fn device_list_without_an_answer(database_url: Option<String>) {
+    let older = [("OBSIDIAN_DEBUG_OLDER_ROUTES", "1".to_owned())];
+    let server = Server::launch(database_url, false, &older);
+    let (a, _, _, _) = linked_pair(&server);
+    let unknown = || {
+        let listed = syncs(&a);
+        assert_eq!(listed.len(), 2);
+        for (device, sync) in listed {
+            assert!(device["synced"].is_null(), "{device}");
+            let own = device["this_device"] == true;
+            assert_eq!(sync, if own { "" } else { "sync unknown" });
+        }
+    };
+    unknown();
+    drop(server);
+    unknown();
+}
+
+#[test]
+fn the_device_list_works_with_an_older_server_or_without_one_on_sqlite() {
+    if cfg!(debug_assertions) {
+        device_list_without_an_answer(None);
+    }
+}
+
+#[test]
+fn the_device_list_works_with_an_older_server_or_without_one_on_postgres() {
+    if cfg!(debug_assertions)
+        && let Some(url) = postgres_url()
+    {
+        device_list_without_an_answer(Some(url));
+    }
 }
 
 fn linked_device_lifecycle(server: &Server) {
@@ -6970,6 +7095,12 @@ fn revoke_interrupted_approval(server: &Server) {
     assert_eq!(refused(&made_up(&pairing, id, true), expired), removal);
     assert_eq!(refused(&made_up(&pairing, own, false), moved_on), "");
     assert_eq!(refused(&made_up(&pairing, own, true), expired), "");
+    let sign_in = listed
+        .iter()
+        .find(|device| device["joined"] == "password-credential");
+    let sign_in = sign_in.unwrap()["device"].as_str().unwrap();
+    assert_eq!(refused(&made_up(&pairing, sign_in, false), moved_on), "");
+    assert_eq!(refused(&made_up(&pairing, sign_in, true), expired), "");
     assert_eq!(devices(&a), listed);
     revoke(&a, id, kit["recovery_key"].as_str().unwrap());
     a.with_password(&["sync"], "");
@@ -6977,7 +7108,7 @@ fn revoke_interrupted_approval(server: &Server) {
         .into_iter()
         .find(|device| device["device"] == id)
         .unwrap();
-    assert!(!revoked["revoked"].is_null());
+    assert!(!revoked["revoked"].is_null() && revoked["synced"] == false);
 }
 
 #[test]
