@@ -239,12 +239,10 @@ enum Messages {
                 return "A vault already exists on this device."
             case .Locked:
                 return "The vault is locked."
-            case .NotFound:
-                return notFinished
             case .DeviceKey(let reason):
                 return describe(reason, biometry: biometry)
             default:
-                return "Obsidian could not finish that. \(error.localizedDescription)"
+                return notFinished
             }
         }
         if let error = error as? VaultSessionError {
