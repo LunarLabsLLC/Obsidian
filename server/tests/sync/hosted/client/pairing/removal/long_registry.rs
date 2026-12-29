@@ -14,10 +14,10 @@ struct Grown<'a> {
 }
 
 impl<'a> Grown<'a> {
-    fn new(place: &'a Arc<Place>) -> (Self, Phone) {
+    fn new(place: &'a Arc<Place>, passes: usize) -> (Self, Phone) {
         let (phone, created) = Phone::with_vault();
         let person = person();
-        for _ in 0..120 {
+        for _ in 0..passes {
             pass(&phone, || None);
         }
         place.sign_up(&phone, &created, person);
@@ -117,9 +117,21 @@ fn pass(phone: &Phone, wire: impl Fn() -> Option<Arc<ClientWire>>) {
 }
 
 #[test]
+fn an_account_with_more_entries_than_a_page_signs_up() {
+    everywhere(|place| {
+        let (account, phone) = Grown::new(place, PAGE / 2);
+        assert!(account.entries().len() > PAGE);
+        place.item(&phone, "kept");
+        let fresh = account.sign_in(|_, _| {}).unwrap();
+        assert_eq!(fresh.vault_ids(), phone.vault_ids());
+        assert_eq!(place.titles(&fresh), ["kept"]);
+    });
+}
+
+#[test]
 fn a_new_device_reads_a_registry_of_two_pages() {
     everywhere(|place| {
-        let (account, phone) = Grown::new(place);
+        let (account, phone) = Grown::new(place, 120);
         place.item(&phone, "kept");
         phone.store.sync_now(place.wire.clone()).unwrap();
         account.grow(&phone, PAGE + 1);
@@ -133,7 +145,7 @@ fn a_new_device_reads_a_registry_of_two_pages() {
 #[test]
 fn changed_pages_of_a_registry_are_refused() {
     let place = &Arc::new(Place::own(Harness::sqlite()));
-    let (account, phone) = Grown::new(place);
+    let (account, phone) = Grown::new(place, 120);
     account.grow(&phone, PAGE + 11);
 
     let broken = ObsidianError::SyncIntegrity;

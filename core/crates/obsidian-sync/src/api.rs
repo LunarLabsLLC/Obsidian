@@ -1,7 +1,7 @@
 use obsidian_crypto::{KEY_LEN, PUBLIC_KEY_LEN, VerifyingKey};
 use obsidian_vault::{
-    DeviceId, Hash, ID_LEN, ItemId, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_RECEIPT_LEN, MAX_VAULTS,
-    ServerReceipt, VaultId,
+    DeviceId, Hash, ID_LEN, ItemId, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_RECEIPT_LEN,
+    MAX_REGISTRY_ENTRIES, MAX_VAULTS, ServerReceipt, VaultId,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -313,7 +313,7 @@ impl AccountCreateRequest {
     }
 
     fn validate(&self) -> Result<(), SyncError> {
-        validate_registry_entries(&self.entries, false)?;
+        validate_entries(&self.entries, false, MAX_REGISTRY_ENTRIES)?;
         if let Some(invite) = &self.invite {
             if invite.is_empty() {
                 return Err(SyncError::InvalidField);
@@ -1346,10 +1346,14 @@ impl SyncErrorBody {
 }
 
 fn validate_registry_entries(entries: &[Vec<u8>], allow_empty: bool) -> Result<(), SyncError> {
+    validate_entries(entries, allow_empty, MAX_REGISTRY_BATCH_ENTRIES)
+}
+
+fn validate_entries(entries: &[Vec<u8>], allow_empty: bool, most: usize) -> Result<(), SyncError> {
     if !allow_empty && entries.is_empty() {
         return Err(SyncError::InvalidField);
     }
-    if entries.len() > MAX_REGISTRY_BATCH_ENTRIES {
+    if entries.len() > most {
         return Err(SyncError::TooLarge);
     }
     for entry in entries {
