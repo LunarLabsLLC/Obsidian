@@ -507,6 +507,9 @@ impl Session {
             let previous = existing
                 .map(|(vault, id)| open.store.item(vault, id).map(|record| record.item()))
                 .transpose()?;
+            if existing.is_some_and(|(vault, _)| vault != target) {
+                open.store.vault(target).ok_or(VaultError::NotFound)?;
+            }
             let opened = input.opened.as_ref().map(|opened| opened.title.as_str());
             let title = match previous {
                 Some(current) => edited(title, opened).unwrap_or(current.title()),
@@ -1578,6 +1581,36 @@ pub mod tests {
             ["https://typed.example.com", "north", further[0], further[1]]
         );
         assert_eq!(websites(Some("")), ["north", further[0], further[1]]);
+    }
+
+    #[test]
+    fn a_save_into_a_deleted_vault_writes_nothing() {
+        let scratch = unlocked("deleted-target");
+        let session = &scratch.session;
+        let handle = add_login(session, "Example Travel");
+        let away = session.create_vault("Away", None).unwrap();
+        session
+            .with(|open| Ok(open.store.delete_vault(super::vault_id(&away)?, false)?))
+            .unwrap();
+        let mut input = ItemInput {
+            handle: Some(handle),
+            vault: away,
+            kind: "login".to_owned(),
+            title: "Example Travel".to_owned(),
+            fields: vec![field("password", "hidden", Some("typed-here"))],
+            opened: None,
+        };
+        assert!(session.save_item(&input).is_err());
+        assert_eq!(
+            text_of(session, handle, "password").as_deref(),
+            Some("meadow-quartz-otter-ember-41")
+        );
+        input.vault = session.snapshot().unwrap().vaults[0].id.clone();
+        session.save_item(&input).unwrap();
+        assert_eq!(
+            text_of(session, handle, "password").as_deref(),
+            Some("typed-here")
+        );
     }
 
     #[test]
