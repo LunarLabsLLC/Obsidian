@@ -188,3 +188,69 @@ test('custom fields move with the keyboard and menu and reopen in saved order', 
   await expect(labels.first()).toHaveValue('region');
   await expect(labels.last()).toHaveValue('branch');
 });
+
+test('a form cannot change while it saves and a failed save gives it back', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    holdSave: true,
+    items: [
+      {
+        kind: 'login',
+        title: 'Example Bank',
+        fields: [
+          { name: 'username', kind: 'text', value: 'mara' },
+          { name: 'branch', kind: 'text', value: 'Harbour Street' }
+        ]
+      }
+    ]
+  });
+  const finish = (saved: boolean) =>
+    page.evaluate(ok => (window as unknown as { __finishSave: (ok: boolean) => void }).__finishSave(ok), saved);
+  await page.goto('/');
+  await page.getByText('Example Bank').first().click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const username = page.getByLabel('Username or email');
+  const save = page.locator('.detail__head .btn--primary');
+  await username.fill('mara@example.com');
+  await save.evaluate(button => (button as HTMLElement).click());
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+
+  await page.keyboard.type('late');
+  for (const control of [
+    username,
+    page.getByLabel('Label', { exact: true }),
+    page.locator('.detail__head .btn[aria-haspopup]'),
+    page.locator('.form .btn', { hasText: 'Generate' }),
+    page.locator('.form .btn', { hasText: 'Add field' }),
+    page.locator('.detail__head .btn', { hasText: 'Cancel' })
+  ]) {
+    await control.evaluate(element => (element as HTMLElement).focus());
+    await expect(control).not.toBeFocused();
+  }
+  await page.getByRole('button', { name: 'Trash' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('status').filter({ hasText: 'Still working. Keep Obsidian open.' })).toBeAttached();
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+
+  await finish(false);
+  await expect(page.getByText('Obsidian could not finish that. Try again.')).toBeVisible();
+  await expect(save).toHaveAttribute('aria-busy', 'false');
+  await expect(username).toBeFocused();
+  await expect(username).toHaveValue('mara@example.com');
+  await username.press('End');
+  await page.keyboard.type('.au');
+  await save.focus();
+  await save.press('Enter');
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+  await finish(false);
+  await expect(save).toBeFocused();
+  await save.press('Enter');
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+  await finish(true);
+  const detail = page.getByRole('region', { name: 'Item details' });
+  await expect(detail.locator('dl').getByText('mara@example.com.au')).toBeVisible();
+  await expect(detail).toBeFocused();
+  expect(await calls(page, 'save_item')).toHaveLength(3);
+});
