@@ -258,6 +258,41 @@ test('a form cannot change while it saves and a failed save gives it back', asyn
   expect(await calls(page, 'save_item')).toHaveLength(3);
 });
 
+const leaving: Record<string, (page: Page) => Promise<void>> = {
+  'Ctrl+click': page => page.locator('.row', { hasText: 'Example Mail' }).click({ modifiers: ['Control'] }),
+  'Shift+click': page => page.locator('.row', { hasText: 'Example Mail' }).click({ modifiers: ['Shift'] }),
+  Space: page => page.getByRole('listbox').press(' '),
+  'Shift+Down': page => page.getByRole('listbox').press('Shift+ArrowDown'),
+  'Ctrl+A': page => page.getByRole('listbox').press('Control+a'),
+  'Move to trash': async page => {
+    await page.getByRole('listbox').press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Move to trash' }).click();
+  }
+};
+
+for (const [name, leave] of Object.entries(leaving)) {
+  test(`${name} in the list waits for a save and asks before dropping typed text`, async ({ page }) => {
+    const { username, save } = await holdForm(page);
+    await save.click();
+    await expect(save).toHaveAttribute('aria-busy', 'true');
+    await leave(page);
+    await expect(page.getByRole('status').filter({ hasText: 'Still working. Keep Obsidian open.' })).toBeAttached();
+    await finishSave(page, false);
+    await expect(page.getByText('Obsidian could not finish that. Try again.')).toBeVisible();
+    await expect(username).toHaveValue('mara@example.com');
+
+    await leave(page);
+    const dialog = page.getByRole('dialog', { name: 'Discard this item?' });
+    await dialog.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(username).toHaveValue('mara@example.com');
+    expect(await calls(page, 'trash_items')).toEqual([]);
+    await leave(page);
+    await dialog.getByRole('button', { name: 'Discard' }).click();
+    await expect(username).toHaveCount(0);
+    await expect(page.locator('.row')).toHaveCount(name === 'Move to trash' ? 2 : 3);
+  });
+}
+
 test('the lock shortcut works while a form saves', async ({ page }) => {
   const { save } = await holdForm(page);
   await save.click();
@@ -275,4 +310,33 @@ test('a failed save leaves the focus in search', async ({ page }) => {
   await finishSave(page, false);
   await expect(save).toHaveAttribute('aria-busy', 'false');
   await expect(search).toBeFocused();
+});
+
+test('importing into an empty vault waits for a save and asks before dropping typed text', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    holdSave: true
+  });
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New item' }).first().click();
+  await page.getByRole('option', { name: 'Login' }).click();
+  const title = page.getByRole('textbox', { name: 'Title' });
+  await title.fill('Router');
+  const save = page.locator('.detail__head .btn--primary');
+  await save.click();
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+  const open = page.getByRole('button', { name: 'Import items' });
+  await open.click();
+  await finishSave(page, false);
+  await expect(page.getByText('Obsidian could not finish that. Try again.')).toBeVisible();
+  await expect(title).toHaveValue('Router');
+  await open.click();
+  await page
+    .getByRole('dialog', { name: 'Discard this item?' })
+    .getByRole('button', { name: 'Discard', exact: true })
+    .click();
+  await expect(page.getByRole('region', { name: 'Import' })).toBeVisible();
+  await expect(title).toHaveCount(0);
 });
