@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -103,6 +104,43 @@ class LandscapeKeyboardTest {
         keyboard = true
         compose.mainClock.advanceTimeUntil { eye.isDisplayed() && eye.getUnclippedBoundsInRoot().top < before }
         eye.performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(1, presses)
+    }
+
+    @Test
+    fun movingToTheNotesWithTheKeyboardOpenShowsThemAndComesToRest() {
+        show(VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")))
+        keyboard = true
+        compose.onNodeWithContentDescription("Website").requestFocus()
+        compose.waitForIdle()
+        val notes = compose.onNodeWithContentDescription("Notes").requestFocus()
+        compose.waitForIdle()
+        val shown = notes.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("$shown", shown.top >= 0.dp && shown.bottom <= ABOVE_KEYBOARD)
+    }
+
+    @Test
+    fun aSlowTapCountsWhenItStartsWhileTheEditorScrolls() {
+        var presses = 0
+        show(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")),
+            actions = inertActions(changeDraft = { presses++ }),
+        )
+        compose.onNodeWithContentDescription("Password").requestFocus()
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        val eye = compose.onNodeWithContentDescription("Show password")
+        val before = eye.getUnclippedBoundsInRoot().top
+        keyboard = true
+        compose.mainClock.advanceTimeUntil { eye.isDisplayed() && eye.getUnclippedBoundsInRoot().top < before }
+        eye.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        eye.performTouchInput {
+            moveBy(Offset(1f, 0f))
+            up()
+        }
         compose.mainClock.autoAdvance = true
         compose.waitForIdle()
         assertEquals(1, presses)

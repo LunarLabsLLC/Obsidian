@@ -33,6 +33,8 @@ private class FingerScroll(private val page: ScrollState) : ScrollableState by p
     override var isScrollInProgress = false
         private set
 
+    override fun dispatchRawDelta(delta: Float) = if (page.isScrollInProgress) 0f else page.dispatchRawDelta(delta)
+
     override suspend fun scroll(scrollPriority: MutatePriority, block: suspend ScrollScope.() -> Unit) =
         page.scroll(scrollPriority) {
             isScrollInProgress = true
