@@ -38,7 +38,7 @@ struct LoginDraft: Equatable, Identifiable {
     }
 
     mutating func typePassword(_ typed: String, over shown: String? = nil) {
-        guard typed != passwordField, !keepsPassword || typed != shown else { return }
+        guard !typed.hasSameBytes(as: passwordField), !keepsPassword || !typed.hasSameBytes(as: shown) else { return }
         keepsPassword = false
         password = savedPassword && shown == nil
             ? typed.trimmingCharacters(in: CharacterSet(charactersIn: Self.savedDot))
@@ -64,6 +64,12 @@ struct LoginDraft: Equatable, Identifiable {
             }
         }
         return draft
+    }
+}
+
+private extension String {
+    func hasSameBytes(as other: String?) -> Bool {
+        other.map { utf8.elementsEqual($0.utf8) } ?? false
     }
 }
 
@@ -848,7 +854,9 @@ final class AppModel: ObservableObject {
         let opened = saved.map {
             OpenedLogin(title: $0.title, username: $0.username, website: $0.url, note: $0.note)
         }
-        let keepsStored = draft.password.isEmpty ? !draft.removesPassword : draft.password == saved?.password
+        let keepsStored = draft.password.isEmpty
+            ? !draft.removesPassword
+            : draft.password.hasSameBytes(as: saved?.password)
         var written = false
         await work(era, finishWhenStale: true) { [session] in
             let input = LoginInput(
