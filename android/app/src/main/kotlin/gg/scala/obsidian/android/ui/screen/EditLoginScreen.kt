@@ -48,6 +48,7 @@ import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.Space
 import gg.scala.obsidian.android.ui.theme.colors
 import kotlinx.coroutines.launch
+import kotlin.math.floor
 
 private val PINNED_FROM = 320.dp
 private val BAR_PADLOCK = 36.4.dp
@@ -75,12 +76,14 @@ internal fun EditorPage(
 ) = BoxWithConstraints(
     Modifier.fillMaxSize().background(colors.bgSurface).semantics { paneTitle = title },
 ) {
-    val clearance = with(LocalDensity.current) { CURSOR_CLEARANCE.toPx() }
-    val spec = remember(clearance) {
+    val density = LocalDensity.current
+    val clearance = with(density) { CURSOR_CLEARANCE.toPx() }
+    val edge = with(density) { Space.roomy.roundToPx().toFloat() }
+    val spec = remember(clearance, edge) {
         object : BringIntoViewSpec {
             override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
                 if (size > containerSize && size < containerSize + clearance) return offset + size - containerSize
-                val space = clearance.coerceAtMost((containerSize - size) / 2).coerceAtLeast(0f)
+                val space = floor((containerSize - size) / 2).coerceIn(0f, edge)
                 return super.calculateScrollDistance(offset - space, size + 2 * space, containerSize)
             }
         }
