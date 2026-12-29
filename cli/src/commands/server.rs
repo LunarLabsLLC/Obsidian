@@ -7,9 +7,7 @@ pub mod org_restart;
 use obsidian_account::SecretKey;
 use obsidian_sync::auth::{account_email_request, normalize_email};
 use obsidian_sync::session::{HttpRequest, Session, SyncOutcome, stamp};
-use obsidian_sync::{
-    Client, MaintenanceStatus, RegistryResponse, RequestProof, ServerInfo, SignIn,
-};
+use obsidian_sync::{Client, MaintenanceStatus, RequestProof, ServerInfo, SignIn, whole_registry};
 use obsidian_vault::{AccountCredential, Protection, Unlock, VaultStore};
 use serde_json::json;
 
@@ -207,10 +205,11 @@ pub fn signin(
         now_ms(),
     )?;
     let mut session = Session::new(&http);
-    let registry = RegistryResponse::from_cbor(&expect_ok(session.send(
-        HttpRequest::from_proof(&sign_in.registry_request(stamp()?)?),
-    )?)?)?;
-    let append = sign_in.append(registry.entries, stamp()?)?;
+    let entries = whole_registry(|after| {
+        let proof = sign_in.registry_request(after, stamp()?)?;
+        expect_ok(session.send(HttpRequest::from_proof(&proof))?)
+    })?;
+    let append = sign_in.append(entries, stamp()?)?;
     let appended = expect_ok(session.send(append.request().clone())?)?;
     let verified = session.join(append.accept(&appended)?, now_ms())?;
     let store = install(paths, verified, &secret_key, account, password)?;

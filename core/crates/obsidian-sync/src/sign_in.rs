@@ -233,8 +233,13 @@ impl SignIn {
         )
     }
 
-    pub fn registry_request(&self, stamp: RequestStamp) -> Result<RequestProof, SyncError> {
-        self.proof(HttpMethod::Get, "/registry", &[], &stamp)
+    pub fn registry_request(
+        &self,
+        after: Option<u64>,
+        stamp: RequestStamp,
+    ) -> Result<RequestProof, SyncError> {
+        let query = after.map(|seq| format!("?after={seq}")).unwrap_or_default();
+        self.proof(HttpMethod::Get, &format!("/registry{query}"), &[], &stamp)
     }
 
     pub fn append(

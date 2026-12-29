@@ -194,6 +194,12 @@ class ObsidianActivity : FragmentActivity() {
         openSettings = model::openSettings,
         closeSettings = model::closeSettings,
         syncNow = model::syncNow,
+        renameVault = model::renameVault,
+        changeAccountName = model::changeAccountName,
+        typeName = model::typeName,
+        chooseVaultIcon = model::chooseVaultIcon,
+        saveName = model::saveName,
+        leaveName = model::leaveName,
         askToChangeDeviceUnlock = model::askToChangeDeviceUnlock,
         leaveDeviceUnlock = model::leaveDeviceUnlock,
         turnOnDeviceUnlock = {

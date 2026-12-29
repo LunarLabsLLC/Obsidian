@@ -2,7 +2,7 @@ use obsidian_account::{
     AccountId, CredentialChange, LoginClient, LoginOutcome, RegistrationClient,
     RegistrationOutcome, RootKeySlot, SessionKey,
 };
-use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, SymmetricKey};
+use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryId, SymmetricKey};
 use obsidian_vault::{
     AccountCredential, DeviceId, Rotation, RotationPassword, RotationRecovery, SignInBehind,
     Unlock, VaultError, VaultStore, sign_in_identity_device,
@@ -95,14 +95,20 @@ impl<'a> KeyChange<'a> {
         self.revoke.and_then(|device| store.current_device(device))
     }
 
-    fn wanted(&self, store: &VaultStore, server_epoch: u64) -> bool {
-        match (self.revoke, self.recovery) {
+    fn wanted(
+        &self,
+        store: &VaultStore,
+        server_epoch: u64,
+        before: Option<RecoveryId>,
+    ) -> Result<bool, VaultError> {
+        Ok(match (self.revoke, self.recovery) {
             (Some(_), _) => self.removes(store),
+            (None, RotationRecovery::New) => !store.new_recovery_key_waits(before)?,
             (None, RotationRecovery::Replace(key)) => store
                 .recovery_target()
                 .is_none_or(|(_, current)| current != key.recovery_id()),
             (None, _) => server_epoch >= store.epoch(),
-        }
+        })
     }
 }
 
@@ -289,6 +295,7 @@ impl<T: Transport> Session<T> {
         let rotation = change.rotation();
         let mut ticket = change.ticket;
         let mut removed = false;
+        let before = store.recovery_target().map(|(_, current)| current);
         for _ in 0..MAX_KEY_ROUNDS {
             let pending = store.pending_linked_epoch()?.is_some();
             if !pending {
@@ -337,7 +344,7 @@ impl<T: Transport> Session<T> {
             };
             let sign_in = login.sign_in_device()?;
             let removing = change.removes(store);
-            let landed = if pending || change.wanted(store, server_epoch) {
+            let landed = if pending || change.wanted(store, server_epoch, before)? {
                 let revoke = change.revokes(store).or(change.revoke);
                 match self.land_keys(client, store, rotation, (sign_in, revoke), &mut with) {
                     Ok(()) => true,
@@ -384,7 +391,7 @@ impl<T: Transport> Session<T> {
             }
             let settled = match (change.revoke, change.recovery) {
                 (None, RotationRecovery::Entered(_) | RotationRecovery::None) => true,
-                _ => !change.wanted(store, server_epoch),
+                _ => !change.wanted(store, server_epoch, before)?,
             };
             if settled {
                 return match change.revoke {

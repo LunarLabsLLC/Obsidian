@@ -17,6 +17,7 @@ use super::*;
 
 mod check;
 mod removal;
+mod vaults;
 
 const CHECK: &str = "/v1/auth/opaque/check";
 const REGISTRY: &str = "/v1/registry";

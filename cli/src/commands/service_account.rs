@@ -22,7 +22,7 @@ use obsidian_sync::service_account::{
     read_registry, read_snapshot, revoke_grant, store_write,
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
-use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody};
+use obsidian_sync::{Client, ClientRequest, SyncError, SyncErrorBody, whole_registry};
 use obsidian_vault::{
     AccountCredential, ItemId, MAX_SERVICE_PIN_LEN, Record, ServicePin, ServiceReader, VaultError,
     VaultId, VaultStore,
@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 use super::account::ROTATE_KEYS;
-use super::emergency::{granted_registry, granted_snapshot, released_item};
+use super::emergency::{granted_snapshot, released_item};
 use super::init::read_secret_key;
 use super::reference::{self, Reference};
 use super::server::org_owner::Report;
@@ -474,7 +474,7 @@ fn open_granted(store: &VaultStore, granted: &GrantedValue) -> Result<GrantedVau
         service_account_response(http.exchange(HttpRequest::from_client(request))?, token_id)
     };
     let registry =
-        granted_registry(|after| send(&read_registry(&client, store, token_id, after, stamp()?)?))?;
+        whole_registry(|after| send(&read_registry(&client, store, token_id, after, stamp()?)?))?;
     let mut reader = store
         .service_reader(grant, &issuer, &registry, unix_now(), pin)
         .map_err(unverified)?;
