@@ -98,8 +98,12 @@ export function siteFor(itemUrls: string[], exactHost: boolean, pageUrl: string 
   if (!pageUrl || !page) return { url: sites[0]?.url ?? itemUrls[0] ?? null, fills: false };
   const securePage = pageUrl.trim().replace(/^http:/i, "https:");
   const httpsOnly =
-    page.scheme === "http:" ? sites.filter((site) => site.scheme === "https:" && fillsOn(site.url, exactHost, securePage)) : [];
-  const filling = sites.filter((site) => fillsOn(site.url, exactHost || httpsOnly.length > 0, pageUrl));
+    page.scheme === "http:"
+      ? sites.filter((site) => site.scheme === "https:" && (site.host === page.host || fillsOn(site.url, exactHost, securePage)))
+      : [];
+  const filling = httpsOnly.some((site) => site.host === page.host)
+    ? []
+    : sites.filter((site) => fillsOn(site.url, exactHost || httpsOnly.length > 0, pageUrl));
   const pageKey = siteKey(page.host);
   const near = sites.filter((site) => siteKey(site.host) === pageKey);
   const closest = [filling, httpsOnly, near, sites].find((group) => group.length) ?? [];
