@@ -83,7 +83,7 @@ use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 pub use crate::store::recovery_confirmation::RecoverySetter;
 pub use crate::store::reseal::{MAX_RESEAL_ATTEMPTS, ResealPlan, ResealSwap};
-pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
+pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery, RotationSeals};
 use crate::{
     AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,
     RecordEdit, StoreId, Vault, VaultError, VaultIcon, VaultId, VaultKind, WrapContext, WrappedKey,
@@ -201,6 +201,13 @@ struct CredentialState {
     carried: Option<Vec<u8>>,
     user_key_id: Hash,
     identity: Option<(DeviceId, VerifyingKey)>,
+}
+
+pub struct CheckedMasterPassword<'a> {
+    password: &'a [u8],
+    profile: Argon2Profile,
+    device_key: Option<&'a dyn DeviceWrappingKey>,
+    state: CredentialState,
 }
 
 struct HeldIdentityKey {
@@ -1508,16 +1515,7 @@ impl VaultStore {
         self.read_only.is_some()
     }
 
-    pub fn set_master_password(
-        &mut self,
-        password: &[u8],
-        profile: Argon2Profile,
-        device_key: Option<&dyn DeviceWrappingKey>,
-    ) -> Result<(), VaultError> {
-        if self.is_account_store()? {
-            return Err(VaultError::CredentialRequired);
-        }
-        crate::keys::require_strength(password)?;
+    fn check_profile(&self, profile: Argon2Profile) -> Result<(), VaultError> {
         if self
             .vaults
             .values()
@@ -1525,10 +1523,55 @@ impl VaultStore {
         {
             return Err(VaultError::Downgrade);
         }
-        let rotate = self.has_master_password()?;
-        if rotate && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+        Ok(())
+    }
+
+    pub fn check_master_password<'a>(
+        &self,
+        password: &'a [u8],
+        profile: Argon2Profile,
+        device_key: Option<&'a dyn DeviceWrappingKey>,
+    ) -> Result<CheckedMasterPassword<'a>, VaultError> {
+        if self.is_account_store()? {
+            return Err(VaultError::CredentialRequired);
+        }
+        crate::keys::require_strength(password)?;
+        self.check_profile(profile)?;
+        if self.has_master_password()? && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
+        Ok(CheckedMasterPassword {
+            password,
+            profile,
+            device_key,
+            state: self.credential_state(DEVICE_SLOT)?,
+        })
+    }
+
+    pub fn set_master_password(
+        &mut self,
+        password: &[u8],
+        profile: Argon2Profile,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), VaultError> {
+        let checked = self.check_master_password(password, profile, device_key)?;
+        self.set_checked_master_password(checked)
+    }
+
+    pub fn set_checked_master_password(
+        &mut self,
+        checked: CheckedMasterPassword<'_>,
+    ) -> Result<(), VaultError> {
+        let CheckedMasterPassword {
+            password,
+            profile,
+            device_key,
+            state,
+        } = checked;
+        if self.credential_state(DEVICE_SLOT)? != state {
+            self.check_master_password(password, profile, device_key)?;
+        }
+        let rotate = self.has_master_password()?;
         let (slot, identity_key) = PasswordSlot::seal_deriving(
             password,
             profile,
@@ -1557,14 +1600,7 @@ impl VaultStore {
             return Err(VaultError::NotFound);
         }
         crate::keys::require_strength(new.password.as_bytes())?;
-        if self
-            .vaults
-            .values()
-            .any(|state| profile.is_weaker_than(state.head.header().argon2))
-        {
-            return Err(VaultError::Downgrade);
-        }
-        Ok(())
+        self.check_profile(profile)
     }
 
     pub fn change_account_credential(

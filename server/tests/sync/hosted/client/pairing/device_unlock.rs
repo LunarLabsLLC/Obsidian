@@ -6,12 +6,6 @@ const WRONG_PASSWORD: &[u8] = b"not the master password";
 
 type Changed = Result<(), ObsidianError>;
 
-fn hardware() -> Arc<HardwareKey> {
-    Arc::new(HardwareKey(
-        SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
-    ))
-}
-
 impl Place {
     fn turn_on(
         &self,

@@ -621,21 +621,20 @@ impl ObsidianStore {
                     Err(ObsidianError::MasterPasswordRequired)
                 }
                 (Some(_), Some(transport)) => {
-                    if let Some(RotationPassword::Current(password)) = password {
-                        store.reauthenticate(Unlock::Password(password))?;
-                    }
-                    self.over_sync(store, transport, |sync, client, store| {
-                        sync.resume_key_rotation(
-                            client,
-                            store,
-                            Rotation {
-                                recovery: RotationRecovery::None,
-                                device_key,
-                                password,
-                            },
-                        )
-                    })
-                    .map(drop)
+                    let rotation = Rotation {
+                        recovery: RotationRecovery::None,
+                        device_key,
+                        password,
+                    };
+                    store
+                        .rotation_seals(&rotation)
+                        .map_err(downgrade)
+                        .and_then(|seals| {
+                            self.over_sync(store, transport, |sync, client, store| {
+                                sync.resume_key_rotation(client, store, &seals)
+                            })
+                        })
+                        .map(drop)
                 }
                 (Some(_), None) => Err(ObsidianError::SyncRequired),
                 (None, _) => store
@@ -684,28 +683,41 @@ impl ObsidianStore {
                     let proven = session.store.prove(unlock)?;
                     if !may_have_leaked {
                         let store = &mut session.store;
-                        let set = |store: &mut VaultStore| {
-                            store.set_master_password(password.bytes(), argon2(profile), device_key)
+                        let checked = match store.check_master_password(
+                            password.bytes(),
+                            argon2(profile),
+                            device_key,
+                        ) {
+                            Ok(checked) => checked,
+                            Err(refused) => return Ok(Err(downgrade(refused))),
                         };
-                        return Ok(
-                            match (
-                                store.identity_needs_sync(store.has_master_password()?)?,
-                                transport.as_deref(),
-                            ) {
-                                (true, Some(transport)) => {
-                                    store.hold_identity_key(&proven);
-                                    self.over_sync(store, transport, |sync, client, store| {
-                                        sync.rotate_identity_then(
-                                            client,
-                                            store,
-                                            Via::PasswordCredential,
-                                            |store| store.with_landed_identity(set),
-                                        )
-                                    })
-                                }
-                                _ => set(store).map_err(downgrade),
-                            },
-                        );
+                        let mut weaker = false;
+                        let set = |store: &mut VaultStore| {
+                            store
+                                .set_checked_master_password(checked)
+                                .inspect_err(|error| weaker = *error == VaultError::Downgrade)
+                        };
+                        let changed = match (
+                            store.identity_needs_sync(store.has_master_password()?)?,
+                            transport.as_deref(),
+                        ) {
+                            (true, Some(transport)) => {
+                                store.hold_identity_key(&proven);
+                                self.over_sync(store, transport, |sync, client, store| {
+                                    sync.rotate_identity_then(
+                                        client,
+                                        store,
+                                        Via::PasswordCredential,
+                                        |store| store.with_landed_identity(set),
+                                    )
+                                })
+                            }
+                            _ => set(store).map_err(ObsidianError::from),
+                        };
+                        return Ok(match weaker {
+                            true => Err(ObsidianError::NotAllowed),
+                            false => changed,
+                        });
                     }
                     Ok(session
                         .store

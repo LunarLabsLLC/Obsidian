@@ -17,6 +17,7 @@ use super::*;
 
 mod check;
 mod device_unlock;
+mod master_password;
 mod removal;
 mod vaults;
 
@@ -85,6 +86,12 @@ impl WrappingKey for HardwareKey {
     fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
         Ok(ProtectionLevel::Tee)
     }
+}
+
+fn hardware() -> Arc<HardwareKey> {
+    Arc::new(HardwareKey(
+        SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
+    ))
 }
 
 struct SoftwareKey;

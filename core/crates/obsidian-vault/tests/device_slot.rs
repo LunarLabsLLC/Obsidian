@@ -266,6 +266,27 @@ fn a_forgotten_password_is_replaced_once_the_lost_device_key_is_removed() {
 }
 
 #[test]
+fn a_checked_password_change_is_checked_again_once_device_unlock_changed() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let protection = Protection::Password(PASSWORD, Argon2Profile::Constrained);
+    let mut store = VaultStore::create(&path, protection).unwrap();
+    let checked = store
+        .check_master_password(NEW_PASSWORD, Argon2Profile::Constrained, None)
+        .unwrap();
+    let key = MemoryDeviceKey::new();
+    store
+        .set_device_key(&key, Some(Unlock::Password(PASSWORD)))
+        .unwrap();
+    let before = slots(&path);
+    assert_eq!(
+        store.set_checked_master_password(checked).err(),
+        Some(VaultError::CredentialRequired)
+    );
+    assert_eq!(slots(&path), before);
+}
+
+#[test]
 fn a_password_set_after_a_recovery_key_unlock_replaces_the_forgotten_one() {
     let directory = TempDir::new();
     let path = directory.path("vault.sqlite");

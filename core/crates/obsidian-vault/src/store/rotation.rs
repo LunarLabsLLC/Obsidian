@@ -258,7 +258,7 @@ pub(crate) enum Stage {
     Written,
 }
 
-pub(crate) struct RotationSeals<'a> {
+pub struct RotationSeals<'a> {
     pub(super) device_key: Option<&'a dyn DeviceWrappingKey>,
     password: Option<&'a [u8]>,
     account: Option<AccountCredential<'a>>,
@@ -448,7 +448,7 @@ impl VaultStore {
         Ok(())
     }
 
-    pub(super) fn rotation_seals<'a>(
+    pub fn rotation_seals<'a>(
         &self,
         rotation: &Rotation<'a>,
     ) -> Result<RotationSeals<'a>, VaultError> {
@@ -480,13 +480,7 @@ impl VaultStore {
             }
             Some(RotationPassword::New(password, profile)) => {
                 crate::keys::require_strength(password)?;
-                if self
-                    .vaults
-                    .values()
-                    .any(|state| profile.is_weaker_than(state.head.header().argon2))
-                {
-                    return Err(VaultError::Downgrade);
-                }
+                self.check_profile(profile)?;
                 (Some(password), true, profile, None)
             }
             None if device_key.is_none() && self.has_master_password()? => {

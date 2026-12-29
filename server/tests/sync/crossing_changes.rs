@@ -164,8 +164,9 @@ fn cross(h: &Harness, seed: u64, actions: usize) {
         let (own, expected) = &kept[side];
         assert_eq!(&owned(device, &vaults, *own), expected, "{context}");
         if std::mem::take(&mut waiting[side]) {
+            let seals = device.store.rotation_seals(&rotation()).expect(&context);
             session
-                .resume_key_rotation(&mut device.client, &mut device.store, rotation())
+                .resume_key_rotation(&mut device.client, &mut device.store, &seals)
                 .expect(&context);
             continue;
         }
@@ -321,8 +322,9 @@ fn cross(h: &Harness, seed: u64, actions: usize) {
     for side in [0, 1, 0, 1] {
         let device = &mut devices[side];
         if std::mem::take(&mut waiting[side]) {
+            let seals = device.store.rotation_seals(&rotation()).expect(&context);
             session
-                .resume_key_rotation(&mut device.client, &mut device.store, rotation())
+                .resume_key_rotation(&mut device.client, &mut device.store, &seals)
                 .expect(&context);
         }
         sync(&mut session, device).expect(&context);

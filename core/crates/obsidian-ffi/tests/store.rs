@@ -4071,6 +4071,232 @@ fn a_master_password_change_without_an_answer_keeps_the_old_password_and_sync() 
     );
 }
 
+const NEXT_PASSWORD: &[u8] = b"another long master password";
+
+fn next_credential() -> Credential {
+    Credential::Password {
+        password: NEXT_PASSWORD.to_vec().into(),
+    }
+}
+
+fn linked_store_with_device_unlock(
+    directory: &TempDir,
+    relay: &Arc<Relay>,
+    key: &Arc<TestKey>,
+) -> Arc<ObsidianStore> {
+    let protection = NewProtection::Password {
+        password: master_password(),
+        profile: PasswordProfile::Standard,
+    };
+    let (store, _) = linked_store(directory, relay, protection);
+    store
+        .enrol_device(
+            wrapping(key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store
+}
+
+fn opens_with(store: &ObsidianStore, credentials: [Credential; 2]) {
+    for credential in credentials {
+        store.lock();
+        store.unlock(credential).unwrap();
+    }
+}
+
+#[test]
+fn a_refused_linked_master_password_change_sends_nothing_and_changes_nothing() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let store = linked_store_with_device_unlock(&directory, &relay, &key);
+    let change = |key, profile, transport| {
+        store.set_master_password(
+            password_credential(),
+            NEXT_PASSWORD.to_vec().into(),
+            profile,
+            false,
+            None,
+            key,
+            Some(transport),
+        )
+    };
+    let head = relay.registry().head();
+    for (key_given, profile, refusal) in [
+        (
+            None,
+            PasswordProfile::Standard,
+            ObsidianError::CredentialTooWeak,
+        ),
+        (
+            Some(wrapping(&key)),
+            PasswordProfile::Constrained,
+            ObsidianError::NotAllowed,
+        ),
+    ] {
+        assert_eq!(
+            change(key_given, profile, unreachable_transport()),
+            Err(refusal)
+        );
+        opens_with(&store, [device(&key), password_credential()]);
+        assert_eq!(
+            store.sync_now(relay.transport()),
+            Ok(SyncNowOutcome::Synced)
+        );
+        assert_eq!(relay.registry().head(), head);
+    }
+
+    let standard = |transport| {
+        let key = Some(wrapping(&key));
+        change(key, PasswordProfile::Standard, transport)
+    };
+    relay.fail(Fault::After, "/v1/registry");
+    assert_eq!(
+        standard(relay.transport()),
+        Err(ObsidianError::SyncTransport)
+    );
+    opens_with(&store, [device(&key), password_credential()]);
+    *key.calls.lock().unwrap() = (0, 0);
+    standard(relay.transport()).unwrap();
+    assert_eq!(*key.calls.lock().unwrap(), (1, 2));
+    store.lock();
+    assert_eq!(
+        store.unlock(password_credential()),
+        Err(ObsidianError::WrongCredential)
+    );
+    opens_with(&store, [device(&key), next_credential()]);
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+}
+
+#[test]
+fn a_stronger_profile_from_another_device_during_a_change_keeps_the_old_password() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (other, ..) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "other.sqlite",
+    );
+    store.sync_now(relay.transport()).unwrap();
+    let change = |store: &ObsidianStore, profile, transport| {
+        store.set_master_password(
+            password_credential(),
+            NEXT_PASSWORD.to_vec().into(),
+            profile,
+            false,
+            None,
+            None,
+            Some(transport),
+        )
+    };
+    let raised = std::sync::Once::new();
+    let raising = relay.clone();
+    let transport = Arc::new(SyncCallback(move |request| {
+        raised.call_once(|| {
+            change(&other, PasswordProfile::Standard, raising.transport()).unwrap();
+            other.sync_now(raising.transport()).unwrap();
+        });
+        obsidian_ffi::SyncTransport::send(raising.as_ref(), request)
+    }));
+    assert_eq!(
+        change(&store, PasswordProfile::Constrained, transport),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    change(&store, PasswordProfile::Standard, relay.transport()).unwrap();
+    store.lock();
+    store.unlock(next_credential()).unwrap();
+}
+
+#[test]
+fn a_refused_linked_rotation_resume_sends_nothing_and_changes_nothing() {
+    for fault in [Fault::Before, Fault::After] {
+        for changes_password in [false, true] {
+            let directory = TempDir::new();
+            let relay = Relay::new();
+            let key = TestKey::new(Ok(ProtectionLevel::Tee));
+            let store = linked_store_with_device_unlock(&directory, &relay, &key);
+            relay.fail(fault, "/v1/epochs");
+            assert_eq!(
+                store
+                    .replace_synced_recovery_key(
+                        password_credential(),
+                        Some(wrapping(&key)),
+                        Some(master_password()),
+                        relay.transport(),
+                        None,
+                    )
+                    .err(),
+                Some(ObsidianError::SyncTransport)
+            );
+            let next = || SecretBytes::from(NEXT_PASSWORD.to_vec());
+            let head = relay.registry().head();
+            for (key_given, password, profile, refusal) in [
+                (
+                    None,
+                    master_password(),
+                    None,
+                    ObsidianError::CredentialTooWeak,
+                ),
+                (
+                    None,
+                    next(),
+                    Some(PasswordProfile::Standard),
+                    ObsidianError::CredentialTooWeak,
+                ),
+                (
+                    Some(wrapping(&key)),
+                    next(),
+                    Some(PasswordProfile::Constrained),
+                    ObsidianError::NotAllowed,
+                ),
+            ] {
+                assert_eq!(
+                    store.resume_rotation(
+                        key_given,
+                        Some(password),
+                        profile,
+                        Some(unreachable_transport()),
+                    ),
+                    Err(refusal)
+                );
+                opens_with(&store, [device(&key), password_credential()]);
+                assert_eq!(relay.registry().head(), head);
+            }
+
+            let (password, profile, credential) = match changes_password {
+                true => (next(), Some(PasswordProfile::Standard), next_credential()),
+                false => (master_password(), None, password_credential()),
+            };
+            store
+                .resume_rotation(
+                    Some(wrapping(&key)),
+                    Some(password),
+                    profile,
+                    Some(relay.transport()),
+                )
+                .unwrap();
+            assert_eq!(relay.registry().epoch(), 1);
+            opens_with(&store, [device(&key), credential]);
+            assert_eq!(
+                store.sync_now(relay.transport()),
+                Ok(SyncNowOutcome::Synced)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_failed_turn_off_never_decides_a_later_change() {
     for enrols in [false, true] {
