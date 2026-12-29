@@ -1,21 +1,28 @@
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use obsidian_sync::MAX_REGISTRY_BATCH_ENTRIES;
+use obsidian_vault::DeviceId;
 use obsidian_vault::relay::RelayRegistry;
 use sqlx::AnyPool;
 use tokio::sync::Semaphore;
+use tokio::time::timeout;
 
 use super::error::SyncFailure;
 use crate::store::sync::{self as db, Hash, SyncAccountId};
 
 const CACHED_ACCOUNTS: usize = 256;
 const COLD_VERIFIES: usize = 2;
+const LONG_SIGN_UPS: usize = 1;
+const LONG_SIGN_UP_WAIT: Duration = Duration::from_secs(2);
 
 type Cached = ((u64, Hash), RelayRegistry);
 
 pub struct RegistryCache {
     states: Mutex<HashMap<SyncAccountId, Cached>>,
     cold: Semaphore,
+    pub long_sign_ups: Arc<Semaphore>,
 }
 
 impl Default for RegistryCache {
@@ -29,6 +36,7 @@ impl RegistryCache {
         Self {
             states: Mutex::new(HashMap::new()),
             cold: Semaphore::new(COLD_VERIFIES),
+            long_sign_ups: Arc::new(Semaphore::new(LONG_SIGN_UPS)),
         }
     }
 
@@ -45,6 +53,27 @@ impl RegistryCache {
             states.remove(&crowded_out);
         }
         states.insert(account, (registry.head(), registry.clone()));
+    }
+
+    pub async fn register(
+        &self,
+        entries: Arc<[Vec<u8>]>,
+    ) -> Result<(RelayRegistry, DeviceId), SyncFailure> {
+        if entries.len() <= MAX_REGISTRY_BATCH_ENTRIES {
+            return Ok(RelayRegistry::register(&entries)?);
+        }
+        let permit = timeout(
+            LONG_SIGN_UP_WAIT,
+            self.long_sign_ups.clone().acquire_owned(),
+        )
+        .await
+        .map_err(|_| SyncFailure::busy())?
+        .map_err(|_| SyncFailure::internal())?;
+        let checked = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            RelayRegistry::register(&entries)
+        });
+        Ok(checked.await.map_err(|_| SyncFailure::internal())??)
     }
 
     pub async fn warm(&self, pool: &AnyPool, account: SyncAccountId) -> Result<(), SyncFailure> {

@@ -239,6 +239,35 @@ fn a_vault_with_too_much_history_is_refused_before_anything_is_sent() {
 }
 
 #[test]
+fn a_long_sign_up_waits_its_turn_and_a_short_one_does_not() {
+    let long = Local::new();
+    long.grow(PAGE + 1);
+    let short = Local::new();
+    let (long, short) = (&long, &short);
+    everywhere(|place| {
+        let turns = &place.h.server.state.registry_cache.long_sign_ups;
+        let turn = turns.clone().try_acquire_owned().unwrap();
+        let phone = long.copy();
+        let person_of_long = person();
+        assert_eq!(
+            place.signs_up(&phone, long, person_of_long),
+            Err(ObsidianError::SyncHttp { status: 503 })
+        );
+        let [_, accounts, entries, created] = place.held();
+        assert!(!phone.registered());
+        assert_eq!(place.signs_up(&short.copy(), short, person()), Ok(()));
+        let [_, after, grown, logged] = place.held();
+        assert_eq!((after, logged), (accounts + 1, created + 1));
+        assert!(grown < entries + PAGE as i64);
+        assert!(place.entries(&long.created).is_empty());
+        drop(turn);
+        assert_eq!(place.signs_up(&phone, long, person_of_long), Ok(()));
+        assert!(place.entries(&long.created).len() > PAGE);
+        assert_eq!(turns.available_permits(), 1);
+    });
+}
+
+#[test]
 fn a_new_device_reads_a_registry_of_two_pages() {
     everywhere(|place| {
         let (account, phone) = Grown::new(place, 120);
