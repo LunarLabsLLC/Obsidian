@@ -47,8 +47,10 @@ impl Linked {
         let protection = Protection::Password(MASTER_PASSWORD, Argon2Profile::Standard);
         let store = VaultStore::create(&path, protection).unwrap();
         let vault = store.personal_vault();
+        let account = AccountId(store.sync_state().unwrap().account().0);
+        let owner = h.owner_as(Some(account));
         let Device { store, _dir, .. } =
-            register_store(&h, &mut h.session(), &h.owner(), store, vault, dir);
+            register_store(&h, &mut h.session(), &owner, store, vault, dir);
         drop(store);
         let store = ObsidianStore::new(path.to_str().unwrap().to_owned());
         let linked = Self {
@@ -231,5 +233,72 @@ fn a_refused_resume_leaves_server_and_phone_unchanged_on_sqlite() {
 fn a_refused_resume_leaves_server_and_phone_unchanged_on_postgres() {
     if let Some(h) = Harness::postgres() {
         a_refused_resume_leaves_server_and_phone_unchanged(h);
+    }
+}
+
+fn device_unlock_alone_replaces_the_recovery_key_and_still_opens(h: Harness) {
+    let linked = Linked::on(h);
+    let store = &linked.phone.store;
+    let device = || Credential::Device {
+        key: linked.device_key(),
+    };
+    for answered in [false, true] {
+        for at in 0.. {
+            store.lock();
+            store.unlock(device()).unwrap();
+            let replace = |wire| {
+                store
+                    .replace_synced_recovery_key(
+                        device(),
+                        Some(linked.device_key()),
+                        None,
+                        wire,
+                        None,
+                    )
+                    .map(|shown| shown.grouped())
+            };
+            let (cut, sent) = cut_at(&linked.wire, at, answered);
+            let replaced = replace(cut);
+            store.lock();
+            store.unlock(device()).unwrap();
+            let shown = replaced.unwrap_or_else(|_| replace(linked.wire.clone()).unwrap());
+            let recovery_key = shown.into_bytes().into();
+            for credential in [Credential::RecoveryKey { recovery_key }, device()] {
+                store.lock();
+                store.unlock(credential).unwrap();
+            }
+            linked.syncs();
+            store
+                .set_master_password(
+                    device(),
+                    MASTER_PASSWORD.to_vec().into(),
+                    PasswordProfile::Standard,
+                    false,
+                    None,
+                    None,
+                    Some(linked.wire.clone()),
+                )
+                .unwrap();
+            linked.opens(MASTER_PASSWORD);
+            store
+                .confirm_new_recovery_key(MASTER_PASSWORD.to_vec().into())
+                .unwrap();
+            if sent.load(Ordering::SeqCst) <= at {
+                assert!(at > 2);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn device_unlock_alone_replaces_the_recovery_key_and_still_opens_on_sqlite() {
+    device_unlock_alone_replaces_the_recovery_key_and_still_opens(Harness::sqlite());
+}
+
+#[test]
+fn device_unlock_alone_replaces_the_recovery_key_and_still_opens_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        device_unlock_alone_replaces_the_recovery_key_and_still_opens(h);
     }
 }

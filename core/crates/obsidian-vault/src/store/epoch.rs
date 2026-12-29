@@ -1285,7 +1285,7 @@ impl VaultStore {
                     self.registry.epoch(),
                     &self.user_key,
                     *credential,
-                    self.argon2,
+                    self.argon2.ok_or(VaultError::InvalidField)?,
                 )?;
                 changes.push(slot);
                 Some(identity_key)
@@ -1293,7 +1293,7 @@ impl VaultStore {
             (PASSWORD_SLOT, Unlock::Password(password)) => {
                 let (slot, identity_key) = PasswordSlot::seal_deriving(
                     password,
-                    self.argon2,
+                    self.argon2.ok_or(VaultError::InvalidField)?,
                     PasswordTarget::UserKey,
                     &self.user_key,
                 )?;

@@ -72,7 +72,7 @@ fn an_accepted_password_still_unlocks_after_the_estimator_gets_stricter() {
         store.registry.epoch(),
         &store.user_key,
         credential(&key),
-        store.argon2,
+        store.argon2.unwrap(),
     )
     .unwrap();
 }

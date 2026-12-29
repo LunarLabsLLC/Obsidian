@@ -263,7 +263,7 @@ pub struct RotationSeals<'a> {
     password: Option<&'a [u8]>,
     account: Option<AccountCredential<'a>>,
     new_password: bool,
-    pub(super) argon2: Argon2Profile,
+    pub(super) argon2: Option<Argon2Profile>,
     pub(super) via: Via,
 }
 
@@ -284,7 +284,7 @@ pub(super) struct EpochState {
     pub(super) device: DeviceId,
     pub(super) signer: SigningKey,
     pub(super) encryption: SymmetricKey,
-    pub(super) argon2: Argon2Profile,
+    pub(super) argon2: Option<Argon2Profile>,
     pub(super) vaults: BTreeMap<VaultId, VaultState>,
     pub(super) recovery_public: Option<SealingPublicKey>,
     pub(super) recovery_displayed: bool,
@@ -418,7 +418,7 @@ impl VaultStore {
                     password: None,
                     account: None,
                     new_password: false,
-                    argon2: self.argon2,
+                    argon2: None,
                     via: Via::DeviceCredential,
                 }
             }
@@ -481,12 +481,12 @@ impl VaultStore {
             Some(RotationPassword::New(password, profile)) => {
                 crate::keys::require_strength(password)?;
                 self.check_profile(profile)?;
-                (Some(password), true, profile, None)
+                (Some(password), true, Some(profile), None)
             }
             None if device_key.is_none() && self.has_master_password()? => {
                 return Err(VaultError::CredentialRequired);
             }
-            None => (None, false, self.argon2, None),
+            None => (None, false, None, None),
         };
         Ok(RotationSeals {
             device_key,
@@ -929,7 +929,7 @@ impl VaultStore {
         fresh: &Identity,
         next: &SymmetricKey,
         epoch: u64,
-        argon2: Argon2Profile,
+        argon2: Option<Argon2Profile>,
     ) -> Result<BTreeMap<VaultId, (u64, [u8; 32])>, VaultError> {
         let connection = &self.connection;
         self.reseal_outboxes(next)?;
@@ -998,7 +998,7 @@ impl VaultStore {
             header.epoch = epoch;
             header.rekey = true;
             header.min_suite = header.min_suite.max(registry.suite_floor());
-            header.argon2 = argon2;
+            header.argon2 = argon2.unwrap_or(header.argon2);
             header.vault_key =
                 Some(vault_key.wrap_for_user(account_of(registry.account()), epoch, next)?);
             let leaves = db::leaves(connection, *vault)?;
@@ -1034,7 +1034,7 @@ impl VaultStore {
                     epoch,
                     next,
                     credential,
-                    seals.argon2,
+                    seals.argon2.ok_or(VaultError::InvalidField)?,
                 )?;
                 changes.push(slot);
                 changes.push(password_identity_slot(
@@ -1046,7 +1046,7 @@ impl VaultStore {
             (Some(password), _) => {
                 let (slot, identity_key) = PasswordSlot::seal_deriving(
                     password,
-                    seals.argon2,
+                    seals.argon2.ok_or(VaultError::InvalidField)?,
                     PasswordTarget::UserKey,
                     next,
                 )?;
