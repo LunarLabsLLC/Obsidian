@@ -18,6 +18,7 @@ use common::{CLIENT_IP, enrol, log_in, proof, sign_up, sqlite_server};
 use http_body::{Frame, SizeHint};
 use http_body_util::{BodyExt, Empty};
 use obsidian_crypto::SigningKey;
+use obsidian_server::api::cbor::MAX_BODY_LEN;
 use obsidian_server::api::client_ip::TrustedProxies;
 use obsidian_server::api::wire::ErrorBody;
 use obsidian_server::auth::pending::Rejected;
@@ -25,7 +26,7 @@ use obsidian_server::serve::connections::{
     Admitted, CONNECTIONS_PER_ADDRESS, CONNECTIONS_PER_NETWORK, Connections,
 };
 use obsidian_server::serve::slow_body::{
-    IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
+    IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, START_GRACE, refuse_slow_bodies,
 };
 use obsidian_server::serve::uploads::{
     Held, SHARED_UPLOAD_BYTES, UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, Uploads, own_share,
@@ -58,7 +59,7 @@ impl Trickle {
             chunk,
             every,
             left: total,
-            next: Box::pin(sleep(every)),
+            next: Box::pin(sleep(Duration::ZERO)),
         }
     }
 }
@@ -83,7 +84,10 @@ impl HttpBody for Trickle {
     }
 }
 
-async fn upload(body: Trickle) -> (StatusCode, Duration) {
+async fn upload<B>(body: B) -> (StatusCode, Duration)
+where
+    B: HttpBody<Data = Bytes, Error = std::convert::Infallible> + Send + 'static,
+{
     let app = Router::new()
         .route(
             "/",
@@ -100,19 +104,36 @@ async fn upload(body: Trickle) -> (StatusCode, Duration) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_body_that_never_starts_is_refused_after_the_start_grace() {
+    let silent = Empty::new().with_trailers(std::future::pending());
+    let (status, took) = upload(silent).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    let late = START_GRACE + Duration::from_secs(1);
+    assert!(took >= START_GRACE && took < late, "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_small_body_on_a_slow_link_finishes() {
+    let body = Trickle::new(MAX_BODY_LEN, 1200, Duration::from_secs(1));
+    let (status, took) = upload(body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(took > Duration::from_secs(50), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_body_that_stops_arriving_is_refused_after_the_idle_limit() {
     let gap = IDLE_LIMIT + Duration::from_secs(1);
-    let (status, took) = upload(Trickle::new(2, 1, gap)).await;
+    let (status, took) = upload(Trickle::new(2 << 16, 1 << 16, gap)).await;
     assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     assert!(took >= IDLE_LIMIT && took < gap, "{took:?}");
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_body_that_arrives_byte_by_byte_is_refused_after_the_grace_period() {
+async fn a_body_that_arrives_byte_by_byte_is_refused_after_the_start_grace() {
     let (status, took) = upload(Trickle::new(1000, 1, Duration::from_secs(7))).await;
     assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     assert!(
-        took >= RATE_GRACE && took < RATE_GRACE + Duration::from_secs(1),
+        took >= START_GRACE && took < START_GRACE + Duration::from_secs(1),
         "{took:?}"
     );
 }

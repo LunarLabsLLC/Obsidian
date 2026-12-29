@@ -18,6 +18,8 @@ use crate::api::error::ApiError;
 pub const IDLE_LIMIT: Duration = Duration::from_secs(30);
 pub const RATE_GRACE: Duration = Duration::from_secs(BODY_GRACE_SECS);
 pub const MIN_BYTES_PER_SEC: u64 = MIN_BODY_BYTES_PER_SEC;
+pub const START_GRACE: Duration = Duration::from_secs(10);
+pub const MIN_BYTES_PER_SEC_FROM_START: u64 = 1024;
 const PIECE_LEN: usize = 64 * 1024;
 
 struct Pace {
@@ -32,17 +34,17 @@ impl Pace {
         Self {
             opened,
             received: 0,
-            deadline: Box::pin(sleep_until(opened + IDLE_LIMIT)),
+            deadline: Box::pin(sleep_until(opened + START_GRACE)),
         }
     }
 
     fn received(&mut self, bytes: usize) {
         self.received = self.received.saturating_add(bytes as u64);
-        let earned = Duration::from_secs(self.received / MIN_BYTES_PER_SEC);
-        let idle = Instant::now() + IDLE_LIMIT;
-        self.deadline
-            .as_mut()
-            .reset(idle.min(self.opened + RATE_GRACE + earned));
+        let until = |grace, rate| self.opened + grace + Duration::from_secs(self.received / rate);
+        let deadline = (Instant::now() + IDLE_LIMIT)
+            .min(until(START_GRACE, MIN_BYTES_PER_SEC_FROM_START))
+            .min(until(RATE_GRACE, MIN_BYTES_PER_SEC));
+        self.deadline.as_mut().reset(deadline);
     }
 }
 
