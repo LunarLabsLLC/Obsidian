@@ -5,6 +5,7 @@ import gg.scala.obsidian.ffi.AccountDeletionStatusView
 import gg.scala.obsidian.ffi.AccountSignUpResult
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.DeviceView
 import gg.scala.obsidian.ffi.EmergencyRequestView
 import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ItemSummary
@@ -17,6 +18,7 @@ import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SignInReplaced
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
@@ -113,6 +115,24 @@ interface Vault {
     fun unlockGeneration(): ULong
 
     fun saveLogin(input: LoginInput, generation: ULong): String
+
+    fun useDeviceName(name: String, utcOffsetSeconds: Int)
+
+    fun devices(): List<DeviceView>
+
+    fun unfinishedDeviceRemoval(): String?
+
+    fun removeDevice(deviceId: String, password: ByteArray): String
+
+    fun replaceRecoveryKey(password: ByteArray): String
+
+    fun checkedNewRecoveryKey(): String
+
+    fun confirmNewRecoveryKey(password: ByteArray)
+
+    fun signInReplaced(): SignInReplaced?
+
+    fun dismissSignInReplaced()
 
     fun syncStatus(): SyncStatus
 

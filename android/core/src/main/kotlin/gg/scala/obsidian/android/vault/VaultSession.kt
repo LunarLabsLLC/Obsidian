@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.Credential
 import gg.scala.obsidian.ffi.DeviceKey
+import gg.scala.obsidian.ffi.DeviceView
 import gg.scala.obsidian.ffi.EmergencyRequestView
 import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ItemSummary
@@ -24,6 +25,7 @@ import gg.scala.obsidian.ffi.RestorePreview
 import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SignInReplaced
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncStatus
@@ -188,6 +190,38 @@ class VaultSession(
 
     fun saveLogin(input: LoginInput): String = saveLogin(input, unlockGeneration())
 
+    override fun useDeviceName(name: String, utcOffsetSeconds: Int) = store.useDeviceName(name, utcOffsetSeconds)
+
+    override fun devices(): List<DeviceView> = store.devices()
+
+    override fun unfinishedDeviceRemoval(): String? = store.unfinishedDeviceRemoval()
+
+    override fun removeDevice(deviceId: String, password: ByteArray): String = store.revokeDevice(
+        deviceId = deviceId,
+        credential = Credential.Password(password),
+        key = carriedDeviceKey(password),
+        password = password,
+        recoveryKey = null,
+        transport = transport,
+        signIn = null,
+    ).grouped()
+
+    override fun replaceRecoveryKey(password: ByteArray): String = store.replaceSyncedRecoveryKey(
+        credential = Credential.Password(password),
+        key = carriedDeviceKey(password),
+        password = password,
+        transport = transport,
+        signIn = null,
+    ).grouped()
+
+    override fun checkedNewRecoveryKey(): String = store.checkedNewRecoveryKey(transport).grouped()
+
+    override fun confirmNewRecoveryKey(password: ByteArray) = store.confirmNewRecoveryKey(password)
+
+    override fun signInReplaced(): SignInReplaced? = store.signInReplaced()
+
+    override fun dismissSignInReplaced() = store.dismissSignInReplaced()
+
     override fun syncStatus(): SyncStatus = store.syncStatus()
 
     override fun syncNow(): SyncNowOutcome = store.syncNow(transport)
@@ -240,6 +274,11 @@ class VaultSession(
     override fun emergencyRequests(): List<EmergencyRequestView> = store.emergencyRequests(transport)
 
     override fun denyEmergencyRequest(grantId: String) = store.denyEmergencyRequest(grantId, transport)
+
+    private fun carriedDeviceKey(password: ByteArray): DeviceKey? {
+        if (deviceKeyLost()) store.removeDevice(Credential.Password(password), null)
+        return if (deviceKeyEnrolled()) DeviceKey.Wrapping(key) else null
+    }
 
     private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
         if (deviceKeyLost()) {
