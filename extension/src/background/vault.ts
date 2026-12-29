@@ -1,7 +1,7 @@
 import { generatePassphrase, generatePassword, passphraseEntropy, passwordEntropy, Vault } from "obsidian-vault";
 import type { Candidate, Detail, DetailField, Generated, GeneratorOptions, VaultInfo } from "../shared/messages.ts";
 import { loadModule } from "../shared/module.ts";
-import { fillsOn, parseSiteUrl } from "../shared/site/site.ts";
+import { parseSiteUrl, siteFor } from "../shared/site/site.ts";
 import { ByteStore, readSecretKey, readStore, removeSecretKey, removeStore } from "../shared/store.ts";
 import { failedUnlock, isUnreadable, type UnlockResult } from "../shared/unlock.ts";
 
@@ -110,21 +110,28 @@ function field(detail: RawDetail, name: string): DetailField | undefined {
   return detail.fields.find((entry) => entry.name === name);
 }
 
+function onPage(entry: Candidate, pageUrl: string | null): Candidate {
+  const { url, fills } = siteFor(entry.urls, entry.exact, pageUrl);
+  const site = url ? parseSiteUrl(url) : null;
+  return { ...entry, url, host: site?.host ?? null, port: site?.port || null, fills };
+}
+
 function candidate(detail: RawDetail): Candidate {
-  const url = field(detail, "url")?.value ?? null;
-  return {
+  const entry = {
     id: detail.id,
     vault: detail.vault,
     title: detail.title,
     username: field(detail, "username")?.value ?? field(detail, "email")?.value ?? null,
-    url,
-    host: url ? (parseSiteUrl(url)?.host ?? null) : null,
-    port: url ? parseSiteUrl(url)?.port || null : null,
+    urls: detail.fields.flatMap((entry) => (entry.name === "url" && entry.value !== null ? [entry.value] : [])),
+    url: null,
+    host: null,
+    port: null,
     fills: false,
     exact: field(detail, EXACT)?.value === "true",
     hasPassword: Boolean(field(detail, "password")),
     hasTotp: Boolean(field(detail, "totp")),
   };
+  return onPage(entry, null);
 }
 
 function rawDetail(vault: Vault, vaultId: string, id: string): RawDetail {
@@ -255,7 +262,7 @@ export function lock(): void {
 }
 
 export function candidates(pageUrl: string | null): Candidate[] {
-  return current().index.map((entry) => ({ ...entry, fills: Boolean(entry.url && pageUrl && fillsOn(entry.url, entry.exact, pageUrl)) }));
+  return current().index.map((entry) => onPage(entry, pageUrl));
 }
 
 export function find(vaultId: string, id: string, pageUrl: string | null): Candidate | undefined {
