@@ -1375,7 +1375,7 @@ class VaultViewModel(
             update {
                 if (it.activeDraft(editor) !== draft) return@update it
                 committedEditor = editor
-                it.copy(draft = savedDraft)
+                it.copy(draft = savedDraft, draftDirty = false)
             }
             refreshCurrentItems()
             if (!isCurrent { it.activeDraft(editor) === savedDraft }) return@work
