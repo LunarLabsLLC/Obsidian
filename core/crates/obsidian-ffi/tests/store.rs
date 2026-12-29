@@ -4013,6 +4013,44 @@ fn a_linked_store_removes_device_unlock_over_sync_and_survives_a_lost_reply() {
 }
 
 #[test]
+fn a_lost_device_key_is_dropped_over_sync_before_a_device_is_removed() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (_, device, id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "laptop.sqlite",
+    );
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store.lock();
+    key.refuse_with(Some(DeviceKeyError::Invalidated));
+    store.unlock(password_credential()).unwrap();
+    assert_eq!(
+        revoke_over(&store, &id, Some(relay.transport())).err(),
+        Some(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store.remove_device(password_credential(), None).err(),
+        Some(ObsidianError::SyncRequired)
+    );
+    store
+        .remove_device(password_credential(), Some(relay.transport()))
+        .unwrap();
+    revoke_over(&store, &id, Some(relay.transport())).unwrap();
+    assert!(!relay.registry().is_active(device));
+}
+
+#[test]
 fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhere() {
     let directory = TempDir::new();
     let relay = Relay::new();

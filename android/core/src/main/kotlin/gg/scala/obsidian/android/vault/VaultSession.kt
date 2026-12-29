@@ -90,12 +90,12 @@ class VaultSession(
 
     override fun unlockWithPassword(password: ByteArray) {
         store.unlock(Credential.Password(password))
-        dropLostDeviceKey(Credential.Password(password))
+        afterUnlock { dropLostDeviceKey(Credential.Password(password)) }
     }
 
     override fun unlockWithAccount(secretKey: ByteArray, password: ByteArray) {
         store.unlock(Credential.Account(secretKey, password))
-        dropLostDeviceKey(Credential.Account(secretKey, password))
+        afterUnlock { dropLostDeviceKey(Credential.Account(secretKey, password)) }
     }
 
     override fun unlockWithDeviceKey() = store.unlock(Credential.Device(DeviceKey.Wrapping(key)))
@@ -103,7 +103,7 @@ class VaultSession(
     override fun unlockWithRecoveryKey(recoveryKey: ByteArray) {
         store.unlock(Credential.RecoveryKey(recoveryKey))
         afterUnlock { if (pendingRecoveryKey().isNotEmpty()) confirmRecoveryKey() }
-        dropLostDeviceKey(Credential.RecoveryKey(recoveryKey))
+        afterUnlock { dropLostDeviceKey(Credential.RecoveryKey(recoveryKey)) }
     }
 
     override fun setMasterPassword(recoveryKey: ByteArray, password: ByteArray) {
@@ -276,15 +276,14 @@ class VaultSession(
     override fun denyEmergencyRequest(grantId: String) = store.denyEmergencyRequest(grantId, transport)
 
     private fun carriedDeviceKey(password: ByteArray): DeviceKey? {
-        if (deviceKeyLost()) store.removeDevice(Credential.Password(password), null)
+        dropLostDeviceKey(Credential.Password(password), transport)
         return if (deviceKeyEnrolled()) DeviceKey.Wrapping(key) else null
     }
 
-    private fun dropLostDeviceKey(credential: Credential) = afterUnlock {
-        if (deviceKeyLost()) {
-            store.removeDevice(credential, null)
-            key.discard()
-        }
+    private fun dropLostDeviceKey(credential: Credential, transport: SyncTransport? = null) {
+        if (!deviceKeyLost()) return
+        store.removeDevice(credential, transport)
+        key.discard()
     }
 
     private fun afterUnlock(step: () -> Unit) = try {
