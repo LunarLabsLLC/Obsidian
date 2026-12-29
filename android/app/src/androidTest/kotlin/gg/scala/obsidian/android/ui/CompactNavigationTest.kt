@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.input.InputMode
@@ -31,10 +32,13 @@ import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -53,6 +57,7 @@ import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
 import gg.scala.obsidian.ffi.SecurityReportView
+import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
@@ -73,6 +78,7 @@ class CompactNavigationTest {
 
     private val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
     private val first = ItemSummary("vault", "1", "login", "Login 1", "", null, 0UL)
+    private val many = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") }
 
     private val source = "https://api.pwnedpasswords.com"
     private val pending = BreachPlanView(source, null, false, false, BreachConsentState.PENDING, 3u, 2u, 1uL)
@@ -92,7 +98,7 @@ class CompactNavigationTest {
             VaultUiState(
                 route = Route.LIST,
                 query = "Login",
-                items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") },
+                items = many,
             ),
         )
         val actions = inertActions(
@@ -126,7 +132,7 @@ class CompactNavigationTest {
         val window = mutableStateOf(DpSize(412.dp, 780.dp))
         val state = VaultUiState(
             route = Route.LIST,
-            items = (1..40).map { first.copy(itemId = it.toString(), title = "Login $it") },
+            items = many,
         )
         compose.setContent {
             DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window.value)) {
@@ -149,6 +155,88 @@ class CompactNavigationTest {
                 compose.onNodeWithText("Recent").assertIsDisplayed()
             } else {
                 compose.onNodeWithText("Recent").assertDoesNotExist()
+            }
+        }
+    }
+
+    @Test
+    fun lockStaysOnScreenWhileAShortListScrolls() {
+        val height = mutableStateOf(TALL)
+        showResizable(mutableStateOf(VaultUiState(route = Route.LIST, items = many)), height)
+        val list = compose.onNode(hasScrollToIndexAction())
+        val lock = compose.onNodeWithContentDescription("Lock")
+        list.performTouchInput { swipeUp(startY = centerY, endY = centerY - viewConfiguration.touchSlop - 4) }
+        compose.runOnIdle { height.value = SHORT }
+        lock.assertIsDisplayed()
+        list.performScrollToIndex(20)
+        lock.assertIsDisplayed()
+        compose.onNodeWithText("Recent").assertDoesNotExist()
+    }
+
+    @Test
+    fun lockAnswersWhenTheListChangesHeightDuringTheTap() {
+        val height = mutableStateOf(SHORT)
+        var locked = 0
+        showResizable(
+            mutableStateOf(VaultUiState(route = Route.LIST, items = listOf(first))),
+            height,
+            inertActions(lock = { locked++ }),
+        )
+        for ((tap, next) in listOf(TALL, SHORT).withIndex()) {
+            compose.onNodeWithContentDescription("Lock").performTouchInput { down(center) }
+            compose.runOnIdle { height.value = next }
+            compose.onNodeWithContentDescription("Lock").performTouchInput { up() }
+            compose.runOnIdle { assertEquals(tap + 1, locked) }
+        }
+    }
+
+    @Test
+    fun theVaultMenuStaysOpenWhenTheListGetsTall() {
+        val height = mutableStateOf(SHORT)
+        showResizable(mutableStateOf(VaultUiState(route = Route.LIST, items = listOf(first))), height)
+        compose.onNodeWithText("All items").performClick()
+        compose.runOnIdle { height.value = TALL }
+        compose.onNodeWithText("Security check").assertIsDisplayed()
+    }
+
+    @Test
+    fun whatIsAddedAtTheTopShowsUnlessTheListWasScrolled() {
+        val state = mutableStateOf(VaultUiState(route = Route.LIST, items = many))
+        val height = mutableStateOf(TALL)
+        showResizable(state, height)
+        fun add(title: String) {
+            compose.runOnIdle { state.value = state.value.copy(route = Route.EDIT, draft = LoginDraft()) }
+            compose.runOnIdle {
+                val added = first.copy(itemId = title, title = title)
+                state.value = state.value.copy(route = Route.LIST, draft = null, items = listOf(added) + state.value.items)
+            }
+        }
+
+        add("First addition")
+        compose.onNodeWithText("First addition").assertIsDisplayed()
+        compose.runOnIdle { height.value = SHORT }
+        compose.onNodeWithText("First addition").assertIsDisplayed()
+        compose.runOnIdle { height.value = TALL }
+        compose.runOnIdle {
+            state.value = state.value.copy(syncOutcome = SyncNowOutcome.Maintenance("Back soon"), maintenanceEntry = 1L)
+        }
+        compose.onNodeWithText("Server maintenance").assertIsDisplayed()
+
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+        val kept = compose.onNodeWithText("Login 19")
+        val top = kept.assertIsDisplayed().getUnclippedBoundsInRoot().top
+        add("Second addition")
+        assertEquals(top, kept.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+    }
+
+    private fun showResizable(
+        state: State<VaultUiState>,
+        height: State<Dp>,
+        actions: VaultActions = inertActions(),
+    ) = compose.setContent {
+        DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, height.value))) {
+            ObsidianTheme {
+                ObsidianApp(state.value, actions, ZoneOffset.UTC)
             }
         }
     }
@@ -530,4 +618,9 @@ class CompactNavigationTest {
     private fun choice(name: String) = compose.onNode(
         SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton) and hasText(name),
     )
+
+    private companion object {
+        val TALL = 540.dp
+        val SHORT = 300.dp
+    }
 }

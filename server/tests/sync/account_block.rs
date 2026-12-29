@@ -439,7 +439,7 @@ fn blocked_account_enforcement(h: &Harness) {
     .unwrap();
     let sign_in_registry = session
         .send(HttpRequest::from_proof(
-            &sign_in_flow.registry_request(stamp()).unwrap(),
+            &sign_in_flow.registry_request(None, stamp()).unwrap(),
         ))
         .unwrap();
     assert_eq!(sign_in_registry.status, 403);

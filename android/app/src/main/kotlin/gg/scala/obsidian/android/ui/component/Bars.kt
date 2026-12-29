@@ -241,6 +241,7 @@ fun NavRow(
     selected: Boolean? = null,
     detail: String? = null,
     enabled: Boolean = true,
+    opens: Boolean = detail != null,
 ) = Box {
     Row(
         modifier = modifier
@@ -263,7 +264,7 @@ fun NavRow(
             Label(label, style = text.navRow, color = if (enabled) colors.textPrimary else colors.textDisabled)
             if (detail != null) Label(detail, style = text.support, color = colors.textSecondary)
         }
-        if (detail != null) {
+        if (opens) {
             Glyph(R.drawable.ic_chevron_right, null, size = Sizes.iconNav, tint = colors.textSecondary)
         }
         if (selected == true) Glyph(R.drawable.ic_action_confirm, null, tint = colors.textSecondary)

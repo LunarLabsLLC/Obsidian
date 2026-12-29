@@ -20,6 +20,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.shownIcon
 import gg.scala.obsidian.android.ui.theme.Sizes
 import gg.scala.obsidian.android.ui.theme.colors
 import gg.scala.obsidian.ffi.VaultIcon
@@ -82,14 +83,16 @@ internal fun kindGlyph(kind: String): Int =
     if (kind == "login") R.drawable.ic_item_login else glyphs[kind] ?: R.drawable.ic_item_custom
 
 @DrawableRes
-internal fun vaultGlyph(vault: VaultView): Int = when (vault.icon) {
+internal fun vaultGlyph(vault: VaultView): Int = vaultGlyph(vault.shownIcon)
+
+@DrawableRes
+internal fun vaultGlyph(icon: VaultIcon): Int = when (icon) {
     VaultIcon.HOME -> R.drawable.ic_vault_home
     VaultIcon.BRIEFCASE -> R.drawable.ic_vault_work
     VaultIcon.PEOPLE -> R.drawable.ic_vault_family
     VaultIcon.SERVER -> R.drawable.ic_vault_servers
     VaultIcon.PLANE -> R.drawable.ic_vault_travel
     VaultIcon.VAULT -> R.drawable.ic_nav_vault
-    null -> if (vault.personal) R.drawable.ic_vault_home else R.drawable.ic_nav_vault
 }
 
 @DrawableRes

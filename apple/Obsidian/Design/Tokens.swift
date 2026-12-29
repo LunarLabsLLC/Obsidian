@@ -171,6 +171,7 @@ enum Size {
     static let focusRing: CGFloat = 3
     static let focusOutset: CGFloat = 5
     static let meterBar: CGFloat = 6
+    static let iconBold: CGFloat = 0.25
     static let iconSm: CGFloat = 14
     static let iconError: CGFloat = 16
     static let iconRow: CGFloat = 18

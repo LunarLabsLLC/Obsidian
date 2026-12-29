@@ -13,8 +13,8 @@ use obsidian_sync::session::{
     HttpRequest, HttpResponse, Session as SyncSession, SessionError, Transport,
 };
 use obsidian_sync::{
-    AccountLogin, Client, MAX_COMMIT_REQUEST_LEN, RegistryResponse, RequestProof, SignIn,
-    validate_server_url,
+    AccountLogin, Client, MAX_COMMIT_REQUEST_LEN, RequestProof, SignIn, validate_server_url,
+    whole_registry,
 };
 use obsidian_vault::{AccountCredential, Protection, VaultError};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -508,21 +508,20 @@ pub(super) fn sign_in(
         )?;
         let mut sync_session =
             SyncSession::new(PlainWire::for_auth(transport.as_ref(), obsidian, ticket));
-        let registry_response = check_http_ok(
-            sync_session
-                .send(HttpRequest::from_proof(
-                    &sign_in.registry_request(stamp_now()?)?,
-                ))
-                .map_err(|error| {
-                    sync_session
-                        .transport
-                        .failure
-                        .take()
-                        .unwrap_or_else(|| error.into())
-                })?,
-        )?;
-        let registry = RegistryResponse::from_cbor(&registry_response)?;
-        let append = sign_in.append(registry.entries, stamp_now()?)?;
+        let entries =
+            whole_registry(|after| {
+                let proof = sign_in.registry_request(after, stamp_now()?)?;
+                check_http_ok(sync_session.send(HttpRequest::from_proof(&proof)).map_err(
+                    |error| {
+                        sync_session
+                            .transport
+                            .failure
+                            .take()
+                            .unwrap_or_else(|| error.into())
+                    },
+                )?)
+            })?;
+        let append = sign_in.append(entries, stamp_now()?)?;
         let appended = check_http_ok(sync_session.send(append.request().clone()).map_err(
             |error| {
                 sync_session

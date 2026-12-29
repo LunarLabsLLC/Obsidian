@@ -66,6 +66,7 @@ import gg.scala.obsidian.android.ui.screen.CreateVaultScreen
 import gg.scala.obsidian.android.ui.screen.EditLoginScreen
 import gg.scala.obsidian.android.ui.screen.GeneratorScreen
 import gg.scala.obsidian.android.ui.screen.ItemDetailScreen
+import gg.scala.obsidian.android.ui.screen.NameScreen
 import gg.scala.obsidian.android.ui.screen.NewPasswordScreen
 import gg.scala.obsidian.android.ui.screen.PasswordFindings
 import gg.scala.obsidian.android.ui.screen.RecoveryKeyScreen
@@ -84,6 +85,7 @@ import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
 import gg.scala.obsidian.ffi.SecurityFindingView
+import gg.scala.obsidian.ffi.VaultIcon
 import kotlinx.coroutines.delay
 import java.time.ZoneId
 
@@ -162,6 +164,12 @@ class VaultActions(
     val finishRestore: () -> Unit = {},
     val syncNow: () -> Unit = {},
     val copyPassword: (ItemSummary) -> Unit = {},
+    val renameVault: () -> Unit = {},
+    val changeAccountName: () -> Unit = {},
+    val typeName: (String) -> Unit = {},
+    val chooseVaultIcon: (VaultIcon) -> Unit = {},
+    val saveName: () -> Unit = {},
+    val leaveName: () -> Unit = {},
 )
 
 @Composable
@@ -238,7 +246,7 @@ private fun VaultContent(
 ) {
     val unlocked = when (state.route) {
         Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK,
-        Route.BACKUP, Route.RESTORE -> true
+        Route.BACKUP, Route.RESTORE, Route.NAME -> true
         else -> false
     }
     val listState = key(unlocked, state.selectedVaultId) { rememberLazyListState() }
@@ -316,11 +324,28 @@ private fun VaultContent(
                         onChangeDeviceUnlock = actions.askToChangeDeviceUnlock,
                         onBackup = actions.openBackup,
                         onRestore = actions.openRestore,
+                        onName = actions.changeAccountName,
                         returnedFrom = settingsCaller,
                         onSync = actions.syncNow,
                         maintenanceToAnnounce = maintenanceToAnnounce,
                         onMaintenanceShown = { maintenanceShown = it },
                     )
+                }
+                Route.NAME -> {
+                    SecureScreen()
+                    BackHandler(onBack = actions.leaveName)
+                    val draft = state.nameDraft
+                    if (draft != null) {
+                        NameScreen(
+                            draft = draft,
+                            canSave = state.canSaveName,
+                            removesName = state.removesName,
+                            onName = actions.typeName,
+                            onIcon = actions.chooseVaultIcon,
+                            onSave = actions.saveName,
+                            onCancel = actions.leaveName,
+                        )
+                    }
                 }
                 Route.DEVICE_UNLOCK -> {
                     SecureScreen()
@@ -564,6 +589,7 @@ private fun VaultPanes(
             },
             onSecurity = { leaveEditor(actions.openSecurity) },
             onSettings = { leaveEditor(actions.openSettings) },
+            onRenameVault = { leaveEditor(actions.renameVault) },
             onLock = actions.lock,
             onDismissDeviceUnlockOff = actions.dismissDeviceUnlockOff,
             wide = twoPane,

@@ -78,10 +78,14 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
         } else {
             ""
         };
+        let label = store.device_label(listed.device);
+        let missing = || "unknown".to_owned();
         text.push_str(&format!(
-            "{}  {status}  joined by {joined} at registry entry {}{marker}\n",
+            "{}  {status}  joined by {joined} at registry entry {}{marker}  name {}, added on {}\n",
             hex(listed.device.0),
-            listed.added
+            listed.added,
+            label.name.map_or_else(missing, |name| format!("{name:?}")),
+            label.added_on.unwrap_or_else(missing)
         ));
     }
     text.push_str(&sign_in_warning(replaced.as_ref()));
@@ -95,13 +99,16 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
         json!(
             devices
                 .iter()
-                .map(|listed| json!({
+                .map(|listed| (listed, store.device_label(listed.device)))
+                .map(|(listed, label)| json!({
                     "device": hex(listed.device.0),
                     "this_device": listed.device == this,
                     "joined": listed.joined.map(|via| via.name()),
                     "via": listed.via.map(|via| via.name()),
                     "added": listed.added,
                     "revoked": listed.revoked,
+                    "name": label.name,
+                    "added_on": label.added_on,
                     "suspicious": suspicious(listed.device),
                 }))
                 .collect::<Vec<_>>()

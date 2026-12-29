@@ -2,10 +2,10 @@ mod auth;
 mod devices;
 mod hosted;
 mod items;
+mod key_change;
 mod organizations;
 mod pairing;
 mod releases;
-mod removal;
 mod security;
 mod sync;
 
@@ -38,7 +38,6 @@ use obsidian_account::{AccountId, SecretKey};
 use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_model::is_valid_display_text;
 use obsidian_otp::MAX_TEXT_LEN;
-use obsidian_sync::KeyChange;
 use obsidian_vault::{
     AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
     RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
@@ -515,6 +514,10 @@ impl ObsidianStore {
         self.with(|session| Ok(session.store.revocation_unfinished()?))
     }
 
+    pub fn recovery_key_change_unfinished(&self) -> Result<bool, ObsidianError> {
+        self.with(|session| Ok(session.store.pending_epoch_replaces_recovery_key()?))
+    }
+
     pub fn unfinished_device_removal(&self) -> Result<Option<String>, ObsidianError> {
         self.with(|session| {
             Ok(session
@@ -574,78 +577,20 @@ impl ObsidianStore {
         sign_in: Option<Arc<HostedSignIn>>,
     ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
         let device = id(&device_id).map(obsidian_vault::DeviceId)?;
-        self.with_released_write(|session| {
-            require_hardware(session, &credential)?;
-            let entered = recovery_key.as_ref().map(recovery).transpose()?;
-            let platform = key.as_ref().map(PlatformKey::new);
-            let extra = platform
-                .as_ref()
-                .map(|platform| platform as &dyn DeviceWrappingKey);
-            let linked = session.store.syncs_registry()?;
-            let account = VaultStore::account_id(&self.path)?.filter(|_| linked);
-            if account.is_some() && !matches!(credential, Credential::Account { .. }) {
-                return Err(ObsidianError::MasterPasswordRequired);
-            }
-            let revoked = with_credential(&self.path, credential, |unlock| {
-                let (device_key, typed) = match &unlock {
-                    Unlock::Device(key) => (Some(*key), None),
-                    Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
-                    Unlock::Password(_) | Unlock::Account(_) => (extra, None),
-                };
-                let rotation = Rotation {
-                    recovery: match typed.or(entered.as_ref()) {
-                        Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                        None => RotationRecovery::None,
-                    },
-                    device_key,
-                    password: password
-                        .as_ref()
-                        .map(|password| RotationPassword::Current(password.bytes())),
-                };
-                if let (Some(account), Unlock::Account(credential)) = (account, &unlock) {
-                    return self.remove_from_account(
-                        &mut session.store,
-                        transport.as_deref().ok_or(ObsidianError::SyncRequired)?,
-                        (account, sign_in.as_deref()),
-                        KeyChange {
-                            credential: *credential,
-                            recovery: rotation.recovery,
-                            device_key,
-                            revoke: Some(device),
-                            ticket: None,
-                        },
-                    );
-                }
-                match (linked, transport.as_deref()) {
-                    (false, _) => Ok(session.store.revoke_device(device, unlock, rotation)?),
-                    (true, None) => Err(ObsidianError::SyncRequired),
-                    (true, Some(transport)) => self.revoke_over_sync(
-                        &mut session.store,
-                        transport,
-                        device,
-                        unlock,
-                        rotation,
-                    ),
-                }
-            })
-            .map(|(replacement, _)| RecoveryKeyDisplay::of(&replacement))
-            .map_err(
-                |error| match platform.as_ref().and_then(PlatformKey::failure) {
-                    Some(reason) => ObsidianError::DeviceKey { reason },
-                    None => error,
-                },
-            );
-            if matches!(
-                revoked,
-                Ok(_)
-                    | Err(ObsidianError::PasswordChangedElsewhere
-                        | ObsidianError::RecoveryKeyReplacedElsewhere)
-            ) {
-                session.pending_recovery_key = None;
-                session.new_recovery_key = None;
-            }
-            revoked
-        })
+        let credentials = (credential, key, password, recovery_key);
+        self.change_keys(Some(device), credentials, transport, sign_in)
+    }
+
+    pub fn replace_synced_recovery_key(
+        &self,
+        credential: Credential,
+        key: Option<DeviceKey>,
+        password: Option<SecretBytes>,
+        transport: Arc<dyn SyncTransport>,
+        sign_in: Option<Arc<HostedSignIn>>,
+    ) -> Result<Arc<RecoveryKeyDisplay>, ObsidianError> {
+        let credentials = (credential, key, password, None);
+        self.change_keys(None, credentials, Some(transport), sign_in)
     }
 
     pub fn resume_rotation(

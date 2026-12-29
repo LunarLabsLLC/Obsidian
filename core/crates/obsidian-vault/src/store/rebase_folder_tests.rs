@@ -111,6 +111,10 @@ pub(super) fn pull(synced: &mut Synced, id: VaultId, bump: u64) -> Result<(), Va
     let mut candidate = synced.store.sync_checkpoint()?;
     let after = candidate.vault_head(id).unwrap().0;
     let view = synced.remote.sync_state().unwrap();
+    let registry = &view.registry_entries()[candidate.registry_entries().len()..];
+    if !registry.is_empty() {
+        candidate.receive_registry(registry)?;
+    }
     let (_, records) = view.vault_snapshot(id).unwrap();
     let commits = db::commits(&synced.remote.connection, id)
         .unwrap()
