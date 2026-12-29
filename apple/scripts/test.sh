@@ -164,6 +164,7 @@ if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
     shoot "$tablet_udid" dark tablet-dark
   done
   part=design
+  [ -z "$bound" ] || bound="${bound% *} 2100"
   shoot "$tablet_udid" light tablet-design -only-testing:ObsidianTests/VaultAppearanceTests
   xcrun simctl shutdown "$tablet_udid"
   xcrun simctl bootstatus "$phone_udid" -b >/dev/null
