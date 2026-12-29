@@ -299,9 +299,10 @@ fn keys_replaced_elsewhere_after_a_lost_answer_reach_the_device_that_finishes_it
     lose_key_change_answer(&mut session, &mut a);
     sync(&mut session, &mut b).unwrap();
     rotate_keys(&mut session, &mut b);
+    let seals = a.store.rotation_seals(&rotation()).unwrap();
     assert!(
         session
-            .resume_key_rotation(&mut a.client, &mut a.store, rotation())
+            .resume_key_rotation(&mut a.client, &mut a.store, &seals)
             .unwrap()
     );
     assert_eq!(a.store.epoch(), epoch + 2);
@@ -406,9 +407,10 @@ fn a_rotation_completed_before_a_crash_needs_only_a_sync() {
     a.store.complete_linked_epoch(rotation()).unwrap();
     reopen(&mut a);
     assert_eq!(a.store.epoch(), epoch + 1);
+    let seals = a.store.rotation_seals(&rotation()).unwrap();
     assert!(
         !session
-            .resume_key_rotation(&mut a.client, &mut a.store, rotation())
+            .resume_key_rotation(&mut a.client, &mut a.store, &seals)
             .unwrap()
     );
     add_entry(&mut a, "completed@example.com", "JBSWY3DPEHPK3PXP");

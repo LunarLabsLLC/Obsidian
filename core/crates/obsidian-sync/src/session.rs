@@ -6,7 +6,7 @@ use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_keys::ServiceWrite;
 use obsidian_vault::{
     AccountCredential, BackupContents, DeviceId, MAX_VAULTS, PendingEpoch, RestoreReport, Rotation,
-    SyncState, UnansweredPush, Unlock, VaultId, VaultStore, Via,
+    RotationSeals, SyncState, UnansweredPush, Unlock, VaultId, VaultStore, Via,
 };
 use serde::Serialize;
 
@@ -868,11 +868,11 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
-        rotation: Rotation<'_>,
+        seals: &RotationSeals<'_>,
     ) -> Result<bool, SessionError> {
         let landed = self.resume_landing(client, store, &mut None)?;
         if landed {
-            self.complete_key_rotation(client, store, rotation)?;
+            self.complete_sealed_rotation(client, store, seals)?;
         }
         Ok(landed)
     }
@@ -1028,7 +1028,17 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
     ) -> Result<(), SessionError> {
-        store.complete_linked_epoch(rotation)?;
+        let seals = store.rotation_seals(&rotation)?;
+        self.complete_sealed_rotation(client, store, &seals)
+    }
+
+    fn complete_sealed_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        seals: &RotationSeals<'_>,
+    ) -> Result<(), SessionError> {
+        store.complete_sealed_epoch(seals)?;
         *client = Client::open(store)?;
         match self.pull(client, store) {
             Err(

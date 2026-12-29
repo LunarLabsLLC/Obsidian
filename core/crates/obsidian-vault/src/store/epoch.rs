@@ -790,9 +790,13 @@ impl VaultStore {
     }
 
     pub fn complete_linked_epoch(&mut self, rotation: Rotation<'_>) -> Result<(), VaultError> {
-        let opened = self.open_linked_epoch()?.ok_or(VaultError::NotFound)?;
         let seals = self.rotation_seals(&rotation)?;
-        self.install_epoch(|store| store.write_linked_epoch(&seals, opened))
+        self.complete_sealed_epoch(&seals)
+    }
+
+    pub fn complete_sealed_epoch(&mut self, seals: &RotationSeals<'_>) -> Result<(), VaultError> {
+        let opened = self.open_linked_epoch()?.ok_or(VaultError::NotFound)?;
+        self.install_epoch(|store| store.write_linked_epoch(seals, opened))
     }
 
     fn write_linked_epoch(

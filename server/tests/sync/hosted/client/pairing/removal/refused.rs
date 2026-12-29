@@ -206,19 +206,23 @@ fn a_key_change_that_may_still_land_is_kept() {
             let mut store = place.opened(&place.phone);
             let mut client = Client::open(&store).unwrap();
             let recovery = RecoveryKey::generate().unwrap();
-            let landed = Session::new(Raw(place.wire.clone())).resume_key_rotation(
-                &mut client,
-                &mut store,
-                obsidian_vault::Rotation {
+            let secret_key = place.secret_key();
+            let seals = store
+                .rotation_seals(&obsidian_vault::Rotation {
                     recovery: RotationRecovery::Replace(&recovery),
                     device_key: None,
                     password: Some(obsidian_vault::RotationPassword::Account(
                         AccountCredential {
-                            secret_key: &place.secret_key(),
+                            secret_key: &secret_key,
                             password: std::str::from_utf8(MASTER_PASSWORD).unwrap(),
                         },
                     )),
-                },
+                })
+                .unwrap();
+            let landed = Session::new(Raw(place.wire.clone())).resume_key_rotation(
+                &mut client,
+                &mut store,
+                &seals,
             );
             assert_eq!(landed, Ok(true));
             assert_eq!(store.device_id(), waiting);
