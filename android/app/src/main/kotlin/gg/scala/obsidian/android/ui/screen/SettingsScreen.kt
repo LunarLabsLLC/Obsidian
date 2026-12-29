@@ -64,6 +64,7 @@ fun SettingsScreen(
     onChangeDeviceUnlock: () -> Unit,
     onBackup: () -> Unit,
     onRestore: () -> Unit,
+    onName: () -> Unit,
     returnedFrom: Route? = null,
     onSync: () -> Unit,
     maintenanceToAnnounce: Long?,
@@ -82,7 +83,15 @@ fun SettingsScreen(
         note = "This vault is on this device only.".takeIf { state.restoreOffered == true },
     ) {
         state.accountName?.let { AccountRow(it) }
-        NavRow(R.drawable.ic_theme_system, "Appearance", { choosingAppearance = true })
+        SettingsRow(
+            icon = R.drawable.ic_item_identity,
+            title = "Name",
+            detail = state.accountName,
+            returning = returnedFrom == Route.NAME,
+            onClick = onName,
+            divided = false,
+        )
+        NavRow(R.drawable.ic_theme_system, "Appearance", { choosingAppearance = true }, divided = true)
         NavRow(R.drawable.ic_nav_security, "Security check", onSecurity, divided = true)
         Divider()
         DeviceUnlockSwitch(
@@ -93,14 +102,14 @@ fun SettingsScreen(
             label = if (state.biometricStrong || !state.screenLockReady) "Biometric unlock" else deviceUnlockLabel(false),
             icon = R.drawable.ic_state_biometric,
         )
-        BackupRow(
+        SettingsRow(
             icon = R.drawable.ic_nav_backup,
             title = "Encrypted backup",
             detail = BACKUP_SUMMARY,
             returning = returnedFrom == Route.BACKUP,
             onClick = onBackup,
         )
-        BackupRow(
+        SettingsRow(
             icon = R.drawable.ic_action_restore,
             title = "Open an encrypted backup",
             detail = if (state.restoreOffered == false) RESTORE_LINKED else RESTORE_SUMMARY,
@@ -202,13 +211,14 @@ private fun AppearanceScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun BackupRow(
+private fun SettingsRow(
     @DrawableRes icon: Int,
     title: String,
-    detail: String,
+    detail: String?,
     returning: Boolean,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    divided: Boolean = true,
 ) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(returning, enabled) { if (returning && enabled) focus.requestFocus() }
@@ -216,11 +226,12 @@ private fun BackupRow(
         icon = icon,
         label = title,
         onClick = onClick,
-        divided = true,
+        divided = divided,
         modifier = Modifier
             .focusRequester(focus)
             .focusProperties { if (returning && enabled) canFocus = true },
         detail = detail,
         enabled = enabled,
+        opens = true,
     )
 }

@@ -1,3 +1,4 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use obsidian_crypto::{
@@ -1113,11 +1114,24 @@ impl Registry {
         }
     }
 
-    pub(crate) fn current(&self, mut device: DeviceId) -> Option<DeviceId> {
-        while let Some(next) = self.devices.get(&device)?.successor {
+    fn latest(&self, mut device: DeviceId) -> DeviceId {
+        while let Some(next) = self.devices.get(&device).and_then(|it| it.successor) {
             device = next;
         }
+        device
+    }
+
+    pub(crate) fn current(&self, device: DeviceId) -> Option<DeviceId> {
+        let device = self.latest(device);
         self.active(device).map(|_| device)
+    }
+
+    pub(crate) fn lineage(&self, device: DeviceId) -> Vec<DeviceId> {
+        let latest = self.latest(device);
+        let mut lineage: Vec<_> = self.predecessors(latest).into_iter().collect();
+        lineage.sort_by_key(|id| Reverse(self.devices.get(id).and_then(|it| it.removed)));
+        lineage.insert(0, latest);
+        lineage
     }
 
     fn password_adder(&self, device: DeviceId) -> Option<DeviceId> {

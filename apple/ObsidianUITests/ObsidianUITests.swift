@@ -145,12 +145,16 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(lock.exists, "did not return to the vault list")
     }
 
+    private func choose(_ item: String) {
+        tap("vault-menu")
+        let choice = app.buttons[item].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 10), "the vault menu has no \(item)")
+        choice.tap()
+    }
+
     private func openSettings() {
         #if os(iOS)
-        tap("vault-menu")
-        let settings = app.buttons["Settings"].firstMatch
-        XCTAssertTrue(settings.waitForExistence(timeout: 10), "the vault menu has no Settings")
-        settings.tap()
+        choose("Settings")
         XCTAssertTrue(app.buttons["lock-vault"].firstMatch.waitForExistence(timeout: 10), "Settings did not open")
         #else
         tap("vault-settings")
@@ -609,6 +613,71 @@ final class ObsidianUITests: XCTestCase {
         XCTAssertTrue(app.buttons["new-login"].waitForExistence(timeout: 10))
     }
 
+    #if os(iOS)
+    private func replaceName(_ old: String, with new: String) {
+        let delete = String(repeating: XCUIKeyboardKey.delete.rawValue, count: old.count)
+        type(delete + new, into: "Name")
+    }
+
+    private func saveName() {
+        tap("save-name")
+        XCTAssertTrue(app.buttons["save-name"].waitForNonExistence(timeout: 20), "the name was not saved")
+    }
+
+    func testANameCanBeTypedInLandscape() {
+        createVault(biometrics: false)
+        choose("Personal")
+        choose("Rename vault")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+        replaceName("Personal", with: "")
+        let keyboard = app.keyboards.element
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "the software keyboard did not open")
+        for part in [app.textFields["Name"].firstMatch, text(containing: "Give the vault a name.")] {
+            XCTAssertTrue(part.waitForExistence(timeout: 10))
+            XCTAssertTrue(app.frame.contains(part.frame), "\(part) is outside the screen")
+            XCTAssertFalse(part.frame.intersects(keyboard.frame), "\(part) sits under the keyboard")
+        }
+        Tour(app: app, scheme: "native").screen("rename-landscape-keyboard")
+    }
+
+    func testARenamedVaultAndAccountStayAfterALock() {
+        createVault(biometrics: false)
+        choose("Personal")
+        choose("Rename vault")
+        replaceName("Personal", with: "")
+        XCTAssertTrue(text(containing: "Give the vault a name.").waitForExistence(timeout: 10))
+        let save = app.buttons["save-name"].firstMatch
+        XCTAssertFalse(save.isEnabled, "a vault without a name can be saved")
+        type("Lab", into: "Name")
+        tap("vault-icon-plane")
+        XCTAssertTrue(app.buttons["vault-icon-plane"].firstMatch.isSelected, "the icon was not chosen")
+        let keyboard = app.keyboards.element
+        if keyboard.exists {
+            XCTAssertFalse(save.frame.intersects(keyboard.frame), "Save sits under the software keyboard")
+        }
+        saveName()
+
+        openSettings()
+        tap("change-name")
+        type("Mara Demo", into: "Name")
+        saveName()
+        XCTAssertTrue(text(containing: "Mara Demo").waitForExistence(timeout: 10), "Settings has no name")
+        tap("lock-vault")
+        type(password, intoSecure: "Master password")
+        tap("unlock")
+
+        choose("Lab")
+        openSettings()
+        XCTAssertTrue(text(containing: "Mara Demo").waitForExistence(timeout: 10), "the name was lost")
+        tap("change-name")
+        replaceName("Mara Demo", with: "")
+        XCTAssertTrue(text(containing: "Saving removes your name.").waitForExistence(timeout: 10))
+        saveName()
+        XCTAssertFalse(text(containing: "Mara Demo").exists, "the name was not removed")
+    }
+    #endif
+
     func testBackgroundingLocksTheVault() throws {
         #if !os(iOS)
         throw XCTSkip("scene backgrounding is driven by the iOS Simulator only")
@@ -944,6 +1013,16 @@ final class ObsidianUITests: XCTestCase {
             tour.shot("32-vault-\(scheme)")
             menuShot(tour, "33-sort-\(scheme)", opening: "sort-items")
             menuShot(tour, "34-filter-\(scheme)", opening: "filter-items")
+            menuShot(tour, "52-vault-menu-all-\(scheme)", opening: "vault-menu")
+            choose("Personal")
+            menuShot(tour, "53-vault-menu-\(scheme)", opening: "vault-menu")
+            choose("Rename vault")
+            XCTAssertTrue(app.buttons["save-name"].firstMatch.waitForExistence(timeout: 10), "no rename sheet")
+            tour.shot("54-rename-vault-\(scheme)")
+            app.textFields["Name"].firstMatch.tap()
+            tour.shot("55-rename-vault-keyboard-\(scheme)")
+            tap("close-name")
+            choose("All items")
 
             tap("item-Example Mail")
             XCTAssertTrue(app.buttons["copy-password"].firstMatch.waitForExistence(timeout: 20), "the item did not open")

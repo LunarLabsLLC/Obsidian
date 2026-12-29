@@ -5,6 +5,7 @@ mod aliases;
 mod common;
 mod crossing_changes;
 mod deletion_operations;
+mod device_labels;
 mod devices;
 mod emergency;
 mod entitlements;

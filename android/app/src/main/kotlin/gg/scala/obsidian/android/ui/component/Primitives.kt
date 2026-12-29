@@ -76,6 +76,8 @@ import gg.scala.obsidian.android.ui.theme.text
 private const val PRESSED_SCALE = 0.975f
 private const val PRESS_MILLIS = 120
 private const val SPIN_MILLIS = 1000
+private val NOTE_GLYPH = 14.dp
+private val NOTE_GLYPH_TOP = 3.dp
 
 @Composable
 fun Label(
@@ -340,7 +342,7 @@ fun Banner(
             verticalArrangement = Arrangement.spacedBy(Space.tiny),
         ) {
             if (title != null) Label(title, style = text.label)
-            Label(value, style = text.fieldLabel, color = if (error) colors.statusDangerFg else colors.textPrimary)
+            Label(value, style = text.fieldLabel)
         }
         if (!message.isNullOrBlank()) {
             Column(verticalArrangement = Arrangement.spacedBy(Space.tiny)) {
@@ -394,6 +396,7 @@ fun FormField(
     hint: String? = null,
     error: String? = null,
     urgent: Boolean = false,
+    announceHint: Boolean = false,
     count: (@Composable () -> Unit)? = null,
     labelAction: (@Composable () -> Unit)? = null,
     showLabel: Boolean = true,
@@ -414,8 +417,10 @@ fun FormField(
             labelAction()
         }
     }
-    field(label)
-    FieldNotes(error, hint, urgent = urgent, count = count)
+    Column(verticalArrangement = Arrangement.spacedBy(Space.passage)) {
+        field(label)
+        FieldNotes(error, hint, urgent = urgent, announceHint = announceHint, count = count)
+    }
 }
 
 @Composable
@@ -424,6 +429,7 @@ internal fun FieldNotes(
     hint: String?,
     modifier: Modifier = Modifier,
     urgent: Boolean = false,
+    announceHint: Boolean = false,
     count: (@Composable () -> Unit)? = null,
 ) {
     val shown = remember { BringIntoViewRequester() }
@@ -433,22 +439,29 @@ internal fun FieldNotes(
             modifier = modifier.bringIntoViewRequester(shown).semantics {
                 liveRegion = if (urgent) LiveRegionMode.Assertive else LiveRegionMode.Polite
             },
-            horizontalArrangement = Arrangement.spacedBy(Space.small),
+            horizontalArrangement = Arrangement.spacedBy(Space.passage),
         ) {
             Glyph(
                 R.drawable.ic_status_danger,
                 null,
-                modifier = Modifier.padding(top = Space.hair),
-                size = Sizes.iconSmall,
+                modifier = Modifier.padding(top = NOTE_GLYPH_TOP),
+                size = NOTE_GLYPH,
                 tint = colors.statusDangerFg,
             )
-            Label(error, style = text.support, color = colors.statusDangerFg)
+            Label(error, style = text.fieldLabel, color = colors.statusDangerFg)
         }
     }
     if (hint != null || count != null) {
         Row(modifier, horizontalArrangement = Arrangement.spacedBy(Space.small)) {
             Box(modifier = Modifier.weight(1f)) {
-                if (hint != null) Label(hint, style = text.support, color = colors.textSecondary)
+                if (hint != null) {
+                    Label(
+                        value = hint,
+                        modifier = Modifier.semantics { if (announceHint) liveRegion = LiveRegionMode.Polite },
+                        style = text.support,
+                        color = colors.textSecondary,
+                    )
+                }
             }
             count?.invoke()
         }

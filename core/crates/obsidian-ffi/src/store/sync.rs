@@ -372,26 +372,31 @@ impl ObsidianStore {
             .map_err(|error| wire_error(error, session.transport.failure.take()))
     }
 
-    pub(super) fn revoke_over_sync(
+    pub(super) fn change_keys_over_sync(
         &self,
         store: &mut VaultStore,
         transport: &dyn SyncTransport,
-        device: DeviceId,
+        revoke: Option<DeviceId>,
         credential: Unlock<'_>,
         rotation: Rotation<'_>,
     ) -> Result<RecoveryKey, ObsidianError> {
-        if device == store.device_id() {
+        if revoke == Some(store.device_id()) {
             return Err(ObsidianError::NotFound);
         }
         store.reauthenticate(credential)?;
+        let before = store.recovery_target().map(|(_, current)| current);
         self.over_sync(store, transport, |sync, client, store| {
-            sync.rotate_keys(client, store, rotation, None, Some(device))?;
-            if store.active_devices().contains(&device) {
-                sync.rotate_keys(client, store, rotation, None, Some(device))?;
+            sync.rotate_keys(client, store, rotation, None, revoke)?;
+            let unchanged = match revoke {
+                Some(device) => store.active_devices().contains(&device),
+                None => !store.new_recovery_key_waits(before)?,
+            };
+            if unchanged {
+                sync.rotate_keys(client, store, rotation, None, revoke)?;
             }
             Ok(())
         })?;
-        removal::new_recovery_key(store, ObsidianError::Tampered)
+        key_change::new_recovery_key(store, ObsidianError::Tampered)
     }
 
     pub(super) fn send_sync(

@@ -50,6 +50,7 @@ struct VaultScreen: View {
                 phone
             }
         }
+        .modifier(NameLayer(wide: wide))
         .onChange(of: wide) {
             if searchFocused && (wide || model.selected == nil) {
                 Task { @MainActor in

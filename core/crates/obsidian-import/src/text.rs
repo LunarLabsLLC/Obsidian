@@ -1,29 +1,12 @@
-use obsidian_model::is_valid_display_text;
-use obsidian_otp::{MAX_TEXT_LEN, is_invisible};
+use obsidian_model::cleaned_display_text;
+use obsidian_otp::MAX_TEXT_LEN;
 
 pub(crate) fn display(text: &str) -> Option<String> {
-    clean(text, false).or_else(|| clean(text, true))
+    cleaned_display_text(text, MAX_TEXT_LEN)
 }
 
 pub(crate) fn printable(text: &str) -> String {
     display(text).unwrap_or_default()
-}
-
-fn clean(text: &str, strip_invisible: bool) -> Option<String> {
-    let mut cleaned = String::with_capacity(text.len().min(MAX_TEXT_LEN));
-    for symbol in text.trim().chars() {
-        let symbol = match symbol {
-            symbol if symbol.is_control() => ' ',
-            symbol if strip_invisible && is_invisible(symbol) => continue,
-            symbol => symbol,
-        };
-        if cleaned.len() + symbol.len_utf8() > MAX_TEXT_LEN {
-            break;
-        }
-        cleaned.push(symbol);
-    }
-    let trimmed = cleaned.trim();
-    is_valid_display_text(trimmed).then(|| trimmed.to_owned())
 }
 
 pub(crate) fn non_empty(text: Option<&str>) -> Option<&str> {
@@ -39,6 +22,8 @@ mod tests {
         assert_eq!(display("  Work\nGitHub "), Some("Work GitHub".to_owned()));
         assert_eq!(display("Bank\u{200B}"), Some("Bank".to_owned()));
         assert_eq!(display(" \u{200B} "), None);
+        let scotland = "🏴\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F} Bank";
+        assert_eq!(display(scotland).as_deref(), Some(scotland));
         assert_eq!(display(&"é".repeat(400)).unwrap().len(), MAX_TEXT_LEN);
     }
 }

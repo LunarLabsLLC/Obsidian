@@ -10,12 +10,10 @@ use obsidian_sync::emergency::{
 };
 use obsidian_sync::session::{HttpRequest, HttpResponse, Session, stamp};
 use obsidian_sync::{
-    Client, ClientRequest, MAX_REGISTRY_BATCH_ENTRIES, RegistryResponse, SyncError, SyncErrorBody,
-    ensure_snapshot_capacity,
+    Client, ClientRequest, SyncErrorBody, ensure_snapshot_capacity, whole_registry,
 };
 use obsidian_vault::{
-    Hash, ItemId, MAX_REGISTRY_ENTRIES, Record, ReleasedVault, SyncRecord, VaultError, VaultId,
-    VaultStore,
+    Hash, ItemId, Record, ReleasedVault, SyncRecord, VaultError, VaultId, VaultStore,
 };
 use serde_json::json;
 
@@ -304,7 +302,7 @@ fn open_release(
         outcome(NOT_RELEASED, grant, response)
     };
     let entries =
-        granted_registry(|after| send(&read_registry(&client, store, grant, after, stamp()?)?))?;
+        whole_registry(|after| send(&read_registry(&client, store, grant, after, stamp()?)?))?;
     release.receive_registry(&entries).map_err(unverified)?;
     let vaults: Vec<_> = release.grant().vaults().map(|(vault, _)| vault).collect();
     let mut opened = Vec::with_capacity(vaults.len());
@@ -322,24 +320,6 @@ fn open_release(
     }
     store.save_emergency_release(&release)?;
     Ok((grant, release.grant().owner(), opened))
-}
-
-pub(super) fn granted_registry(
-    fetch: impl Fn(Option<u64>) -> Result<Vec<u8>, CliError>,
-) -> Result<Vec<Vec<u8>>, CliError> {
-    let mut entries = Vec::new();
-    loop {
-        let after = entries.len().checked_sub(1).map(|last| last as u64);
-        let page = RegistryResponse::from_cbor(&fetch(after)?)?;
-        let full = page.entries.len() == MAX_REGISTRY_BATCH_ENTRIES;
-        entries.extend(page.entries);
-        if entries.len() > MAX_REGISTRY_ENTRIES {
-            return Err(SyncError::TooLarge.into());
-        }
-        if !full {
-            return Ok(entries);
-        }
-    }
 }
 
 type Snapshot = ((u64, Hash), Vec<u8>, Vec<SyncRecord>);

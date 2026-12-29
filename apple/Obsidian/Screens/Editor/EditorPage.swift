@@ -41,9 +41,7 @@ struct EditorPage<Back: View, Content: View, Action: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
-    private var pinned: Bool {
-        !typeSize.isAccessibilitySize && verticalSizeClass != .compact
-    }
+    private var pinned: Bool { typeSize.pinsActions(in: verticalSizeClass) }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -80,6 +78,14 @@ struct EditorPage<Back: View, Content: View, Action: View>: View {
     }
     #endif
 }
+
+#if os(iOS)
+extension DynamicTypeSize {
+    func pinsActions(in height: UserInterfaceSizeClass?) -> Bool {
+        !isAccessibilitySize && height != .compact
+    }
+}
+#endif
 
 extension PrimaryButtonStyle {
     static func editor(busy: Bool = false) -> PrimaryButtonStyle {

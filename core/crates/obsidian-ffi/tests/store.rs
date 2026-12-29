@@ -3692,6 +3692,72 @@ fn a_linked_store_revokes_a_device_and_confirms_the_new_key_with_the_master_pass
 }
 
 #[test]
+fn a_linked_store_replaces_its_recovery_key_over_sync() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let replace = |store: &ObsidianStore, password: &[u8]| {
+        let password = || password.to_vec().into();
+        let credential = Credential::Password {
+            password: password(),
+        };
+        store
+            .replace_synced_recovery_key(
+                credential,
+                None,
+                Some(password()),
+                relay.transport(),
+                None,
+            )
+            .map(|shown| shown.grouped())
+    };
+    let offline = directory.store("offline.sqlite");
+    create(&offline, master_protection());
+    assert_eq!(
+        replace(&offline, MASTER_PASSWORD),
+        Err(ObsidianError::NotAllowed)
+    );
+
+    let (store, old_key) = linked_store(&directory, &relay, master_protection());
+    assert_eq!(
+        replace(&store, b"wrong horse battery"),
+        Err(ObsidianError::WrongCredential)
+    );
+    assert_eq!(relay.registry().epoch(), 0);
+    for (landed, fault) in [(1, Fault::Before), (2, Fault::After)] {
+        relay.fail(fault, "/v1/epochs");
+        assert_eq!(
+            replace(&store, MASTER_PASSWORD),
+            Err(ObsidianError::SyncTransport)
+        );
+        assert!(!store.revocation_unfinished().unwrap());
+        assert!(store.pending_new_recovery_key().unwrap().is_none());
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        let shown = replace(&store, MASTER_PASSWORD).unwrap();
+        assert_ne!(shown, old_key);
+        assert_eq!(relay.registry().epoch(), landed);
+        let pending = store.pending_new_recovery_key().unwrap().unwrap();
+        assert_eq!(pending.grouped(), shown);
+        assert_eq!(
+            store.finish_new_recovery_key(true).err(),
+            Some(ObsidianError::CredentialTooWeak)
+        );
+        store.confirm_new_recovery_key(master_password()).unwrap();
+        store.lock();
+        for (recovery_key, refused) in [
+            (&old_key, Some(ObsidianError::WrongCredential)),
+            (&shown, None),
+        ] {
+            let recovery_key = recovery_key.as_bytes().to_vec().into();
+            let opened = store.unlock(Credential::RecoveryKey { recovery_key });
+            assert_eq!(opened.err(), refused);
+        }
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+    }
+}
+
+#[test]
 fn an_interrupted_linked_revocation_reports_what_changed_and_resumes() {
     let directory = TempDir::new();
     let relay = Relay::new();
@@ -4047,6 +4113,8 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
             joined_by: None,
             added_at_entry: alone[0].added_at_entry,
             removed_at_entry: None,
+            name: None,
+            added_on: None,
         }]
     );
     store
@@ -4091,6 +4159,54 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
     let removed = other();
     assert_eq!(removed.device_id, paired_id);
     assert!(removed.removed_at_entry > Some(removed.added_at_entry));
+}
+
+#[test]
+fn the_device_list_shows_names_and_dates_or_reports_them_missing() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let store = directory.store("linked.sqlite");
+    create(&store, master_protection());
+    store
+        .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+        .unwrap();
+    let (_, _, paired_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "paired.sqlite",
+    );
+    store.lock();
+    let mut vault = obsidian_vault::VaultStore::unlock(
+        &directory.0.join("linked.sqlite"),
+        obsidian_vault::Unlock::Password(MASTER_PASSWORD),
+    )
+    .unwrap();
+    let paired = vault
+        .active_devices()
+        .into_iter()
+        .find(|device| data_encoding::HEXLOWER.encode(&device.0) == paired_id)
+        .unwrap();
+    let label = obsidian_vault::DeviceLabel {
+        name: Some("Luna's iPhone".to_owned()),
+        added_on: Some("2026-12-27".to_owned()),
+    };
+    vault.set_device_label(paired, &label).unwrap();
+    drop(vault);
+    store.unlock(password_credential()).unwrap();
+    let shown = |this_device: bool| {
+        let mut listed = store.devices().unwrap();
+        listed.retain(|device| device.this_device == this_device);
+        assert_eq!(listed.len(), 1);
+        let device = listed.remove(0);
+        (device.name, device.added_on)
+    };
+    let named = (label.name, label.added_on);
+    assert_eq!(shown(true), (None, None));
+    assert_eq!(shown(false), named);
+    revoke_over(&store, &paired_id, Some(relay.transport())).unwrap();
+    assert_eq!(shown(false), named);
 }
 
 #[test]

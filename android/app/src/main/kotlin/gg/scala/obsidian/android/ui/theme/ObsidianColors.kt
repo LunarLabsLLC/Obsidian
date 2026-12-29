@@ -44,6 +44,7 @@ data class ObsidianColors(
     val statusNeutralBorder: Color,
     val databaseTile: Color,
     val databaseTileFg: Color,
+    val scrim: Color,
 )
 
 internal val obsidianDark = ObsidianColors(
@@ -84,6 +85,7 @@ internal val obsidianDark = ObsidianColors(
         statusNeutralBorder = Color(0xFF463D59),
         databaseTile = Color(0xFF1E3456),
         databaseTileFg = Color(0xFFADCCFF),
+        scrim = Color(0xB8180F28),
 )
 
 internal val obsidianLight = ObsidianColors(
@@ -124,4 +126,5 @@ internal val obsidianLight = ObsidianColors(
         statusNeutralBorder = Color(0xFFE9E7ED),
         databaseTile = Color(0xFFDCE9FF),
         databaseTileFg = Color(0xFF244787),
+        scrim = Color(0x54121224),
 )

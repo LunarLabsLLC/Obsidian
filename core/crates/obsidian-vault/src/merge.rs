@@ -209,6 +209,7 @@ pub(crate) struct MetaSides<'a> {
     pub(crate) base: &'a VaultMeta,
     pub(crate) local: &'a VaultMeta,
     pub(crate) remote: &'a VaultMeta,
+    pub(crate) labels: &'a [String],
 }
 
 struct MergeCtx<'a> {
@@ -289,6 +290,7 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
         base,
         local,
         remote,
+        labels,
     } = metas;
     let unchanged = |meta: &VaultMeta| (&meta.name, meta.order) == (&base.name, base.order);
     let mut merged = if !unchanged(local) && unchanged(remote) {
@@ -304,8 +306,18 @@ fn merge_meta(metas: MetaSides<'_>, authenticated_ms: Option<u64>) -> VaultMeta 
     };
     let newer = remote.hlc > local.hlc;
     merged.unknown = if remote_hlc_accepted(remote.hlc, authenticated_ms) {
-        UnknownFields::merged(&base.unknown, &local.unknown, &remote.unknown, newer)
-            .unwrap_or_else(|_| if newer { remote } else { local }.unknown.clone())
+        let merged_without = |dropped: &[String]| {
+            let without = |side: &VaultMeta| {
+                let mut dropped = dropped.iter();
+                dropped.try_fold(side.unknown.clone(), |fields, key| {
+                    fields.with_text(key, None)
+                })
+            };
+            UnknownFields::merged(&base.unknown, &without(local)?, &without(remote)?, newer)
+        };
+        (0..=labels.len())
+            .find_map(|count| merged_without(&labels[..count]).ok())
+            .unwrap_or_else(|| if newer { remote } else { local }.unknown.clone())
     } else {
         local.unknown.clone()
     };
@@ -1147,6 +1159,7 @@ mod tests {
                 base: &base,
                 local,
                 remote,
+                labels: &[],
             };
             let merged = merge_meta(sides, auth);
             (merged.name, merged.unknown)
@@ -1208,6 +1221,7 @@ mod tests {
                 base: &base_meta,
                 local: &base_meta,
                 remote: &base_meta,
+                labels: &[],
             },
             auth,
         )
@@ -1859,6 +1873,7 @@ mod tests {
                     base: &ancestor.meta,
                     local: &replica.meta,
                     remote: &meta,
+                    labels: &[],
                 },
                 None,
             );
@@ -1970,6 +1985,7 @@ mod tests {
                 base: &base,
                 local: &local,
                 remote: &remote,
+                labels: &[],
             },
             auth,
         )

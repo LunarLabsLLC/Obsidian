@@ -144,7 +144,7 @@ pub fn kit(
                     Some(error.to_string()),
                 )),
                 Some(rerun) => Err(CliError::Invalid(format!(
-                    "{done}, but the recovery kit could not be written to {} ({error}); it is shown only on a terminal, so run `{rerun}` with a writable --kit-file for a new kit",
+                    "{done}, but the recovery kit could not be written to {} ({error}); it is shown only on a terminal, so run `{rerun}` with a writable --kit-file for one you can save",
                     kit_file.display()
                 ))),
                 None => Err(error),
