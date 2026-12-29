@@ -45,6 +45,11 @@ struct LoginDraft: Equatable, Identifiable {
             : typed
     }
 
+    mutating func recordWrite(of written: LoginDraft, as itemId: String) {
+        self.itemId = itemId
+        savedPassword = written.keepsPassword || !written.password.isEmpty
+    }
+
     static func from(_ detail: ItemView) -> LoginDraft {
         var draft = LoginDraft(vaultId: detail.summary.vaultId, itemId: detail.summary.itemId)
         draft.title = detail.summary.title
@@ -840,8 +845,8 @@ final class AppModel: ObservableObject {
                 editing = nil
             } else if editing?.id == draft.id {
                 savedDraft = draft
-                savedDraft?.itemId = itemId
-                if editing?.itemId == nil { editing?.itemId = itemId }
+                savedDraft?.recordWrite(of: draft, as: itemId)
+                editing?.recordWrite(of: draft, as: itemId)
             }
             let closedRevision = editorRevision
             await refresh()

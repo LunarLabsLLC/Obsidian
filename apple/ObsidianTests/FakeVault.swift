@@ -60,8 +60,12 @@ final class FakeVault: Vault, @unchecked Sendable {
         self.created = created
     }
 
+    func savedLogin(_ itemId: String) -> LoginInput? {
+        syncGate.withLock { stored[itemId] }
+    }
+
     func savedPassword(_ itemId: String) -> String? {
-        syncGate.withLock { stored[itemId]?.password.map { String(decoding: $0, as: UTF8.self) } }
+        savedLogin(itemId)?.password.map { String(decoding: $0, as: UTF8.self) }
     }
 
     func seed(_ titles: [String], vaultId: String = "vault-1") {
