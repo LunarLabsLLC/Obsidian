@@ -37,8 +37,8 @@ pub use api::{
     MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
     MaintenanceStatus, PairingRevealRequest, RegistryAppendRequest, RegistryAppendResponse,
     RegistryResponse, ServerInfo, ServerLimits, SignupMode, SnapshotPageResponse, SyncErrorBody,
-    SyncErrorCode, UploadChunkRequest, UploadCreateResponse, VaultHead, VaultPin, WIRE_VERSION,
-    WireRecord, WireRecordState,
+    SyncErrorCode, SyncedDevicesResponse, UploadChunkRequest, UploadCreateResponse, VaultHead,
+    VaultPin, WIRE_VERSION, WireRecord, WireRecordState,
 };
 pub use client::{
     Client, ClientRequest, Pull, PushOutcome, RequestStamp, VaultPush, buffer_history,

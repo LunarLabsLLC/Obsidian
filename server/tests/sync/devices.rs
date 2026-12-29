@@ -1,6 +1,6 @@
 use super::*;
-use obsidian_sync::EpochRotation;
 use obsidian_sync::recovery::{RecoveryConfirmRequest, RecoveryConfirmationResponse};
+use obsidian_sync::{EpochRotation, SyncedDevicesResponse};
 use obsidian_vault::{DeviceId, Rotation, RotationPassword, RotationRecovery};
 
 pub fn rotation() -> Rotation<'static> {
@@ -1101,4 +1101,60 @@ fn a_browser_device_cannot_create_a_sync_account() {
         ))
     });
     assert_eq!(refused(outcome), 403);
+}
+
+fn asked_synced(session: &mut Session<Wire<'_>>, device: &Device) -> HttpResponse {
+    let signer = device.store.sync_signer().unwrap();
+    let request = device.client.synced_devices(&signer, stamp()).unwrap();
+    session.send(HttpRequest::from_client(&request)).unwrap()
+}
+
+fn synced(session: &mut Session<Wire<'_>>, device: &Device) -> Vec<DeviceId> {
+    let response = asked_synced(session, device);
+    assert_eq!(response.status, 200);
+    SyncedDevicesResponse::from_cbor(&response.body)
+        .unwrap()
+        .devices
+}
+
+fn only_own_devices_that_synced_are_listed(h: &Harness) {
+    let ids = |devices: &[&Device]| {
+        let mut ids: Vec<_> = devices.iter().map(|it| it.store.device_id()).collect();
+        ids.sort();
+        ids
+    };
+    let (mut session, mut a, b, c) = three_devices(h);
+    let (mut other_session, other, mut second) = two_devices(h);
+    sync(&mut other_session, &mut second).unwrap();
+    let others = synced(&mut other_session, &other);
+    assert!(others.contains(&second.store.device_id()));
+    assert_eq!(synced(&mut session, &a), ids(&[&a, &b, &c]));
+
+    let first = a.store.device_id();
+    let mut d = pair(&mut session, &mut a);
+    assert_eq!(synced(&mut session, &d), ids(&[&a, &b, &c]));
+    sync(&mut session, &mut d).unwrap();
+    assert_eq!(synced(&mut session, &b), ids(&[&a, &b, &c, &d]));
+
+    revoke(&mut session, &mut a, c.store.device_id());
+    let replaced = synced(&mut session, &a);
+    let renewed = a.store.device_id();
+    for known in ids(&[&b, &c, &d]).into_iter().chain([first, renewed]) {
+        assert!(replaced.contains(&known));
+    }
+    assert_ne!(first, renewed);
+    assert_ne!(asked_synced(&mut session, &c).status, 200);
+    assert_eq!(synced(&mut other_session, &other), others);
+}
+
+#[test]
+fn only_own_devices_that_synced_are_listed_on_sqlite() {
+    only_own_devices_that_synced_are_listed(&Harness::sqlite());
+}
+
+#[test]
+fn only_own_devices_that_synced_are_listed_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        only_own_devices_that_synced_are_listed(&h);
+    }
 }

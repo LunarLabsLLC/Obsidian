@@ -5,7 +5,8 @@ use obsidian_sync::api::{
     AccountCreateRequest, AccountCreateResponse, CommitWriteRequest, CommitWriteResponse,
     CommitsReadResponse, HeadsResponse, MailboxCreateRequest, MailboxCreateResponse,
     MailboxReadResponse, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
-    ServerInfo, SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode, UploadChunkRequest,
+    ServerInfo, SignupMode, SnapshotPageResponse, SyncErrorBody, SyncErrorCode,
+    SyncedDevicesResponse, UploadChunkRequest,
 };
 use obsidian_sync::link::{LinkCreateRequest, LinkList, LinkStatus, LinkViewRequest};
 use obsidian_sync::pairing::{PairingPayload, PairingQr, SealedPairingPayload};
@@ -38,7 +39,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((selector, bytes)) = data.split_first() else {
         return;
     };
-    match selector % 25 {
+    match selector % 26 {
         0 => round_trip!(ServerInfo, bytes),
         1 => round_trip!(AccountCreateRequest, bytes),
         2 => round_trip!(AccountCreateResponse, bytes, receipt),
@@ -63,6 +64,7 @@ fuzz_target!(|data: &[u8]| {
         22 => round_trip!(LinkList, bytes),
         23 => round_trip!(LinkStatus, bytes, infallible),
         24 => round_trip!(LinkViewRequest, bytes, infallible),
+        25 => round_trip!(SyncedDevicesResponse, bytes, infallible),
         _ => {
             let Ok(text) = std::str::from_utf8(bytes) else {
                 return;

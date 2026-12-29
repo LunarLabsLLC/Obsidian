@@ -344,6 +344,20 @@ pub async fn record_first_sync<'e>(
     .map(drop)
 }
 
+pub async fn synced_devices<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+) -> Result<Vec<[u8; 16]>, sqlx::Error> {
+    let rows: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT device_id FROM sync_devices \
+         WHERE account_id = $1 AND first_synced_at IS NOT NULL ORDER BY device_id",
+    )
+    .bind(account.to_vec())
+    .fetch_all(db)
+    .await?;
+    rows.iter().map(|id| array(id)).collect()
+}
+
 pub struct StoredHead {
     pub vault: VaultId,
     pub seq: u64,

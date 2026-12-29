@@ -1955,6 +1955,20 @@ fn render_api() -> Value {
             ),
         }),
         json!({
+            "name": "synced devices response",
+            "type": "synced_devices_response",
+            "fields": {
+                "v": 1,
+                "devices": [hex::encode([0xc8u8; 16]), hex::encode([0xc9u8; 16])],
+            },
+            "cbor_hex": hex::encode(
+                obsidian_sync::SyncedDevicesResponse {
+                    devices: vec![DeviceId([0xc8; 16]), DeviceId([0xc9; 16])],
+                }
+                .to_cbor()
+            ),
+        }),
+        json!({
             "name": "recovery release",
             "type": "recovery_release",
             "fields": {
@@ -2636,6 +2650,9 @@ fn decode_api_message(kind: &str, bytes: &[u8]) -> Result<Vec<u8>, SyncError> {
         }
         "recovery_confirmation_response" => {
             Ok(obsidian_sync::recovery::RecoveryConfirmationResponse::from_cbor(bytes)?.to_cbor())
+        }
+        "synced_devices_response" => {
+            Ok(obsidian_sync::SyncedDevicesResponse::from_cbor(bytes)?.to_cbor())
         }
         "recovery_release" => obsidian_sync::recovery::RecoveryRelease::from_cbor(bytes)?
             .to_cbor()
