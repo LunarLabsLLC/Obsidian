@@ -188,7 +188,12 @@ async fn replace(
         removal,
     )
     .await?);
-    if !db::charge(&mut *ledger.tx, principal.account, delta).await? {
+    let over_quota = if removal {
+        MAX_KEY_CHANGE_REQUEST_LEN
+    } else {
+        0
+    };
+    if !db::charge_over(&mut *ledger.tx, principal.account, delta, over_quota).await? {
         return Err(SyncFailure::quota_exceeded());
     }
     db::set_registry_state(

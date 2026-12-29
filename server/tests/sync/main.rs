@@ -11,6 +11,7 @@ mod emergency;
 mod entitlements;
 mod epochs;
 mod first_uploads;
+mod full_accounts;
 mod grants;
 mod held_requests;
 mod hosted;
