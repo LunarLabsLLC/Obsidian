@@ -2124,6 +2124,7 @@ class VaultViewModelTest {
         assertEquals("synced-password", model.ui.value.revealedValue)
         assertEquals(started, model.ui.value.revealStartedAtNanos)
         assertEquals(listOf("Password" to "synced-password"), copied)
+        assertTrue(vault.handed.all { bytes -> bytes.all { it == 0.toByte() } })
 
         advanceTimeBy(REVEAL_MILLIS + 1)
         assertNull(model.ui.value.revealedValue)
@@ -2181,6 +2182,99 @@ class VaultViewModelTest {
             assertNull(model.ui.value.error, name)
             assertEquals(Route.LIST, model.ui.value.route, name)
         }
+    }
+
+    @Test
+    fun aLoginTappedWhileASyncMovesItToTrashDoesNotOpen() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        val row = model.ui.value.items.single()
+        model.closeDetail()
+
+        vault.syncResponse = {
+            model.open(row)
+            testScheduler.runCurrent()
+            vault.trashed.add(item)
+            SyncNowOutcome.Synced
+        }
+        model.syncNow()
+        advanceUntilIdle()
+        assertEquals(item, vault.itemReads.last())
+        assertNull(model.ui.value.detail)
+        assertFalse(model.ui.value.detailLoading)
+        assertTrue(model.ui.value.items.isEmpty())
+    }
+
+    @Test
+    fun leavingAnEditorAfterAFailedReadDoesNotOpenALoginTrashedElsewhere() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+        vault.itemFailure = ObsidianException.NotAllowed()
+        model.saveDraft()
+        advanceUntilIdle()
+        vault.itemFailure = null
+        model.draft { it.copy(username = "newer") }
+        syncing(model, vault) { vault.trashed.add(item) }
+        assertEquals(item, model.ui.value.draft?.itemId)
+
+        model.cancelDraft()
+        advanceUntilIdle()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertNull(model.ui.value.detail)
+        assertFalse(model.ui.value.detailLoading)
+    }
+
+    @Test
+    fun anOlderRefreshDoesNotReplaceANewerOne() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+        vault.duringItem = {
+            syncing(model, vault) { vault.receiveChange(item) { it.copy(title = "Renamed") } }
+            assertEquals("Renamed", model.ui.value.detail!!.summary.title)
+        }
+
+        model.cancelDraft()
+        advanceUntilIdle()
+        assertNull(vault.duringItem)
+        assertEquals("Renamed", model.ui.value.detail!!.summary.title)
+    }
+
+    @Test
+    fun aPasswordHiddenDuringARefreshStaysHidden() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        addLogin(model, "first")
+        model.reveal("password")
+        runCurrent()
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+
+        vault.during = { model.reveal("password") }
+        syncing(model, vault) {}
+        assertNull(vault.during)
+        assertNull(model.ui.value.revealedField)
+        assertNull(model.ui.value.revealedValue)
+        assertTrue(vault.handed.all { bytes -> bytes.all { it == 0.toByte() } })
+    }
+
+    @Test
+    fun cancellingDuringASyncWaitsForItInsteadOfFailing() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+
+        syncing(model, vault) {
+            model.cancelDraft()
+            testScheduler.runCurrent()
+            assertNull(model.ui.value.error)
+            vault.receiveChange(item) { it.copy(title = "Renamed") }
+        }
+        assertEquals("Renamed", model.ui.value.detail!!.summary.title)
     }
 
     @Test
@@ -2307,6 +2401,38 @@ class VaultViewModelTest {
             assertEquals("Changes saved", model.ui.value.notice)
             assertEquals(item, vault.items(null).single().itemId)
             assertNull(vault.savedPassword(item), "existing: $existing")
+        }
+    }
+
+    @Test
+    fun aWrittenPasswordIsNotWrittenAgainOverANewerOne() = runTest(dispatcher) {
+        for (typed in listOf(null, "second", "")) {
+            val vault = linkedVault()
+            val model = unlocked(vault)
+            val item = addLogin(model, "old")
+            model.editDetail()
+            model.draft { it.withPassword("first") }
+            vault.itemFailure = ObsidianException.NotAllowed()
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals("first", vault.savedPassword(item))
+            vault.itemFailure = null
+            model.draft { it.copy(note = "typed") }
+            syncing(model, vault) { vault.receiveChange(item) { it.copy(password = "newer".toByteArray()) } }
+
+            if (typed != null) {
+                model.draft { it.withPassword(typed) }
+                vault.during = { throw ObsidianException.InvalidInput() }
+                model.saveDraft()
+                advanceUntilIdle()
+                assertEquals("newer", vault.savedPassword(item), typed)
+            }
+            model.saveDraft()
+            advanceUntilIdle()
+            assertNull(model.ui.value.draft, typed)
+            assertEquals("typed", vault.savedLogin(item).note)
+            assertEquals((typed ?: "newer").ifEmpty { null }, vault.savedPassword(item), typed)
+            assertTrue(vault.handed.all { bytes -> bytes.all { it == 0.toByte() } })
         }
     }
 

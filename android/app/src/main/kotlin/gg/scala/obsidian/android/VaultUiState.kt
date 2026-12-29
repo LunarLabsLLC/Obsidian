@@ -72,6 +72,7 @@ data class LoginDraft(
     val title: String = "",
     val username: String = "",
     val password: String = "",
+    val writtenPassword: String = "",
     val savedPassword: Boolean = false,
     val keepPassword: Boolean = savedPassword,
     val revealPassword: Boolean = false,
@@ -84,6 +85,8 @@ data class LoginDraft(
     val asOpened: LoginDraft get() = copy(opened = OpenedLogin(title, username, website, note))
     val passwordField: String get() = if (keepPassword) SAVED_PASSWORD else password
     val removesPassword: Boolean get() = savedPassword && !keepPassword && password.isEmpty()
+    val passwordToWrite: String?
+        get() = password.takeIf { if (it.isEmpty()) removesPassword else it != writtenPassword }
 
     fun withPassword(typed: String, shown: String? = null): LoginDraft = when {
         typed == passwordField || (keepPassword && typed == shown) -> this
