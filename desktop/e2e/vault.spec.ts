@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Locator, type Page, test } from '@playwright/test';
 import { FAKE_KIT, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
 
 const SECRET = 'Tidal-Gravel-Orbit-52';
@@ -206,13 +206,19 @@ test('a shown password keeps its characters apart and the collapsed sidebar has 
     /\/mark-on-dark-[^/]+\.svg/
   );
 
+  const apart = (shown: Locator) => expect(shown).toHaveCSS('font-variant-ligatures', 'no-contextual');
+  await page.getByRole('button', { name: 'Show password' }).click();
+  await apart(page.locator('.field-row .secret span').first());
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   await page.getByRole('button', { name: 'Show password' }).click();
   const password = page.getByRole('textbox', { name: 'Password', exact: true });
   await expect(password).toHaveValue(secret);
+  await apart(password);
   const shown = await password.screenshot();
   await password.evaluate(input => {
-    input.style.fontVariantLigatures = 'none';
+    input.style.setProperty('font-variant-ligatures', 'none', 'important');
   });
   expect((await password.screenshot()).equals(shown)).toBe(true);
+  await page.getByRole('button', { name: 'Generate' }).click();
+  await apart(page.locator('.generator__value'));
 });

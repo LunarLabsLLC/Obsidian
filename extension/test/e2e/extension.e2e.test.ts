@@ -286,16 +286,14 @@ for (const name of browsers) {
       await popup.waitForSelector("#field-password.secret--masked");
       await popup.click("button[aria-label='Show password']");
       await popup.waitForSelector("#field-password:not(.secret--masked) span");
-      const shown = await popup.evaluate<{ text: string; family: string; features: string }>(
-        `(async () => {
-          await document.fonts.ready;
+      const shown = await popup.evaluate<{ text: string; family: string; ligatures: string }>(
+        `(() => {
           const el = document.getElementById("field-password");
-          const family = getComputedStyle(el).fontFamily.split(",")[0].replaceAll('"', "");
-          const face = [...document.fonts].find((font) => font.status === "loaded" && font.family.replaceAll('"', "") === family);
-          return { text: el.textContent, family, features: face?.featureSettings };
+          const style = getComputedStyle(el.querySelector("span"));
+          return { text: el.textContent, family: style.fontFamily.split(",")[0].replaceAll('"', ""), ligatures: style.fontVariantLigatures };
         })()`,
       );
-      expect(shown).toEqual({ text: BANK.password, family: "JetBrains Mono", features: '"calt" 0' });
+      expect(shown).toEqual({ text: BANK.password, family: "JetBrains Mono", ligatures: "no-contextual" });
       const copied = await popup.evaluate<string>(
         `new Promise((done) => {
           navigator.clipboard.writeText = async (text) => done(text);
