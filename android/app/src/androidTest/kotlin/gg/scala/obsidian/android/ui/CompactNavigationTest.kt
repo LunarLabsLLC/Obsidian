@@ -200,6 +200,20 @@ class CompactNavigationTest {
     }
 
     @Test
+    fun theSortAndFilterMenusStayOpenWhenTheListGetsTall() {
+        val height = mutableStateOf(SHORT)
+        showResizable(mutableStateOf(VaultUiState(route = Route.LIST, items = listOf(first))), height)
+        for ((menu, choice) in listOf("Sort items" to "Alphabetical", "Filter" to "Login")) {
+            compose.runOnIdle { height.value = SHORT }
+            compose.onNodeWithContentDescription(menu).performClick()
+            compose.runOnIdle { height.value = TALL }
+            compose.onNodeWithText(choice).assertIsDisplayed().performClick()
+            compose.onNodeWithText(menu).assertDoesNotExist()
+            compose.onNodeWithText(choice).assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun whatIsAddedAtTheTopShowsUnlessTheListWasScrolled() {
         val state = mutableStateOf(VaultUiState(route = Route.LIST, items = many))
         val height = mutableStateOf(TALL)
