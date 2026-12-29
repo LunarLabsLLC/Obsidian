@@ -1012,8 +1012,16 @@ impl<T: Transport> Session<T> {
         if let Some(next) = with {
             let (root_key, epoch) = store.next_account_root_key(next.credential)?;
             let credential = self.finish_credential(next, (&root_key, epoch))?;
-            let rotation = EpochRotation::resume(client, store, Some(credential), stamp()?)?;
+            let earlier = store.linked_epoch_sent_alone()?;
+            let stamp = stamp()?;
+            store.note_linked_epoch_sent_alone(stamp.now_secs)?;
+            let rotation = EpochRotation::resume(client, store, Some(credential), stamp)?;
             let response = self.send(HttpRequest::from_client(rotation.request()))?;
+            if refused_as_invalid(&response)
+                && let Some(earlier) = earlier
+            {
+                store.reset_linked_epoch_sent_alone(earlier)?;
+            }
             next.stored = matches!(response.status, 200 | 201);
             if credential_refused(&response) {
                 return Err(SyncError::WrongCredential.into());
