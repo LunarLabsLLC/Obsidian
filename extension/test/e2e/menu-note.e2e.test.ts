@@ -45,6 +45,14 @@ const values = (tab: Frame) =>
 const count = (tab: Frame, tag: string) => tab.evaluate<number>(`document.querySelectorAll(${JSON.stringify(tag)}).length`);
 const focused = (tab: Frame) => tab.evaluate<string>("document.activeElement.localName");
 const settling = (menu: Frame) => menu.evaluate<boolean>(`document.getElementById("menu").hasAttribute("data-settling")`);
+const holdWait = (menu: Frame) =>
+  menu.evaluate(`(() => {
+    const now = performance.now();
+    performance.now = () => now;
+    globalThis.heldPresses = 0;
+    document.querySelector("li").addEventListener("click", (event) => { if (event.isTrusted) globalThis.heldPresses++; });
+  })()`);
+const releaseWait = (menu: Frame) => menu.evaluate("delete performance.now");
 const field = (tab: Frame) =>
   tab.evaluate<{ x: number; y: number; top: number; right: number; bottom: number; left: number }>(
     `(() => { const r = document.getElementById("u").getBoundingClientRect(); return { x: r.x + 4, y: r.y + r.height / 2, top: r.top, right: r.right, bottom: r.bottom, left: r.left }; })()`,
@@ -107,20 +115,27 @@ for (const name of browsers) {
           (waiting) => !waiting,
         ),
       ).toBe(false);
+      await holdWait(menu);
       await page.evaluate("scrollBy(0, 40)");
       expect(
         await until(
           () => settling(menu),
           (waiting) => waiting,
-          400,
         ),
       ).toBe(true);
       const point = await rowPoint(page, menu);
       await page.mouseClick(point.x, point.y);
+      const presses = await until(
+        () => menu.evaluate<number>("heldPresses").catch(() => -1),
+        (seen) => seen !== 0,
+      );
       await sleep(300);
       expect(await values(page)).toEqual({ u: "", p: "" });
       expect(await focused(page)).not.toBe("body");
       expect(await count(page, "obsidian-menu")).toBe(1);
+      expect(presses).toBe(1);
+      expect(await settling(menu)).toBe(true);
+      await releaseWait(menu);
       expect(
         await until(
           () => settling(menu),
