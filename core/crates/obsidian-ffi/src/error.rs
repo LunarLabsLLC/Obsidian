@@ -186,6 +186,8 @@ pub enum ObsidianError {
     SignInReplaced,
     #[error("this is not the Recovery Key that waits to be confirmed")]
     RecoveryKeyMismatch,
+    #[error("this vault has too much history to connect to a server")]
+    TooMuchHistory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -247,6 +249,7 @@ impl From<VaultError> for ObsidianError {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
+            VaultError::TooMuchHistory => Self::TooMuchHistory,
             VaultError::VaultLimit => Self::VaultLimit,
             VaultError::SignupKeyMismatch => Self::SignupKeyMismatch,
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,

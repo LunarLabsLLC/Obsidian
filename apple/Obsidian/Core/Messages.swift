@@ -142,6 +142,8 @@ enum Messages {
             return "Obsidian could not reach the sync server."
         case ObsidianError.SyncHttp(let status):
             return "The sync server returned HTTP \(status)."
+        case ObsidianError.TooMuchHistory:
+            return "This vault has too much history to connect to a server."
         default:
             return describe(error, biometry: nil)
         }

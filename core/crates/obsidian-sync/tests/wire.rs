@@ -11,7 +11,10 @@ use obsidian_sync::{
     SyncErrorCode, VaultHead, VaultPin, WireRecord, WireRecordState, cbor, check_proof_window,
     counter_drift, pairing_verification_code, validate_htu, validate_server_url,
 };
-use obsidian_vault::{AccountId, DeviceId, ID_LEN, ItemId, MAX_REGISTRY_ENTRIES, VaultId};
+use obsidian_vault::{
+    AccountId, DeviceId, ID_LEN, ItemId, MAX_ENTRY_LEN, MAX_REGISTRY_ENTRIES, MAX_SIGN_UP_BYTES,
+    SIGN_UP_RESERVED_ENTRIES, VaultId,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
@@ -545,6 +548,19 @@ fn api_messages_round_trip_and_enforce_caps() {
         create_with(MAX_REGISTRY_ENTRIES + 1).to_cbor().err(),
         Some(SyncError::TooLarge)
     );
+
+    let mut fullest =
+        vec![
+            vec![1; MAX_SIGN_UP_BYTES / (MAX_REGISTRY_ENTRIES - SIGN_UP_RESERVED_ENTRIES) + 1];
+            MAX_REGISTRY_ENTRIES - SIGN_UP_RESERVED_ENTRIES
+        ];
+    fullest.extend([vec![1; MAX_ENTRY_LEN], vec![1; MAX_ENTRY_LEN]]);
+    let fullest = AccountCreateRequest {
+        entries: fullest,
+        invite: Some(vec![1; MAX_INVITE_LEN]),
+        ..create_modern.clone()
+    };
+    assert!(fullest.to_cbor().is_ok());
 
     let create_resp = AccountCreateResponse {
         receipt: receipt_bytes.clone(),
