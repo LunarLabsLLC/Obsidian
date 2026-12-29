@@ -1,3 +1,9 @@
+use super::epochs::{reopen, rotate_keys};
+use super::first_uploads::on_each;
+use super::full_accounts::{full, set_room};
+use super::kept_originals::on_both;
+use super::late_pushes::arrive;
+use super::refused_vaults::hold_create;
 use super::*;
 use obsidian_sync::{ClientRequest, CommitWriteRequest, VaultCreate};
 use obsidian_vault::{BackupContents, BackupFile, BackupProtection, BackupUnlock, RestoreReport};
@@ -447,5 +453,62 @@ fn a_legacy_sign_up_never_removes_an_account_that_finished_or_holds_data() {
                 (1, 1, 0)
             );
         }
+    });
+}
+
+fn restore_into_a_full_account(h: &Harness, (room, keys_changed): (i64, bool)) {
+    let mut session = h.session();
+    let (bytes, _) = old_account(h, &mut session);
+    let backup = opened(&bytes);
+    let (mut a, mut b) = new_account(h, &mut session);
+    set_room(h, room);
+    for _ in 0..2 {
+        let refused = restore(&mut session, &mut a, &backup).map(drop);
+        assert_eq!(refused, full());
+        assert_eq!(a.store.pending_vault(), Ok(None));
+        reopen(&mut a);
+    }
+    let made = a.store.vaults().len() - 1;
+    assert_eq!(made, usize::from(room > 0));
+    set_room(h, 1_000_000);
+    if keys_changed {
+        rotate_keys(&mut session, &mut a);
+    }
+    let report = restore(&mut session, &mut a, &backup).unwrap();
+    assert_eq!(counts(&report), (2 - made, 3, 0));
+    assert_eq!(contents(&a), restored(&personal_name(&a)));
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(contents(&b), contents(&a));
+}
+
+#[test]
+fn a_restore_into_a_full_account_finishes_once_there_is_room() {
+    on_each(
+        &[(0, false), (0, true), (1500, false), (1500, true)],
+        restore_into_a_full_account,
+    );
+}
+
+#[test]
+fn an_unanswered_restored_vault_may_arrive_after_the_next_restore_was_refused() {
+    on_both(|h| {
+        let mut session = h.session();
+        let (bytes, _) = old_account(h, &mut session);
+        let backup = opened(&bytes);
+        let (mut a, mut b) = new_account(h, &mut session);
+        let held = hold_create(&mut session, |session| {
+            restore(session, &mut a, &backup).map(drop)
+        });
+        set_room(h, 0);
+        let refused = restore(&mut session, &mut a, &backup).map(drop);
+        assert_eq!(refused, full());
+        reopen(&mut a);
+        set_room(h, 1_000_000);
+        assert_eq!(arrive(&mut session, &a, &held), 201);
+        let report = restore(&mut session, &mut a, &backup).unwrap();
+        assert_eq!(counts(&report), (1, 3, 0));
+        assert_eq!(contents(&a), restored(&personal_name(&a)));
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(contents(&b), contents(&a));
     });
 }

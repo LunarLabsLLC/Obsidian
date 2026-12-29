@@ -8,6 +8,7 @@ use super::*;
 
 mod at_once;
 mod elsewhere;
+mod full;
 mod kit;
 mod listed;
 mod long_registry;

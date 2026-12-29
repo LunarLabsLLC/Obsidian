@@ -24,6 +24,7 @@ mod membership;
 mod org_owner;
 mod org_recovery;
 mod orgs;
+mod refused_vaults;
 mod registry_changes;
 mod restore;
 mod service_accounts;

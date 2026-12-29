@@ -682,8 +682,7 @@ impl<T: Transport> Session<T> {
             }
             if !matches!(response.status, 200 | 201) && !head_moved(&response) {
                 settle_refusal(store, vault, earlier, &response)?;
-                if turned_down(response.status) && SyncErrorBody::from_cbor(&response.body).is_ok()
-                {
+                if refused_by_server(&response) {
                     store.unmark_sent(vault, marks)?;
                 }
                 if response.status == 400 && client.latest_receipt(vault).is_none() {
@@ -714,8 +713,12 @@ impl<T: Transport> Session<T> {
     ) -> Result<VaultId, SessionError> {
         for _ in 0..MAX_SYNC_ATTEMPTS {
             self.pull(client, store)?;
+            let earlier = store.pending_vault()?;
             let create = VaultCreate::prepare(client, store, name, stamp()?)?;
             let response = self.send(HttpRequest::from_client(create.request()))?;
+            if refused_by_server(&response) {
+                store.set_pending_vault(earlier.as_ref())?;
+            }
             match response.status {
                 200 | 201 => {
                     let vault = create.accept(client, &response.body)?;
@@ -740,6 +743,7 @@ impl<T: Transport> Session<T> {
         for _ in 0..MAX_VAULTS + MAX_SYNC_ATTEMPTS {
             self.pull(client, store)?;
             let preview = store.preview_restore(contents)?;
+            let earlier = store.pending_vault()?;
             let Some(create) = VaultCreate::prepare_restored(client, store, &preview, stamp()?)?
             else {
                 let mut report = store.apply_restore(preview)?;
@@ -748,6 +752,9 @@ impl<T: Transport> Session<T> {
                 return Ok(report);
             };
             let response = self.send(HttpRequest::from_client(create.request()))?;
+            if refused_by_server(&response) {
+                store.set_pending_vault(earlier.as_ref())?;
+            }
             match response.status {
                 200 | 201 => {
                     create.accept(client, &response.body)?;
@@ -988,9 +995,15 @@ impl<T: Transport> Session<T> {
             }
             self.pin_owned_orgs(client, store)?;
             EpochRotation::stage(client, store, rotation, sign_in, revoke)?;
+            let at_once = with.is_some();
             let (prepared, response) = self.send_epoch(client, store, with)?;
+            let sent_once = at_once == with.is_some();
             match response.status {
                 200 | 201 => return Ok(prepared.accept(client, &response.body)?),
+                _ if sent_once && refused_as_full(&response) => {
+                    store.discard_linked_epoch()?;
+                    return Err(refused(&response));
+                }
                 status if status >= 500 => return Err(refused(&response)),
                 _ if refused_as_invalid(&response) => {
                     let pending = store
@@ -1081,18 +1094,26 @@ fn settle_refusal(
     earlier: Option<u64>,
     response: &HttpResponse,
 ) -> Result<(), SessionError> {
-    if matches!(
-        refused(response),
-        SessionError::Refused {
-            code: Some(SyncErrorCode::QuotaExceeded),
-            ..
-        }
-    ) {
+    if refused_as_full(response) {
         store.mark_full(vault, earlier)?;
     } else if turned_down(response.status) {
         store.mark_refused(vault, earlier)?;
     }
     Ok(())
+}
+
+fn refused_as_full(response: &HttpResponse) -> bool {
+    matches!(
+        refused(response),
+        SessionError::Refused {
+            code: Some(SyncErrorCode::QuotaExceeded),
+            ..
+        }
+    )
+}
+
+fn refused_by_server(response: &HttpResponse) -> bool {
+    turned_down(response.status) && SyncErrorBody::from_cbor(&response.body).is_ok()
 }
 
 fn turned_down(status: u16) -> bool {
