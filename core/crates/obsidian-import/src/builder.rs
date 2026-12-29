@@ -135,11 +135,12 @@ impl Builder {
         }
         item.set_fields(self.fields)
             .map_err(|_| SkipReason::TooLarge)?;
-        let websites = item.fields().iter().enumerate();
-        let websites = websites
-            .filter(|(_, field)| item.is_website(field) && field.name() == WEBSITE_FIELD)
-            .map(|(index, _)| index);
-        for index in websites.skip(1).collect::<Vec<_>>() {
+        let named = item.fields().iter().enumerate();
+        let (websites, others): (Vec<_>, Vec<_>) = named
+            .filter(|(_, field)| field.name() == WEBSITE_FIELD)
+            .map(|(index, field)| (index, item.is_website(field)))
+            .partition(|(_, website)| *website);
+        for (index, _) in websites.into_iter().skip(usize::from(others.is_empty())) {
             item.number_website(index)
                 .map_err(|_| SkipReason::TooLarge)?;
         }
@@ -271,6 +272,17 @@ mod tests {
                 &[("url", "one"), ("url", "two"), ("website-2", "own")]
             ),
             ["url=one", "website-3=two", "website-2=own"]
+        );
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[("url", "not a url"), ("url", "one"), ("url", "two")]
+            ),
+            ["url=not a url", "website-2=one", "website-3=two"]
+        );
+        assert_eq!(
+            built(ItemKind::Login, &[("url", "one"), ("url", "own words")]),
+            ["website-2=one", "url=own words"]
         );
         assert_eq!(
             built(ItemKind::Server, &[("url", "one"), ("url", "two")]),
