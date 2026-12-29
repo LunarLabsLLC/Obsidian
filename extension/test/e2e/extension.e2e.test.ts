@@ -279,6 +279,33 @@ for (const name of browsers) {
       await popup.close();
     });
 
+    test("a shown password uses the secret font with separate characters and copies exactly", async () => {
+      const popup = await driver.extension("popup.html");
+      await popup.waitForSelector(".popup-row");
+      await clickText(popup, ".popup-row .row", BANK.title);
+      await popup.waitForSelector("#field-password.secret--masked");
+      await popup.click("button[aria-label='Show password']");
+      await popup.waitForSelector("#field-password:not(.secret--masked) span");
+      const shown = await popup.evaluate<{ text: string; family: string; features: string }>(
+        `(async () => {
+          await document.fonts.ready;
+          const el = document.getElementById("field-password");
+          const family = getComputedStyle(el).fontFamily.split(",")[0].replaceAll('"', "");
+          const face = [...document.fonts].find((font) => font.status === "loaded" && font.family.replaceAll('"', "") === family);
+          return { text: el.textContent, family, features: face?.featureSettings };
+        })()`,
+      );
+      expect(shown).toEqual({ text: BANK.password, family: "JetBrains Mono", features: '"calt" 0' });
+      const copied = await popup.evaluate<string>(
+        `new Promise((done) => {
+          navigator.clipboard.writeText = async (text) => done(text);
+          document.querySelector("button[aria-label='Copy password']").click();
+        })`,
+      );
+      expect(copied).toBe(BANK.password);
+      await popup.close();
+    });
+
     test("a lock cancels an unlock still reading the vault", async () => {
       await lockNow();
       const popup = await driver.extension("popup.html");
