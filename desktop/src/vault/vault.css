@@ -7,16 +7,19 @@
   flex: none;
   height: 28px;
   margin: 28px 28px 20px;
+  --mark: url("../../../assets/brand/mark-on-dark.svg");
   background: url("../../../assets/brand/lockup-horizontal-small-on-dark.svg") left / auto 100% no-repeat;
 }
 
 :is([data-theme="snow"], [data-theme="ivory"], [data-theme="slate"], [data-theme="lavender"], [data-theme="rose"])
   .sidebar__brand {
+  --mark: url("../../../assets/brand/mark.svg");
   background-image: url("../../../assets/brand/lockup-horizontal-small.svg");
 }
 
 @media (prefers-color-scheme: light) {
   [data-theme="high-contrast"] .sidebar__brand {
+    --mark: url("../../../assets/brand/mark.svg");
     background-image: url("../../../assets/brand/lockup-horizontal-small.svg");
   }
 }
@@ -89,7 +92,7 @@
 
 .vault[data-sidebar="rail"] .sidebar__brand {
   margin-inline: 22px;
-  background-image: url("../../../assets/brand/mark.svg");
+  background-image: var(--mark);
 }
 
 .vault[data-sidebar="rail"] .sidebar__scroll {
