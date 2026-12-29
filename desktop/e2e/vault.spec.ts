@@ -189,31 +189,34 @@ test('custom fields move with the keyboard and menu and reopen in saved order', 
   await expect(labels.last()).toHaveValue('branch');
 });
 
-test('a form cannot change while it saves and a failed save gives it back', async ({ page }) => {
+const holdForm = async (page: Page) => {
   await page.addInitScript(installFakeBackend, {
     password: MASTER_PASSWORD,
     ...FAKE_KIT,
     unlocked: true,
     holdSave: true,
-    items: [
-      {
-        kind: 'login',
-        title: 'Example Bank',
-        fields: [
-          { name: 'username', kind: 'text', value: 'mara' },
-          { name: 'branch', kind: 'text', value: 'Harbour Street' }
-        ]
-      }
-    ]
+    items: ['Example Bank', 'Example Mail', 'Example Shop'].map(title => ({
+      kind: 'login',
+      title,
+      fields: [
+        { name: 'username', kind: 'text', value: 'mara' },
+        { name: 'branch', kind: 'text', value: 'Harbour Street' }
+      ]
+    }))
   });
-  const finish = (saved: boolean) =>
-    page.evaluate(ok => (window as unknown as { __finishSave: (ok: boolean) => void }).__finishSave(ok), saved);
   await page.goto('/');
-  await page.getByText('Example Bank').first().click();
+  await page.locator('.row', { hasText: 'Example Bank' }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const username = page.getByLabel('Username or email');
-  const save = page.locator('.detail__head .btn--primary');
   await username.fill('mara@example.com');
+  return { username, save: page.locator('.detail__head .btn--primary') };
+};
+
+const finishSave = (page: Page, saved: boolean) =>
+  page.evaluate(ok => (window as unknown as { __finishSave: (ok: boolean) => void }).__finishSave(ok), saved);
+
+test('a form cannot change while it saves and a failed save gives it back', async ({ page }) => {
+  const { username, save } = await holdForm(page);
   await save.evaluate(button => (button as HTMLElement).click());
   await expect(save).toHaveAttribute('aria-busy', 'true');
 
@@ -234,7 +237,7 @@ test('a form cannot change while it saves and a failed save gives it back', asyn
   await expect(page.getByRole('status').filter({ hasText: 'Still working. Keep Obsidian open.' })).toBeAttached();
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
 
-  await finish(false);
+  await finishSave(page, false);
   await expect(page.getByText('Obsidian could not finish that. Try again.')).toBeVisible();
   await expect(save).toHaveAttribute('aria-busy', 'false');
   await expect(username).toBeFocused();
@@ -244,13 +247,32 @@ test('a form cannot change while it saves and a failed save gives it back', asyn
   await save.focus();
   await save.press('Enter');
   await expect(save).toHaveAttribute('aria-busy', 'true');
-  await finish(false);
+  await finishSave(page, false);
   await expect(save).toBeFocused();
   await save.press('Enter');
   await expect(save).toHaveAttribute('aria-busy', 'true');
-  await finish(true);
+  await finishSave(page, true);
   const detail = page.getByRole('region', { name: 'Item details' });
   await expect(detail.locator('dl').getByText('mara@example.com.au')).toBeVisible();
   await expect(detail).toBeFocused();
   expect(await calls(page, 'save_item')).toHaveLength(3);
+});
+
+test('the lock shortcut works while a form saves', async ({ page }) => {
+  const { save } = await holdForm(page);
+  await save.click();
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+  await page.keyboard.press('Control+Shift+L');
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+});
+
+test('a failed save leaves the focus in search', async ({ page }) => {
+  const { save } = await holdForm(page);
+  await save.click();
+  await expect(save).toHaveAttribute('aria-busy', 'true');
+  const search = page.getByRole('searchbox');
+  await search.click();
+  await finishSave(page, false);
+  await expect(save).toHaveAttribute('aria-busy', 'false');
+  await expect(search).toBeFocused();
 });
