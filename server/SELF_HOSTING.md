@@ -114,7 +114,16 @@ The proxy therefore has to limit its own clients: how many connections one addre
 
 The server also limits all connections together: to its open file limit, minus 128 files it keeps for the database and attachments. `compose.yaml` sets that limit to 16384. When the server is full, it still answers the container's own health check and logs `refusing connections over the limit`. If the proxy runs on the same machine without a container and connects from `127.0.0.1`, the server cannot tell it from a health check, so the proxy's limits matter more there.
 
-Put volumetric flood protection at the reverse proxy: the server's own limits are per source and per account, so one client cannot crowd the others out, but they do not absorb a large distributed flood.
+The server also limits how much unfinished upload data it holds in memory:
+
+- 256 MiB for all signed-in devices together, and at most 20 MiB for one device.
+- 128 MiB for all requests without a sign-in, and at most 16 MiB for one IPv4 address or IPv6 `/48` network.
+- One account or address can never hold more than is still free.
+- Every device of an account has a part of its own that the other devices cannot use, so a device can still be removed while others are uploading. This covers any vault with up to 6 devices, and vaults up to 2 MiB with 50.
+
+An upload has to start within 10 seconds and then arrive at 1 KiB per second or more on average, and at 16 KiB per second or more after the first minute. A pause of up to 30 seconds is fine once enough has arrived. When there is no room, the server answers `busy`. The apps keep the change and send it again with the next sync.
+
+Put volumetric flood protection at the reverse proxy. The server's own limits keep one device or one address from crowding out the others, but they do not stop many accounts or addresses that act together. While those fill the server, others get `busy` answers too.
 
 ### Serve the share viewer
 
