@@ -323,6 +323,9 @@ impl PairingScan {
         if client.needs_pull {
             return Err(SyncError::StaleResponse);
         }
+        if self.approver != Some(store.sync_signer()?.verifying_key()) {
+            return Err(SyncError::PairingKeysChanged);
+        }
         let mut candidate = client.state().clone();
         let key = store
             .prepare_pairing(

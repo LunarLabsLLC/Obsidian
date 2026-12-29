@@ -81,6 +81,7 @@ fn error_name(error: SyncError) -> &'static str {
         SyncError::WrongCode => "wrong-code",
         SyncError::PairingOver => "pairing-over",
         SyncError::PairingUnconfirmed => "pairing-unconfirmed",
+        SyncError::PairingKeysChanged => "pairing-keys-changed",
         SyncError::OtherServer => "other-server",
         SyncError::NoSecretKey => "no-secret-key",
         SyncError::NotRemovable => "not-removable",
