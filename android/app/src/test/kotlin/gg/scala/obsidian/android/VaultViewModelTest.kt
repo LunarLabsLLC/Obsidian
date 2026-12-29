@@ -35,6 +35,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -2091,6 +2092,172 @@ class VaultViewModelTest {
         advanceUntilIdle()
         assertEquals(opened.copy(title = "Written"), vault.savedLogin(id).opened)
         assertNull(model.ui.value.draft)
+    }
+
+    private fun TestScope.syncing(model: VaultViewModel, vault: FakeVault, change: () -> Unit) {
+        vault.syncResponse = {
+            change()
+            SyncNowOutcome.Synced
+        }
+        model.syncNow()
+        runCurrent()
+        assertFalse(model.ui.value.syncing)
+        assertNull(model.ui.value.error)
+    }
+
+    @Test
+    fun aSyncUpdatesTheOpenLoginAndAShownPasswordStillHidesInTime() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.reveal("password")
+        runCurrent()
+        val started = model.ui.value.revealStartedAtNanos
+
+        syncing(model, vault) {
+            vault.revealedAs = "synced"
+            vault.receiveChange(item) { it.copy(title = "Renamed", username = "mara", password = "second".toByteArray()) }
+            model.copy("password", "Password")
+        }
+        assertEquals("Renamed", model.ui.value.detail!!.summary.title)
+        assertEquals("password", model.ui.value.revealedField)
+        assertEquals("synced-password", model.ui.value.revealedValue)
+        assertEquals(started, model.ui.value.revealStartedAtNanos)
+        assertEquals(listOf("Password" to "synced-password"), copied)
+
+        advanceTimeBy(REVEAL_MILLIS + 1)
+        assertNull(model.ui.value.revealedValue)
+        assertEquals("password", model.ui.value.expiredReveal)
+        model.editDetail()
+        assertEquals("Renamed", model.ui.value.draft!!.title)
+        assertEquals("mara", model.ui.value.draft!!.username)
+    }
+
+    @Test
+    fun aSyncThatChangesNothingLeavesTheOpenLoginAlone() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        addLogin(model, "first")
+        model.reveal("password")
+        runCurrent()
+        val before = model.ui.value
+
+        syncing(model, vault) {}
+        assertSame(before.detail, model.ui.value.detail)
+        assertEquals(before.copy(syncOutcome = SyncNowOutcome.Synced), model.ui.value)
+    }
+
+    @Test
+    fun aPasswordRemovedElsewhereIsNoLongerShown() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.reveal("password")
+        runCurrent()
+
+        syncing(model, vault) { vault.receiveChange(item) { it.copy(password = ByteArray(0)) } }
+        assertNull(model.ui.value.detail!!.password)
+        assertNull(model.ui.value.revealedField)
+        assertNull(model.ui.value.revealedValue)
+    }
+
+    @Test
+    fun aLoginTrashedOrDeletedElsewhereClosesItsPage() = runTest(dispatcher) {
+        for (deleted in listOf(true, false)) for (editing in listOf(true, false)) {
+            val name = "deleted: $deleted, editing: $editing"
+            val vault = linkedVault()
+            val model = unlocked(vault)
+            val item = addLogin(model, "first")
+            if (editing) model.editDetail()
+
+            syncing(model, vault) { if (deleted) vault.receiveDeletion(item) else vault.trashed.add(item) }
+            if (editing) {
+                assertEquals(item, model.ui.value.draft?.itemId, name)
+                model.cancelDraft()
+                runCurrent()
+            }
+            assertNull(model.ui.value.detail, name)
+            assertNull(model.ui.value.editableVaultId, name)
+            assertNull(model.ui.value.error, name)
+            assertEquals(Route.LIST, model.ui.value.route, name)
+        }
+    }
+
+    @Test
+    fun aSearchKeepsTheOpenLoginThatItDoesNotFindOpenAfterASync() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.search("nothing")
+        runCurrent()
+
+        syncing(model, vault) { vault.receiveChange(item) { it.copy(title = "Renamed") } }
+        assertTrue(model.ui.value.items.isEmpty())
+        assertEquals("Renamed", model.ui.value.detail!!.summary.title)
+    }
+
+    @Test
+    fun aSyncLeavesAnOpenEditorAloneAndCancellingShowsTheSyncedLogin() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.editDetail()
+        model.draft { it.copy(username = "typed") }
+        val draft = model.ui.value.draft
+        val shown = model.ui.value.detail
+
+        syncing(model, vault) { vault.receiveChange(item) { it.copy(title = "Renamed") } }
+        assertSame(draft, model.ui.value.draft)
+        assertSame(shown, model.ui.value.detail)
+        assertTrue(model.ui.value.draftDirty)
+
+        model.cancelDraft()
+        runCurrent()
+        assertEquals("Renamed", model.ui.value.detail!!.summary.title)
+        model.editDetail()
+        assertEquals("Renamed", model.ui.value.draft!!.title)
+    }
+
+    @Test
+    fun aFindingTrashedElsewhereLeavesTheSecurityCheckWithItsPage() = runTest(dispatcher) {
+        val vault = linkedVault()
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        vault.report = SecurityReportView(1u, listOf(SecurityEntryView(
+            vault.personalVault(), "Personal", item, "Example Mail", "", null, true,
+            listOf(SecurityFindingView(SecurityCheck.WEAK, 1u, false)), emptyList(),
+        )))
+        model.openSecurity()
+        advanceUntilIdle()
+        model.openFinding(model.ui.value.report!!.entries.single())
+        advanceUntilIdle()
+        assertEquals(item, model.ui.value.detail!!.summary.itemId)
+
+        syncing(model, vault) {
+            vault.trashed.add(item)
+            vault.report = SecurityReportView(0u, emptyList())
+        }
+        assertNull(model.ui.value.detail)
+        assertTrue(model.ui.value.report!!.entries.isEmpty())
+    }
+
+    @Test
+    fun aPasswordShownInTheEditorIsNotReportedAsHiddenAfterTheSave() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        val model = unlocked(vault)
+        addLogin(model, "first")
+        model.editDetail()
+        model.reveal("password")
+        runCurrent()
+        assertEquals("revealed-password", model.ui.value.revealedValue)
+        model.draft { it.copy(username = "mara") }
+        model.saveDraft()
+        runCurrent()
+        assertNull(model.ui.value.revealedValue)
+
+        advanceUntilIdle()
+        assertEquals("mara", model.ui.value.detail!!.summary.subtitle)
+        assertNull(model.ui.value.expiredReveal)
     }
 
     @Test

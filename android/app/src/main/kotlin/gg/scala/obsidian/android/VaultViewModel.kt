@@ -1223,10 +1223,7 @@ class VaultViewModel(
         state.update { it.copy(detailLoading = true, copied = null, error = null, errorField = null) }
         read(wanted) {
             try {
-                val (view, editable) = readAfterBusy(wanted) {
-                    val view = session.item(vaultId, itemId)
-                    view to editableVault(view.summary)
-                } ?: return@read
+                val (view, editable) = readAfterBusy(wanted) { readDetail(vaultId, itemId) } ?: return@read
                 synchronized(gate) {
                     if (isCurrent(wanted)) {
                         leaveDetail()
@@ -1237,6 +1234,11 @@ class VaultViewModel(
                 update { if (presentation == detailPresentation) it.copy(detailLoading = false) else it }
             }
         }
+    }
+
+    private fun readDetail(vaultId: String, itemId: String): Pair<ItemView, String?> {
+        val view = session.item(vaultId, itemId)
+        return view to editableVault(view.summary)
     }
 
     fun closeDetail() = synchronized(gate) {
@@ -1321,6 +1323,8 @@ class VaultViewModel(
         }
         if (written?.vaultId != null && written.itemId != null) {
             open(written.vaultId, written.itemId, current.securityOpen)
+        } else {
+            read({ true }) { refreshDetail(deferBusy = true) }
         }
     }
 
@@ -1385,23 +1389,21 @@ class VaultViewModel(
             }
             refreshCurrentItems()
             if (!isCurrent { it.activeDraft(editor) === savedDraft }) return@work
-            val view = if (current.securityOpen) null else session.item(vaultId, saved)
-            val editable = view?.summary?.let(::editableVault)
-            update {
-                if (it.activeDraft(editor) !== savedDraft) return@update it
-                it.copy(
-                    route = Route.LIST,
-                    draft = null,
-                    draftDirty = false,
-                    detail = view,
-                    editableVaultId = editable,
-                    report = null,
-                    revealedField = null,
-                    revealedValue = null,
-                    revealStartedAtNanos = null,
-                    expiredReveal = null,
-                    notice = if (draft.isNew) "Login saved" else "Changes saved",
-                )
+            val (view, editable) = if (current.securityOpen) null to null else readDetail(vaultId, saved)
+            synchronized(gate) {
+                if (!isCurrent { it.activeDraft(editor) === savedDraft }) return@synchronized
+                concealReveal()
+                update {
+                    it.copy(
+                        route = Route.LIST,
+                        draft = null,
+                        draftDirty = false,
+                        detail = view,
+                        editableVaultId = editable,
+                        report = null,
+                        notice = if (draft.isNew) "Login saved" else "Changes saved",
+                    )
+                }
             }
             if (current.securityOpen) refreshReport()
         }
@@ -1434,7 +1436,7 @@ class VaultViewModel(
         if (shown.revealedField == name) return@synchronized
         val request = revealRequest
         val wanted: (VaultUiState) -> Boolean = {
-            request == revealRequest && it.canReveal(name) && it.detail === view
+            request == revealRequest && it.canReveal(name) && it.detail?.summary.isSameItem(view.summary)
         }
         state.update { it.copy(error = null, errorField = null) }
         read(wanted) {
@@ -1502,7 +1504,7 @@ class VaultViewModel(
         val request = revealRequest
         val nativeGeneration = nativeUnlockGeneration ?: return@synchronized
         val wanted: (VaultUiState) -> Boolean = {
-            request == revealRequest && presentation == detailPresentation && it.detail === view && it.isShowing(item)
+            request == revealRequest && presentation == detailPresentation && it.isShowing(item)
         }
         read(wanted) {
             val code = view?.fields?.any { it.name == name && it.codePeriod != null } == true
@@ -1565,7 +1567,10 @@ class VaultViewModel(
     }
 
     private fun VaultUiState.isShowing(target: ItemSummary?): Boolean =
-        target != null && route == Route.LIST && draft == null && !detailLoading && detail?.summary === target
+        route == Route.LIST && draft == null && !detailLoading && target.isSameItem(detail?.summary)
+
+    private fun ItemSummary?.isSameItem(other: ItemSummary?): Boolean =
+        this != null && vaultId == other?.vaultId && itemId == other.itemId
 
     private fun editableVault(item: ItemSummary): String? =
         item.vaultId.takeIf { item.kind == "login" && canEditLogin(it, item.itemId) }
@@ -1812,7 +1817,54 @@ class VaultViewModel(
                 Triple(++itemsRequest, current.selectedVaultId, current.query)
             }
             refreshItems(request, vaultId, query)
+            refreshDetail()
             refreshFindings()
+        }
+
+        suspend fun refreshDetail(deferBusy: Boolean = false) {
+            val (shown, presentation, reveal) = synchronized(gate) {
+                Triple(state.value.detail ?: return, detailPresentation, revealRequest to state.value.revealedField)
+            }
+            val (request, field) = reveal
+            val item = shown.summary
+            val wanted: (VaultUiState) -> Boolean = {
+                presentation == detailPresentation && it.route != Route.EDIT && it.detail === shown
+            }
+            val read = {
+                if (scopedItems(item.vaultId, "").none { it.isSameItem(item) }) null
+                else readDetail(item.vaultId, item.itemId).let { (view, editable) ->
+                    val stored = view.fields.any { it.name == field }
+                    Triple(view, editable, if (field != null && stored) readField(view, field) else null)
+                }
+            }
+            if (!isCurrent(wanted)) return
+            try {
+                val fresh = if (deferBusy) readAfterBusy(wanted, read) else read()
+                if (fresh == null) {
+                    if (isCurrent { wanted(it) && it.securityOpen }) refreshReport()
+                    synchronized(gate) { if (isCurrent(wanted)) closeDetail() }
+                    return
+                }
+                val (view, editable, value) = fresh
+                try {
+                    synchronized(gate) {
+                        if (!isCurrent(wanted)) return
+                        val revealed = field != null && request == revealRequest
+                        if (revealed && value == null) concealReveal()
+                        update {
+                            it.copy(
+                                detail = view,
+                                editableVaultId = editable,
+                                revealedValue = if (revealed) value?.decodeToString() else it.revealedValue,
+                            )
+                        }
+                    }
+                } finally {
+                    value?.fill(0)
+                }
+            } catch (failure: ObsidianException) {
+                update { if (wanted(it)) it.copy(error = message(failure), errorField = null) else it }
+            }
         }
 
         suspend fun refreshItems(request: Long, vaultId: String?, query: String, deferBusy: Boolean = false) {
