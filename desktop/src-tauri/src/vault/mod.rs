@@ -56,7 +56,7 @@ impl Open {
     }
 
     pub fn field<'a>(&self, item: &'a Item, name: &str) -> Option<&'a Field> {
-        item.field(name).or_else(|| {
+        item.field_or_website(name).or_else(|| {
             item.fields()
                 .iter()
                 .find(|field| self.handles.field(field) == name)

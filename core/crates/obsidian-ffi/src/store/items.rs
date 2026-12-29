@@ -1,4 +1,4 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind, edited};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, WEBSITE_FIELD, edited};
 use obsidian_otp::{OtpKind, OtpUri};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultId};
 
@@ -7,7 +7,6 @@ use crate::{ObsidianError, SecretBytes};
 
 const USERNAME: &str = "username";
 const PASSWORD: &str = "password";
-const URL: &str = "url";
 const NOTE: &str = "note";
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -92,7 +91,7 @@ impl ObsidianStore {
                     .map(|field| {
                         let concealed = field.kind().is_concealed();
                         ItemFieldView {
-                            name: field.name().to_owned(),
+                            name: record.item().shown_name(field).to_owned(),
                             kind: field.kind().name().to_owned(),
                             concealed,
                             value: if concealed { None } else { visible(field) },
@@ -185,7 +184,7 @@ impl ObsidianStore {
             let record = session.store.item(vault(vault_id)?, item(item_id)?)?;
             let field = record
                 .display_fields()
-                .find(|field| field.name() == field_name)
+                .find(|field| record.item().shown_name(field) == field_name)
                 .ok_or(ObsidianError::NotFound)?;
             let text = field.as_text().ok_or(ObsidianError::NotFound)?;
             Ok(SecretBytes::from(text.as_bytes().to_vec()))
@@ -222,7 +221,10 @@ impl ObsidianStore {
                 }
                 None => Item::new(ItemKind::Login, title)?,
             };
-            let fields = login_fields(&input, opened, built.take_fields())?;
+            let website = built.websites().next();
+            let website = website.map(|field| field.name().to_owned());
+            let stored = built.take_fields();
+            let fields = login_fields(&input, opened, website.as_deref(), stored)?;
             built.set_fields(fields)?;
             match existing {
                 Some(id) => {
@@ -254,6 +256,7 @@ fn code_period(field: &Field) -> Option<u32> {
 fn login_fields(
     input: &LoginInput,
     opened: Option<&OpenedLogin>,
+    website: Option<&str>,
     mut stored: Vec<Field>,
 ) -> Result<Vec<Field>, ObsidianError> {
     let password = input.password.as_ref().map(SecretBytes::text).transpose()?;
@@ -269,7 +272,7 @@ fn login_fields(
         ),
         (PASSWORD, FieldKind::Hidden, password),
         (
-            URL,
+            WEBSITE_FIELD,
             FieldKind::Url,
             edited(
                 input.website.trim(),
@@ -284,7 +287,12 @@ fn login_fields(
     ] {
         let field = stored
             .iter()
-            .position(|field| field.name() == name)
+            .position(|field| match website {
+                Some(website) if name == WEBSITE_FIELD => {
+                    field.name() == website && *field.kind() == FieldKind::Url
+                }
+                _ => field.name() == name,
+            })
             .map(|index| stored.remove(index));
         fields.extend(match (value, field) {
             (None, field) => field,
@@ -310,9 +318,9 @@ fn summary(vault: VaultId, id: ItemId, record: &Record) -> ItemSummary {
         kind: item.kind().name().to_owned(),
         title: item.title().to_owned(),
         subtitle: subtitle(record),
-        host: record
-            .display_fields()
-            .filter(|field| *field.kind() == FieldKind::Url)
+        host: item
+            .urls()
+            .into_iter()
             .find_map(Field::as_text)
             .and_then(host),
         updated_unix_seconds: record.updated(),
@@ -407,6 +415,91 @@ mod tests {
             .decode(EDITED_LOGIN.as_bytes())
             .unwrap();
         assert_eq!(encoded.as_slice(), expected);
+    }
+
+    #[test]
+    fn a_website_from_the_command_line_is_shown_and_edited_in_place() {
+        let name = hex(&obsidian_crypto::random_bytes::<8>().unwrap());
+        let dir = std::env::temp_dir().join(format!("obsidian-ffi-website-{name}"));
+        std::fs::create_dir(&dir).unwrap();
+        let store = ObsidianStore::new(dir.join("vault.sqlite").to_string_lossy().into_owned());
+        store
+            .create(NewProtection::Password {
+                password: b"long master password".to_vec().into(),
+                profile: PasswordProfile::Standard,
+            })
+            .unwrap();
+        let personal = store.vaults().unwrap()[0].id.clone();
+        let target = vault(&personal).unwrap();
+        let mut item = Item::new(ItemKind::Login, "Example").unwrap();
+        for (name, site) in [
+            ("website", "https://one.example"),
+            ("website-2", "https://two.example"),
+        ] {
+            item.push(Field::text(name, FieldKind::Url, site).unwrap())
+                .unwrap();
+        }
+        let id = store
+            .with(|session| Ok(session.store.add_item(target, item)?))
+            .unwrap();
+        let stored = || {
+            store
+                .with(|session| {
+                    let fields = session.store.item(target, id)?.item().fields();
+                    let line = |field: &Field| {
+                        format!("{} {}", field.name(), field.as_text().unwrap_or_default())
+                    };
+                    Ok(fields.iter().map(line).collect::<Vec<_>>())
+                })
+                .unwrap()
+        };
+        let shown = || {
+            let view = store.item(personal.clone(), hex(&id.0)).unwrap();
+            view.fields
+                .into_iter()
+                .map(|field| format!("{} {}", field.name, field.value.unwrap()))
+                .collect::<Vec<_>>()
+        };
+        let save = |website: &str| {
+            store
+                .save_login(LoginInput {
+                    vault_id: personal.clone(),
+                    item_id: Some(hex(&id.0)),
+                    title: "Example".to_owned(),
+                    username: String::new(),
+                    password: None,
+                    website: website.to_owned(),
+                    note: String::new(),
+                    opened: None,
+                })
+                .unwrap();
+        };
+        assert_eq!(
+            shown(),
+            ["url https://one.example", "website-2 https://two.example"]
+        );
+        assert_eq!(
+            stored(),
+            [
+                "website https://one.example",
+                "website-2 https://two.example"
+            ]
+        );
+        save("https://new.example");
+        assert_eq!(
+            shown(),
+            ["url https://new.example", "website-2 https://two.example"]
+        );
+        assert_eq!(
+            stored(),
+            [
+                "website https://new.example",
+                "website-2 https://two.example"
+            ]
+        );
+        save("");
+        assert_eq!(stored(), ["website-2 https://two.example"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

@@ -141,6 +141,53 @@ async function editTwins(page: Page) {
   await expect(page.getByRole('textbox', { name: 'Label' })).toHaveCount(2);
 }
 
+test('every website of a command line login can be edited, removed and added', async ({ page }) => {
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    items: [
+      {
+        kind: 'login',
+        title: 'Example Bank',
+        fields: [
+          { name: 'url', kind: 'url', value: 'https://one.example.com' },
+          { name: 'website-2', kind: 'url', value: 'https://two.example.com' },
+          { name: 'website-3', kind: 'url', value: 'https://three.example.com' }
+        ]
+      }
+    ]
+  });
+  await page.goto('/');
+  await page.getByText('Example Bank').first().click();
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  const websites = page.locator('input[type=url]');
+  const remove = page.getByRole('button', { name: 'Remove field' });
+  await expect(websites).toHaveCount(3);
+  await expect(remove).toHaveCount(2);
+  await websites.nth(0).fill('https://new.example.com');
+  await websites.nth(1).fill('https://changed.example.com');
+  await remove.nth(1).click();
+  await page.getByRole('button', { name: 'Add field' }).click();
+  await page.getByRole('menuitem', { name: 'URL', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Label' }).last().fill('website-4');
+  await websites.last().fill('https://four.example.com');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  const details = page.getByRole('region', { name: 'Item details' });
+  for (const host of ['new', 'changed', 'four']) {
+    await expect(details.getByRole('button', { name: `Open ${host}.example.com` })).toBeVisible();
+  }
+  await expect(details.getByText('three.example.com')).toHaveCount(0);
+  const [saved] = await calls(page, 'save_item');
+  const sent = (saved.args.item as { fields: { name: string; kind: string; value: string | null }[] }).fields;
+  expect(sent.filter(field => field.kind === 'url').map(({ name, value }) => [name, value])).toEqual([
+    ['url', 'https://new.example.com'],
+    ['website-2', 'https://changed.example.com'],
+    ['website-4', 'https://four.example.com']
+  ]);
+});
+
 test('removing the first of two fields with one name keeps the second', async ({ page }) => {
   await editTwins(page);
   await page.getByRole('button', { name: 'Remove field' }).first().click();

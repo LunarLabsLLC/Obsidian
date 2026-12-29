@@ -7,7 +7,7 @@ use zeroize::Zeroizing;
 use crate::codec::{self, MapWriter, Reader, Unknown};
 use crate::{ID_LEN, ModelError, is_valid_display_text};
 
-pub use field::{Field, MAX_LINE_LEN, MAX_MULTILINE_LEN, is_date};
+pub use field::{Field, MAX_LINE_LEN, MAX_MULTILINE_LEN, WEBSITE_FIELD, is_date};
 pub use kind::{FieldKind, ItemKind};
 pub use template::{MAX_TEMPLATE_FIELDS, TEMPLATE_VERSION, Template, TemplateField};
 
@@ -65,6 +65,63 @@ impl Item {
 
     pub fn field_mut(&mut self, name: &str) -> Option<&mut Field> {
         self.fields.iter_mut().find(|field| field.name() == name)
+    }
+
+    pub fn urls(&self) -> Vec<&Field> {
+        let mut urls: Vec<&Field> = self
+            .fields
+            .iter()
+            .filter(|field| field.kind() == &FieldKind::Url)
+            .collect();
+        urls.sort_by_key(|field| field.website_number().unwrap_or(u32::MAX));
+        urls
+    }
+
+    pub fn websites(&self) -> impl Iterator<Item = &Field> {
+        self.urls()
+            .into_iter()
+            .filter(|field| field.website_number().is_some())
+    }
+
+    pub fn website_mut(&mut self, index: usize) -> Option<&mut Field> {
+        let wanted: *const Field = self.websites().nth(index)?;
+        self.fields
+            .iter_mut()
+            .find(|field| std::ptr::eq(&**field, wanted))
+    }
+
+    pub fn new_website_name(&self) -> String {
+        let last = self.websites().last().and_then(Field::website_number);
+        last.map_or_else(
+            || WEBSITE_FIELD.to_owned(),
+            |last| {
+                (u64::from(last.max(1)) + 1..)
+                    .map(|number| format!("website-{number}"))
+                    .find(|name| self.field(name).is_none())
+                    .unwrap_or_default()
+            },
+        )
+    }
+
+    pub fn field_or_website(&self, name: &str) -> Option<&Field> {
+        self.field(name).or_else(|| {
+            let index = field::website_number(name)?.saturating_sub(1);
+            self.websites().nth(usize::try_from(index).ok()?)
+        })
+    }
+
+    pub fn is_website(&self, field: &Field) -> bool {
+        matches!(self.kind, ItemKind::Login | ItemKind::ApiCredential)
+            && field.website_number().is_some()
+    }
+
+    pub fn shown_name<'a>(&self, field: &'a Field) -> &'a str {
+        let first = || self.websites().next();
+        if self.is_website(field) && first().is_some_and(|first| std::ptr::eq(first, field)) {
+            WEBSITE_FIELD
+        } else {
+            field.name()
+        }
     }
 
     pub fn set_title(&mut self, title: &str) -> Result<(), ModelError> {
