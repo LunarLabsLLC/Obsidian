@@ -963,8 +963,11 @@ export function Vault({
     if (!row) return;
     event.preventDefault();
     const handle = Number(row.dataset.id);
-    if (!checked.has(handle) && !checked.size) select(handle);
-    itemMenu({ x: event.clientX, y: event.clientY, focusTarget: listEl.current ?? undefined }, handle);
+    const anchor = { x: event.clientX, y: event.clientY, focusTarget: listEl.current ?? undefined };
+    guard(() => {
+      if (!checked.size) select(handle);
+      itemMenu(anchor, handle);
+    });
   };
 
   const listKeys = (event: KeyboardEvent<HTMLDivElement>) => {

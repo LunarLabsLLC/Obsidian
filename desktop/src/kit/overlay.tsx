@@ -117,7 +117,21 @@ function Floating({
       if ((event as ToggleEvent).newState === 'closed') onClosed();
     };
     el.addEventListener('toggle', toggled);
+    const press = new AbortController();
+    const pressing = { capture: true, signal: press.signal };
+    addEventListener('pointerdown', () => press.abort(), pressing);
+    addEventListener(
+      'pointerup',
+      () => {
+        press.abort();
+        if (el.matches(':popover-open')) return;
+        el.showPopover();
+        initialFocus(el)?.focus();
+      },
+      pressing
+    );
     return () => {
+      press.abort();
       el.removeEventListener('toggle', toggled);
       expandable?.setAttribute('aria-expanded', 'false');
       const active = document.activeElement;
