@@ -1,9 +1,43 @@
+use std::collections::{HashMap, HashSet};
+
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{OtpKind, OtpUri};
 use sha2::{Digest, Sha256};
 
+#[derive(Default)]
+pub struct KnownItems(HashMap<DuplicateKey, Vec<(HashSet<String>, bool)>>);
+
+impl KnownItems {
+    pub fn insert(&mut self, item: &Item, stored: bool) {
+        let known = self.0.entry(duplicate_key(item)).or_default();
+        known.push((websites(item), stored));
+    }
+
+    pub fn find_duplicate(&self, item: &Item) -> Option<bool> {
+        let wanted = websites(item);
+        self.0
+            .get(&duplicate_key(item))?
+            .iter()
+            .find(|(known, _)| wanted.is_subset(known))
+            .map(|(_, stored)| *stored)
+    }
+}
+
+fn websites(item: &Item) -> HashSet<String> {
+    item.fields()
+        .iter()
+        .filter(|field| *item.kind() == ItemKind::Login && *field.kind() == FieldKind::Url)
+        .filter_map(Field::as_text)
+        .map(|url| match address(url) {
+            Some((host, "" | "80" | "443")) => host,
+            Some((host, port)) => format!("{host}:{port}"),
+            None => url.to_owned(),
+        })
+        .collect()
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub struct DuplicateKey {
+struct DuplicateKey {
     kind: String,
     place: String,
     username: String,
@@ -21,7 +55,7 @@ impl std::fmt::Debug for DuplicateKey {
     }
 }
 
-pub fn duplicate_key(item: &Item) -> DuplicateKey {
+fn duplicate_key(item: &Item) -> DuplicateKey {
     let username = ["username", "email"]
         .into_iter()
         .find_map(|name| visible_text(item, name))
@@ -95,19 +129,23 @@ fn visible_text<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
 }
 
 fn host(url: &str) -> Option<String> {
+    address(url).map(|(host, _)| format!("host:{host}"))
+}
+
+fn address(url: &str) -> Option<(String, &str)> {
     let url = url.trim();
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split(['/', '?', '#']).next()?;
     let host = authority
         .rsplit_once('@')
         .map_or(authority, |(_, host)| host);
-    let host = match host.strip_prefix('[') {
-        Some(bracketed) => bracketed.split_once(']')?.0,
-        None => host.split_once(':').map_or(host, |(host, _)| host),
+    let (host, port) = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once(']')?,
+        None => host.split_at(host.find(':').unwrap_or(host.len())),
     };
     let host = host.trim_end_matches('.').to_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
-    (!host.is_empty()).then(|| format!("host:{host}"))
+    (!host.is_empty()).then(|| (host.to_owned(), port.trim_start_matches(':')))
 }
 
 #[cfg(test)]
@@ -235,5 +273,58 @@ mod tests {
             "otpauth://totp/alice?secret=JBSWY3DPEHPK3PXP&digits=8",
         );
         assert_ne!(duplicate_key(&bare), duplicate_key(&other_digits));
+    }
+
+    fn on(sites: &[&str]) -> Item {
+        let mut item = login("Shop", None, Some("alice"));
+        for site in sites {
+            item.push(Field::text("url", FieldKind::Url, site).unwrap())
+                .unwrap();
+        }
+        item
+    }
+
+    #[test]
+    fn a_login_is_known_only_when_one_login_has_all_its_websites() {
+        const SHOP: &str = "https://shop.example/login";
+        const PAY: &str = "https://pay.example";
+        const HELP: &str = "https://help.example";
+        let known_after = |known: &[&[&str]], sites: &[&str]| {
+            let mut items = KnownItems::default();
+            for (index, sites) in known.iter().enumerate() {
+                items.insert(&on(sites), index == 0);
+            }
+            items.find_duplicate(&on(sites))
+        };
+        assert_eq!(known_after(&[&[SHOP]], &[SHOP]), Some(true));
+        assert_eq!(known_after(&[&[SHOP]], &[SHOP, PAY]), None);
+        assert_eq!(known_after(&[&[SHOP]], &[PAY, SHOP]), None);
+        assert_eq!(known_after(&[&[SHOP, PAY]], &[SHOP]), Some(true));
+        assert_eq!(
+            known_after(&[&[SHOP, PAY, HELP]], &[SHOP, HELP, PAY]),
+            Some(true)
+        );
+        assert_eq!(
+            known_after(&[&[SHOP, PAY], &[SHOP, HELP]], &[SHOP, PAY, HELP]),
+            None
+        );
+        assert_eq!(
+            known_after(&[&[SHOP, PAY], &[SHOP, HELP]], &[SHOP, HELP]),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn websites_are_compared_by_host_and_port() {
+        let mut known = KnownItems::default();
+        known.insert(&on(&["https://www.shop.example/login"]), true);
+        assert_eq!(
+            known.find_duplicate(&on(&["http://Shop.example:80/account"])),
+            Some(true)
+        );
+        assert_eq!(
+            known.find_duplicate(&on(&["https://shop.example:8443/login"])),
+            None
+        );
     }
 }

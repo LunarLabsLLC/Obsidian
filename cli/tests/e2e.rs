@@ -5615,6 +5615,93 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
 }
 
 #[test]
+fn an_import_keeps_every_website_and_never_changes_a_stored_login() {
+    const SHOP: &str = "https://shop.example/login";
+    const PAY: &str = "https://pay.example";
+    const SSO: &str = "https://login.sso.example";
+    let home = Home::new();
+    home.init();
+    let login = |title: &str, sites: [&str; 2], field: [&str; 2]| {
+        serde_json::json!({
+            "type": 1,
+            "name": title,
+            "folderId": "work",
+            "fields": [{"type": 0, "name": field[0], "value": field[1]}],
+            "login": {
+                "username": "zoe",
+                "password": "same-pass-77",
+                "uris": sites.map(|site| serde_json::json!({"uri": site})),
+            },
+        })
+    };
+    let file = home.root.join("logins.json");
+    let import = |items: &[serde_json::Value]| {
+        let export = serde_json::json!({
+            "encrypted": false,
+            "folders": [{"id": "work", "name": "Work"}],
+            "items": items,
+        });
+        std::fs::write(&file, export.to_string()).unwrap();
+        home.json(
+            &["--password-stdin", "import", file.to_str().unwrap()],
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    let get = |title: &str| {
+        home.json(
+            &["--password-stdin", "item", "get", title],
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    home.json(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--title",
+            "Shop",
+            "--username",
+            "zoe",
+            "--password",
+            "--field",
+            &format!("url:url={SHOP}"),
+        ],
+        &format!("{PASSWORD}\nsame-pass-77\n"),
+    );
+    let stored = get("Shop");
+
+    let items = [
+        login("Shop EU", [PAY, SHOP], ["member number", "12345"]),
+        login("Shop US", [SHOP, PAY], ["member number", "67890"]),
+        login("Office", ["https://office.example", SSO], ["tenant", "A-1"]),
+        login("Azure", ["https://portal.example", SSO], ["tenant", "B-2"]),
+    ];
+    let report = import(&items);
+    assert_eq!(report["imported"], 4);
+    assert_eq!(report["duplicates"], serde_json::json!([]));
+    assert_eq!(
+        titles(&home),
+        ["Azure", "Office", "Shop", "Shop EU", "Shop US"]
+    );
+    for item in &items {
+        let kept = get(item["name"].as_str().unwrap());
+        let kept = kept["fields"].as_array().unwrap();
+        let values: Vec<_> = kept.iter().map(|field| &field["value"]).collect();
+        for uri in item["login"]["uris"].as_array().unwrap() {
+            assert!(values.contains(&&uri["uri"]), "{values:?}");
+        }
+        assert!(values.contains(&&item["fields"][0]["value"]), "{values:?}");
+    }
+
+    let again = import(&items);
+    assert_eq!(again["imported"], 0);
+    assert_eq!(again["duplicates"].as_array().unwrap().len(), 4);
+    assert_eq!(titles(&home).len(), 5);
+    assert_eq!(stored["versions"], 0);
+    assert_eq!(get("Shop"), stored);
+}
+
+#[test]
 fn a_lastpass_or_dashlane_import_names_its_format_and_lands_every_row() {
     let home = Home::new();
     home.init();

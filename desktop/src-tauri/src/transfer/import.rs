@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
-use obsidian_import::{DuplicateKey, MAX_FILE_LEN, duplicate_key};
+use obsidian_import::{KnownItems, MAX_FILE_LEN};
 use obsidian_model::FieldKind;
 use obsidian_vault::{ImportEntry, ImportTarget};
 use serde::Serialize;
@@ -98,11 +98,11 @@ impl Session {
         }
         let import =
             obsidian_import::parse(&bytes, password.map(str::as_bytes)).map_err(import_error)?;
-        let mut known: HashSet<DuplicateKey> = self.with(|open| {
-            let mut known = HashSet::new();
+        let mut known = self.with(|open| {
+            let mut known = KnownItems::default();
             for (vault, _) in open.store.vaults() {
                 for (_, record) in open.store.items(vault)? {
-                    known.insert(duplicate_key(record.item()));
+                    known.insert(record.item(), true);
                 }
             }
             Ok(known)
@@ -111,10 +111,11 @@ impl Session {
         let (mut duplicates, mut warnings) = (0, 0);
         let mut entries = Vec::new();
         for imported in import.items {
-            if !known.insert(duplicate_key(&imported.item)) {
+            if known.find_duplicate(&imported.item).is_some() {
                 duplicates += 1;
                 continue;
             }
+            known.insert(&imported.item, false);
             warnings += usize::from(!imported.warnings.is_empty());
             let count = kinds
                 .entry(imported.item.kind().name().to_owned())
@@ -226,5 +227,35 @@ mod tests {
         assert_eq!(preview.total, 1);
         assert!(preview.skipped.is_empty());
         assert_eq!(preview.ignored_columns, vec!["loyalty_points".to_owned()]);
+    }
+
+    #[test]
+    fn a_login_with_a_new_website_is_imported_next_to_the_stored_one() {
+        let scratch = Scratch::new("import-websites");
+        let session = &scratch.session;
+        session.create_account(PASSWORD, None, None).unwrap();
+        let file = session.dir.join("bitwarden.json");
+        let import = |sites: &[&str]| {
+            let uris: Vec<_> = sites
+                .iter()
+                .map(|site| serde_json::json!({"uri": site}))
+                .collect();
+            let login = serde_json::json!({"username": "nina", "password": "p", "uris": uris});
+            let items = serde_json::json!([{"type": 1, "name": "Shop", "login": login}]);
+            std::fs::write(&file, serde_json::json!({"items": items}).to_string()).unwrap();
+            let preview = session.import_read(&file).unwrap();
+            let target = session.snapshot().unwrap().vaults[0].id.clone();
+            assert_eq!(session.import_apply(&target).unwrap(), preview.total);
+            (preview.total, preview.duplicates)
+        };
+        let both = ["https://a.example", "https://b.example"];
+        assert_eq!(import(&both[..1]), (1, 0));
+        assert_eq!(import(&both), (1, 0));
+        assert_eq!(import(&both), (0, 1));
+        let items = session.snapshot().unwrap().items;
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert_eq!(session.detail(item.handle).unwrap().versions, 1);
+        }
     }
 }
