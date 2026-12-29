@@ -222,22 +222,24 @@ fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
         kind: field.kind().name().to_owned(),
         change,
     };
-    let mut found: Vec<FieldChange> = after
+    let mut gone: Vec<&Field> = before.fields().iter().collect();
+    let mut take = |matches: &dyn Fn(&Field) -> bool| {
+        let index = gone.iter().position(|old| matches(old))?;
+        Some(gone.remove(index))
+    };
+    let differing: Vec<&Field> = after
         .fields()
         .iter()
-        .filter_map(|field| match before.field(field.name()) {
-            None => Some(change(field, "added")),
-            Some(old) if !same(old, field) => Some(change(field, "changed")),
-            Some(_) => None,
+        .filter(|field| take(&|old| old.name() == field.name() && same(old, field)).is_none())
+        .collect();
+    let mut found: Vec<FieldChange> = differing
+        .into_iter()
+        .map(|field| match take(&|old| old.name() == field.name()) {
+            Some(_) => change(field, "changed"),
+            None => change(field, "added"),
         })
         .collect();
-    found.extend(
-        before
-            .fields()
-            .iter()
-            .filter(|field| after.field(field.name()).is_none())
-            .map(|field| change(field, "removed")),
-    );
+    found.extend(gone.into_iter().map(|field| change(field, "removed")));
     found
 }
 
@@ -1287,6 +1289,72 @@ pub mod tests {
         assert!(versions[1].fields.is_empty());
         let listed = serde_json::to_string(&versions).unwrap();
         assert!(!listed.contains("meadow-quartz") && !listed.contains("ember-otter"));
+    }
+
+    #[test]
+    fn history_lists_only_real_changes_of_fields_with_one_name() {
+        let scratch = unlocked("history-twins");
+        let session = &scratch.session;
+        let handle = add_login(session, "Example Travel");
+        let site = |host: &str| {
+            let address = format!("https://{host}.example.com");
+            Field::text("url", FieldKind::Url, &address).unwrap()
+        };
+        let pin = |value: &str| Field::text("pin", FieldKind::Hidden, value).unwrap();
+        let places = |fields: &[Field], name: &str| -> Vec<usize> {
+            let found = fields.iter().enumerate();
+            let found = found.filter(|(_, field)| field.name() == name);
+            found.map(|(place, _)| place).collect()
+        };
+        let latest = || {
+            let versions = session.history(handle).unwrap();
+            versions[0]
+                .fields
+                .iter()
+                .map(|field| format!("{} {}", field.name, field.change))
+                .collect::<Vec<_>>()
+        };
+        edit_fields(session, handle, |fields| {
+            fields.push(site("second"));
+            fields.push(site("third"));
+            fields.push(pin("1207"));
+            fields.push(pin("8841"));
+        });
+        assert_eq!(
+            latest(),
+            ["url added", "url added", "pin added", "pin added"]
+        );
+
+        edit_elsewhere(session, handle, "Example Travel Club", &[]);
+        assert!(session.history(handle).unwrap()[0].title);
+        assert!(latest().is_empty());
+
+        edit_fields(session, handle, |fields| {
+            let websites = places(fields, "url");
+            fields.swap(websites[0], websites[2]);
+        });
+        assert!(latest().is_empty());
+
+        edit_fields(session, handle, |fields| {
+            let websites = places(fields, "url");
+            fields.remove(websites[1]);
+        });
+        assert_eq!(latest(), ["url removed"]);
+
+        edit_fields(session, handle, |fields| {
+            let pins = places(fields, "pin");
+            fields[pins[1]] = pin("5530");
+        });
+        assert_eq!(latest(), ["pin changed"]);
+
+        edit_fields(session, handle, |fields| {
+            let websites = places(fields, "url");
+            fields[websites[1]] = site("moved");
+            fields.insert(websites[0], site("fourth"));
+            let pins = places(fields, "pin");
+            fields.remove(pins[0]);
+        });
+        assert_eq!(latest(), ["url changed", "url added", "pin removed"]);
     }
 
     #[test]
