@@ -236,6 +236,39 @@ fn rollback_fork_hidden_vault_and_counter_drift_preserve_accepted_state() {
 }
 
 #[test]
+fn a_push_receipt_that_lists_an_unknown_vault_is_refused() {
+    let (_dir, mut store, mut client, mut server, vault) = fixture();
+    let previous = head(&client, vault);
+    store.rename_vault(vault, "Renamed").unwrap();
+    let local = store.sync_state().unwrap();
+    let signer = store.sync_signer().unwrap();
+    let push = client
+        .push_vault(&signer, &local, vault, server.stamp())
+        .unwrap();
+    let (seq, hash, counter) = local.vault_head(vault).unwrap();
+    let pushed = ReceiptVault {
+        vault,
+        seq,
+        hash,
+        counter,
+    };
+    let unknown = ReceiptVault {
+        vault: VaultId([0xff; 16]),
+        ..pushed
+    };
+    let registry = client.state().registry_head();
+    let receipt = server.receipt(&client, registry, vec![pushed, unknown]);
+    let response = CommitWriteResponse {
+        receipt: receipt.to_cbor(),
+    };
+    assert_eq!(
+        client.accept_push(&mut store, push, 200, &response.to_cbor().unwrap()),
+        Err(SyncError::MissingVault)
+    );
+    assert_eq!(head(&client, vault), previous);
+}
+
+#[test]
 fn a_receipt_replay_fails_and_unchanged_heads_keep_last_synced() {
     let (_dir, mut store, mut client, mut server, vault) = fixture();
     let previous = client.last_synced(vault);

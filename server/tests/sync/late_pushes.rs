@@ -2,10 +2,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::crossing_changes::{everything, second_vault};
+use super::devices::{revoke, three_devices};
 use super::epochs::{reopen, rotate_keys};
+use super::first_uploads::on_each;
 use super::kept_originals::{Check, LATER, Step, delete, on_both, title};
 use super::*;
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_sync::session::MAX_SYNC_ATTEMPTS;
 use obsidian_sync::{
     CommitWriteRequest, MAX_COMMIT_REQUEST_LEN, UploadCreateResponse, latest_landing_secs,
 };
@@ -525,6 +528,468 @@ fn a_vault_deleted_elsewhere_ends_the_wait_for_its_push() {
         sync(&mut session, &mut a).unwrap();
         sync(&mut session, &mut b).unwrap();
         assert_eq!(everything(&a), everything(&b));
+    });
+}
+
+#[test]
+fn other_vaults_sync_while_one_waits_for_its_push() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let personal = a.vault;
+        let work = second_vault(&mut session, &mut a, &mut b);
+        for (waiting, other) in [(personal, work), (work, personal)] {
+            a.vault = other;
+            let unwanted = add_entry(&mut a, "unwanted", "JBSWY3DPEHPK3PXP");
+            sync(&mut session, &mut a).unwrap();
+            a.vault = waiting;
+            let item = add_entry(&mut a, "sent", "JBSWY3DPEHPK3PXP");
+            let held = hold_push(&mut session, &mut a);
+            rename(&mut a, item, "later");
+            let answer = (400, Some(SyncErrorCode::InvalidRequest));
+            refuse_the_repeat(&mut session, &mut a, &held, answer);
+            a.vault = other;
+            add_entry(&mut a, "elsewhere", "JBSWY3DPEHPK3PXP");
+            delete(&mut a, unwanted);
+            assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+            sync(&mut session, &mut b).unwrap();
+            b.vault = other;
+            assert!(titled(&b, "elsewhere").is_some());
+            assert!(titled(&b, "unwanted").is_none());
+            a.vault = waiting;
+            a.store.mark_refused(waiting, Some(0)).unwrap();
+            sync(&mut session, &mut a).unwrap();
+            sync(&mut session, &mut b).unwrap();
+            assert_eq!(everything(&a), everything(&b));
+        }
+    });
+}
+
+fn homes(device: &Device, item: ItemId) -> Vec<VaultId> {
+    let vaults = device.store.vaults().into_iter().map(|(vault, _)| vault);
+    vaults
+        .filter(|vault| device.store.item(*vault, item).is_ok())
+        .collect()
+}
+
+fn leave_unanswered(session: &mut Session<Wire<'_>>, device: &mut Device) -> ItemId {
+    let item = add_entry(device, "sent", "JBSWY3DPEHPK3PXP");
+    answer_pushes(session, 504, &[]);
+    let pushed = session.push_vault(&mut device.client, &mut device.store, device.vault);
+    assert_eq!(pushed.map(|_| ()), refusal(504, &None));
+    session.transport.intercept = None;
+    item
+}
+
+fn leave_waiting(session: &mut Session<Wire<'_>>, device: &mut Device) {
+    let item = leave_unanswered(session, device);
+    let until = stamp().now_secs + 60;
+    device
+        .store
+        .mark_refused(device.vault, Some(until))
+        .unwrap();
+    rename(device, item, "later");
+}
+
+fn move_into_a_waiting_vault(h: &Harness, case: Moves) {
+    let (waiting_first, swapped, removed) = case;
+    let (mut session, mut a, mut b, _) = three_devices(h);
+    let work = second_vault(&mut session, &mut a, &mut b);
+    let mut vaults = [a.vault, work];
+    vaults.sort_unstable();
+    if !waiting_first {
+        vaults.reverse();
+    }
+    let [waiting, other] = vaults;
+    a.vault = other;
+    let moved = add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP");
+    a.vault = waiting;
+    let back = add_entry(&mut a, "back", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    let sent = add_entry(&mut a, "sent", "JBSWY3DPEHPK3PXP");
+    let held = hold_push(&mut session, &mut a);
+    rename(&mut a, sent, "later");
+    let answer = (400, Some(SyncErrorCode::InvalidRequest));
+    refuse_the_repeat(&mut session, &mut a, &held, answer);
+    if swapped {
+        a.vault = other;
+        leave_unanswered(&mut session, &mut a);
+    }
+    let store = &mut a.store;
+    store
+        .move_item_to_vault(other, moved, waiting, None)
+        .unwrap();
+    if swapped {
+        store
+            .move_item_to_vault(waiting, back, other, None)
+            .unwrap();
+    }
+    assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(homes(&b, moved), [other], "{case:?}");
+    assert_eq!(homes(&b, back), [waiting], "{case:?}");
+    if removed {
+        revoke(&mut session, &mut b, a.store.device_id());
+        sync(&mut session, &mut a).unwrap_err();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(homes(&b, moved), [other], "{case:?}");
+        assert_eq!(homes(&b, back), [waiting], "{case:?}");
+        return;
+    }
+    a.store.mark_refused(waiting, Some(0)).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{case:?}");
+    assert_eq!(homes(&b, moved), [waiting], "{case:?}");
+    assert_eq!(homes(&b, back), [vaults[usize::from(swapped)]], "{case:?}");
+}
+
+type Moves = (bool, bool, bool);
+
+#[test]
+fn an_item_moved_into_a_waiting_vault_stays_on_the_other_devices() {
+    let cases = [
+        (true, false, false),
+        (true, false, true),
+        (true, true, false),
+        (true, true, true),
+        (false, false, false),
+        (false, false, true),
+        (false, true, false),
+        (false, true, true),
+    ];
+    on_each(&cases, move_into_a_waiting_vault);
+}
+
+const ORDERS: [[usize; 3]; 6] = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+];
+
+fn lose_all_after_one_push(session: &mut Session<Wire<'_>>) {
+    let mut pushes = 0;
+    session.transport.intercept = Some(Box::new(move |request| {
+        pushes += usize::from(is_push(request));
+        (pushes > 1).then_some(HttpResponse {
+            status: 504,
+            body: Vec::new(),
+        })
+    }));
+}
+
+fn chain_of_moves(h: &Harness, order: [usize; 3]) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    for _ in 0..2 {
+        second_vault(&mut session, &mut a, &mut b);
+    }
+    let vaults: Vec<_> = a.store.sync_state().unwrap().vault_ids().collect();
+    let [first, middle, last] = order.map(|place| vaults[place]);
+    let items = [first, middle].map(|vault| {
+        a.vault = vault;
+        add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP")
+    });
+    sync(&mut session, &mut a).unwrap();
+    for (item, from, to) in [(items[0], first, middle), (items[1], middle, last)] {
+        a.store.move_item_to_vault(from, item, to, None).unwrap();
+    }
+    for sent in 0..=3 {
+        sync(&mut session, &mut b).unwrap();
+        for item in items {
+            assert!(!homes(&b, item).is_empty(), "{order:?} after {sent}");
+        }
+        lose_all_after_one_push(&mut session);
+        assert_eq!(sync(&mut session, &mut a).is_ok(), sent >= 2, "{order:?}");
+        session.transport.intercept = None;
+    }
+    assert_eq!(homes(&b, items[0]), [middle], "{order:?}");
+    assert_eq!(homes(&b, items[1]), [last], "{order:?}");
+}
+
+#[test]
+fn moves_across_several_vaults_never_leave_an_item_without_a_home() {
+    on_each(&ORDERS, chain_of_moves);
+}
+
+fn swap_with_an_unanswered_vault(h: &Harness, unanswered: usize) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let mut vaults = [a.vault, second_vault(&mut session, &mut a, &mut b)];
+    vaults.sort_unstable();
+    let items = vaults.map(|vault| {
+        a.vault = vault;
+        add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP")
+    });
+    sync(&mut session, &mut a).unwrap();
+    a.vault = vaults[unanswered];
+    leave_unanswered(&mut session, &mut a);
+    for (item, from, to) in [(items[0], 0, 1), (items[1], 1, 0)] {
+        a.store
+            .move_item_to_vault(vaults[from], item, vaults[to], None)
+            .unwrap();
+    }
+    lose_all_after_one_push(&mut session);
+    sync(&mut session, &mut a).unwrap_err();
+    session.transport.intercept = None;
+    sync(&mut session, &mut b).unwrap();
+    for item in items {
+        assert!(!homes(&b, item).is_empty(), "{unanswered}");
+    }
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{unanswered}");
+}
+
+#[test]
+fn a_swap_begins_with_the_vault_whose_push_was_not_answered() {
+    on_each(&[0, 1], swap_with_an_unanswered_vault);
+}
+
+fn moved_into_a_third_vault(h: &Harness) -> (Session<Wire<'_>>, [Device; 2], [VaultId; 3], ItemId) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let mut vaults = [(); 3].map(|()| second_vault(&mut session, &mut a, &mut b));
+    vaults.sort_unstable();
+    let [first, work, third] = vaults;
+    let personal = std::mem::replace(&mut a.vault, work);
+    let item = add_entry(&mut a, "moved", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    a.store.move_item_to_vault(work, item, third, None).unwrap();
+    b.vault = third;
+    (session, [a, b], [personal, first, work], item)
+}
+
+#[test]
+fn an_item_moved_into_a_deleted_vault_stays_on_the_other_devices_while_personal_waits() {
+    on_both(|h| {
+        let (mut session, [mut a, mut b], [personal, _, work], item) = moved_into_a_third_vault(h);
+        a.vault = personal;
+        leave_waiting(&mut session, &mut a);
+        session
+            .delete_vault(&mut b.client, &mut b.store, b.vault, false)
+            .unwrap();
+        assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(homes(&b, item), [work]);
+        a.store.mark_refused(personal, Some(0)).unwrap();
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+        assert_eq!(homes(&b, item), [personal]);
+        assert_eq!(everything(&a), everything(&b));
+    });
+}
+
+#[test]
+fn an_item_moved_into_a_vault_deleted_during_another_push_stays_on_the_other_devices() {
+    on_both(|h| {
+        let (mut session, [mut a, b], [personal, first, _], item) = moved_into_a_third_vault(h);
+        a.vault = first;
+        add_entry(&mut a, "mine", "JBSWY3DPEHPK3PXP");
+        let mut others = h.session();
+        let mut deleted = false;
+        let peer = Rc::new(RefCell::new(b));
+        let deleting = Rc::clone(&peer);
+        session.transport.intercept = Some(Box::new(move |request| {
+            if is_push(request) && !std::mem::replace(&mut deleted, true) {
+                let b = &mut *deleting.borrow_mut();
+                let third = std::mem::replace(&mut b.vault, first);
+                add_entry(b, "theirs", "JBSWY3DPEHPK3PXP");
+                others
+                    .delete_vault(&mut b.client, &mut b.store, third, false)
+                    .unwrap();
+            }
+            None
+        }));
+        sync(&mut session, &mut a).unwrap();
+        session.transport.intercept = None;
+        let b = &mut *peer.borrow_mut();
+        sync(&mut session, b).unwrap();
+        assert_eq!(homes(b, item), [personal]);
+        assert_eq!(everything(&a), everything(b));
+    });
+}
+
+fn vaults_deleted_while_others_are_pushed(h: &Harness, deletions: usize) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let mut vaults: Vec<_> = (0..2 * deletions + 1)
+        .map(|_| second_vault(&mut session, &mut a, &mut b))
+        .collect();
+    vaults.sort_unstable();
+    let early: Vec<_> = vaults
+        .iter()
+        .map(|vault| {
+            a.vault = *vault;
+            add_entry(&mut a, "early", "JBSWY3DPEHPK3PXP")
+        })
+        .collect();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    let (work, item, last) = (vaults[deletions], early[deletions], vaults[2 * deletions]);
+    for (vault, early) in vaults.iter().zip(early) {
+        let target = if early == item { last } else { personal };
+        a.store
+            .move_item_to_vault(*vault, early, target, None)
+            .unwrap();
+    }
+    for vault in &vaults[deletions + 1..] {
+        a.vault = *vault;
+        add_entry(&mut a, "unsent", "JBSWY3DPEHPK3PXP");
+    }
+    let mut left: Vec<_> = (0..deletions)
+        .map(|n| (vaults[n], vaults[deletions + 1 + n]))
+        .collect();
+    let mut others = h.session();
+    let peer = Rc::new(RefCell::new(b));
+    let deleting = Rc::clone(&peer);
+    session.transport.intercept = Some(Box::new(move |request| {
+        let pushed = left.iter().position(|(vault, _)| {
+            let vault = data_encoding::HEXLOWER.encode(&vault.0);
+            is_push(request) && request.url.contains(&vault)
+        });
+        if let Some(pushed) = pushed {
+            let (vault, gone) = left.remove(pushed);
+            let b = &mut *deleting.borrow_mut();
+            b.vault = vault;
+            add_entry(b, "theirs", "JBSWY3DPEHPK3PXP");
+            others
+                .delete_vault(&mut b.client, &mut b.store, gone, false)
+                .unwrap();
+        }
+        None
+    }));
+    let (synced, home) = match deletions <= MAX_SYNC_ATTEMPTS {
+        true => (Ok(()), personal),
+        false => (Err(SessionError::Contended), work),
+    };
+    assert_eq!(sync(&mut session, &mut a), synced, "{deletions}");
+    session.transport.intercept = None;
+    let b = &mut *peer.borrow_mut();
+    sync(&mut session, b).unwrap();
+    assert_eq!(homes(b, item), [home], "{deletions}");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, b).unwrap();
+    assert_eq!(homes(b, item), [personal], "{deletions}");
+    assert_eq!(everything(&a), everything(b), "{deletions}");
+}
+
+#[test]
+fn an_item_rescued_after_personal_was_sent_stays_on_the_other_devices() {
+    on_each(&[1, 2], vaults_deleted_while_others_are_pushed);
+}
+
+#[test]
+fn a_push_that_keeps_being_interrupted_ends_and_deletes_nothing_too_early() {
+    on_each(
+        &[MAX_SYNC_ATTEMPTS + 2],
+        vaults_deleted_while_others_are_pushed,
+    );
+}
+
+fn a_full_account(h: &Harness, order: [usize; 3]) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    for _ in 0..2 {
+        second_vault(&mut session, &mut a, &mut b);
+    }
+    let vaults: Vec<_> = a.store.sync_state().unwrap().vault_ids().collect();
+    let [source, target, third] = order.map(|place| vaults[place]);
+    let [moved, large] = [(source, 100), (third, 8000)].map(|(vault, len)| {
+        let mut item = Item::new(ItemKind::Note, "note").unwrap();
+        let text = Field::text("Text", FieldKind::Multiline, &"x".repeat(len));
+        item.set_fields(vec![text.unwrap()]).unwrap();
+        a.store.add_item(vault, item).unwrap()
+    });
+    sync(&mut session, &mut a).unwrap();
+    set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
+    a.store
+        .move_item_to_vault(source, moved, target, None)
+        .unwrap();
+    a.vault = third;
+    delete(&mut a, large);
+    let full = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
+    let (synced, home) = match target < third {
+        true => (full, source),
+        false => (Ok(()), target),
+    };
+    assert_eq!(sync(&mut session, &mut a), synced, "{order:?}");
+    sync(&mut session, &mut b).unwrap();
+    assert!(homes(&b, large).is_empty(), "{order:?}");
+    assert_eq!(homes(&b, moved), [home], "{order:?}");
+    a.store.mark_refused(target, Some(0)).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(homes(&b, moved), [target], "{order:?}");
+    assert_eq!(everything(&a), everything(&b), "{order:?}");
+}
+
+#[test]
+fn a_full_account_still_uploads_the_deletions_that_free_space() {
+    on_each(&ORDERS, a_full_account);
+}
+
+#[test]
+fn a_full_account_is_reported_while_another_vault_waits() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let mut vaults = [a.vault, second_vault(&mut session, &mut a, &mut b)];
+        vaults.sort_unstable();
+        for (waiting, full) in [(vaults[0], vaults[1]), (vaults[1], vaults[0])] {
+            a.vault = waiting;
+            leave_waiting(&mut session, &mut a);
+            a.vault = full;
+            add_entry(&mut a, "more", "JBSWY3DPEHPK3PXP");
+            set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
+            let refused = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
+            assert_eq!(sync(&mut session, &mut a), refused);
+            set_quota(h, "UPDATE sync_accounts SET quota_bytes = 1000000000");
+            for vault in vaults {
+                a.store.mark_refused(vault, Some(0)).unwrap();
+            }
+            sync(&mut session, &mut a).unwrap();
+        }
+    });
+}
+
+#[test]
+fn a_vault_deleted_while_another_one_is_pushed_is_not_pushed() {
+    on_both(|h| {
+        let (mut session, mut a, mut b) = two_devices(h);
+        let personal = a.vault;
+        for _ in 0..2 {
+            second_vault(&mut session, &mut a, &mut b);
+        }
+        let vaults: Vec<_> = a.store.sync_state().unwrap().vault_ids().collect();
+        for vault in &vaults {
+            a.vault = *vault;
+            add_entry(&mut a, "unsent", "JBSWY3DPEHPK3PXP");
+        }
+        let last = *vaults.iter().rfind(|vault| **vault != personal).unwrap();
+        b.vault = vaults[0];
+        add_entry(&mut b, "theirs", "JBSWY3DPEHPK3PXP");
+        let mut others = h.session();
+        let peer = Rc::new(RefCell::new(b));
+        let deleting = Rc::clone(&peer);
+        let mut deleted = false;
+        session.transport.intercept = Some(Box::new(move |request| {
+            if is_push(request) && !std::mem::replace(&mut deleted, true) {
+                let b = &mut *deleting.borrow_mut();
+                sync(&mut others, b).unwrap();
+                others
+                    .delete_vault(&mut b.client, &mut b.store, last, false)
+                    .unwrap();
+            }
+            None
+        }));
+        sync(&mut session, &mut a).unwrap();
+        session.transport.intercept = None;
+        a.vault = personal;
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut peer.borrow_mut()).unwrap();
+        assert_eq!(everything(&a), everything(&peer.borrow()));
+        let items = a.store.items(personal).unwrap();
+        let rescued = items.iter().filter(|(_, r)| r.item().title() == "unsent");
+        assert_eq!(rescued.count(), 2);
     });
 }
 
