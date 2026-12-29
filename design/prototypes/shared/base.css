@@ -11,7 +11,6 @@
   font-style: normal;
   font-weight: 100 800;
   font-display: block;
-  font-feature-settings: "calt" 0;
   src: url("fonts/jetbrains-mono-latin-wght-normal.woff2") format("woff2");
 }
 
@@ -813,6 +812,19 @@ select.input {
 .secret--masked { letter-spacing: 2px; color: var(--color-text-secondary); }
 .secret__digit { color: var(--color-category-teal-fg); }
 .secret__symbol { color: var(--color-category-violet-fg); }
+
+.secret,
+.t-secret,
+.t-code,
+.input--mono,
+.key-input,
+.key-box__prefix,
+.kit-sheet .key,
+.totp__code,
+.link-box,
+.share__text,
+.viewer__text,
+.viewer__code { font-variant-ligatures: no-contextual !important; }
 
 .well {
   padding: var(--space-12);
