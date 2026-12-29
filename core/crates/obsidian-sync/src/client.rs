@@ -555,7 +555,11 @@ impl Client {
         }
         for head in &receipt.vaults {
             if head.vault != vault && self.state.receipt(head.vault).is_none() {
-                return Err(SyncError::MissingVault);
+                if self.state.vault_head(head.vault).is_none() {
+                    return Err(SyncError::MissingVault);
+                }
+                self.needs_pull = true;
+                return Ok(PushOutcome::HeadMoved);
             }
             let expected = candidate
                 .vault_head(head.vault)
