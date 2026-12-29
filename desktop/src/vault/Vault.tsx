@@ -163,6 +163,7 @@ export function Vault({
   const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
   const restoring = useRef(false);
+  const saving = useRef(false);
   const shareDialog = useRef<(() => void) | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -491,7 +492,7 @@ export function Vault({
   }, [active, snapshot, onLock]);
 
   const guard = (next: () => void) => {
-    if (restoring.current) return announce('Still working. Keep Obsidian open.');
+    if (restoring.current || saving.current) return announce('Still working. Keep Obsidian open.');
     if (!dirty.current) return next();
     openDialog({
       title: 'Discard this item?',
@@ -619,17 +620,19 @@ export function Vault({
     );
   };
 
-  const trash = async (handles: number[]) => {
-    try {
-      await api.trash(handles);
-      setChecked(new Set());
-      setView({ kind: 'item' });
-      announce(`${handles.length === 1 ? 'Item' : plural(handles.length, 'item')} moved to trash`);
-      await changed();
-    } catch (error) {
-      setFailure(errorText(error));
-    }
-  };
+  const trash = (handles: number[]) =>
+    guard(async () => {
+      setView(current => (current.kind === 'form' ? { kind: 'item' } : current));
+      try {
+        await api.trash(handles);
+        setChecked(new Set());
+        setView(current => (current.kind === 'bulk' ? { kind: 'item' } : current));
+        announce(`${handles.length === 1 ? 'Item' : plural(handles.length, 'item')} moved to trash`);
+        await changed();
+      } catch (error) {
+        setFailure(errorText(error));
+      }
+    });
 
   const toggleFavourite = async (item: ItemSummary) => {
     try {
@@ -693,7 +696,7 @@ export function Vault({
             label: `Move ${ids.length} items to trash`,
             icon: 'action.delete',
             danger: true,
-            onSelect: () => void trash(ids)
+            onSelect: () => trash(ids)
           }
         ],
         { label: `${ids.length} items` }
@@ -777,7 +780,7 @@ export function Vault({
           onSelect: () => setQr({ handle, updated: item.updated, origin: anchor })
         },
       editable && { sep: true },
-      editable && { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => void trash([handle]) }
+      editable && { label: 'Move to trash', icon: 'action.delete', danger: true, onSelect: () => trash([handle]) }
     ];
     show(entries);
   };
@@ -902,6 +905,12 @@ export function Vault({
       setView({ kind: 'item' });
     });
 
+  const showImport = () =>
+    guard(() => {
+      setPage({ kind: 'import', back: null });
+      setView({ kind: 'item' });
+    });
+
   const openFinding = (handle: number) => {
     setPage(null);
     setScope({ kind: 'all' });
@@ -914,22 +923,25 @@ export function Vault({
     requestAnimationFrame(() => detailEl.current?.focus());
   };
 
+  const checkRows = (next: Set<number>, at = cursor) =>
+    guard(() => {
+      setChecked(next);
+      setCursor(at);
+      setView({ kind: next.size ? 'bulk' : 'item' });
+    });
+
   const toggleCheck = (handle: number) => {
     const next = new Set(checked);
     if (!next.size && active !== null && active !== handle) next.add(active);
     if (next.has(handle)) next.delete(handle);
     else next.add(handle);
-    setChecked(next);
-    setCursor(handle);
-    setView({ kind: next.size ? 'bulk' : 'item' });
+    checkRows(next, handle);
   };
 
   const checkRange = (from: number, to: number) => {
     const ids = visible.map(item => item.handle);
     const [a, b] = [ids.indexOf(from), ids.indexOf(to)].sort((x, y) => x - y);
-    setChecked(new Set([...checked, ...ids.slice(a, b + 1)]));
-    setCursor(to);
-    setView({ kind: 'bulk' });
+    checkRows(new Set([...checked, ...ids.slice(a, b + 1)]), to);
   };
 
   const clearChecks = () => {
@@ -951,8 +963,11 @@ export function Vault({
     if (!row) return;
     event.preventDefault();
     const handle = Number(row.dataset.id);
-    if (!checked.has(handle) && !checked.size) select(handle);
-    itemMenu({ x: event.clientX, y: event.clientY, focusTarget: listEl.current ?? undefined }, handle);
+    const anchor = { x: event.clientX, y: event.clientY, focusTarget: listEl.current ?? undefined };
+    guard(() => {
+      if (!checked.size) select(handle);
+      itemMenu(anchor, handle);
+    });
   };
 
   const listKeys = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -970,9 +985,7 @@ export function Vault({
         const next = new Set(checked);
         if (!next.size && active !== null) next.add(active);
         next.add(handle);
-        setChecked(next);
-        setCursor(handle);
-        setView({ kind: 'bulk' });
+        checkRows(next, handle);
       } else if (checked.size) setCursor(handle);
       else select(handle);
       document.getElementById(`item-${handle}`)?.scrollIntoView({ block: 'nearest' });
@@ -991,8 +1004,7 @@ export function Vault({
       if (rect) itemMenu({ x: rect.left + 40, y: rect.bottom - 8, focusTarget: listEl.current ?? undefined }, ids[at]);
     } else if (mod && event.key.toLowerCase() === 'a') {
       event.preventDefault();
-      setChecked(new Set(ids));
-      setView({ kind: 'bulk' });
+      checkRows(new Set(ids));
     } else if (mod && ['c', 'b', 't'].includes(event.key.toLowerCase()) && !getSelection()?.toString()) {
       const item = byHandle(ids[at]);
       if (!item) return;
@@ -1017,7 +1029,7 @@ export function Vault({
       return;
     } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
-      if (restoring.current) return;
+      if (restoring.current || saving.current) return;
       if (page) setPage(null);
       if (layout === 'narrow' && view.kind !== 'form') setShowItem(false);
       requestAnimationFrame(() => {
@@ -1154,7 +1166,7 @@ export function Vault({
           <p>Add your first item, or bring your items from another password manager.</p>
           <div className="cluster cluster--wrap">
             {newHere}
-            <button type="button" className="btn" onClick={() => setPage({ kind: 'import', back: null })}>
+            <button type="button" className="btn" onClick={showImport}>
               <Icon name="action.import" />
               Import items
             </button>
@@ -1181,6 +1193,10 @@ export function Vault({
           vaults={vaults}
           onDirty={value => {
             dirty.current = value;
+          }}
+          onSaving={value => {
+            saving.current = value;
+            if (value) detailEl.current?.focus({ preventScroll: true });
           }}
           onCancel={() =>
             guard(() => {
@@ -1228,7 +1244,7 @@ export function Vault({
             {ids.length > 6 && <li className="c-secondary">and {ids.length - 6} more</li>}
           </ul>
           <div className="cluster cluster--wrap">
-            <button type="button" className="btn" onClick={() => void trash(ids)}>
+            <button type="button" className="btn" onClick={() => trash(ids)}>
               <Icon name="action.delete" />
               Move to trash
             </button>
