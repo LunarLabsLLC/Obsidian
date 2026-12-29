@@ -1,0 +1,39 @@
+use super::*;
+
+#[test]
+fn an_approval_after_new_keys_on_this_device_starts_again() {
+    everywhere(|place| {
+        let (_, device) = place.paired();
+        let (offer, scan, code) = place.matched();
+        place.remove(&place.phone, &device).unwrap();
+        let before = place.active();
+        for _ in 0..2 {
+            assert_eq!(
+                place.confirm(&scan, &code),
+                Err(ObsidianError::PairingKeysChanged)
+            );
+        }
+        assert_eq!(scan.cancel(), Ok(None));
+        assert_eq!(place.active(), before);
+        let waiting = offer.approved_account(password(), place.wire.clone());
+        assert!(waiting.unwrap().is_none());
+
+        let (joined, _) = place.paired();
+        assert_eq!(joined.vault_ids(), place.phone.vault_ids());
+    });
+}
+
+#[test]
+fn an_approval_after_new_keys_from_another_device_still_adds_the_new_one() {
+    everywhere(|place| {
+        let (_, device) = place.paired();
+        let (other, _) = place.paired();
+        let (offer, scan, code) = place.matched();
+        place.remove(&other, &device).unwrap();
+        place.confirm(&scan, &code).unwrap();
+        let wire = place.wire.clone();
+        assert!(offer.approved_account(password(), wire).unwrap().is_some());
+        let joined = place.accept(&offer).unwrap();
+        assert_eq!(joined.vault_ids(), place.phone.vault_ids());
+    });
+}
