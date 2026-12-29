@@ -2369,6 +2369,34 @@ mod tests {
     }
 
     #[test]
+    fn a_waiting_rotation_finishes_with_the_password_after_the_device_key_is_lost() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        interrupted(
+            &mut store,
+            &rotation(Kind::Both, &key, &recovery_key),
+            Stage::Prepared,
+            None,
+        );
+        let password = || Some(RotationPassword::Current(PASSWORD));
+        assert_eq!(
+            store.resume_rotation(None, password()).err(),
+            Some(VaultError::CredentialRequired)
+        );
+        store
+            .remove_device_key(&Unlock::Password(PASSWORD))
+            .unwrap();
+        store.resume_rotation(None, password()).unwrap();
+        assert_eq!(store.epoch(), 1);
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Device(&key)).is_err());
+        let store = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+        assert!(!store.needs_device_enrolment());
+        assert!(!store.rotation_pending().unwrap());
+    }
+
+    #[test]
     fn a_rotation_does_not_finish_while_a_recovery_key_waits_unconfirmed() {
         let key = FixedKey::fixed();
         let fixture = fixture();

@@ -302,3 +302,64 @@ fn device_unlock_alone_replaces_the_recovery_key_and_still_opens_on_postgres() {
         device_unlock_alone_replaces_the_recovery_key_and_still_opens(h);
     }
 }
+
+fn a_key_change_finishes_after_the_device_key_is_lost(h: Harness) {
+    let linked = Linked::on(h);
+    let store = &linked.phone.store;
+    let finish = |wire| {
+        store.resume_rotation(
+            None,
+            Some(MASTER_PASSWORD.to_vec().into()),
+            None,
+            Some(wire),
+        )
+    };
+    for answered in [false, true] {
+        for at in 0.. {
+            linked.change_keys_without_an_answer();
+            let head = linked.registry_head();
+            linked.wire.paths();
+            assert_eq!(
+                finish(linked.wire.clone()),
+                Err(ObsidianError::CredentialTooWeak)
+            );
+            store
+                .remove_device(typed(MASTER_PASSWORD), Some(linked.wire.clone()))
+                .unwrap();
+            assert_eq!(linked.wire.paths(), Vec::<String>::new());
+            assert!(!store.unlock_methods().unwrap().device_key);
+            let (cut, sent) = cut_at(&linked.wire, at, answered);
+            let finished = finish(cut);
+            store.lock();
+            store.unlock(typed(MASTER_PASSWORD)).unwrap();
+            finished.or_else(|_| finish(linked.wire.clone())).unwrap();
+            assert_eq!(linked.registry_head(), head);
+            linked.syncs();
+            store
+                .enrol_device(
+                    linked.device_key(),
+                    Some(typed(MASTER_PASSWORD)),
+                    Some(linked.wire.clone()),
+                )
+                .unwrap();
+            linked.opens(MASTER_PASSWORD);
+            linked.syncs();
+            if sent.load(Ordering::SeqCst) <= at {
+                assert!(at > 0);
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_change_finishes_after_the_device_key_is_lost_on_sqlite() {
+    a_key_change_finishes_after_the_device_key_is_lost(Harness::sqlite());
+}
+
+#[test]
+fn a_key_change_finishes_after_the_device_key_is_lost_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        a_key_change_finishes_after_the_device_key_is_lost(h);
+    }
+}

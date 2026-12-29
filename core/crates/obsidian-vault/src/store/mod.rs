@@ -1459,6 +1459,12 @@ impl VaultStore {
             }
             return self.apply(vec![Change::DeleteSlot(DEVICE_SLOT)]);
         };
+        if enrolled && self.rotation_waits()? {
+            return self.apply(vec![
+                password_identity_slot(identity_key, self.store, self.parts())?,
+                Change::DeleteSlot(DEVICE_SLOT),
+            ]);
+        }
         let seals = Seals {
             device: None,
             password: Some(identity_key),

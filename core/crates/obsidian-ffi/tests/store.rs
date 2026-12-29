@@ -4564,70 +4564,154 @@ fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhe
     assert!(!relay.registry().is_active(first) && !relay.registry().is_active(second));
 }
 
-#[test]
-fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
+fn an_unfinished_removal_finishes_after_the_device_key_is_lost(fault: Fault, at: u32) -> bool {
     let directory = TempDir::new();
     let relay = Relay::new();
     let key = TestKey::new(Ok(ProtectionLevel::Tee));
     let (store, _) = linked_store(&directory, &relay, master_protection());
-    let (_, _, revoked_id) = paired_store(
+    let (_, revoked, revoked_id) = paired_store(
         &directory,
         &relay,
         &store,
         password_credential(),
         "revoked.sqlite",
     );
-    store
-        .enrol_device(
-            wrapping(&key),
-            Some(password_credential()),
-            Some(relay.transport()),
-        )
-        .unwrap();
-    relay.fail(Fault::Before, "/v1/epochs");
-    assert_eq!(
+    let enrol = |key| {
         store
-            .revoke_device(
-                revoked_id,
-                password_credential(),
-                Some(wrapping(&key)),
-                Some(master_password()),
-                None,
-                Some(relay.transport()),
-                None
-            )
-            .err(),
-        Some(ObsidianError::SyncTransport)
-    );
-    assert_eq!(
-        store
-            .remove_device(password_credential(), Some(relay.transport()))
-            .err(),
-        Some(ObsidianError::RotationRequired)
-    );
-    assert!(store.unlock_methods().unwrap().device_key);
-    assert_eq!(
-        store.resume_rotation(
-            Some(wrapping(&key)),
-            Some(b"wrong horse battery".to_vec().into()),
+            .enrol_device(key, Some(password_credential()), Some(relay.transport()))
+            .unwrap()
+    };
+    enrol(wrapping(&key));
+    let revoke = |key, transport| {
+        store.revoke_device(
+            revoked_id.clone(),
+            password_credential(),
+            key,
+            Some(master_password()),
             None,
+            Some(transport),
+            None,
+        )
+    };
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let finished = revoke(Some(wrapping(&key)), cut).is_ok();
+    let reached = *sent.lock().unwrap() > at;
+    if finished {
+        return reached;
+    }
+    key.refuse_with(Some(DeviceKeyError::Invalidated));
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+
+    let head = relay.registry().head();
+    let stranger = TestKey::new(Ok(ProtectionLevel::Tee));
+    let invalidated = ObsidianError::DeviceKey {
+        reason: DeviceKeyError::Invalidated,
+    };
+    for (given, refusal) in [
+        (None, ObsidianError::CredentialTooWeak),
+        (Some(wrapping(&key)), invalidated),
+        (Some(wrapping(&stranger)), invalidated),
+    ] {
+        assert_eq!(
+            revoke(given, unreachable_transport()).err(),
+            Some(refusal),
+            "{at}"
+        );
+    }
+    assert_eq!(
+        store.remove_device(
+            Credential::Password {
+                password: b"wrong horse battery".to_vec().into(),
+            },
             Some(unreachable_transport()),
         ),
         Err(ObsidianError::WrongCredential)
     );
-    store
-        .resume_rotation(
-            Some(wrapping(&key)),
-            Some(master_password()),
-            None,
-            Some(relay.transport()),
-        )
-        .unwrap();
-    store.sync_now(relay.transport()).unwrap();
+    assert!(store.unlock_methods().unwrap().device_key);
     store
         .remove_device(password_credential(), Some(relay.transport()))
         .unwrap();
     assert!(!store.unlock_methods().unwrap().device_key);
+    assert_eq!(store.device_protection().unwrap(), None);
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    if store.revocation_unfinished().unwrap() {
+        assert_eq!(relay.registry().head(), head);
+        assert_eq!(
+            store.resume_rotation(
+                None,
+                Some(b"wrong horse battery".to_vec().into()),
+                None,
+                Some(unreachable_transport()),
+            ),
+            Err(ObsidianError::WrongCredential)
+        );
+        store
+            .resume_rotation(None, Some(master_password()), None, Some(relay.transport()))
+            .unwrap();
+    }
+    if relay.registry().is_active(revoked) {
+        revoke(None, relay.transport()).unwrap();
+    }
+    assert!(!relay.registry().is_active(revoked));
+    assert_eq!(relay.registry().epoch(), 1);
+    let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    opens_with(&store, [recovery_credential(&shown), password_credential()]);
+    saves(&store, "after").unwrap();
+    enrol(wrapping(&stranger));
+    opens_with(&store, [device(&stranger), password_credential()]);
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    assert!(!relay.registry().is_active(revoked));
+    true
+}
+
+#[test]
+fn a_removal_finishes_with_the_master_password_after_the_device_key_is_lost() {
+    for fault in [Fault::Before, Fault::After] {
+        let cuts = (0..)
+            .take_while(|at| {
+                an_unfinished_removal_finishes_after_the_device_key_is_lost(fault, *at)
+            })
+            .count();
+        assert!(cuts > 3);
+    }
+}
+
+#[test]
+fn a_repeated_recovery_key_replacement_with_a_wrong_device_key_sends_nothing() {
+    for fault in [Fault::Before, Fault::After] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let store = linked_store_with_device_unlock(&directory, &relay, &key);
+        let replace = |key, transport| {
+            store.replace_synced_recovery_key(
+                password_credential(),
+                key,
+                Some(master_password()),
+                transport,
+                None,
+            )
+        };
+        relay.fail(fault, "/v1/epochs");
+        assert_eq!(
+            replace(Some(wrapping(&key)), relay.transport()).err(),
+            Some(ObsidianError::SyncTransport)
+        );
+        let stranger = TestKey::new(Ok(ProtectionLevel::Tee));
+        for given in [None, Some(wrapping(&stranger))] {
+            replace(given, unreachable_transport()).err().unwrap();
+            opens_with(&store, [device(&key), password_credential()]);
+        }
+        let shown = replace(Some(wrapping(&key)), relay.transport())
+            .unwrap()
+            .grouped();
+        opens_with(&store, [recovery_credential(&shown), device(&key)]);
+    }
 }
 
 #[test]
