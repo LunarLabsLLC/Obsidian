@@ -138,6 +138,7 @@ function fieldRow(list, { name, value, concealed }, secret) {
 
 function showCopy(copy, status, download) {
   const content = JSON.parse(copy.describe())
+  document.fonts.load('1rem "JetBrains Mono"').catch(() => {})
   document.body.classList.add('shared')
   const values = element('dl', undefined, 'values')
   if (content.kind === 'text') fieldRow(values, { name: 'Text', value: content.text }, true)
