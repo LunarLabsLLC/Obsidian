@@ -156,3 +156,30 @@ pub async fn hold_open_sync_upload(
 ) -> Result<Response, SyncFailure> {
     Ok(hold_open_upload(state, ip, request, next).await?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_uploads_leave_no_entries_behind() {
+        let uploads = Uploads::new(100, 100, 0);
+        let hold = |owner, sender| {
+            let sender = (vec![owner], vec![sender]);
+            uploads.hold(sender, 100, &Body::from("7"), 1).unwrap()
+        };
+        let entries = || {
+            let room = uploads.room.lock().unwrap();
+            let senders = room.owners.values().map(HashMap::len).sum::<usize>();
+            (room.held, room.owners.len(), senders)
+        };
+        let (first, second, other) = (hold(1, 1), hold(1, 2), hold(2, 1));
+        assert_eq!(entries(), (3, 2, 3));
+        drop(first);
+        assert_eq!(entries(), (2, 2, 2));
+        drop(second);
+        assert_eq!(entries(), (1, 1, 1));
+        drop(other);
+        assert_eq!(entries(), (0, 0, 0));
+    }
+}
