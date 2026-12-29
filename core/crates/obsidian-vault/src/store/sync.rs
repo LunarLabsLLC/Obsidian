@@ -1547,7 +1547,9 @@ impl VaultStore {
                             .sent_on(&tx, id, next_head.0)?
                             .is_some_and(|(_, sent)| authenticated / 1000 <= sent.until))
                 {
-                    self.forget_answered(&mut staged, id, next, authenticated);
+                    if !acknowledged.contains(&id) {
+                        self.forget_answered(&mut staged, id, next, authenticated);
+                    }
                     continue;
                 }
                 let vault = &next.vaults[&id];
@@ -1883,6 +1885,10 @@ impl VaultStore {
                     edited.base = Some(sent.clone());
                     continue;
                 }
+                let kept = edited.base.as_ref().map(|kept| kept.version);
+                if confirmed.is_some() && kept == confirmed {
+                    continue;
+                }
                 let written = confirmed.and_then(|version| written_at(history.1, *item, version));
                 if let (Some(written), Presence::Live(local)) = (written, &edited.local) {
                     let remote = target.entries.get(item).map(|row| {
@@ -1892,7 +1898,6 @@ impl VaultStore {
                     edited.base = Some(local.landed_at(written, remote.as_ref()));
                     continue;
                 }
-                let kept = edited.base.as_ref().map(|kept| kept.version);
                 match before.map(|record| record.row(id)).transpose()?.flatten() {
                     None => edited.base = self.moved_from(synced, *item),
                     Some(row) if kept != Some(row.version) && same_epoch => {

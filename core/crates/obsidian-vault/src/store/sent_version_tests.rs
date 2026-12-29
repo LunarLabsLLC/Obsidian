@@ -163,6 +163,17 @@ fn uploads_wait_at_the_limit_of_copies_but_no_longer_than_asked() {
 }
 
 #[test]
+fn a_clock_set_back_does_not_shorten_the_wait_for_an_earlier_upload() {
+    let fixture = fixture();
+    let (mut synced, folders) = sent_and_changed_again(&fixture);
+    for (until, longest) in [(90, 90), (5, 90), (100, 100)] {
+        synced.store.mark_sent(folders.id, None, until).unwrap();
+        assert_eq!(synced.store.outbox[&folders.id].sent_until, Some(longest));
+        reopen(&mut synced, &fixture.path);
+    }
+}
+
+#[test]
 fn sending_the_same_changes_again_writes_nothing() {
     let fixture = fixture();
     let (mut synced, folders) = sent_and_changed_again(&fixture);

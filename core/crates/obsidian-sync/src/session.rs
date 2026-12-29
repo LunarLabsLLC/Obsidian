@@ -682,7 +682,8 @@ impl<T: Transport> Session<T> {
             }
             if !matches!(response.status, 200 | 201) && !head_moved(&response) {
                 settle_refusal(store, vault, earlier, &response)?;
-                if turned_down(response.status) {
+                if turned_down(response.status) && SyncErrorBody::from_cbor(&response.body).is_ok()
+                {
                     store.unmark_sent(vault, marks)?;
                 }
                 if response.status == 400 && client.latest_receipt(vault).is_none() {

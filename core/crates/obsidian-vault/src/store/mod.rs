@@ -3289,7 +3289,7 @@ impl VaultStore {
             }
         }
         if push.is_none() && !outbox.items.is_empty() {
-            outbox.sent_until = Some(until);
+            outbox.sent_until = outbox.sent_until.max(Some(until));
         }
         self.replace_outbox(vault, outbox)?;
         Ok(marks)

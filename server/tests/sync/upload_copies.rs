@@ -1,12 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use super::epochs::reopen;
 use super::first_uploads::{
     Edit, Hold, assert_shared, hold_first_upload, on_each, registered, unanswered,
 };
 use super::kept_originals::{favour, favourite, on_both, tag, tags, title};
 use super::late_pushes::{answer_pushes, arrive, copied, error_body, refusal};
 use super::*;
+use obsidian_model::{Item, ItemKind};
 
 const SECRET: &str = "JBSWY3DPEHPK3PXP";
 const LIMIT: usize = 8;
@@ -231,7 +233,7 @@ fn at_the_limit_uploads_go_on_once_nothing_sent_can_arrive() {
         let mut a = registered(h, &mut session);
         let item = add_entry(&mut a, "first", SECRET);
         unanswered_until_the_limit(&mut session, &mut a, item);
-        a.store.mark_sent(a.vault, None, 0).unwrap();
+        assert_eq!(a.store.awaits_first_upload(a.vault, 0), Ok(true));
         tag(&mut a, item, &["last"]);
         sync(&mut session, &mut a).unwrap();
         assert_eq!(tags(&a, item), ["last"]);
@@ -257,5 +259,100 @@ fn refused_uploads_never_reach_the_limit() {
         sync(&mut session, &mut a).unwrap();
         assert_eq!(tags(&a, item), [LIMIT.to_string()]);
         assert_shared(&mut session, &mut a, item, "refused");
+    });
+}
+
+#[test]
+fn an_item_from_before_sync_keeps_the_newer_tag() {
+    on_both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let mut early = None;
+        let mut a = registered_device(h, &mut session, &owner, |store| {
+            let item = Item::new(ItemKind::Login, "early").unwrap();
+            early = Some(store.add_item(store.personal_vault(), item).unwrap());
+        });
+        let item = early.unwrap();
+        let held = hold_first_upload(&mut session, &mut a);
+        assert_eq!(arrive(&mut session, &a, &held), 201);
+        newer_tag_elsewhere(&mut session, &mut a, item);
+    });
+}
+
+fn newer_tag_elsewhere(session: &mut Session<Wire<'_>>, a: &mut Device, item: ItemId) {
+    let mut informed = copied(a);
+    let (client, store) = (&mut informed.client, &mut informed.store);
+    session.pull(client, store).unwrap();
+    let mut b = pair(session, &mut informed);
+    b.vault = a.vault;
+    tag(a, item, &["older"]);
+    rename(a, item, "later");
+    tag(&mut b, item, &["newer"]);
+    sync(session, &mut b).unwrap();
+    sync(session, a).unwrap();
+    assert_eq!(tags(a, item), ["newer"]);
+    assert_eq!(title(a, item), "later");
+}
+
+#[test]
+fn a_refusal_from_a_proxy_keeps_the_copy_of_a_stored_upload() {
+    on_each(&[403, 404, 413], |h, status| {
+        let mut session = h.session();
+        let mut a = registered(h, &mut session);
+        let item = add_entry(&mut a, "first", SECRET);
+        tag(&mut a, item, &["sent"]);
+        session.transport.tamper = Some(Box::new(move |request, response| {
+            if request.method != HttpMethod::Post || !request.url.ends_with("/commits") {
+                return response;
+            }
+            assert_eq!(response.status, 201);
+            HttpResponse {
+                status,
+                body: b"<html>refused</html>".to_vec(),
+            }
+        }));
+        let refused = session.push(&mut a.client, &mut a.store);
+        assert_eq!(refused, refusal(status, &None));
+        session.transport.tamper = None;
+        newer_tag_elsewhere(&mut session, &mut a, item);
+    });
+}
+
+#[test]
+fn a_login_from_a_vault_deleted_elsewhere_stays_in_the_trash() {
+    on_each(&[false, true], |h, reopened| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let mut work = None;
+        let mut a = registered_device(h, &mut session, &owner, |store| {
+            work = Some(store.create_vault("Work").unwrap());
+        });
+        let personal = a.vault;
+        a.vault = work.unwrap();
+        let item = add_entry(&mut a, "first", SECRET);
+        let push = |session: &mut Session<Wire<'_>>, a: &mut Device, vault| {
+            session.push_vault(&mut a.client, &mut a.store, vault)
+        };
+        push(&mut session, &mut a, personal).unwrap();
+        hold_first_upload(&mut session, &mut a);
+        tag(&mut a, item, &["last"]);
+        let last = hold_first_upload(&mut session, &mut a);
+        assert_eq!(arrive(&mut session, &a, &last), 201);
+        sync(&mut session, &mut a).unwrap();
+        let mut b = pair(&mut session, &mut copied(&a));
+        if reopened {
+            reopen(&mut a);
+        }
+        session
+            .delete_vault(&mut b.client, &mut b.store, a.vault, true)
+            .unwrap();
+        for _ in 0..2 {
+            for device in [&mut a, &mut b] {
+                sync(&mut session, device).unwrap();
+                assert!(device.store.items(personal).unwrap().is_empty());
+                let trash = device.store.trash();
+                assert!(matches!(trash[..], [(vault, _)] if vault == personal));
+            }
+        }
     });
 }
