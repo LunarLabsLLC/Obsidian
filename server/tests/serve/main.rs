@@ -27,13 +27,15 @@ use obsidian_server::serve::connections::{
 use obsidian_server::serve::slow_body::{
     IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
 };
-use obsidian_server::serve::uploads::{Held, Uploads};
+use obsidian_server::serve::uploads::{
+    Held, SHARED_UPLOAD_BYTES, UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, Uploads, own_share,
+};
 use obsidian_server::serve::{HEADER_TIMEOUT, serve};
 use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use obsidian_sync::cbor::decode_canonical;
 use obsidian_sync::{
-    HANDLING_GRACE_SECS, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN,
-    PROOF_CLOCK_WINDOW_SECS, latest_landing_secs,
+    HANDLING_GRACE_SECS, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT,
+    MAX_EPOCH_REQUEST_LEN, PROOF_CLOCK_WINDOW_SECS, latest_landing_secs,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -242,12 +244,12 @@ impl HttpBody for Sized {
 }
 
 fn take(uploads: &Uploads, owner: u8, bytes: u64) -> Result<Option<Held>, Rejected> {
-    uploads.hold(vec![owner], &Body::new(Sized(bytes)), 100)
+    uploads.hold((vec![owner], vec![]), 60, &Body::new(Sized(bytes)), 100)
 }
 
 #[test]
 fn owners_that_hold_many_bytes_leave_room_for_the_others() {
-    let uploads = Uploads::new(100, 60);
+    let uploads = Uploads::new(100, 60, 0);
     let first = take(&uploads, 1, 50).unwrap();
     assert_eq!(take(&uploads, 1, 1).err(), Some(Rejected::Crowded));
     assert!(take(&uploads, 1, 0).unwrap().is_none());
@@ -258,6 +260,30 @@ fn owners_that_hold_many_bytes_leave_room_for_the_others() {
     assert!(take(&uploads, 4, 13).unwrap().is_some());
     drop((first, second));
     assert!(take(&uploads, 1, 40).unwrap().is_some());
+}
+
+#[test]
+fn every_device_keeps_a_share_that_the_others_cannot_take() {
+    for devices in 1..=MAX_DEVICES_PER_ACCOUNT {
+        let uploads = Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, SHARED_UPLOAD_BYTES);
+        let share = own_share(devices);
+        let hold = |device: usize, bytes: usize| {
+            let sender = (vec![1], vec![device as u8]);
+            uploads.hold(sender, share, &Body::new(Sized(bytes as u64)), bytes)
+        };
+        let mut held = Vec::new();
+        for device in 1..devices {
+            for bytes in (0..25).rev().map(|bit| 1 << bit) {
+                while let Ok(upload) = hold(device, bytes) {
+                    held.push(upload);
+                }
+            }
+            assert_eq!(hold(device, 1).err(), Some(Rejected::OverQuota));
+        }
+        assert!(share >= MAX_COMMIT_REQUEST_LEN);
+        assert!(devices > 6 || share == MAX_KEY_CHANGE_REQUEST_LEN);
+        assert!(hold(0, share).is_ok(), "{devices} devices");
+    }
 }
 
 #[tokio::test]

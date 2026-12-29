@@ -1,4 +1,5 @@
 use super::common::hex;
+use super::devices::{revoke, three_devices};
 use super::epochs::{rotate_keys, rotation};
 use super::held_requests::signed;
 use super::*;
@@ -9,9 +10,14 @@ use std::time::Duration;
 
 use axum::body::{Bytes, HttpBody};
 use http_body::{Frame, SizeHint};
+use obsidian_account::AccountId;
+use obsidian_crypto::random_bytes;
 use obsidian_server::api::cbor::MAX_BODY_LEN;
+use obsidian_server::auth::pending::Rejected;
 use obsidian_server::serve::slow_body::{MIN_BYTES_PER_SEC, RATE_GRACE};
-use obsidian_server::serve::uploads::{OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES_PER_ACCOUNT};
+use obsidian_server::serve::uploads::{
+    Held, OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES_PER_DEVICE, own_share,
+};
 use obsidian_sync::attachment::{
     AttachmentCreateRequest, AttachmentStatus, PART_LEN, part_to_cbor,
 };
@@ -133,9 +139,65 @@ fn full_uploads(h: &Harness, device: &Device, count: usize) -> Vec<Upload> {
 }
 
 fn fill(h: &Harness, device: &Device) -> Vec<Upload> {
-    let mut held = full_uploads(h, device, MAX_DEVICES_PER_ACCOUNT);
+    let mut held = full_uploads(h, device, 2);
     held.push(upload(h, device, EPOCHS, None, &[]).unwrap());
     held
+}
+
+struct Signer {
+    key: SigningKey,
+    account: AccountId,
+    device: [u8; 16],
+}
+
+impl Signer {
+    fn upload(&self, h: &Harness, path: &str, declared: usize) -> Result<Upload, HttpResponse> {
+        let now = common::now_secs();
+        let post = HttpMethod::Post;
+        let proof = common::proof(&self.key, self.account, self.device, post, path, b"", now);
+        let request = Request::post(path)
+            .header("x-forwarded-for", CLIENT_IP)
+            .header("content-type", "application/cbor")
+            .header(PROOF_HEADER, proof)
+            .body(Body::empty())
+            .unwrap();
+        begin(h, request, Some(declared))
+    }
+
+    fn fill(&self, h: &Harness) -> Vec<Upload> {
+        let mut held = Vec::new();
+        for (path, size) in [
+            (EPOCHS, MAX_KEY_CHANGE_REQUEST_LEN),
+            (MAILBOXES, MAX_COMMIT_REQUEST_LEN),
+        ] {
+            while let Ok(upload) = self.upload(h, path, size) {
+                held.push(upload);
+            }
+        }
+        held
+    }
+}
+
+fn more_devices(h: &Harness, beside: &Device, count: usize) -> Vec<Signer> {
+    let account = AccountId(beside.client.state().account().0);
+    let new = |_| {
+        let key = SigningKey::generate().unwrap();
+        let device = random_bytes().unwrap();
+        let insert = "INSERT INTO sync_devices (account_id, device_id, signing_key, active) \
+                      VALUES ($1, $2, $3, 1)";
+        let query = sqlx::query(insert)
+            .bind(account.0.to_vec())
+            .bind(device.to_vec())
+            .bind(key.verifying_key().to_bytes().to_vec())
+            .execute(&h.server.state.db);
+        h.rt.block_on(query).unwrap();
+        Signer {
+            key,
+            account,
+            device,
+        }
+    };
+    (0..count).map(new).collect()
 }
 
 fn assert_busy(refused: Result<Upload, HttpResponse>) {
@@ -152,19 +214,24 @@ fn busy() -> SessionError {
     }
 }
 
-fn all_free(h: &Harness, device: &Device) -> bool {
+fn all_free(h: &Harness, owner: &Owner, device: &Device) -> bool {
+    matches!(hold_everything(h, owner, device), Ok(Some(_)))
+}
+
+fn hold_everything(h: &Harness, owner: &Owner, device: &Device) -> Result<Option<Held>, Rejected> {
     let whole = Body::new(Fed {
         pieces: mpsc::unbounded_channel().1,
         declared: None,
         reached: None,
     });
-    let account = device.client.state().account().0.to_vec();
-    let held = h
-        .server
-        .state
-        .uploads
-        .hold(account, &whole, UPLOAD_BYTES_PER_ACCOUNT);
-    held.is_ok_and(|held| held.is_some())
+    let state = device.client.state();
+    let sender = [state.account().0, state.device().0].concat();
+    h.server.state.uploads.hold(
+        (owner.account.id.0.to_vec(), sender),
+        own_share(1),
+        &whole,
+        UPLOAD_BYTES_PER_DEVICE,
+    )
 }
 
 fn both(check: impl Fn(Harness)) {
@@ -196,7 +263,7 @@ fn on_one_thread() -> Vec<Harness> {
 }
 
 #[test]
-fn unfinished_uploads_of_one_account_are_bounded_and_leave_room_for_others() {
+fn unfinished_uploads_of_one_device_are_bounded_and_leave_room_for_others() {
     both(|h| {
         let mut session = h.session();
         let owner = h.owner();
@@ -221,7 +288,7 @@ fn unfinished_uploads_of_one_account_are_bounded_and_leave_room_for_others() {
         for upload in held {
             upload.cancel(&h);
         }
-        assert!(all_free(&h, &device));
+        assert!(all_free(&h, &owner, &device));
     });
 }
 
@@ -242,17 +309,17 @@ fn every_end_of_an_upload_frees_its_room() {
             let upload = upload(&h, &device, "/v1/attachments", None, &signed).unwrap();
             upload.send(sent);
             assert_eq!(upload.finish(&h), status);
-            assert!(all_free(&h, &device), "{status}");
+            assert!(all_free(&h, &owner, &device), "{status}");
         }
 
         let stopped = upload(&h, &device, MAILBOXES, None, &[]).unwrap();
         stopped.cancel(&h);
-        assert!(all_free(&h, &device), "a dropped connection");
+        assert!(all_free(&h, &owner, &device), "a dropped connection");
 
         let broken = upload(&h, &device, MAILBOXES, None, &[]).unwrap();
         assert!(broken.feed.send(Piece::Panic).is_ok());
         assert!(h.rt.block_on(broken.answer).unwrap_err().is_panic());
-        assert!(all_free(&h, &device), "a panic");
+        assert!(all_free(&h, &owner, &device), "a panic");
 
         let stalled = upload(&h, &device, MAILBOXES, None, &[]).unwrap();
         let status = h.rt.block_on(async {
@@ -262,7 +329,7 @@ fn every_end_of_an_upload_frees_its_room() {
             status
         });
         assert_eq!(status, 408);
-        assert!(all_free(&h, &device), "a timeout");
+        assert!(all_free(&h, &owner, &device), "a timeout");
     }
 }
 
@@ -278,14 +345,14 @@ fn a_finished_upload_keeps_its_room_until_it_is_answered() {
     assert!(whole.feed.send(Piece::End).is_ok());
     h.rt.block_on(whole.feed.closed());
     std::thread::sleep(Duration::from_millis(300));
-    assert!(!all_free(&h, &device));
+    assert!(!all_free(&h, &owner, &device));
     drop(writing);
     assert_eq!(whole.finish(&h), 400);
-    assert!(all_free(&h, &device));
+    assert!(all_free(&h, &owner, &device));
 }
 
 #[test]
-fn the_slowest_allowed_uploads_finish_while_the_account_is_full() {
+fn the_slowest_allowed_uploads_finish_while_the_device_is_full() {
     for h in on_one_thread() {
         let mut session = h.session();
         let owner = h.owner();
@@ -297,7 +364,7 @@ fn the_slowest_allowed_uploads_finish_while_the_account_is_full() {
         ] {
             let body = vec![7; size];
             let slow = upload(&h, &device, path, Some(size), &body).unwrap();
-            let rest = UPLOAD_BYTES_PER_ACCOUNT - size;
+            let rest = UPLOAD_BYTES_PER_DEVICE - size;
             let others = full_uploads(&h, &device, rest / MAX_COMMIT_REQUEST_LEN);
             assert_busy(upload(&h, &device, MAILBOXES, None, &[]));
             h.rt.block_on(async {
@@ -315,13 +382,13 @@ fn the_slowest_allowed_uploads_finish_while_the_account_is_full() {
             assert!(others.iter().all(|upload| upload.answer.is_finished()));
             assert_busy_for(&h, &device, size);
             assert_eq!(slow.finish(&h), 400);
-            assert!(all_free(&h, &device), "{path}");
+            assert!(all_free(&h, &owner, &device), "{path}");
         }
     }
 }
 
 fn assert_busy_for(h: &Harness, device: &Device, size: usize) {
-    let rest = UPLOAD_BYTES_PER_ACCOUNT - size;
+    let rest = UPLOAD_BYTES_PER_DEVICE - size;
     let others = full_uploads(h, device, rest / MAX_COMMIT_REQUEST_LEN);
     assert_busy(upload(h, device, MAILBOXES, None, &[]));
     for upload in others {
@@ -333,7 +400,10 @@ fn assert_busy_for(h: &Harness, device: &Device, size: usize) {
 fn every_device_of_an_account_can_upload_at_once_during_a_key_change() {
     both(|h| {
         let (mut session, mut a, mut b) = two_devices(&h);
-        let mut held = full_uploads(&h, &a, MAX_DEVICES_PER_ACCOUNT - 1);
+        let mut held = full_uploads(&h, &a, 1);
+        for other in more_devices(&h, &a, MAX_DEVICES_PER_ACCOUNT - 2) {
+            held.push(other.upload(&h, MAILBOXES, MAX_COMMIT_REQUEST_LEN).unwrap());
+        }
         held.push(upload(&h, &a, EPOCHS, None, &[]).unwrap());
         add_entry(&mut b, "beside", "JBSWY3DPEHPK3PXP");
         sync(&mut session, &mut b).unwrap();
@@ -342,6 +412,60 @@ fn every_device_of_an_account_can_upload_at_once_during_a_key_change() {
         }
         sync(&mut session, &mut a).unwrap();
         assert_eq!(snapshot(&a), snapshot(&b));
+    });
+}
+
+#[test]
+fn a_device_can_be_removed_while_the_others_hold_all_they_can() {
+    for (devices, full) in [(3, 1), (3, 2), (6, 5), (MAX_DEVICES_PER_ACCOUNT, 49)] {
+        both(|h| {
+            let (mut session, mut a, b, lost) = three_devices(&h);
+            let mut held = fill(&h, &lost);
+            assert_busy(upload(&h, &lost, MAILBOXES, Some(1), &[]));
+            let others = more_devices(&h, &a, devices - 3);
+            if full > 1 {
+                held.extend(others.iter().flat_map(|other| other.fill(&h)));
+                held.extend(std::iter::from_fn(|| {
+                    upload(&h, &b, MAILBOXES, None, &[]).ok()
+                }));
+            }
+            let mine = upload(&h, &a, EPOCHS, Some(own_share(devices)), &[]);
+            mine.unwrap().cancel(&h);
+            let target = lost.client.state().device();
+            revoke(&mut session, &mut a, obsidian_vault::DeviceId(target.0));
+            assert_eq!(sync(&mut session, &mut a), Ok(()));
+            for upload in held {
+                upload.cancel(&h);
+            }
+        });
+    }
+}
+
+#[test]
+fn both_keys_of_a_person_share_one_room() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(&h, &mut session, &owner);
+        let login = Signer {
+            key: owner.key,
+            account: owner.account.id,
+            device: owner.device,
+        };
+        let shared = MAX_KEY_CHANGE_REQUEST_LEN / MAX_COMMIT_REQUEST_LEN;
+        let held: Vec<_> = (0..shared)
+            .map(|_| login.upload(&h, "/v1/accounts", MAX_COMMIT_REQUEST_LEN))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let whole = upload(&h, &device, EPOCHS, None, &[]).unwrap();
+        assert_busy(upload(&h, &device, MAILBOXES, None, &[]));
+        for upload in held {
+            upload.cancel(&h);
+        }
+        upload(&h, &device, MAILBOXES, None, &[])
+            .unwrap()
+            .cancel(&h);
+        whole.cancel(&h);
     });
 }
 
@@ -354,14 +478,14 @@ fn titles(device: &Device) -> BTreeMap<String, usize> {
 }
 
 #[test]
-fn changes_refused_while_the_account_is_full_land_once() {
+fn changes_refused_while_the_device_is_full_land_once() {
     both(|h| {
         let (mut session, mut a, mut b) = two_devices(&h);
         sync(&mut session, &mut a).unwrap();
         sync(&mut session, &mut b).unwrap();
         let before = head(&a).0;
 
-        let held = fill(&h, &b);
+        let held = fill(&h, &a);
         add_entry(&mut a, "refused", "JBSWY3DPEHPK3PXP");
         assert_eq!(sync(&mut session, &mut a), Err(busy()));
         assert_eq!(sync(&mut session, &mut a), Err(busy()));
@@ -381,7 +505,7 @@ fn changes_refused_while_the_account_is_full_land_once() {
         assert_eq!((head(&a).0, head(&a).1), (head(&b).0, head(&b).1));
         assert!(head(&a).0 > before);
 
-        let held = fill(&h, &b);
+        let held = fill(&h, &a);
         let epoch = a.client.state().registry_head();
         assert_eq!(
             session.rotate_keys(&mut a.client, &mut a.store, rotation(), None, None),
@@ -403,7 +527,7 @@ fn changes_refused_while_the_account_is_full_land_once() {
 }
 
 #[test]
-fn an_attachment_part_refused_while_the_account_is_full_can_be_sent_again() {
+fn an_attachment_part_refused_while_the_device_is_full_can_be_sent_again() {
     both(|h| {
         let mut session = h.session();
         let owner = h.owner();

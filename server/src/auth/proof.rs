@@ -54,14 +54,20 @@ impl From<ProofRejected> for ApiError {
     }
 }
 
-pub struct Verified<T> {
+pub struct Signer {
+    pub key: Vec<u8>,
+    pub owner: Option<AccountId>,
+    pub upload_share: usize,
+}
+
+pub struct Verified {
     pub parts: Parts,
     pub body: Bytes,
     pub held: Option<Held>,
     pub account: [u8; 16],
     pub device: DeviceId,
     pub jti: [u8; JTI_LEN],
-    pub found: T,
+    pub owner: Option<AccountId>,
 }
 
 pub fn replay_quotas(account: [u8; 16], device: DeviceId, ip: IpAddr) -> Vec<Quota> {
@@ -103,15 +109,15 @@ pub async fn accept_once(
     Ok(())
 }
 
-pub async fn verify<T, F, Fut>(
+pub async fn verify<F, Fut>(
     state: &AppState,
     request: Request,
     limit: usize,
     lookup: F,
-) -> Result<Verified<T>, ProofRejected>
+) -> Result<Verified, ProofRejected>
 where
     F: Fn([u8; 16], DeviceId) -> Fut,
-    Fut: Future<Output = Result<Option<(Vec<u8>, T)>, sqlx::Error>>,
+    Fut: Future<Output = Result<Option<Signer>, sqlx::Error>>,
 {
     let (mut parts, body) = request.into_parts();
     let proof = parts
@@ -134,23 +140,31 @@ where
     let account = proof.account().0;
     let device = proof.device().0;
     let current_signer = async || {
-        let (stored, found) = lookup(account, device)
+        let signer = lookup(account, device)
             .await
             .map_err(ProofRejected::Database)?
             .ok_or(ProofRejected::Unauthorized)?;
-        let key = <[u8; 32]>::try_from(stored.as_slice())
+        let key = <[u8; 32]>::try_from(signer.key.as_slice())
             .ok()
             .and_then(|bytes| VerifyingKey::from_bytes(&bytes).ok())
             .ok_or(ProofRejected::Unauthorized)?;
-        Ok::<_, ProofRejected>((key, found))
+        Ok::<_, ProofRejected>((key, signer))
     };
-    let (key, _) = current_signer().await?;
+    let (key, signer) = current_signer().await?;
     proof
         .verify_signature(&key)
         .map_err(|_| ProofRejected::Unauthorized)?;
     let held = state
         .uploads
-        .hold(account.to_vec(), &body, limit)
+        .hold(
+            (
+                signer.owner.map_or(account, |owner| owner.0).to_vec(),
+                [account.as_slice(), device.as_slice()].concat(),
+            ),
+            signer.upload_share,
+            &body,
+            limit,
+        )
         .map_err(|_| ProofRejected::Busy)?;
     let ClientIp(ip) = ClientIp::from_request_parts(&mut parts, state)
         .await
@@ -160,7 +174,7 @@ where
     let body = to_bytes(body, limit)
         .await
         .map_err(|_| ProofRejected::TooLarge)?;
-    let (key, found) = current_signer().await?;
+    let (key, signer) = current_signer().await?;
     proof
         .verify(
             &key,
@@ -179,7 +193,7 @@ where
         account,
         device,
         jti,
-        found,
+        owner: signer.owner,
     })
 }
 
@@ -209,7 +223,11 @@ async fn principal(
     let verified = verify(&state, request, limit, |account, device| async move {
         Ok(devices::active_signing_key(db, AccountId(account), device)
             .await?
-            .map(|key| (key, ())))
+            .map(|key| Signer {
+                key,
+                owner: Some(AccountId(account)),
+                upload_share: MAX_BODY_LEN,
+            }))
     })
     .await?;
     let owner = AccountId(verified.account);

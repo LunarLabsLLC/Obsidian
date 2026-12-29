@@ -18,8 +18,8 @@ use crate::auth::setup_key;
 use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimum};
 use crate::mail::{MailError, Mailer};
 use crate::serve::uploads::{
-    OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, UPLOAD_BYTES, UPLOAD_BYTES_PER_ACCOUNT,
-    Uploads,
+    OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, SHARED_UPLOAD_BYTES, UPLOAD_BYTES,
+    UPLOAD_BYTES_PER_DEVICE, Uploads,
 };
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
@@ -236,8 +236,8 @@ impl AppState {
                 REPLAY_CAPACITY,
                 REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
-            uploads: Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_ACCOUNT),
-            open_uploads: Uploads::new(OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE),
+            uploads: Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, SHARED_UPLOAD_BYTES),
+            open_uploads: Uploads::new(OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, 0),
             sealer,
             login_limiter: RateLimit::new("login", LOGIN_ATTEMPTS_PER_MINUTE, minute),
             login_source_limiter: RateLimit::new(

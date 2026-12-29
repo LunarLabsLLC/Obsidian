@@ -284,7 +284,7 @@ pub async fn store_devices(
 ) -> Result<(), sqlx::Error> {
     for device in registry.devices() {
         if !device.active
-            && let Some((_, owner)) = device_key(&mut *db, account, device.id.0).await?
+            && let Some((_, owner, _)) = device_key(&mut *db, account, device.id.0).await?
         {
             devices::revoke_with_sync_device(&mut *db, owner, device.id.0, now).await?;
         }
@@ -297,16 +297,18 @@ pub async fn device_key<'e>(
     db: impl Executor<'e, Database = Any>,
     account: SyncAccountId,
     device: [u8; 16],
-) -> Result<Option<(Vec<u8>, AccountId)>, sqlx::Error> {
-    let row: Option<(Vec<u8>, Vec<u8>)> = sqlx::query_as(
-        "SELECT d.signing_key, a.owner_id FROM sync_devices d JOIN sync_accounts a ON a.id = d.account_id \
+) -> Result<Option<(Vec<u8>, AccountId, usize)>, sqlx::Error> {
+    let row: Option<(Vec<u8>, Vec<u8>, i64)> = sqlx::query_as(
+        "SELECT d.signing_key, a.owner_id, \
+         (SELECT COUNT(*) FROM sync_devices o WHERE o.account_id = d.account_id AND o.active = 1) \
+         FROM sync_devices d JOIN sync_accounts a ON a.id = d.account_id \
          WHERE d.account_id = $1 AND d.device_id = $2 AND d.active = 1",
     )
     .bind(account.to_vec())
     .bind(device.to_vec())
     .fetch_optional(db)
     .await?;
-    row.map(|(key, owner)| Ok((key, AccountId(array(&owner)?))))
+    row.map(|(key, owner, devices)| Ok((key, AccountId(array(&owner)?), uint(devices) as usize)))
         .transpose()
 }
 
