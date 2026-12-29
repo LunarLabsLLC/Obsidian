@@ -156,6 +156,17 @@ final class NameDraftTests: XCTestCase {
         XCTAssertEqual(model.scope(for: "homelab").name, "Homelab")
     }
 
+    func testAnOrganisationVaultCannotBeRenamed() async {
+        let fake = FakeVault(created: true)
+        let model = await openModel(fake)
+        XCTAssertEqual(model.renamableVault?.id, "homelab")
+        fake.catalog[1].organisation = true
+        await model.refresh()
+        XCTAssertNil(model.renamableVault)
+        model.renameVault()
+        XCTAssertNil(model.naming)
+    }
+
     func testTheAccountNameIsSetChangedAndRemoved() async {
         let fake = FakeVault(created: true)
         let model = await openModel(fake, vault: nil)

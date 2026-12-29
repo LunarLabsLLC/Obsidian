@@ -843,8 +843,10 @@ final class AppModel: ObservableObject {
         }
     }
 
+    var renamableVault: VaultView? { vaults.first { $0.id == selectedVaultId && !$0.organisation } }
+
     func renameVault() {
-        guard phase == .open, naming == nil, let vault = vaults.first(where: { $0.id == selectedVaultId }) else { return }
+        guard phase == .open, naming == nil, let vault = renamableVault else { return }
         naming = NameDraft(subject: .vault(vault.id), name: vault.name, icon: vault.shownIcon)
     }
 
