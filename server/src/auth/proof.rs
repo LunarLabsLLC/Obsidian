@@ -154,13 +154,14 @@ where
     proof
         .verify_signature(&key)
         .map_err(|_| ProofRejected::Unauthorized)?;
+    let owner = signer.owner.map_or_else(
+        || [b"deleted".as_slice(), &account].concat(),
+        |owner| owner.0.to_vec(),
+    );
     let held = state
         .uploads
         .hold(
-            (
-                signer.owner.map_or(account, |owner| owner.0).to_vec(),
-                [account.as_slice(), device.as_slice()].concat(),
-            ),
+            (owner, [account.as_slice(), device.as_slice()].concat()),
             signer.upload_share,
             &body,
             limit,

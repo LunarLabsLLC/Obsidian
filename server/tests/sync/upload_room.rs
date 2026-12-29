@@ -469,6 +469,34 @@ fn both_keys_of_a_person_share_one_room() {
     });
 }
 
+#[test]
+fn a_deleted_account_never_shares_the_room_of_a_person() {
+    both(|h| {
+        let mut session = h.session();
+        let owner = h.owner();
+        let device = first_device(&h, &mut session, &owner);
+        let key = SigningKey::generate().unwrap();
+        let deleted = Signer {
+            account: owner.account.id,
+            device: random_bytes().unwrap(),
+            key,
+        };
+        let insert = "INSERT INTO account_deletion_devices (account_id, device_id, signing_key) \
+                      VALUES ($1, $2, $3)";
+        let query = sqlx::query(insert)
+            .bind(deleted.account.0.to_vec())
+            .bind(deleted.device.to_vec())
+            .bind(deleted.key.verifying_key().to_bytes().to_vec())
+            .execute(&h.server.state.db);
+        h.rt.block_on(query).unwrap();
+        let held = deleted.fill(&h);
+        assert!(!held.is_empty());
+        for upload in fill(&h, &device).into_iter().chain(held) {
+            upload.cancel(&h);
+        }
+    });
+}
+
 fn titles(device: &Device) -> BTreeMap<String, usize> {
     let mut titles = BTreeMap::new();
     for (_, title) in snapshot(device).0 {
