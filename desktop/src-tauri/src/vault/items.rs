@@ -591,15 +591,17 @@ impl Session {
                 }
             }
             fields.extend(stored.into_iter().filter(|field| {
-                let named = input
-                    .fields
-                    .iter()
-                    .any(|wanted| wanted.name == field.name());
+                let listed = |custom: bool| {
+                    input.fields.iter().any(|wanted| {
+                        wanted.name == field.name() && wanted.previous_name.is_some() == custom
+                    })
+                };
                 let added_since_opened = input
                     .opened
                     .as_ref()
                     .is_some_and(|opened| !opened.fields.iter().any(|name| name == field.name()));
-                !named && (field.as_text().is_none() || added_since_opened)
+                listed(false)
+                    || (!listed(true) && (field.as_text().is_none() || added_since_opened))
             }));
             item.set_fields(fields)?;
             let (vault, id) = match existing {
@@ -1508,6 +1510,74 @@ pub mod tests {
             text_of(session, handle, "member-number").as_deref(),
             Some("EX-40417")
         );
+    }
+
+    #[test]
+    fn a_save_keeps_every_website_and_removes_a_deleted_custom_copy() {
+        let websites = |typed: Option<&str>| {
+            let scratch = unlocked("websites");
+            let session = &scratch.session;
+            let vault = session.snapshot().unwrap().vaults[0].id.clone();
+            let handle = add_login(session, "Example Travel");
+            session
+                .with(|open| {
+                    let (vault, id) = open.resolve(handle)?;
+                    let mut item = Item::from_cbor(&open.store.item(vault, id)?.item().to_cbor()?)?;
+                    for (name, kind, value) in [
+                        ("url", FieldKind::Url, "https://two.example.com"),
+                        ("url", FieldKind::Url, "https://three.example.com"),
+                        ("branch", FieldKind::Text, "north"),
+                        ("branch", FieldKind::Text, "south"),
+                    ] {
+                        item.push(Field::text(name, kind, value)?)?;
+                    }
+                    open.store.edit_item(vault, id, RecordEdit::Item(item))?;
+                    Ok(())
+                })
+                .unwrap();
+            let opened = opened(session, handle);
+            let mut branch = field("branch", "text", None);
+            branch.previous_name = Some("branch".to_owned());
+            session
+                .save_item(&ItemInput {
+                    handle: Some(handle),
+                    vault,
+                    kind: "login".to_owned(),
+                    title: "Example Travel Club".to_owned(),
+                    fields: vec![
+                        field("username", "text", None),
+                        field("password", "hidden", None),
+                        field("url", "url", typed),
+                        field("totp", "totp", None),
+                        branch,
+                    ],
+                    opened: Some(opened),
+                })
+                .unwrap();
+            session
+                .detail(handle)
+                .unwrap()
+                .fields
+                .into_iter()
+                .filter(|field| field.name == "url" || field.name == "branch")
+                .filter_map(|field| field.value)
+                .collect::<Vec<_>>()
+        };
+        let further = ["https://two.example.com", "https://three.example.com"];
+        assert_eq!(
+            websites(None),
+            [
+                "https://travel.example.com/sign-in",
+                "north",
+                further[0],
+                further[1]
+            ]
+        );
+        assert_eq!(
+            websites(Some("https://typed.example.com")),
+            ["https://typed.example.com", "north", further[0], further[1]]
+        );
+        assert_eq!(websites(Some("")), ["north", further[0], further[1]]);
     }
 
     #[test]

@@ -55,7 +55,7 @@ struct LoginDraft: Equatable, Identifiable {
         draft.title = detail.summary.title
         draft.savedPassword = detail.fields.contains { $0.name == "password" }
         draft.keepsPassword = draft.savedPassword
-        for field in detail.fields where !field.concealed {
+        for field in detail.fields.reversed() where !field.concealed {
             switch field.name {
             case "username": draft.username = field.value ?? ""
             case "url": draft.url = field.value ?? ""
