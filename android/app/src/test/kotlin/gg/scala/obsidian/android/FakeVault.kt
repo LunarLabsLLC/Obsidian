@@ -317,6 +317,8 @@ class FakeVault(
 
     fun savedPassword(itemId: String): String? = stored.getValue(itemId).first.password?.decodeToString()
 
+    fun savedLogin(itemId: String): LoginInput = stored.getValue(itemId).first
+
     fun seedLogin(title: String): String = storeLogin(LoginInput(VAULT, null, title, "", null, "", ""))
 
     fun receiveLogin(title: String) {

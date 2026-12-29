@@ -1283,7 +1283,7 @@ class VaultViewModel(
                     savedPassword = view.fields.any { stored -> stored.name == "password" },
                     website = field("url"),
                     note = field("note"),
-                ),
+                ).asOpened,
             )
         }
     }
@@ -1362,13 +1362,14 @@ class VaultViewModel(
                         password = typed,
                         website = draft.website.trim(),
                         note = draft.note,
+                        opened = draft.opened,
                     ),
                     generation = nativeGeneration,
                 )
             } finally {
                 typed?.fill(0)
             }
-            val savedDraft = if (draft.isNew) draft.copy(itemId = saved) else draft
+            val savedDraft = draft.copy(itemId = saved).asOpened.takeIf { it != draft } ?: draft
             update {
                 if (it.activeDraft(editor) !== draft) return@update it
                 if (draft.isNew) committedCreateEditor = editor
