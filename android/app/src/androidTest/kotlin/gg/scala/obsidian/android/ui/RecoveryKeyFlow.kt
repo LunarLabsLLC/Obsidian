@@ -9,6 +9,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteractionsProvider
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -62,8 +64,9 @@ fun obsidianComposeRule() = AndroidComposeTestRule(
 fun SemanticsNodeInteractionsProvider.pressCreateVault() = press("Create vault")
 
 fun SemanticsNodeInteractionsProvider.press(text: String) {
-    val button = onNodeWithText(text)
-    val scrolls = onAllNodes(hasText(text) and hasAnyAncestor(hasScrollAction()))
+    val target = hasClickAction() and (hasText(text) or hasContentDescription(text))
+    val button = onNode(target)
+    val scrolls = onAllNodes(target and hasAnyAncestor(hasScrollAction()))
     if (scrolls.fetchSemanticsNodes().isNotEmpty()) button.performScrollTo()
     button.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
 }
