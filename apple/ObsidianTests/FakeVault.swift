@@ -43,6 +43,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var savedName: String?
     var nameFailure: ObsidianError?
     private(set) var nameEdits: [NameEdit] = []
+    private(set) var nameAttempts = 0
 
     struct NameEdit: Equatable {
         var vaultId: String?
@@ -50,6 +51,7 @@ final class FakeVault: Vault, @unchecked Sendable {
         var icon: VaultIcon?
     }
 
+    var trashed: Set<String> = []
     private var order: [String] = []
     private var stored: [String: LoginInput] = [:]
     private var next = 1
@@ -198,9 +200,11 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     private func record(_ edit: NameEdit) throws {
+        nameAttempts += 1
         try checkSyncAccess()
         interrupted()
         if let nameFailure { throw nameFailure }
+        if let id = edit.vaultId, !catalog.contains(where: { $0.id == id }) { throw ObsidianError.NotFound }
         nameEdits.append(edit)
     }
 
@@ -219,7 +223,7 @@ final class FakeVault: Vault, @unchecked Sendable {
             queries.append(query)
             let wanted = query.trimmingCharacters(in: .whitespaces).lowercased()
             return order.compactMap { id in
-                guard let input = stored[id] else { return nil }
+                guard let input = stored[id], !trashed.contains(id) else { return nil }
                 guard wanted.isEmpty || input.title.lowercased().contains(wanted) else { return nil }
                 return summary(id: id, input: input)
             }
@@ -264,6 +268,8 @@ final class FakeVault: Vault, @unchecked Sendable {
             throw ObsidianError.Busy
         }
         interrupted()
+        guard catalog.contains(where: { $0.id == input.vaultId }) else { throw ObsidianError.NotFound }
+        if let id = input.itemId, trashed.contains(id) { throw ObsidianError.NotAllowed }
         return try storeLogin(input)
     }
 

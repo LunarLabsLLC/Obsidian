@@ -96,6 +96,26 @@ final class EditorTests: XCTestCase {
         return (model, item.itemId)
     }
 
+    func testSavingALoginMovedToTrashElsewhereSaysSoAndKeepsTheText() async throws {
+        for refreshed in [false, true] {
+            let fake = FakeVault(created: true)
+            let (model, itemId) = try await editing(fake)
+            model.editing?.title = "Updated mail"
+            model.editing?.passwordField = "typed password"
+            let draft = try XCTUnwrap(model.editing)
+            fake.trashed = [itemId]
+            if refreshed { await model.refresh() }
+
+            await model.save(draft)
+
+            XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+            XCTAssertEqual(model.toast?.failure, true)
+            XCTAssertEqual(model.editing, draft)
+            XCTAssertFalse(model.savingLogin)
+            XCTAssertEqual(fake.savedPassword(itemId), "secret of Example Mail")
+        }
+    }
+
     func testShowingTheSavedPasswordIsNotAnEdit() async throws {
         let fake = FakeVault(created: true)
         let (model, itemId) = try await editing(fake)

@@ -183,8 +183,8 @@ struct NameSheet: View {
                     .padding(.top, draft.error == nil ? Space.x16 : Space.x12)
                 picker(icon)
             }
-            if draft.refusal == .notSaved {
-                Banner(text: "Obsidian could not finish that. Try again.", failure: true, notice: true)
+            if let notice = draft.notice {
+                Banner(text: notice, failure: true, notice: true)
                     .padding(.top, Space.x20)
                     .accessibilityIdentifier("name-not-saved")
             }

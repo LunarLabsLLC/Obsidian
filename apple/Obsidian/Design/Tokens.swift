@@ -248,7 +248,7 @@ enum Motion {
 }
 
 enum TypeStyle: CaseIterable {
-    case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret
+    case caption, label, bodySmall, body, bodyLarge, titleSmall, title, heading, display, secret, fileName
     case stepTitle, flowBody, action, quietAction, fieldLabel, support, receiptTitle, keyText, lastFour
     case tagline, linkAction, listTitle, listOrder, rowTitle, rowDetail, itemTitle, itemPlace, valueLabel, value
     case dots, generatedDots, note, pageTitle, sectionTitle, backLink, windowTitle, settingTitle
@@ -264,7 +264,7 @@ enum TypeStyle: CaseIterable {
         case .title: return (16, .semibold, -0.015, false, .body)
         case .heading: return (20, .semibold, -0.01, false, .title3)
         case .display: return (28, .semibold, -0.014, false, .largeTitle)
-        case .secret: return (14, .regular, 0, true, .subheadline)
+        case .secret, .fileName: return (14, .regular, 0, true, .subheadline)
         case .stepTitle: return (28, .bold, -0.021, false, .title)
         case .flowBody: return (16, .regular, -0.015, false, .body)
         case .action: return (17, .semibold, -0.02, false, .body)
@@ -272,7 +272,7 @@ enum TypeStyle: CaseIterable {
         case .fieldLabel: return (14, .medium, -0.017, false, .subheadline)
         case .support: return (14, .regular, -0.017, false, .subheadline)
         case .receiptTitle: return (17, .bold, -0.014, false, .body)
-        case .generatedDots: return (12.6, .medium, 0.35, false, .body)
+        case .generatedDots: return (16, .medium, 0.094, true, .body)
         case .keyText: return (15, .medium, 0, true, .subheadline)
         case .lastFour: return (28, .semibold, 0.393, true, .title)
         case .tagline: return (18, .regular, -0.013, false, .body)
@@ -322,6 +322,7 @@ enum TypeStyle: CaseIterable {
 extension TypeStyle {
     func font(size: CGFloat, weight: Font.Weight? = nil, bold: Bool = false) -> PlatformFont {
         let weight = weight ?? spec.weight
+        if self == .fileName { return .monospacedSystemFont(ofSize: size, weight: bold ? .semibold : .regular) }
         return PlatformFont.app(size: size, weight: bold ? weight.bolder : weight, mono: spec.mono)
     }
 }

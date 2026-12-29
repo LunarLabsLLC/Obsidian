@@ -541,9 +541,9 @@ class VaultViewModel(
         state.update { it.copy(nameDraft = saving) }
         val work = currentWork()
         viewModelScope.launch(worker) {
-            try {
-                work.withItemWrites {
-                    if (!work.isCurrent { it.nameDraft === saving }) return@withItemWrites
+            work.withItemWrites {
+                if (!work.isCurrent { it.nameDraft === saving }) return@withItemWrites
+                try {
                     storeName(draft)
                     val vaults = session.vaults()
                     val accountName = session.accountName()
@@ -551,17 +551,22 @@ class VaultViewModel(
                         val next = it.copy(vaults = vaults, accountName = accountName)
                         if (it.nameDraft === saving) next.withoutName() else next
                     }
-                }
-            } catch (failure: ObsidianException) {
-                val tooLong = failure is ObsidianException.NameTooLong
-                work.update {
-                    if (it.nameDraft !== saving) return@update it
-                    it.copy(
-                        nameDraft = draft.copy(
-                            refused = NAME_TOO_LONG.takeIf { tooLong },
-                            failure = message(failure).takeUnless { tooLong },
-                        ),
-                    )
+                } catch (failure: ObsidianException) {
+                    val tooLong = failure is ObsidianException.NameTooLong
+                    val deleted = failure is ObsidianException.NotFound
+                    work.update {
+                        if (it.nameDraft !== saving) return@update it
+                        it.copy(
+                            nameDraft = draft.copy(
+                                refused = NAME_TOO_LONG.takeIf { tooLong },
+                                failure = (if (deleted) VAULT_DELETED else message(failure)).takeUnless { tooLong },
+                            ),
+                        )
+                    }
+                    if (deleted) {
+                        work.refreshVaultCatalog(syncRequest)
+                        work.refreshCurrentItems()
+                    }
                 }
             }
         }
@@ -1948,6 +1953,7 @@ class VaultViewModel(
         const val NEW_PASSWORD_NOT_CONFIRMED = "Your master password was not changed. Confirm with " +
             "your fingerprint, face or screen lock to save it."
         const val NAME_TOO_LONG = "This name is too long. Use a shorter one."
+        const val VAULT_DELETED = "This vault was deleted."
         const val NOT_CONFIRMED = "Device unlock was not turned on. Android did not confirm your " +
             "fingerprint, face or screen lock."
         const val CREATED_WITHOUT_DEVICE_UNLOCK = "Device unlock was not turned on. Your vault was " +

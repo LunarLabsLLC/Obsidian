@@ -39,7 +39,7 @@ struct RecoveryKeyTextView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.field = self
         context.coordinator.editable = context.environment.isEnabled
-        view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+        view.font = TypeStyle.secret.font(size: size, bold: context.environment.legibilityWeight == .bold)
         view.textColor = UIColor(color)
         view.accessibilityHint = hint
         if view.text != text { view.text = text }

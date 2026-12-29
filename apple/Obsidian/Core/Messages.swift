@@ -16,6 +16,8 @@ enum Messages {
         "\(title) has no password."
     }
 
+    static let notFinished = "Obsidian could not finish that. Try again."
+
     static func saved(_ title: String) -> String {
         "\(title.isEmpty ? "Item" : title) saved."
     }
@@ -240,7 +242,7 @@ enum Messages {
             case .DeviceKey(let reason):
                 return describe(reason, biometry: biometry)
             default:
-                return "Obsidian could not finish that. \(error.localizedDescription)"
+                return notFinished
             }
         }
         if let error = error as? VaultSessionError {

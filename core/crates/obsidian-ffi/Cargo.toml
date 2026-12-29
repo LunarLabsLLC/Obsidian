@@ -35,6 +35,7 @@ uniffi = "0.33.0"
 zeroize = "1.9.2"
 
 [dev-dependencies]
+obsidian-vault = { version = "0.0.0", path = "../obsidian-vault", features = ["testing"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdh", "getrandom"] }
 static_assertions = "1.1.0"
 

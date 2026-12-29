@@ -34,7 +34,7 @@ struct FocusedSecretTextField: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.field = self
         view.isEnabled = context.environment.isEnabled
-        view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
+        view.font = TypeStyle.secret.font(size: size, bold: context.environment.legibilityWeight == .bold)
         view.textColor = UIColor(palette.textPrimary)
         view.accessibilityLabel = label
         view.attributedPlaceholder = prompt.map {
