@@ -202,8 +202,9 @@ test('a sign-out that fails after its dialog was closed opens the dialog again',
       window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => unknown } }
     ).__TAURI_INTERNALS__;
     const invoke = internals.invoke;
+    const held = new Promise(resolve => Object.assign(window, { __finishSignOut: resolve }));
     internals.invoke = async (cmd, args) => {
-      if (cmd === 'sign_out') await new Promise(resolve => setTimeout(resolve, 300));
+      if (cmd === 'sign_out') await held;
       return invoke(cmd, args);
     };
   });
@@ -213,7 +214,8 @@ test('a sign-out that fails after its dialog was closed opens the dialog again',
   await expect(signOut).toHaveAttribute('aria-busy', 'true');
   await signOut.click();
   await dialog.getByRole('button', { name: 'Cancel' }).click();
-  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('dialog')).toHaveCount(0);
+  await page.evaluate(() => (window as unknown as { __finishSignOut: () => void }).__finishSignOut());
   await expect(dialog.getByRole('alert')).toContainText('Sign-out did not finish.');
   await expect(dialog.getByRole('button', { name: 'Try again' })).toBeVisible();
   expect(await calls(page, 'sign_out')).toHaveLength(1);
