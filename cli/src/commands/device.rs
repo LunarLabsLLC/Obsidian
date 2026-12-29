@@ -238,20 +238,23 @@ pub fn approve(
         .map_err(|_| CliError::Invalid("that is not a pairing request".to_owned()))?;
     let added = hex(device.0);
     let mut session = over(&http);
-    let lapsed = |session: &mut Session<Wire<'_>>, store: &VaultStore, error| match error {
-        SessionError::Sync(SyncError::Expired) if store.active_devices().contains(&device) => {
-            CliError::Invalid(format!(
-                "the pairing request expired; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
-            ))
-        }
-        SessionError::Sync(SyncError::Vault(VaultError::NotFound))
-            if store.active_devices().contains(&device) =>
-        {
-            CliError::Invalid(format!(
-                "this pairing can no longer be finished; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
-            ))
-        }
-        error => failed(session, error),
+    let lapsed = |session: &mut Session<Wire<'_>>, store: &VaultStore, error| {
+        let active = store.active_devices().contains(&device);
+        let why = match &error {
+            SessionError::Sync(SyncError::Expired) if active => "the pairing request expired",
+            SessionError::Sync(SyncError::Vault(VaultError::NotFound)) if active => {
+                "this pairing can no longer be finished"
+            }
+            _ => return failed(session, error),
+        };
+        let removal = if device == store.device_id() {
+            String::new()
+        } else {
+            format!(
+                ", and if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
+            )
+        };
+        CliError::Invalid(format!("{why}; check `obsidian device list`{removal}"))
     };
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
     let mut approval = PairingApproval::start(

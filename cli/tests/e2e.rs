@@ -6906,6 +6906,21 @@ fn interrupted_approval(server: &Server) {
     );
 }
 
+fn made_up(pairing: &Pairing, device: &str, expired: bool) -> String {
+    let qr = obsidian_sync::PairingQr::from_request(&pairing.request).unwrap();
+    let device = data_encoding::HEXLOWER.decode(device.as_bytes()).unwrap();
+    let made_up = obsidian_sync::PairingQr::new(
+        device.try_into().unwrap(),
+        (*qr.read_secret()).into(),
+        qr.dek_pub().clone(),
+        qr.dsk_pub(),
+        qr.server().to_owned(),
+        if expired { 1 } else { qr.expiry() },
+        qr.commit(),
+    );
+    made_up.unwrap().to_request().unwrap().to_string()
+}
+
 fn revoke_interrupted_approval(server: &Server) {
     let a = Home::new();
     let kit = a.init();
@@ -6930,17 +6945,32 @@ fn revoke_interrupted_approval(server: &Server) {
     assert!(left["revoked"].is_null());
     let id = left["device"].as_str().unwrap();
     a.with_password(&["vault", "create", "Between"], "");
-    let again = a.run(
-        &["--password-stdin", "device", "approve", &pairing.request],
-        &format!("{PASSWORD}\n"),
+    let refused = |request: &str, why: &str| {
+        let again = a.run(
+            &["--password-stdin", "device", "approve", request],
+            &format!("{PASSWORD}\n"),
+        );
+        assert!(!again.status.success());
+        let again = shown(&again);
+        let hint = format!("{why}; check `obsidian device list`");
+        let (_, rest) = again.split_once(&hint).expect(&again);
+        rest.trim().to_owned()
+    };
+    let removal = format!(
+        ", and if device {id} never finished signing in, remove it with `obsidian device revoke {id}`"
     );
-    assert!(!again.status.success());
-    let again = shown(&again);
-    assert!(
-        again.contains("can no longer be finished")
-            && again.contains(&format!("obsidian device revoke {id}")),
-        "{again}"
+    let (moved_on, expired) = (
+        "this pairing can no longer be finished",
+        "the pairing request expired",
     );
+    let listed = devices(&a);
+    let own = listed.iter().find(|device| device["this_device"] == true);
+    let own = own.unwrap()["device"].as_str().unwrap();
+    assert_eq!(refused(&pairing.request, moved_on), removal);
+    assert_eq!(refused(&made_up(&pairing, id, true), expired), removal);
+    assert_eq!(refused(&made_up(&pairing, own, false), moved_on), "");
+    assert_eq!(refused(&made_up(&pairing, own, true), expired), "");
+    assert_eq!(devices(&a), listed);
     revoke(&a, id, kit["recovery_key"].as_str().unwrap());
     a.with_password(&["sync"], "");
     let revoked = devices(&a)

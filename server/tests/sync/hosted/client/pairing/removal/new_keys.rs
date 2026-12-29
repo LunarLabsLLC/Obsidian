@@ -75,14 +75,51 @@ fn an_unfinished_approval_is_named_after_the_account_moved_on() {
                     .create_vault("Between".to_owned(), Some(wire))
                     .unwrap();
             }
+            assert_eq!(
+                place.confirm(&scan, &code),
+                Err(ObsidianError::PairingIncomplete)
+            );
             let again = place.scan(&offer).unwrap();
             assert_eq!(
                 place.confirm(&again, &code),
-                Err(ObsidianError::PairingIncomplete)
+                Err(ObsidianError::PairingUnconfirmed)
             );
             let device = scan.device_id();
             assert!(place.is_active(&device));
-            assert_eq!(again.cancel(), Ok(Some(device)));
+            assert_eq!(again.cancel(), Ok(None));
+            assert_eq!(scan.cancel(), Ok(Some(device)));
         }
+    });
+}
+
+#[test]
+fn a_working_device_is_not_named_when_its_old_code_is_scanned_again() {
+    everywhere(|place| {
+        let (offer, scan, code) = place.matched();
+        place.confirm(&scan, &code).unwrap();
+        let wire = || place.wire.clone();
+        assert!(
+            offer
+                .approved_account(password(), wire())
+                .unwrap()
+                .is_some()
+        );
+        let second = place.accept(&offer).unwrap();
+        assert_eq!(place.scan(&offer).unwrap().cancel(), Ok(None));
+        let store = &place.phone.store;
+        store
+            .create_vault("After".to_owned(), Some(wire()))
+            .unwrap();
+        let before = place.active();
+        let again = place.scan(&offer).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                place.confirm(&again, &code),
+                Err(ObsidianError::PairingUnconfirmed)
+            );
+        }
+        assert_eq!(again.cancel(), Ok(None));
+        assert_eq!(place.active(), before);
+        second.store.sync_now(wire()).unwrap();
     });
 }
