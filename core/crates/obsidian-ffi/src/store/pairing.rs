@@ -254,6 +254,9 @@ impl ObsidianStore {
             });
             if let Err(error) = approved {
                 return Err(match error {
+                    ObsidianError::NotFound if !scan.needs_code => {
+                        ObsidianError::PairingUnconfirmed
+                    }
                     ObsidianError::SyncTransport | ObsidianError::NotFound if approval.added() => {
                         ObsidianError::PairingIncomplete
                     }
