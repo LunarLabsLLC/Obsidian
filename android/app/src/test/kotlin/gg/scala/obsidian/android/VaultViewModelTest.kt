@@ -2457,6 +2457,31 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aSavedLoginCountsAsUnchangedAfterAFailedDetailReadUntilItIsTypedInAgain() = runTest(dispatcher) {
+        for (existing in listOf(true, false)) {
+            val vault = FakeVault(created = true)
+            val model = unlocked(vault)
+            if (existing) {
+                addLogin(model, "first")
+                model.editDetail()
+            } else {
+                model.newLogin()
+            }
+            model.draft { it.copy(title = "Written") }
+            assertTrue(model.ui.value.draftDirty)
+            vault.itemFailure = ObsidianException.NotAllowed()
+            model.saveDraft()
+            advanceUntilIdle()
+            assertEquals("Written", vault.items(null).single().title)
+            assertEquals(Route.EDIT, model.ui.value.route)
+            assertFalse(model.ui.value.draftDirty, "existing: $existing")
+
+            model.draft { it.copy(title = "Typed later") }
+            assertTrue(model.ui.value.draftDirty)
+        }
+    }
+
+    @Test
     fun leavingAnEditorAfterAFailedDetailReadNeverEditsOldValues() = runTest(dispatcher) {
         for (existing in listOf(true, false)) for (readable in listOf(true, false)) {
             val name = "existing: $existing, readable: $readable"
