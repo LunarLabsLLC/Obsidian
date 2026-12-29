@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { api, type Detail, errorText, type FieldInput, type FieldView, SCORED_FIELDS, type VaultView } from '../api';
 import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
 import { announce, openMenu, openPopover } from '../kit/overlay';
@@ -114,13 +114,15 @@ export function ItemForm({
   vaults,
   onSaved,
   onCancel,
-  onDirty
+  onDirty,
+  onSaving
 }: {
   mode: FormMode;
   vaults: VaultView[];
   onSaved: (handle: number) => void;
   onCancel: () => void;
   onDirty: (dirty: boolean) => void;
+  onSaving: (saving: boolean) => void;
 }) {
   const detail = mode.kind === 'edit' ? mode.detail : null;
   const kind = detail ? detail.kind : mode.kind === 'new' ? mode.type : 'login';
@@ -156,6 +158,7 @@ export function ItemForm({
   const [score, setScore] = useState(0);
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
+  const focusedRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const addField = useRef<HTMLButtonElement>(null);
   const reorderHelp = useId();
@@ -167,6 +170,10 @@ export function ItemForm({
   useEffect(() => {
     titleRef.current?.focus();
   }, []);
+
+  useLayoutEffect(() => {
+    if (!busy && document.activeElement?.contains(titleRef.current)) focusedRef.current?.focus({ preventScroll: true });
+  }, [busy]);
 
   const scored = JSON.stringify({
     title,
@@ -250,6 +257,8 @@ export function ItemForm({
         : CUSTOM_KINDS.some(([id]) => id === field.kind);
       if (!shown) fields.push({ name: field.name, kind: field.kind, value: null, origin: field.id });
     }
+    focusedRef.current = document.activeElement as HTMLElement;
+    onSaving(true);
     setBusy(true);
     setFailure('');
     try {
@@ -268,6 +277,7 @@ export function ItemForm({
       setFailure(errorText(error));
     } finally {
       setBusy(false);
+      onSaving(false);
     }
   };
 
@@ -403,35 +413,34 @@ export function ItemForm({
           )}
         </div>
         <div className="cluster">
-          {target && (
-            <button
-              type="button"
-              className="btn"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              aria-label={`Vault: ${target.name}`}
-              onClick={event =>
-                openMenu(
-                  event.currentTarget,
-                  vaults.map(entry => ({
-                    label: entry.name,
-                    tile: <VaultTile vault={entry} />,
-                    checked: entry.id === vault,
-                    onSelect: () => {
-                      setVault(entry.id);
-                      onDirty(true);
-                    }
-                  })),
-                  { label: 'Save in vault', align: 'end' }
-                )
-              }
-            >
-              <VaultTile vault={target} />
-              <span className="truncate">{target.name}</span>
-              <Icon name="chevron.down" size={14} />
-            </button>
-          )}
-          <button type="button" className="btn" onClick={onCancel}>
+          <button
+            type="button"
+            className="btn"
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label={target ? `Vault: ${target.name}` : 'Save in vault'}
+            inert={busy}
+            onClick={event =>
+              openMenu(
+                event.currentTarget,
+                vaults.map(entry => ({
+                  label: entry.name,
+                  tile: <VaultTile vault={entry} />,
+                  checked: entry.id === vault,
+                  onSelect: () => {
+                    setVault(entry.id);
+                    onDirty(true);
+                  }
+                })),
+                { label: 'Save in vault', align: 'end' }
+              )
+            }
+          >
+            {target && <VaultTile vault={target} />}
+            <span className="truncate">{target?.name ?? 'Vault'}</span>
+            <Icon name="chevron.down" size={14} />
+          </button>
+          <button type="button" className="btn" onClick={onCancel} inert={busy}>
             Cancel
           </button>
           <button type="button" className="btn btn--primary" onClick={() => save()} disabled={busy} aria-busy={busy}>
@@ -439,7 +448,7 @@ export function ItemForm({
           </button>
         </div>
       </header>
-      <div className="detail__scroll">
+      <div className="detail__scroll" inert={busy}>
         <div className="detail__col">
           <form className="form" noValidate onSubmit={save}>
             {failure && <FieldError>{failure}</FieldError>}

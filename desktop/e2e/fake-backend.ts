@@ -47,6 +47,8 @@ export interface FakeOptions {
   importPreview?: unknown;
   stuckSignOuts?: number;
   holdDiscard?: boolean;
+  holdSave?: boolean;
+  holdTrash?: boolean;
   exportFails?: boolean;
   backupResults?: ({ saved: string | null } | { error: ErrorCode })[];
   holdBackup?: boolean;
@@ -879,7 +881,11 @@ export function installFakeBackend(options: FakeOptions) {
       const length = String(args.password ?? '').length;
       return { score: length >= 16 ? 4 : 1, tooShort: length < 12, meetsPolicy: length >= 16 };
     },
-    save_item: args => {
+    save_item: async args => {
+      if (options.holdSave) {
+        const proceed = await new Promise<boolean>(resolve => Object.assign(window, { __finishSave: resolve }));
+        if (!proceed) return fail('failed', 'Obsidian could not finish that. Try again.');
+      }
       const input = args.item as {
         handle: number | null;
         vault: string;
@@ -888,6 +894,9 @@ export function installFakeBackend(options: FakeOptions) {
         fields: { name: string; kind: string; value: string | null; origin?: string; added?: boolean }[];
         opened?: { title: string; fields: { id: string; name: string }[] } | null;
       };
+      if (!vaults.some(vault => vault.id === input.vault)) {
+        return fail('failed', 'Obsidian could not finish that. Try again.');
+      }
       const previous = input.handle === null ? undefined : find(input.handle);
       const fields = input.fields
         .map(field => ({
@@ -929,7 +938,8 @@ export function installFakeBackend(options: FakeOptions) {
       if (item) item.favourite = Boolean(args.favourite);
       return null;
     },
-    trash_items: args => {
+    trash_items: async args => {
+      if (options.holdTrash) await new Promise(resolve => Object.assign(window, { __finishTrash: resolve }));
       for (const handle of args.handles as number[]) {
         const item = find(handle);
         if (item) item.trashed = true;
@@ -967,6 +977,11 @@ export function installFakeBackend(options: FakeOptions) {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
     __fakeCalls: calls,
     __fakeEmit: emit,
+    __fakeDropVault: (id: string) =>
+      vaults.splice(
+        vaults.findIndex(vault => vault.id === id),
+        1
+      ),
     print: () => calls.push({ cmd: 'window.print', args: {} })
   });
 }

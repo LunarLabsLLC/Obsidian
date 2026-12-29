@@ -522,6 +522,10 @@ impl Session {
         }
         let target = vault_id(&input.vault)?;
         self.with(|open| {
+            let chosen = open.store.vault(target).ok_or(VaultError::NotFound)?;
+            if chosen.kind() != VaultKind::Personal {
+                return Err(VaultError::OrganisationVault.into());
+            }
             let existing = input
                 .handle
                 .map(|handle| open.resolve(handle))
@@ -828,6 +832,62 @@ pub mod tests {
             .create_account(PASSWORD, None, None)
             .unwrap();
         scratch
+    }
+
+    #[test]
+    fn saving_in_a_deleted_vault_is_refused_in_plain_words() {
+        let scratch = unlocked("deleted-vault");
+        let session = &scratch.session;
+        let work = session.create_vault("Work", None).unwrap();
+        let mut input = ItemInput {
+            handle: None,
+            vault: work.clone(),
+            kind: "login".to_owned(),
+            title: "Router".to_owned(),
+            fields: vec![field("username", "text", Some("mara.demo@example.com"))],
+            opened: None,
+        };
+        session
+            .with(|open| Ok(open.store.delete_vault(super::vault_id(&work)?, false)?))
+            .unwrap();
+        assert_eq!(
+            session.save_item(&input),
+            Err(AppError::Failed(
+                "Obsidian could not finish that. Try again.".to_owned()
+            ))
+        );
+        input.vault = session.snapshot().unwrap().vaults[0].id.clone();
+        session.save_item(&input).unwrap();
+    }
+
+    #[test]
+    fn a_refused_move_keeps_a_renamed_hidden_field() {
+        let scratch = unlocked("refused-move");
+        let session = &scratch.session;
+        let home = session.snapshot().unwrap().vaults[0].id.clone();
+        let work = session.create_vault("Work", None).unwrap();
+        let mut input = ItemInput {
+            handle: None,
+            vault: home.clone(),
+            kind: "login".to_owned(),
+            title: "Garage".to_owned(),
+            fields: vec![field("PIN", "hidden", Some("4821"))],
+            opened: None,
+        };
+        let handle = session.save_item(&input).unwrap();
+        session
+            .with(|open| Ok(open.store.delete_vault(super::vault_id(&work)?, false)?))
+            .unwrap();
+        let mut renamed = field("Door code", "hidden", None);
+        renamed.origin = origin(session, handle, "PIN");
+        input.handle = Some(handle);
+        input.fields = vec![renamed];
+        input.vault = work;
+        assert!(session.save_item(&input).is_err());
+        assert_eq!(session.reveal(handle, "PIN").unwrap().as_str(), "4821");
+        input.vault = home;
+        let saved = session.save_item(&input).unwrap();
+        assert_eq!(session.reveal(saved, "Door code").unwrap().as_str(), "4821");
     }
 
     #[test]
