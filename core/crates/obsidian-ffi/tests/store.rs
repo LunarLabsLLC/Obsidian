@@ -2933,6 +2933,12 @@ impl obsidian_crypto::DeviceWrappingKey for RawKey {
     }
 }
 
+fn unreachable_transport() -> Arc<dyn obsidian_ffi::SyncTransport> {
+    Arc::new(SyncCallback(|_: obsidian_ffi::SyncRequest| {
+        panic!("a request was sent")
+    }))
+}
+
 fn paired_store(
     directory: &TempDir,
     relay: &Arc<Relay>,
@@ -3722,6 +3728,18 @@ fn a_linked_store_replaces_its_recovery_key_over_sync() {
         replace(&store, b"wrong horse battery"),
         Err(ObsidianError::WrongCredential)
     );
+    assert_eq!(
+        store
+            .replace_synced_recovery_key(
+                recovery_credential(&old_key),
+                None,
+                Some(b"wrong horse battery".to_vec().into()),
+                unreachable_transport(),
+                None,
+            )
+            .err(),
+        Some(ObsidianError::WrongCredential)
+    );
     assert_eq!(relay.registry().epoch(), 0);
     for (landed, fault) in [(1, Fault::Before), (2, Fault::After)] {
         relay.fail(fault, "/v1/epochs");
@@ -4080,6 +4098,15 @@ fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
         Some(ObsidianError::RotationRequired)
     );
     assert!(store.unlock_methods().unwrap().device_key);
+    assert_eq!(
+        store.resume_rotation(
+            Some(wrapping(&key)),
+            Some(b"wrong horse battery".to_vec().into()),
+            None,
+            Some(unreachable_transport()),
+        ),
+        Err(ObsidianError::WrongCredential)
+    );
     store
         .resume_rotation(
             Some(wrapping(&key)),

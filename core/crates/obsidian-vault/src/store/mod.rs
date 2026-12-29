@@ -180,6 +180,29 @@ impl Unlock<'_> {
     }
 }
 
+pub struct ProvenCredential<'a> {
+    unlock: Unlock<'a>,
+    proof: Option<(Opened, CredentialState)>,
+}
+
+impl<'a> From<Unlock<'a>> for ProvenCredential<'a> {
+    fn from(unlock: Unlock<'a>) -> Self {
+        Self {
+            unlock,
+            proof: None,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+struct CredentialState {
+    slot: &'static str,
+    sealed: Option<Vec<u8>>,
+    carried: Option<Vec<u8>>,
+    user_key_id: Hash,
+    identity: Option<(DeviceId, VerifyingKey)>,
+}
+
 #[derive(Clone, Copy)]
 pub struct AccountCredential<'a> {
     pub secret_key: &'a obsidian_account::SecretKey,
@@ -1094,6 +1117,52 @@ impl VaultStore {
         self.reauthenticated(unlock)
     }
 
+    pub fn prove<'a>(&mut self, unlock: Unlock<'a>) -> Result<ProvenCredential<'a>, VaultError> {
+        let opened = self.reauthenticated_current(&unlock)?;
+        let state = unlock
+            .carried_slot()
+            .map(|slot| self.credential_state(slot))
+            .transpose()?;
+        Ok(ProvenCredential {
+            unlock,
+            proof: state.map(|state| (opened, state)),
+        })
+    }
+
+    fn credential_state(&self, slot: &'static str) -> Result<CredentialState, VaultError> {
+        Ok(CredentialState {
+            slot,
+            sealed: db::slot(&self.connection, slot)?,
+            carried: db::slot(&self.connection, CARRIED_EPOCH_SLOT)?,
+            user_key_id: self.user_key.user_key_id(),
+            identity: self.identity,
+        })
+    }
+
+    fn still_proven(
+        &self,
+        proof: Option<(Opened, CredentialState)>,
+    ) -> Result<Option<Opened>, VaultError> {
+        Ok(match proof {
+            Some((opened, state)) if self.credential_state(state.slot)? == state => Some(opened),
+            _ => None,
+        })
+    }
+
+    fn proven(&self, credential: ProvenCredential<'_>) -> Result<Opened, VaultError> {
+        match self.still_proven(credential.proof)? {
+            Some(opened) => Ok(opened),
+            None => self.reauthenticated(&credential.unlock),
+        }
+    }
+
+    fn proven_current(&mut self, credential: ProvenCredential<'_>) -> Result<Opened, VaultError> {
+        match self.still_proven(credential.proof)? {
+            Some(opened) => Ok(opened),
+            None => self.reauthenticated_current(&credential.unlock),
+        }
+    }
+
     pub fn check_current(&self) -> Result<(), VaultError> {
         let tx = rusqlite::Transaction::new_unchecked(
             &self.connection,
@@ -1291,19 +1360,44 @@ impl VaultStore {
         device_key: &dyn DeviceWrappingKey,
         credential: Option<Unlock<'_>>,
     ) -> Result<(), VaultError> {
+        self.set_proven_device_key(device_key, credential.map(ProvenCredential::from))
+    }
+
+    pub fn prove_enrolment<'a>(
+        &mut self,
+        credential: Option<Unlock<'a>>,
+    ) -> Result<Option<ProvenCredential<'a>>, VaultError> {
+        match credential {
+            Some(credential) => self.prove(credential).map(Some),
+            None => self.check_enrolment_allowance().map(|()| None),
+        }
+    }
+
+    fn check_enrolment_allowance(&self) -> Result<(), VaultError> {
+        if !self.needs_device_enrolment()
+            || self.enrolment_until.is_none_or(|(until, wall)| {
+                self.time.monotonic() >= until || self.unix_now() >= wall
+            })
+        {
+            return Err(VaultError::CredentialRequired);
+        }
+        Ok(())
+    }
+
+    pub fn set_proven_device_key(
+        &mut self,
+        device_key: &dyn DeviceWrappingKey,
+        credential: Option<ProvenCredential<'_>>,
+    ) -> Result<(), VaultError> {
         let enrolled = !self.needs_device_enrolment();
         let allowance = self.enrolment_until;
-        let via = Unlock::enrolment_via(credential.as_ref());
+        let via = Unlock::enrolment_via(credential.as_ref().map(|proven| &proven.unlock));
         let opened = match credential {
-            Some(credential) => Some(self.reauthenticated_current(&credential)?),
-            None if enrolled
-                || allowance.is_none_or(|(until, wall)| {
-                    self.time.monotonic() >= until || self.unix_now() >= wall
-                }) =>
-            {
-                return Err(VaultError::CredentialRequired);
+            Some(credential) => Some(self.proven_current(credential)?),
+            None => {
+                self.check_enrolment_allowance()?;
+                None
             }
-            None => None,
         };
         let seals = Seals {
             device: Some(device_key),

@@ -22,6 +22,7 @@ use crate::{
 use crate::account_keys::NextCredential;
 use crate::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use crate::cbor::encode;
+use crate::pairing_session::pairing_credential_error;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
     PendingServiceWrites, SettledServiceWrites, list_writes, settle_writes,
@@ -765,8 +766,11 @@ impl<T: Transport> Session<T> {
         credential: AccountCredential<'_>,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), SessionError> {
+        let proven = store
+            .prove(Unlock::Account(credential))
+            .map_err(pairing_credential_error)?;
         self.rotate_identity_then(client, store, Via::PasswordCredential, |store| {
-            store.complete_identity_rotation(Unlock::Account(credential), device_key)
+            store.complete_identity_rotation(proven, device_key)
         })
     }
 

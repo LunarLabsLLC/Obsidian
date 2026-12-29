@@ -116,6 +116,7 @@ impl PairingApproval {
                 .map_err(pairing_credential_error)?;
             return Ok(());
         }
+        let credential = store.prove(credential).map_err(pairing_credential_error)?;
         session.pull(client, store)?;
         let mailbox = if store.active_devices().contains(&self.device) {
             self.added = true;
