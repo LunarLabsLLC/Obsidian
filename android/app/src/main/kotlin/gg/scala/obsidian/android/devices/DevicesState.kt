@@ -61,4 +61,6 @@ data class DevicesState(
         recoveryKey = recoveryKey,
         lastFour = lastFour,
     )
+
+    override fun toString() = "DevicesState"
 }

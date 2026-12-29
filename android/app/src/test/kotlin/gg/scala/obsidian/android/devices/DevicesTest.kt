@@ -269,6 +269,30 @@ class DevicesTest {
     }
 
     @Test
+    fun leavingTheBackupStopsItFromLeadingToTheDevices() = runTest(dispatcher) {
+        val vault = vault().apply {
+            pending = newKey
+            unfinished = laptop.deviceId
+        }
+        val model = unlocked(vault)
+        model.leaveDevices()
+        advanceUntilIdle()
+        model.openBackup()
+        advanceUntilIdle()
+        assertEquals(BackupStep.KEY_PENDING, model.ui.value.backup?.step)
+        model.showBackupKit()
+        model.leaveBackup()
+        advanceUntilIdle()
+        assertEquals(Route.SETTINGS to null, model.ui.value.run { route to devices })
+    }
+
+    @Test
+    fun aPrintedStateLeavesOutTheRecoveryKey() {
+        val printed = DevicesState(recoveryKey = "marker", lastFour = "marker").toString()
+        assertFalse(printed.contains("marker"))
+    }
+
+    @Test
     fun aDeviceThatIsNotFoundAgainIsReportedOnce() = runTest(dispatcher) {
         for (refusal in listOf(ObsidianException.NotFound(), ObsidianException.DeviceAlreadyRemoved())) {
             val vault = vault().apply {
