@@ -963,11 +963,12 @@ function renderDetail(): void {
   const fields = item.fields.filter((field) => field.concealed || field.type === "totp" || field.value);
   const kind = `${item.type.charAt(0).toUpperCase()}${item.type.slice(1)}`;
   const sameSite = Boolean(item.host && S.host && siteOf(item.host) === siteOf(S.host));
-  const ipAddressItem = Boolean(item.host && isIpAddress(item.host));
+  const named = [item.url ?? "", ...item.urls].map(parseSiteUrl).find((site) => site && !isIpAddress(site.host));
+  const address = named && { host: named.host, port: named.port || null };
   const exact =
-    item.host && ipAddressItem
+    item.host && !address
       ? h("p", { class: "c-secondary t-label", id: "exact-desc" }, parts(ipAddressLine({ host: item.host, port: item.port })))
-      : item.host
+      : address
         ? h(
             "div",
             { class: "popup__option" },
@@ -993,14 +994,10 @@ function renderDetail(): void {
                 S.port = response.port;
                 renderDetail();
                 document.getElementById("exact")?.focus();
-                announce(
-                  on
-                    ? `Fills on ${addressLabel({ host: item.host ?? "", port: item.port })} only`
-                    : `Fills on any address at ${siteOf(item.host ?? "")}`,
-                );
+                announce(on ? `Fills on ${addressLabel(address)} only` : `Fills on any address at ${siteOf(address.host)}`);
               },
             }),
-            h("p", { class: "c-secondary", id: "exact-desc" }, parts(reach({ host: item.host, port: item.port }, item.exact))),
+            h("p", { class: "c-secondary", id: "exact-desc" }, parts(reach(address, item.exact))),
           )
         : null;
   root.replaceChildren(

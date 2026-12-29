@@ -20,7 +20,13 @@ const browsers = (process.env.BROWSERS ?? "chromium,firefox").split(",") as ("ch
 const dist = join(import.meta.dir, "../../dist");
 const server = serve();
 const at = (host: string) => `http://${host}:${server.port}/login`;
-const WEBSITES = [`http://mail.example:${server.port}/`, "not a website", at("bank.example"), "https://sso.example/"];
+const WEBSITES = [
+  "http://192.0.2.1:8080/",
+  `http://mail.example:${server.port}/`,
+  "not a website",
+  at("bank.example"),
+  "https://sso.example/",
+];
 const CHANGED = "e2e-Websites-changed-1!";
 
 afterAll(() => {
@@ -187,7 +193,7 @@ for (const name of browsers) {
     test("a new password on the second website updates this login and keeps its websites", async () => {
       const before = await details();
       const websites = await shownWebsites(before);
-      expect(websites).toEqual([WEBSITES[0], "not a website", WEBSITES[2], "sso.example"]);
+      expect(websites).toEqual([WEBSITES[0], WEBSITES[1], "not a website", WEBSITES[3], "sso.example"]);
       await before.close();
       const page = await driver.open(at("bank.example"));
       await page.typeInto("#u", BANK.username);
