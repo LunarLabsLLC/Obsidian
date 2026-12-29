@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api, errorCode, errorText, groupAccountId } from '../api';
-import { openDialog } from '../kit/overlay';
+import { openDialog, watchClosing } from '../kit/overlay';
 import { Icon, Spinner } from '../kit/visual';
 
 export function unsyncedLine(pending: number | null) {
@@ -98,6 +98,7 @@ export async function confirmSignOut(
   onLocked?: () => void,
   onPending?: (pending: boolean) => void
 ) {
+  const closed = watchClosing();
   const pending = await api.unsyncedChanges().catch(() => null);
   const unsynced = unsyncedLine(pending);
   const account = await api
@@ -134,5 +135,5 @@ export async function confirmSignOut(
       }
     });
   };
-  show();
+  if (!closed()) show();
 }
