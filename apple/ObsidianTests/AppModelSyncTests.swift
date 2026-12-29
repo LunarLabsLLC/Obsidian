@@ -423,6 +423,23 @@ final class AppModelSyncTests: XCTestCase {
         }
     }
 
+    func testASyncUpdatesTheOpenLoginAndLeavesAShownPasswordShown() async throws {
+        let vault = linkedVault()
+        vault.seed(["Stored"])
+        let model = await opened(vault)
+        let item = try XCTUnwrap(model.items.first)
+        await model.open(item)
+        await model.toggleReveal(field: "password", of: item)
+        var change = try XCTUnwrap(vault.savedLogin(item.itemId))
+        change.title = "Changed elsewhere"
+        try vault.saveLogin(change)
+
+        await model.syncNow()
+
+        XCTAssertEqual(model.detail?.summary.title, "Changed elsewhere")
+        XCTAssertNotNil(model.revealed["password"])
+    }
+
     func testClosingTheEditorDropsAQueuedSave() async throws {
         let vault = linkedVault()
         let model = await opened(vault)

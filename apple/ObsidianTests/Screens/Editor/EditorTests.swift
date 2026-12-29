@@ -282,6 +282,29 @@ final class EditorTests: XCTestCase {
         }
     }
 
+    func testADraftThatReplacesAnotherDuringItsWriteStaysItsOwn() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        let written = try XCTUnwrap(model.selected)
+        var replacement = LoginDraft(vaultId: written.vaultId, itemId: nil)
+        replacement.title = "Another login"
+        model.editing?.title = "Written"
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing = replacement }
+            }
+        }
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertEqual(fake.savedLogin(itemId)?.title, "Written")
+        XCTAssertEqual(model.editing, replacement)
+        XCTAssertFalse(model.draftChanged)
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertEqual(fake.savedLogin(itemId)?.title, "Written")
+        XCTAssertTrue(model.items.contains { $0.title == "Another login" && $0.itemId != itemId })
+    }
+
     func testARefusedSaveIsReportedEvenWhileTyping() async throws {
         let fake = FakeVault(created: true)
         let (model, itemId) = try await editing(fake)

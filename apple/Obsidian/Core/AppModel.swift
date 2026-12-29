@@ -189,6 +189,7 @@ final class AppModel: ObservableObject {
     private var itemsRequest = 0
     private var flagsWork: Task<Void, Never>?
     private var detailRequest = 0
+    private var detailRead = 0
     private var revealRequest = 0
     private var rowCopyRequest = 0
     private var pendingWork = 0
@@ -642,6 +643,8 @@ final class AppModel: ObservableObject {
         } whileCurrent: {
             self.itemsRequest == request && !Task.isCancelled
         }
+        guard itemsRequest == request, !Task.isCancelled, let selected else { return }
+        await loadDetail(of: selected)
     }
 
     private func refreshFlags() {
@@ -672,14 +675,26 @@ final class AppModel: ObservableObject {
     }
 
     private func loadDetail(of item: ItemSummary) async {
+        detailRead += 1
+        let read = detailRead
         let request = detailRequest
-        await work(generation) { [session] in
-            try session.item(vaultId: item.vaultId, itemId: item.itemId)
-        } then: { [weak self] detail in
-            guard detail.summary.matchesDestination(of: item) else { return }
-            self?.detail = detail
+        let reveal = revealRequest
+        let shown = Array(revealed.keys)
+        await work(generation, tracksBusy: detail == nil) { [session] in
+            let detail = try session.item(vaultId: item.vaultId, itemId: item.itemId)
+            let values = shown.map { field in
+                (field, try? session.value(vaultId: item.vaultId, itemId: item.itemId, field: field))
+            }
+            return (detail: detail, values: values)
+        } then: { [weak self] result in
+            guard let self, result.detail.summary.matchesDestination(of: item) else { return }
+            if detail != result.detail { detail = result.detail }
+            guard revealRequest == reveal else { return }
+            for (field, value) in result.values where revealed[field] != nil && revealed[field] != value {
+                revealed[field] = value
+            }
         } whileCurrent: {
-            self.detailRequest == request
+            self.detailRequest == request && self.detailRead == read
         }
     }
 
@@ -829,6 +844,9 @@ final class AppModel: ObservableObject {
 
     private func write(_ draft: LoginDraft, era: Int, selection: Int) async -> Bool {
         let revision = editorRevision
+        let opened = draft.itemId == nil ? nil : savedDraft.map {
+            OpenedLogin(title: $0.title, username: $0.username, website: $0.url, note: $0.note)
+        }
         var written = false
         await work(era, finishWhenStale: true) { [session] in
             let input = LoginInput(
@@ -838,7 +856,8 @@ final class AppModel: ObservableObject {
                 username: draft.username,
                 password: draft.password.isEmpty && !draft.removesPassword ? nil : Data(draft.password.utf8),
                 website: draft.url,
-                note: draft.note
+                note: draft.note,
+                opened: opened
             )
             return try session.saveLogin(input)
         } then: { [weak self] itemId in
@@ -857,9 +876,6 @@ final class AppModel: ObservableObject {
                 && detail?.summary.itemId == itemId
             if outdated { detail = nil }
             await refresh()
-            if outdated, era == generation, selection == detailRequest, let selected {
-                await loadDetail(of: selected)
-            }
             guard closesEditor, era == generation, closedRevision == editorRevision else { return }
             if draft.itemId != nil, selection == detailRequest,
                let saved = items.first(where: { $0.vaultId == draft.vaultId && $0.itemId == itemId }) {
