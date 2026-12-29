@@ -626,7 +626,7 @@ export function Vault({
       try {
         await api.trash(handles);
         setChecked(new Set());
-        setView({ kind: 'item' });
+        setView(current => (current.kind === 'bulk' ? { kind: 'item' } : current));
         announce(`${handles.length === 1 ? 'Item' : plural(handles.length, 'item')} moved to trash`);
         await changed();
       } catch (error) {

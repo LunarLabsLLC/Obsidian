@@ -1,5 +1,5 @@
 import { expect, type Page, test } from '@playwright/test';
-import { FAKE_KIT, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
+import { FAKE_KIT, type FakeOptions, installFakeBackend, MASTER_PASSWORD } from './fake-backend';
 
 const SECRET = 'Tidal-Gravel-Orbit-52';
 
@@ -189,12 +189,13 @@ test('custom fields move with the keyboard and menu and reopen in saved order', 
   await expect(labels.last()).toHaveValue('branch');
 });
 
-const holdForm = async (page: Page) => {
+const holdForm = async (page: Page, options: Partial<FakeOptions> = {}) => {
   await page.addInitScript(installFakeBackend, {
     password: MASTER_PASSWORD,
     ...FAKE_KIT,
     unlocked: true,
     holdSave: true,
+    ...options,
     items: ['Example Bank', 'Example Mail', 'Example Shop'].map(title => ({
       kind: 'login',
       title,
@@ -293,10 +294,30 @@ for (const [name, leave] of Object.entries(leaving)) {
   });
 }
 
+test('a slow move to trash closes the discarded form and keeps one opened after it', async ({ page }) => {
+  const { username } = await holdForm(page, { holdTrash: true });
+  await leaving['Move to trash'](page);
+  await page
+    .getByRole('dialog', { name: 'Discard this item?' })
+    .getByRole('button', { name: 'Discard', exact: true })
+    .click();
+  await expect(username).toHaveCount(0);
+  await page.getByRole('button', { name: 'New item' }).first().click();
+  await page.getByRole('option', { name: 'Login' }).click();
+  const title = page.getByRole('textbox', { name: 'Title' });
+  await title.fill('Router');
+  await expect(page.locator('.row')).toHaveCount(3);
+  await page.evaluate(() => (window as unknown as { __finishTrash: () => void }).__finishTrash());
+  await expect(page.locator('.row')).toHaveCount(2);
+  await expect(page.getByRole('status').filter({ hasText: 'Item moved to trash' })).toBeAttached();
+  await expect(title).toHaveValue('Router');
+});
+
 test('the lock shortcut works while a form saves', async ({ page }) => {
   const { save } = await holdForm(page);
   await save.click();
   await expect(save).toHaveAttribute('aria-busy', 'true');
+  await expect(page.getByRole('region', { name: 'Item details' })).toBeFocused();
   await page.keyboard.press('Control+Shift+L');
   await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
 });
@@ -338,5 +359,5 @@ test('importing into an empty vault waits for a save and asks before dropping ty
     .getByRole('button', { name: 'Discard', exact: true })
     .click();
   await expect(page.getByRole('region', { name: 'Import' })).toBeVisible();
-  await expect(title).toHaveCount(0);
+  await expect(save).toHaveCount(0);
 });
