@@ -61,6 +61,7 @@ import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -211,6 +212,24 @@ class CompactNavigationTest {
             compose.onNodeWithText(menu).assertDoesNotExist()
             compose.onNodeWithText(choice).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun aLongNoticeAboveTheListIsNotCutOffWithLargeText() {
+        val notice = "Device unlock was turned off. ".repeat(6)
+        val state = VaultUiState(route = Route.LIST, items = many, deviceUnlockOff = notice)
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 640.dp))) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    ObsidianTheme { ObsidianApp(state, inertActions(), ZoneOffset.UTC) }
+                }
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(notice).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        assertFalse(text.isLineEllipsized(text.lineCount - 1))
+        compose.onNodeWithContentDescription("Filter").performScrollTo().assertIsDisplayed()
     }
 
     @Test

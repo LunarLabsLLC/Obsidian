@@ -131,7 +131,8 @@ fun VaultListScreen(
     val selectedItem = if (state.draft != null) state.draft.itemId else state.detail?.summary?.itemId
     val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
     BoxWithConstraints(Modifier.weight(1f)) {
-        val short = maxHeight < SHORT_LIST * LocalDensity.current.fontScale
+        val needed = if (state.deviceUnlockOff == null) SHORT_LIST else SHORT_LIST * 2
+        val short = maxHeight < needed * LocalDensity.current.fontScale
         DisposableEffect(short, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
             if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
                 listState.requestScrollToItem(0)
