@@ -619,13 +619,15 @@ final class AppModel: ObservableObject {
         await work(generation, tracksBusy: !loaded) { [session] in
             let vaults = try session.vaults()
             let accountName = try session.accountName()
+            let scope = vaults.contains { $0.id == vaultId } ? vaultId : nil
             let matches = try session.items(query: query)
-            let items = vaultId.map { id in matches.filter { $0.vaultId == id } } ?? matches
-            return (vaults: vaults, accountName: accountName, items: items)
+            let items = scope.map { id in matches.filter { $0.vaultId == id } } ?? matches
+            return (vaults: vaults, accountName: accountName, scope: scope, items: items)
         } then: { [weak self] result in
             guard let self else { return }
             if vaults != result.vaults { vaults = result.vaults }
             if accountName != result.accountName { accountName = result.accountName }
+            if selectedVaultId != result.scope { selectedVaultId = result.scope }
             items = result.items
             loaded = true
             if let selected, !items.contains(where: { $0.matchesDestination(of: selected) }) {
@@ -867,6 +869,7 @@ final class AppModel: ObservableObject {
         defer {
             if era == generation { savingName = false }
         }
+        guard await waitForSyncToDrain(era) else { return }
         await work(era) { [session] () throws -> Void in
             switch draft.subject {
             case .vault(let id):
@@ -880,12 +883,13 @@ final class AppModel: ObservableObject {
             guard era == generation else { return }
             naming = nil
         } failed: { [weak self] error in
-            if case ObsidianError.NameTooLong = error {
-                self?.naming?.refusal = .tooLong
-            } else {
-                self?.naming?.refusal = .notSaved
+            switch (error, draft.subject) {
+            case (ObsidianError.NameTooLong, _): self?.naming?.refusal = .tooLong
+            case (ObsidianError.NotFound, .vault): self?.naming?.refusal = .deleted
+            default: self?.naming?.refusal = .notSaved
             }
         }
+        if naming?.refusal == .deleted { await refresh() }
     }
 
     func enrolBiometrics(password: String) async {

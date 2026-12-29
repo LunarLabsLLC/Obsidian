@@ -43,6 +43,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var savedName: String?
     var nameFailure: ObsidianError?
     private(set) var nameEdits: [NameEdit] = []
+    private(set) var nameAttempts = 0
 
     struct NameEdit: Equatable {
         var vaultId: String?
@@ -198,9 +199,11 @@ final class FakeVault: Vault, @unchecked Sendable {
     }
 
     private func record(_ edit: NameEdit) throws {
+        nameAttempts += 1
         try checkSyncAccess()
         interrupted()
         if let nameFailure { throw nameFailure }
+        if let id = edit.vaultId, !catalog.contains(where: { $0.id == id }) { throw ObsidianError.NotFound }
         nameEdits.append(edit)
     }
 
