@@ -533,9 +533,6 @@ impl Session {
             let previous = existing
                 .map(|(vault, id)| open.store.item(vault, id).map(|record| record.item()))
                 .transpose()?;
-            if existing.is_some_and(|(vault, _)| vault != target) {
-                open.store.vault(target).ok_or(VaultError::NotFound)?;
-            }
             let opened = input.opened.as_ref().map(|opened| opened.title.as_str());
             let title = match previous {
                 Some(current) => edited(title, opened).unwrap_or(current.title()),
@@ -578,9 +575,14 @@ impl Session {
                     .iter()
                     .all(|fields| fields.iter().filter(|field| field.name == name).count() <= 1)
             };
+            let mut ids: Vec<&str> = current.iter().map(|field| field.id.as_str()).collect();
             let unchanged: Vec<Option<Field>> = shown
                 .iter()
-                .map(|origin| take(&mut stored, |field| open.handles.field(field) == origin.id))
+                .map(|origin| {
+                    let index = ids.iter().position(|id| *id == origin.id)?;
+                    ids.remove(index);
+                    Some(stored.remove(index))
+                })
                 .collect();
             let mut origins: Vec<Origin> = shown
                 .iter()
@@ -606,12 +608,7 @@ impl Session {
             for (wanted, claimed) in input.fields.iter().zip(claimed) {
                 let (field, certain) = match claimed {
                     Some(origin) => (origin.field, origin.certain),
-                    None if wanted.added => {
-                        let removed = take(&mut origins, |origin| {
-                            origin.certain && origin.opened.name == wanted.name
-                        });
-                        (removed.and_then(|origin| origin.field), true)
-                    }
+                    None if wanted.added => (None, true),
                     None => (
                         take(&mut stored, |field| field.name() == wanted.name),
                         single(&wanted.name),
@@ -922,6 +919,11 @@ pub mod tests {
             session.reveal(handle, "password").err(),
             Some(AppError::Locked)
         );
+        session.unlock(PASSWORD, None).unwrap();
+        session.snapshot().unwrap();
+        let reopened = session.detail(handle).unwrap();
+        assert_eq!(reopened.fields[0].name, detail.fields[0].name);
+        assert_ne!(reopened.fields[0].id, detail.fields[0].id);
     }
 
     #[test]
@@ -1559,11 +1561,7 @@ pub mod tests {
                         let value = field
                             .as_text()
                             .map_or_else(|| field.as_bool().unwrap().to_string(), str::to_owned);
-                        let section = field.section().map(|name| format!(" in {name}"));
-                        (
-                            field.name().to_owned(),
-                            value + &section.unwrap_or_default(),
-                        )
+                        (field.name().to_owned(), value)
                     })
                     .collect())
             })
@@ -1824,19 +1822,6 @@ pub mod tests {
     }
 
     #[test]
-    fn a_field_removed_and_added_again_keeps_its_section() {
-        let mut twins = Twins::new("section", &[]).elsewhere(|fields| {
-            let code = Field::text("code", FieldKind::Text, "one").unwrap();
-            fields.push(code.with_section("Branch").unwrap());
-        });
-        twins.opened = opened(&twins.scratch.session, twins.handle);
-        assert_eq!(
-            twins.save(|rows| rows.push(add("code", "text", "two"))),
-            ["code=two in Branch"]
-        );
-    }
-
-    #[test]
     fn a_stale_form_keeps_a_field_it_cannot_tell_apart() {
         let codes = |name: &str| {
             Twins::new(
@@ -1871,6 +1856,12 @@ pub mod tests {
                 .elsewhere(|fields| fields[0].set_text("changed").unwrap())
                 .save(|rows| rows[0].value = Some("typed".to_owned())),
             ["code=typed", "code=two", "code=changed"]
+        );
+        assert_eq!(
+            Twins::new("stale-single", &[("password", FieldKind::Hidden, "one")])
+                .elsewhere(|fields| fields[0].set_text("theirs").unwrap())
+                .save(|rows| rows[0].value = Some("mine".to_owned())),
+            ["password=mine"]
         );
         assert_eq!(
             codes("stale-order")

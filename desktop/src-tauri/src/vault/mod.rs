@@ -10,12 +10,12 @@ pub mod ssh_agent;
 pub mod ssh_approval;
 
 use std::collections::{BTreeSet, HashMap};
-use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
+use obsidian_crypto::{Purpose, SubKey, SymmetricKey};
 use obsidian_keystore::Location;
 use obsidian_model::{Field, Item};
 use obsidian_vault::{ItemId, VaultId, VaultStore};
@@ -34,14 +34,21 @@ pub struct Open {
 }
 
 impl Open {
-    pub fn new(store: VaultStore) -> Self {
-        Self {
+    pub fn new(store: VaultStore) -> AppResult<Self> {
+        let field_key = SymmetricKey::generate()
+            .map_err(|_| AppError::Failed("no randomness".to_owned()))?
+            .derive(Purpose::BreachCacheIdentity);
+        Ok(Self {
             store,
-            handles: Handles::default(),
+            handles: Handles {
+                ids: Vec::new(),
+                index: HashMap::new(),
+                field_key,
+            },
             restore: None,
             listed_recoveries: BTreeSet::new(),
             generation: 0,
-        }
+        })
     }
 
     pub fn handle(&mut self, vault: VaultId, item: ItemId) -> u32 {
@@ -65,11 +72,10 @@ impl Open {
     }
 }
 
-#[derive(Default)]
 pub struct Handles {
     ids: Vec<(VaultId, ItemId)>,
     index: HashMap<(VaultId, ItemId), u32>,
-    fields: RandomState,
+    field_key: SubKey,
 }
 
 impl Handles {
@@ -81,16 +87,28 @@ impl Handles {
     }
 
     pub fn field(&self, field: &Field) -> String {
-        let content = (
-            field.name(),
-            field.kind().name(),
-            field.as_text(),
-            field.as_bool(),
-            field.reference_id().map(|id| id.0),
-            field.attachment_id().map(|id| id.0),
-            field.section(),
-        );
-        format!("{:016x}", self.fields.hash_one(content))
+        let id = field
+            .reference_id()
+            .map(|id| id.0)
+            .or(field.attachment_id().map(|id| id.0));
+        let parts = [
+            field.name().as_bytes(),
+            field.kind().name().as_bytes(),
+            field.as_text().unwrap_or_default().as_bytes(),
+            field
+                .as_bool()
+                .map_or(&[], |flag| if flag { &[1] } else { &[0] }),
+            id.as_ref().map_or(&[], |id| id.as_slice()),
+            field.section().unwrap_or_default().as_bytes(),
+        ];
+        let length = parts.iter().map(|part| 8 + part.len()).sum();
+        let mut content = Zeroizing::new(Vec::with_capacity(length));
+        for part in parts {
+            content.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            content.extend_from_slice(part);
+        }
+        let tag = self.field_key.mac(&content).expect("a MAC key");
+        data_encoding::HEXLOWER.encode(&tag)
     }
 }
 
@@ -444,7 +462,10 @@ mod tests {
         let opening = session.opening();
         let store = VaultStore::unlock(&path, Unlock::Password(PASSWORD.as_bytes())).unwrap();
         assert!(!session.lock());
-        assert_eq!(opening.finish_open(Open::new(store)), Err(AppError::Locked));
+        assert_eq!(
+            opening.finish_open(Open::new(store).unwrap()),
+            Err(AppError::Locked)
+        );
         assert!(session.guard().is_none());
         assert!(!session.is_unlocked());
 
