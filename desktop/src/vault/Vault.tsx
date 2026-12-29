@@ -162,7 +162,7 @@ export function Vault({
       : 'Keep your recovery kit handy. You may need the key again to unlock.';
   const [notKept, setNotKept] = useState(status.protection === 'none');
   const dirty = useRef(false);
-  const restoring = useRef(false);
+  const working = useRef(false);
   const shareDialog = useRef<(() => void) | undefined>(undefined);
   const root = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -491,7 +491,7 @@ export function Vault({
   }, [active, snapshot, onLock]);
 
   const guard = (next: () => void) => {
-    if (restoring.current) return announce('Still working. Keep Obsidian open.');
+    if (working.current) return announce('Still working. Keep Obsidian open.');
     if (!dirty.current) return next();
     openDialog({
       title: 'Discard this item?',
@@ -1017,7 +1017,7 @@ export function Vault({
       return;
     } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
-      if (restoring.current) return;
+      if (working.current) return;
       if (page) setPage(null);
       if (layout === 'narrow' && view.kind !== 'form') setShowItem(false);
       requestAnimationFrame(() => {
@@ -1181,6 +1181,9 @@ export function Vault({
           vaults={vaults}
           onDirty={value => {
             dirty.current = value;
+          }}
+          onSaving={saving => {
+            working.current = saving;
           }}
           onCancel={() =>
             guard(() => {
@@ -1811,7 +1814,7 @@ export function Vault({
               page
               onLock={onLock}
               onApplying={applying => {
-                restoring.current = applying;
+                working.current = applying;
               }}
               onChanged={() => void changed()}
               onCancel={() => setPage(page.back)}

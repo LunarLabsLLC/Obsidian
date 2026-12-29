@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from 'react';
+import { type FormEvent, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { api, type Detail, errorText, type FieldInput, SCORED_FIELDS, type VaultView } from '../api';
 import { Field, FieldError, Generator, RevealInput } from '../kit/controls';
 import { announce, openMenu, openPopover } from '../kit/overlay';
@@ -105,13 +105,15 @@ export function ItemForm({
   vaults,
   onSaved,
   onCancel,
-  onDirty
+  onDirty,
+  onSaving
 }: {
   mode: FormMode;
   vaults: VaultView[];
   onSaved: (handle: number) => void;
   onCancel: () => void;
   onDirty: (dirty: boolean) => void;
+  onSaving: (saving: boolean) => void;
 }) {
   const detail = mode.kind === 'edit' ? mode.detail : null;
   const kind = detail ? detail.kind : mode.kind === 'new' ? mode.type : 'login';
@@ -147,6 +149,7 @@ export function ItemForm({
   const [score, setScore] = useState(0);
   const [failure, setFailure] = useState('');
   const [busy, setBusy] = useState(false);
+  const focusedRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const addField = useRef<HTMLButtonElement>(null);
   const reorderHelp = useId();
@@ -158,6 +161,10 @@ export function ItemForm({
   useEffect(() => {
     titleRef.current?.focus();
   }, []);
+
+  useLayoutEffect(() => {
+    if (!busy && document.activeElement === document.body) focusedRef.current?.focus({ preventScroll: true });
+  }, [busy]);
 
   const scored = JSON.stringify({
     title,
@@ -237,7 +244,10 @@ export function ItemForm({
       const dropped = !isTemplateField(kind, field.name) && CUSTOM_KINDS.some(([id]) => id === field.kind);
       if (!listed.has(field.name) && !dropped) fields.push({ name: field.name, kind: field.kind, value: null });
     }
+    focusedRef.current = document.activeElement as HTMLElement;
+    focusedRef.current.blur();
     setBusy(true);
+    onSaving(true);
     setFailure('');
     try {
       const handle = await api.saveItem({
@@ -255,6 +265,7 @@ export function ItemForm({
       setFailure(errorText(error));
     } finally {
       setBusy(false);
+      onSaving(false);
     }
   };
 
@@ -396,6 +407,7 @@ export function ItemForm({
             aria-haspopup="menu"
             aria-expanded="false"
             aria-label={target ? `Vault: ${target.name}` : 'Save in vault'}
+            inert={busy}
             onClick={event =>
               openMenu(
                 event.currentTarget,
@@ -416,7 +428,7 @@ export function ItemForm({
             <span className="truncate">{target?.name ?? 'Vault'}</span>
             <Icon name="chevron.down" size={14} />
           </button>
-          <button type="button" className="btn" onClick={onCancel}>
+          <button type="button" className="btn" onClick={onCancel} inert={busy}>
             Cancel
           </button>
           <button type="button" className="btn btn--primary" onClick={() => save()} disabled={busy} aria-busy={busy}>
@@ -424,7 +436,7 @@ export function ItemForm({
           </button>
         </div>
       </header>
-      <div className="detail__scroll">
+      <div className="detail__scroll" inert={busy}>
         <div className="detail__col">
           <form className="form" noValidate onSubmit={save}>
             {failure && <FieldError>{failure}</FieldError>}

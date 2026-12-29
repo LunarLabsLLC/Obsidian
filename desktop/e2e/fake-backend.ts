@@ -47,6 +47,7 @@ export interface FakeOptions {
   importPreview?: unknown;
   stuckSignOuts?: number;
   holdDiscard?: boolean;
+  holdSave?: boolean;
   exportFails?: boolean;
   backupResults?: ({ saved: string | null } | { error: ErrorCode })[];
   holdBackup?: boolean;
@@ -870,7 +871,11 @@ export function installFakeBackend(options: FakeOptions) {
       const length = String(args.password ?? '').length;
       return { score: length >= 16 ? 4 : 1, tooShort: length < 12, meetsPolicy: length >= 16 };
     },
-    save_item: args => {
+    save_item: async args => {
+      if (options.holdSave) {
+        const proceed = await new Promise<boolean>(resolve => Object.assign(window, { __finishSave: resolve }));
+        if (!proceed) return fail('failed', 'Obsidian could not finish that. Try again.');
+      }
       const input = args.item as {
         handle: number | null;
         vault: string;
