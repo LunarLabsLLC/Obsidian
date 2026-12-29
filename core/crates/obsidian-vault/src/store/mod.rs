@@ -3286,10 +3286,23 @@ impl VaultStore {
     }
 
     pub fn mark_refused(&mut self, vault: VaultId, earlier: Option<u64>) -> Result<(), VaultError> {
+        self.settle_repeat(vault, earlier, true)
+    }
+
+    pub fn mark_full(&mut self, vault: VaultId, earlier: Option<u64>) -> Result<(), VaultError> {
+        self.settle_repeat(vault, earlier, false)
+    }
+
+    fn settle_repeat(
+        &mut self,
+        vault: VaultId,
+        earlier: Option<u64>,
+        refused: bool,
+    ) -> Result<(), VaultError> {
         let mut outbox = self.outbox.get(&vault).cloned().unwrap_or_default();
         outbox.sent_push = outbox.sent_push.zip(earlier).map(|(sent, until)| SentPush {
             until,
-            refused: true,
+            refused,
             ..sent
         });
         self.replace_outbox(vault, outbox)

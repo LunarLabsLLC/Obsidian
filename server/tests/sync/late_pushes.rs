@@ -255,21 +255,17 @@ fn long_notes(device: &mut Device, count: usize) -> Vec<ItemId> {
     (0..count).map(add).collect()
 }
 
-fn answer_uploads(session: &mut Session<Wire<'_>>, start: u16) -> Pushes {
+fn answer_uploads(session: &mut Session<Wire<'_>>, start: u16, body: &[u8]) -> Pushes {
     let requests = Pushes::default();
     let seen = Rc::clone(&requests);
-    let created = UploadCreateResponse {
-        id: [7; 16],
-        expires_at: None,
-    };
-    let created = created.to_cbor();
+    let body = body.to_vec();
     session.transport.intercept = Some(Box::new(move |request| {
         let push = is_push(request);
         (push || request.url.contains("/uploads")).then(|| {
             seen.borrow_mut().push(request.clone());
             HttpResponse {
                 status: if push { 504 } else { start },
-                body: created.clone(),
+                body: body.clone(),
             }
         })
     }));
@@ -281,9 +277,13 @@ fn a_push_sent_in_parts_is_repeated_in_parts() {
     let h = Harness::sqlite();
     let (mut session, mut a, _b) = two_devices(&h);
     let notes = long_notes(&mut a, 75);
+    let created = UploadCreateResponse {
+        id: [7; 16],
+        expires_at: None,
+    };
     let mut sent = Vec::new();
     for note in &notes[..3] {
-        let requests = answer_uploads(&mut session, 201);
+        let requests = answer_uploads(&mut session, 201, &created.to_cbor());
         assert_eq!(sync(&mut session, &mut a), refusal(504, &None));
         let bodies = requests.take().into_iter().map(|request| request.body);
         sent.push(bodies.collect::<Vec<_>>());
@@ -293,7 +293,13 @@ fn a_push_sent_in_parts_is_repeated_in_parts() {
     assert!(sent[0].len() > 3);
     assert_eq!(sent[0], sent[1]);
     assert_eq!(sent[0], sent[2]);
-    let requests = answer_uploads(&mut session, 413);
+    let full = Some(SyncErrorCode::QuotaExceeded);
+    let requests = answer_uploads(&mut session, 413, &error_body(&full));
+    for again in 1..3 {
+        assert_eq!(sync(&mut session, &mut a), refusal(413, &full));
+        assert_eq!(requests.borrow().len(), again);
+    }
+    let requests = answer_uploads(&mut session, 413, &[]);
     assert_eq!(sync(&mut session, &mut a), refusal(413, &None));
     assert_eq!(sync(&mut session, &mut a), Err(SessionError::Contended));
     assert_eq!(requests.borrow().len(), 1);
@@ -380,9 +386,14 @@ fn refuse_the_repeat(
     assert_eq!(sync(session, device), refusal(status, &code));
     assert_eq!(commit(&pushes.borrow()[0]), commit(held), "{status}");
     reopen(device);
-    for _ in 0..2 {
-        assert_eq!(sync(session, device), Err(SessionError::Contended));
-        assert_eq!(pushes.borrow().len(), 1, "{status}");
+    let full = code == Some(SyncErrorCode::QuotaExceeded);
+    for again in 2..4 {
+        let (refused, sent) = match full {
+            true => (refusal(status, &code), again),
+            false => (Err(SessionError::Contended), 1),
+        };
+        assert_eq!(sync(session, device), refused);
+        assert_eq!(pushes.borrow().len(), sent, "{status}");
     }
     session.transport.intercept = None;
 }
@@ -494,17 +505,28 @@ fn set_quota(h: &Harness, query: &'static str) {
 }
 
 #[test]
-fn a_full_account_refuses_the_repeat_and_syncs_again_once_there_is_room() {
+fn a_full_account_is_reported_on_every_sync_until_there_is_room() {
     on_both(|h| {
-        let full = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
-        let (mut session, mut devices, item, _) = sent_and_changed(h);
-        set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
-        assert_eq!(sync(&mut session, &mut devices[0]), full);
-        set_quota(h, "UPDATE sync_accounts SET quota_bytes = 1000000000");
-        let device = &mut devices[0];
-        assert_eq!(sync(&mut session, device), Err(SessionError::Contended));
-        device.store.mark_refused(device.vault, Some(0)).unwrap();
-        assert_later(&mut session, &mut devices, item);
+        for expired in [false, true] {
+            let full = refusal(413, &Some(SyncErrorCode::QuotaExceeded));
+            let (mut session, mut devices, item, held) = sent_and_changed(h);
+            let until = unanswered(&devices[0]).until;
+            set_quota(h, "UPDATE sync_accounts SET quota_bytes = used_bytes");
+            for _ in 0..3 {
+                assert_eq!(sync(&mut session, &mut devices[0]), full);
+                assert_eq!(unanswered(&devices[0]).until, until);
+                reopen(&mut devices[0]);
+            }
+            if expired {
+                let device = &mut devices[0];
+                device.store.mark_full(device.vault, Some(0)).unwrap();
+                assert_eq!(sync(&mut session, device), full);
+                assert_eq!(sync(&mut session, device), full);
+            }
+            set_quota(h, "UPDATE sync_accounts SET quota_bytes = 1000000000");
+            assert_later(&mut session, &mut devices, item);
+            assert_ne!(arrive(&mut session, &devices[0], &held), 200);
+        }
     });
 }
 
