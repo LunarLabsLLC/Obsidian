@@ -59,6 +59,28 @@ export function accountVaultBytes(port: number): { bytes: Uint8Array; secretKey:
   return { bytes: storage.bytes, secretKey };
 }
 
+export function websitesVaultBytes(websites: string[]): Uint8Array {
+  loadSetupModule();
+  const storage = new Memory();
+  createVault(storage, PASSWORD, "constrained");
+  const vault = Vault.unlock(storage, PASSWORD);
+  vault.addItem(
+    vault.personalVault(),
+    JSON.stringify({
+      type: "login",
+      title: BANK.title,
+      fields: [
+        { name: "username", type: "text", value: BANK.username },
+        { name: "password", type: "hidden", value: BANK.password },
+        ...websites.map((value) => ({ name: "url", type: "text", value })),
+      ],
+    }),
+  );
+  vault.lock();
+  if (!storage.bytes) throw new Error("vault was not written");
+  return storage.bytes;
+}
+
 export function vaultBytes(port: number): Uint8Array {
   loadSetupModule();
   const storage = new Memory();

@@ -88,3 +88,21 @@ export function fillsOn(itemUrl: string, exactHost: boolean, pageUrl: string): b
   if (exactHost || !itemSite || !pageSite) return item.host === page.host && item.port === page.port;
   return itemSite === pageSite;
 }
+
+export function siteFor(itemUrls: string[], exactHost: boolean, pageUrl: string | null): { url: string | null; fills: boolean } {
+  const page = pageUrl ? parseSiteUrl(pageUrl) : null;
+  const sites = itemUrls.flatMap((url) => {
+    const site = parseSiteUrl(url);
+    return site ? [{ url, scheme: site.scheme, host: site.host }] : [];
+  });
+  if (!pageUrl || !page) return { url: sites[0]?.url ?? itemUrls[0] ?? null, fills: false };
+  const securePage = pageUrl.trim().replace(/^http:/i, "https:");
+  const httpsOnly =
+    page.scheme === "http:" ? sites.filter((site) => site.scheme === "https:" && fillsOn(site.url, exactHost, securePage)) : [];
+  const filling = sites.filter((site) => fillsOn(site.url, exactHost || httpsOnly.length > 0, pageUrl));
+  const pageKey = siteKey(page.host);
+  const near = sites.filter((site) => siteKey(site.host) === pageKey);
+  const closest = [filling, httpsOnly, near, sites].find((group) => group.length) ?? [];
+  const shown = closest.find((site) => site.host === page.host) ?? closest[0];
+  return { url: shown?.url ?? itemUrls[0] ?? null, fills: filling.length > 0 };
+}

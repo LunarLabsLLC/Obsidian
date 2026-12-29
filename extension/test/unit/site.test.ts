@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fillsOn, parseSiteUrl, registrableDomain } from "../../src/shared/site/site.ts";
+import { fillsOn, parseSiteUrl, registrableDomain, siteFor } from "../../src/shared/site/site.ts";
 import vectors from "./test_psl.txt" with { type: "text" };
 
 const ascii = (name: string) => (!/[^ -~]/.test(name) ? name.toLowerCase() : new URL(`http://${name}`).hostname);
@@ -88,5 +88,101 @@ describe("fill rule", () => {
 
   test("urls with credentials are refused", () => {
     expect(parseSiteUrl("https://user:pass@example.com")).toBeNull();
+  });
+});
+
+describe("a login with several websites", () => {
+  const three = ["https://mail.example.com/login", "http://shop.example.org:8080", "https://alice.github.io"];
+  const fills = (urls: string[], page: string, exact = false) => siteFor(urls, exact, page).fills;
+
+  test("one website follows the fill rule unchanged", () => {
+    const urls = [
+      "https://example.com",
+      "http://example.com",
+      "https://mail.example.com:8443",
+      "http://10.0.0.1:8080",
+      "http://nas:5000",
+      "https://alice.github.io",
+      "example.com",
+      "",
+      "not a website",
+      "javascript:alert(1)",
+      "https://user:pass@example.com",
+    ];
+    const pages = [
+      ...urls.filter((url) => url.includes("://")),
+      "http://mail.example.com/",
+      "https://mail.example.com:9999/",
+      "https://example.com.evil.test/",
+      "https://10.0.0.1:8080/",
+      "http://nas/",
+      "https://mallory.github.io/",
+      "about:blank",
+      "",
+    ];
+    for (const url of urls)
+      for (const page of pages)
+        for (const exact of [false, true])
+          expect({ url, page, exact, fills: fills([url], page, exact) }).toEqual({ url, page, exact, fills: fillsOn(url, exact, page) });
+  });
+
+  test("each website and its subdomains fill, in any order", () => {
+    for (const urls of [three, [...three].reverse()]) {
+      expect(siteFor(urls, false, "https://mail.example.com/")).toEqual({ url: three[0], fills: true });
+      expect(siteFor(urls, false, "http://pay.shop.example.org/")).toEqual({ url: three[1], fills: true });
+      expect(siteFor(urls, false, "https://alice.github.io/repo")).toEqual({ url: three[2], fills: true });
+    }
+  });
+
+  test("a lookalike of any website never fills", () => {
+    for (const page of [
+      "https://mail.example.com.evil.test/",
+      "https://shop-example.org/",
+      "https://example.co/",
+      "https://mallory.github.io/",
+      "https://github.io/",
+      "https://example.org@evil.test/",
+    ])
+      expect({ page, fills: fills(three, page) }).toEqual({ page, fills: false });
+  });
+
+  test("an http website never opens an https website of the same login to http", () => {
+    expect(fills(three, "http://mail.example.com/login")).toBe(false);
+    expect(fills(["https://accounts.example.com", "http://old.example.com"], "http://accounts.example.com/")).toBe(false);
+    expect(fills(["https://accounts.example.com", "http://old.example.com"], "http://wifi.example.com/")).toBe(false);
+    expect(fills(["https://accounts.example.com", "http://old.example.com"], "http://old.example.com/")).toBe(true);
+    expect(fills(["https://accounts.example.com", "http://old.example.com"], "https://wifi.example.com/")).toBe(true);
+    expect(siteFor(["http://old.example.com", "https://accounts.example.com"], false, "http://wifi.example.com/")).toEqual({
+      url: "https://accounts.example.com",
+      fills: false,
+    });
+  });
+
+  test("the exact address setting and ports hold for each website", () => {
+    const urls = ["https://example.com:8443", "https://mail.example.org", "http://10.0.0.1:8080"];
+    expect(fills(urls, "https://example.com:8443/", true)).toBe(true);
+    expect(fills(urls, "https://example.com/", true)).toBe(false);
+    expect(fills(urls, "https://mail.example.org/", true)).toBe(true);
+    expect(fills(urls, "https://mail.example.org:8443/", true)).toBe(false);
+    expect(fills(urls, "https://example.org/", true)).toBe(false);
+    expect(fills(urls, "http://10.0.0.1:8080/")).toBe(true);
+    expect(fills(urls, "http://10.0.0.1:8443/")).toBe(false);
+  });
+
+  test("an empty or invalid website is skipped", () => {
+    const urls = ["", "not a website", "https://user:pass@example.net", "https://example.com"];
+    expect(siteFor(urls, false, "https://example.com/")).toEqual({ url: "https://example.com", fills: true });
+    expect(siteFor(urls, false, null)).toEqual({ url: "https://example.com", fills: false });
+    expect(fills(urls, "https://example.net/")).toBe(false);
+    expect(siteFor(["not a website"], false, "https://example.com/")).toEqual({ url: "not a website", fills: false });
+    expect(siteFor([], false, "https://example.com/")).toEqual({ url: null, fills: false });
+  });
+
+  test("off its websites the login shows the first one, or the one nearest to the page", () => {
+    expect(siteFor(three, false, "https://other.test/").url).toBe(three[0]);
+    expect(siteFor(three, true, "https://pay.shop.example.org/")).toEqual({ url: three[1], fills: false });
+    const pair = ["http://example.com", "https://mail.example.com"];
+    expect(siteFor(pair, false, "https://mail.example.com/")).toEqual({ url: pair[1], fills: true });
+    expect(siteFor(pair, true, "http://pay.example.com/")).toEqual({ url: pair[0], fills: false });
   });
 });
