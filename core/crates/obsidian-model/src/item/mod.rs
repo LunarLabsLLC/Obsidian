@@ -131,6 +131,39 @@ impl Item {
         }
     }
 
+    pub fn settle_websites(&mut self, typed: &[(usize, bool)]) -> Result<(), ModelError> {
+        let mut texts = Vec::new();
+        for &(index, added) in typed {
+            let field = &self.fields[index];
+            if !self.is_website(field) {
+                continue;
+            }
+            texts.extend(field.as_text().map(|text| Zeroizing::new(text.to_owned())));
+            let named = self
+                .fields
+                .iter()
+                .filter(|other| other.name() == field.name());
+            if added && named.count() > 1 {
+                self.number_website(index)?;
+            }
+        }
+        for text in &texts {
+            let same = |field: &&Field| field.as_text() == Some(text.as_str());
+            let at = |copy: &Field| {
+                self.fields
+                    .iter()
+                    .position(|field| std::ptr::eq(field, copy))
+            };
+            let copies = self.websites().filter(same).skip(1).filter_map(at);
+            let mut copies: Vec<usize> = copies.collect();
+            copies.sort_unstable();
+            for index in copies.into_iter().rev() {
+                self.fields.remove(index);
+            }
+        }
+        Ok(())
+    }
+
     pub fn set_title(&mut self, title: &str) -> Result<(), ModelError> {
         if !is_valid_display_text(title) {
             return Err(ModelError::InvalidField);
