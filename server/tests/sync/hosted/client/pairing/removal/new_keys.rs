@@ -37,3 +37,21 @@ fn an_approval_after_new_keys_from_another_device_still_adds_the_new_one() {
         assert_eq!(joined.vault_ids(), place.phone.vault_ids());
     });
 }
+
+#[test]
+fn new_keys_before_the_code_is_read_start_again() {
+    everywhere(|place| {
+        let (_, device) = place.paired();
+        let offer = place.offer();
+        let scan = place.scan(&offer).unwrap();
+        let code = offer.pairing_code(place.wire.clone()).unwrap();
+        assert!(code.is_some());
+        place.remove(&place.phone, &device).unwrap();
+        let before = place.active();
+        for _ in 0..2 {
+            assert_eq!(place.ready(&scan), Err(ObsidianError::PairingKeysChanged));
+        }
+        assert_eq!(scan.cancel(), Ok(None));
+        assert_eq!(place.active(), before);
+    });
+}
