@@ -153,6 +153,7 @@ class DevicesTest {
             ObsidianException.WrongCredential() to "That master password did not match. Try again.",
             ObsidianException.SyncTransport() to NO_CONNECTION,
             ObsidianException.SyncHttp(503.toUShort()) to NO_CONNECTION,
+            ObsidianException.SyncHttp(403.toUShort()) to "The sync server returned HTTP 403.",
             ObsidianException.DeviceKey(DeviceKeyException.Cancelled()) to
                 "Confirm with your fingerprint, face or screen lock.",
         )
@@ -218,6 +219,47 @@ class DevicesTest {
         model.skipNewPassword()
         advanceUntilIdle()
         assertEquals(Route.LIST to null, model.ui.value.run { route to error })
+    }
+
+    @Test
+    fun aDeviceThatIsNotFoundAgainIsReportedOnce() = runTest(dispatcher) {
+        for (refusal in listOf(ObsidianException.NotFound(), ObsidianException.DeviceAlreadyRemoved())) {
+            val vault = vault().apply {
+                failKeyChangeWith = refusal
+                failCheckWith = refusal
+            }
+            val model = opened(vault)
+            remove(model, laptop)
+            assertEquals(1, vault.keyChecks.size)
+            assertEquals(DevicesStep.REMOVE, model.ui.value.devices?.step)
+            assertEquals(NO_CONNECTION, model.ui.value.error)
+        }
+    }
+
+    @Test
+    fun aPasswordChangedElsewhereNeverClaimsTheWrongRemoval() = runTest(dispatcher) {
+        val vault = vault().apply { failKeyChangeWith = ObsidianException.RecoveryKeyReplacedElsewhere() }
+        val model = opened(vault)
+        remove(model, laptop)
+        vault.registry = vault.registry.map { if (it == laptop) it.copy(removedAtEntry = 4u) else it }
+        vault.failKeyChangeWith = ObsidianException.PasswordOutdated()
+        model.password(PASSWORD)
+        model.replaceRecoveryKey()
+        advanceUntilIdle()
+        assertEquals(DevicesStep.REMOVED_WITH_OLD_PASSWORD, model.ui.value.devices?.step)
+
+        for (refusal in listOf(ObsidianException.PasswordOutdated(), ObsidianException.PasswordChangedElsewhere())) {
+            val replaced = vault().apply { keyChangeUnfinished = true }
+            val shown = opened(replaced)
+            shown.showNewKit()
+            advanceUntilIdle()
+            replaced.failKeyChangeWith = refusal
+            shown.password(PASSWORD)
+            shown.replaceRecoveryKey()
+            advanceUntilIdle()
+            assertEquals(DevicesStep.KEY_REPLACED, shown.ui.value.devices?.step)
+            assertEquals("Obsidian could not finish that. Try again.", shown.ui.value.error)
+        }
     }
 
     @Test
@@ -444,6 +486,20 @@ class DevicesTest {
         assertTrue(document.discarded)
         assertNull(document.text)
         assertEquals(Route.LIST, model.ui.value.route)
+    }
+
+    @Test
+    fun closingTheAppLeavesNoEmptyKitFile() = runTest(dispatcher) {
+        val model = opened(vault())
+        remove(model, laptop)
+        model.leftForeground()
+        val document = FakeDocument()
+        model.kitLocationChosen(document)
+        advanceUntilIdle()
+        assertFalse(document.discarded)
+        model.onCleared()
+        assertTrue(document.discarded)
+        assertNull(document.text)
     }
 
     @Test

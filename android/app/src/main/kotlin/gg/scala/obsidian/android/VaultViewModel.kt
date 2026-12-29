@@ -938,19 +938,26 @@ class VaultViewModel(
     }
 
     private fun keyChange(change: () -> String): Pair<DevicesStep, String> = try {
+        changedKey(change)
+    } catch (_: ObsidianException.NotFound) {
+        changedKey(session::checkedNewRecoveryKey)
+    } catch (_: ObsidianException.DeviceAlreadyRemoved) {
+        changedKey(session::checkedNewRecoveryKey)
+    }
+
+    private fun changedKey(change: () -> String): Pair<DevicesStep, String> = try {
         DevicesStep.KIT to change()
     } catch (_: ObsidianException.RecoveryKeyReplacedElsewhere) {
         DevicesStep.KEY_REPLACED to ""
-    } catch (_: ObsidianException.PasswordChangedElsewhere) {
+    } catch (refused: ObsidianException.PasswordChangedElsewhere) {
+        if (state.value.devices?.target == null) throw refused
         DevicesStep.REMOVED_WITH_OLD_PASSWORD to ""
-    } catch (_: ObsidianException.PasswordOutdated) {
-        DevicesStep.NOT_REMOVED to ""
+    } catch (refused: ObsidianException.PasswordOutdated) {
+        val target = state.value.devices?.target ?: throw refused
+        val active = session.devices().any { it.deviceId == target.deviceId && it.removedAtEntry == null }
+        (if (active) DevicesStep.NOT_REMOVED else DevicesStep.REMOVED_WITH_OLD_PASSWORD) to ""
     } catch (_: ObsidianException.NoPendingRecoveryKey) {
         DevicesStep.ALREADY_REMOVED to ""
-    } catch (_: ObsidianException.NotFound) {
-        keyChange(session::checkedNewRecoveryKey)
-    } catch (_: ObsidianException.DeviceAlreadyRemoved) {
-        keyChange(session::checkedNewRecoveryKey)
     }
 
     private fun Work.advance(change: () -> Pair<DevicesStep, String>) {
@@ -1027,6 +1034,8 @@ class VaultViewModel(
             is DeviceKeyException.Cancelled -> KeyPrompt.CONFIRM_SUBTITLE
             else -> deviceKeyMessage(reason)
         }
+        is ObsidianException.PasswordChangedElsewhere, is ObsidianException.PasswordOutdated -> message(refused)
+        is ObsidianException.SyncHttp if refused.status == FORBIDDEN -> syncMessage(refused)
         else -> "Obsidian could not finish this. Check your connection and try again."
     }
 
@@ -1959,7 +1968,7 @@ class VaultViewModel(
             forgetRecoveryKey()
             dropBackup()
             dropRestore()
-            heldKit = null
+            dropHeldKit()
             syncLink = null
             state.value = VaultUiState()
         }
@@ -2216,6 +2225,7 @@ class VaultViewModel(
         val LOCKED_AFTER_RESTART = setOf(Route.LOADING, Route.UNLOCK)
         val CHOOSES_FILE = setOf(RestoreStep.FILE, RestoreStep.KEY)
         const val LAST_FOUR = 4
+        const val FORBIDDEN: UShort = 403u
         const val HOLD_RESTORE_MILLIS = 300_000L
         const val MISTYPED_RECOVERY_KEY = "This Recovery Key has a mistyped character. Compare each " +
             "group with the copy you saved."
