@@ -1477,7 +1477,7 @@ mod tests {
         scratch
             .session
             .opening()
-            .finish_open(Open::new(store))
+            .finish_open(Open::new(store).unwrap())
             .unwrap();
         scratch
     }
