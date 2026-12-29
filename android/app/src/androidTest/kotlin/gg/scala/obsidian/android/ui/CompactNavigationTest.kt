@@ -233,6 +233,41 @@ class CompactNavigationTest {
     }
 
     @Test
+    fun dismissingAHalfScrolledNoticeShowsTheFirstRowButKeepsAPlaceInTheRows() {
+        val quiet = VaultUiState(route = Route.LIST, items = many)
+        val noticed = quiet.copy(deviceUnlockOff = "Device unlock was turned off. ".repeat(6))
+        val state = mutableStateOf(quiet)
+        val height = mutableStateOf(640.dp)
+        val actions = inertActions(dismissDeviceUnlockOff = { state.value = quiet })
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(412.dp, height.value))) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.3f)) {
+                    ObsidianTheme { ObsidianApp(state.value, actions, ZoneOffset.UTC) }
+                }
+            }
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val row = compose.onNodeWithText("Login 1")
+        for (size in listOf(640.dp, 380.dp)) {
+            compose.runOnIdle {
+                height.value = size
+                state.value = quiet
+            }
+            list.performScrollToIndex(0)
+            val top = row.assertIsDisplayed().getUnclippedBoundsInRoot().top
+            compose.runOnIdle { state.value = noticed }
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100f) }
+            compose.onNodeWithContentDescription("Dismiss").performClick()
+            assertEquals(top, row.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+
+            compose.runOnIdle { state.value = noticed }
+            list.performScrollToIndex(20)
+            compose.runOnIdle { state.value = quiet }
+            compose.onNodeWithText("Login 19").assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun whatIsAddedAtTheTopShowsUnlessTheListWasScrolled() {
         val state = mutableStateOf(VaultUiState(route = Route.LIST, items = many))
         val height = mutableStateOf(TALL)
