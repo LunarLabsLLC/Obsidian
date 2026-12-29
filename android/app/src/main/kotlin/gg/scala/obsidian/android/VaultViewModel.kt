@@ -1238,6 +1238,7 @@ class VaultViewModel(
 
     private fun readDetail(vaultId: String, itemId: String): Pair<ItemView, String?> {
         val view = session.item(vaultId, itemId)
+        if (session.items(null).none { it.isSameItem(view.summary) }) throw ObsidianException.NotFound()
         return view to editableVault(view.summary)
     }
 
@@ -1360,7 +1361,7 @@ class VaultViewModel(
                 }
             }
             if (!isCurrent { it.activeDraft(editor) === draft }) return@work
-            val typed = draft.password.takeIf { it.isNotEmpty() || draft.removesPassword }?.toByteArray()
+            val typed = draft.passwordToWrite?.toByteArray()
             val saved = try {
                 session.saveLogin(
                     LoginInput(
@@ -1381,6 +1382,7 @@ class VaultViewModel(
             val savedDraft = draft.copy(
                 itemId = saved,
                 savedPassword = draft.keepPassword || draft.password.isNotEmpty(),
+                writtenPassword = draft.password,
             ).asOpened.takeIf { it != draft } ?: draft
             update {
                 if (it.activeDraft(editor) !== draft) return@update it
@@ -1831,10 +1833,12 @@ class VaultViewModel(
                 presentation == detailPresentation && it.route != Route.EDIT && it.detail === shown
             }
             val read = {
-                if (scopedItems(item.vaultId, "").none { it.isSameItem(item) }) null
-                else readDetail(item.vaultId, item.itemId).let { (view, editable) ->
+                try {
+                    val (view, editable) = readDetail(item.vaultId, item.itemId)
                     val stored = view.fields.any { it.name == field }
                     Triple(view, editable, if (field != null && stored) readField(view, field) else null)
+                } catch (_: ObsidianException.NotFound) {
+                    null
                 }
             }
             if (!isCurrent(wanted)) return
