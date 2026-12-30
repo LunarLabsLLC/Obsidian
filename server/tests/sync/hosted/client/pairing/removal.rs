@@ -162,6 +162,12 @@ impl Place {
     fn arrives(&self, held: &Held) -> u16 {
         self.phone.store.lock();
         let late = held.lock().unwrap().take().unwrap();
+        self.h.rt.block_on(async {
+            sqlx::query("UPDATE pending_auth SET expires_at = expires_at + 3600")
+                .execute(&self.h.server.state.db)
+                .await
+                .unwrap()
+        });
         self.wire.send(self.signed_again(late)).unwrap().status
     }
 
