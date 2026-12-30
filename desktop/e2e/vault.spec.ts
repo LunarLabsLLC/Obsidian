@@ -259,6 +259,40 @@ test('custom fields move with the keyboard and menu and reopen in saved order', 
   await expect(labels.last()).toHaveValue('branch');
 });
 
+test('a shown password keeps its characters apart and the collapsed sidebar has the dark padlock', async ({ page }) => {
+  const secret = 'a!=b->c==d||0O1lI8B';
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.addInitScript(installFakeBackend, {
+    password: MASTER_PASSWORD,
+    ...FAKE_KIT,
+    unlocked: true,
+    items: [{ kind: 'login', title: 'Example Mail', fields: [{ name: 'password', kind: 'hidden', value: secret }] }]
+  });
+  await page.goto('/');
+  await page.getByText('Example Mail').first().click();
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click();
+  await expect(page.getByRole('img', { name: 'Obsidian', exact: true })).toHaveCSS(
+    'background-image',
+    /\/mark-on-dark-[^/]+\.svg/
+  );
+
+  const apart = (shown: Locator) => expect(shown).toHaveCSS('font-variant-ligatures', 'no-contextual');
+  await page.getByRole('button', { name: 'Show password' }).click();
+  await apart(page.locator('.field-row .secret span').first());
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Show password' }).click();
+  const password = page.getByRole('textbox', { name: 'Password', exact: true });
+  await expect(password).toHaveValue(secret);
+  await apart(password);
+  const shown = await password.screenshot();
+  await password.evaluate(input => {
+    input.style.setProperty('font-variant-ligatures', 'none', 'important');
+  });
+  expect((await password.screenshot()).equals(shown)).toBe(true);
+  await page.getByRole('button', { name: 'Generate' }).click();
+  await apart(page.locator('.generator__value'));
+});
+
 const openVault = async (page: Page, options: Partial<FakeOptions> = {}) => {
   await page.addInitScript(installFakeBackend, {
     password: MASTER_PASSWORD,

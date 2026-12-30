@@ -4,7 +4,7 @@ set -euo pipefail
 case "$1" in
   rust) pattern='^(\.cargo/config\.toml$|core/|server/|cli/|spec/|spikes/s9-server-data-layer/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|deny(-bindgen)?\.toml$)' ;;
   wasm) pattern='^(\.cargo/config\.toml$|core/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
-  extension) pattern='^(\.cargo/config\.toml$|extension/|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
+  extension) pattern='^(\.cargo/config\.toml$|extension/|web/share/|spec/vectors/vault/share-link\.json$|core/|design/|assets/brand/|Cargo\.lock$|rust-toolchain\.toml$)' ;;
   image) pattern='^(\.cargo/config\.toml$|core/crates/|server/|deploy/docker/|cli/Cargo\.toml$|Cargo\.(toml|lock)$|trivy\.yaml$|\.trivyignore\.yaml$)' ;;
   android) pattern='^(\.cargo/config\.toml$|android/|core/crates/|design/(tokens|icons|prototypes/shared)/|assets/brand/platform/android/|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
   apple) pattern='^(\.cargo/config\.toml$|apple/|core/crates/|design/(icons/(NOTICE|open/LICENSE)|prototypes/shared/fonts/Inter-OFL\.txt)$|Cargo\.(toml|lock)$|rust-toolchain\.toml$)' ;;
