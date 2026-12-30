@@ -307,6 +307,63 @@ fn an_unfinished_password_change_is_never_called_synced_on_postgres() {
     }
 }
 
+fn a_turn_off_replaces_another_waiting_change(h: Harness) {
+    let linked = Linked::on(h);
+    let store = &linked.phone.store;
+    let credential = || Some(typed(MASTER_PASSWORD));
+    for fault in FAULTS {
+        for new_password in [false, true] {
+            let wire = linked.faulty(fault);
+            let key = linked.device_key();
+            let waiting = match new_password {
+                true => linked.change_over(
+                    [MASTER_PASSWORD, NEXT_PASSWORD],
+                    Some(key),
+                    PasswordProfile::Standard,
+                    wire,
+                ),
+                false => store.enrol_device(key, credential(), Some(wire)),
+            };
+            assert_eq!(waiting, Err(fault.error()));
+            let offline = Arc::new(Between {
+                wire: linked.wire.clone(),
+                step: Mutex::new(|_: &ClientWire, _| Err(SyncTransportError::Failed)),
+            });
+            assert_eq!(
+                store.remove_device(typed(MASTER_PASSWORD), Some(offline)),
+                Err(ObsidianError::SyncTransport)
+            );
+            let phone = linked.phone.reopened(typed(MASTER_PASSWORD));
+            assert_eq!(
+                phone.store.sync_now(linked.wire.clone()),
+                Ok(SyncNowOutcome::Synced),
+                "{fault:?}, new password {new_password}"
+            );
+            assert!(!phone.has_device_unlock());
+            save(&phone, "after the turn off").unwrap();
+            phone.store.lock();
+            store.unlock(typed(MASTER_PASSWORD)).unwrap();
+            let key = linked.device_key();
+            store
+                .enrol_device(key, credential(), Some(linked.wire.clone()))
+                .unwrap();
+            linked.syncs();
+        }
+    }
+}
+
+#[test]
+fn a_turn_off_replaces_another_waiting_change_on_sqlite() {
+    a_turn_off_replaces_another_waiting_change(Harness::sqlite());
+}
+
+#[test]
+fn a_turn_off_replaces_another_waiting_change_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        a_turn_off_replaces_another_waiting_change(h);
+    }
+}
+
 fn a_plain_sync_finishes_a_turn_off_or_says_that_saving_waits(h: Harness) {
     let linked = Linked::on(h);
     let path = linked.phone._dir.0.join("vault.sqlite");

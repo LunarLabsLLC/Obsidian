@@ -1,5 +1,8 @@
 use obsidian_ffi::SyncNowOutcome;
 
+use sqlx::sqlite::SqliteConnectOptions;
+use sqlx::{ConnectOptions, Connection};
+
 use super::*;
 
 const WRONG_PASSWORD: &[u8] = b"not the master password";
@@ -318,6 +321,119 @@ fn a_turn_off_that_was_never_sent_leaves_device_unlock_on_after_a_restart() {
             assert!(phone.has_device_unlock());
             phone.store.lock();
         }
+    });
+}
+
+#[test]
+fn turning_device_unlock_on_again_replaces_a_waiting_turn_off() {
+    everywhere(|place| {
+        for fault in FAULTS {
+            let (key, next) = (hardware(), hardware());
+            place
+                .turn_on(&key, MASTER_PASSWORD, place.wire.clone())
+                .unwrap();
+            assert_eq!(
+                place.turn_off(MASTER_PASSWORD, place.faulty(fault)),
+                Err(fault.error())
+            );
+            let offline = place.between(|_, _| Err(SyncTransportError::Failed));
+            assert_eq!(
+                place.turn_on(&next, MASTER_PASSWORD, offline),
+                Err(ObsidianError::SyncTransport)
+            );
+            let phone = place.phone.reopened(place.credential(MASTER_PASSWORD));
+            assert_eq!(
+                phone.store.sync_now(place.wire.clone()),
+                Err(ObsidianError::MasterPasswordRequired),
+                "{fault:?}"
+            );
+            assert!(phone.has_device_unlock());
+            phone.store.lock();
+            let credential = place.credential(MASTER_PASSWORD);
+            place.phone.store.unlock(credential).unwrap();
+            place
+                .turn_on(&next, MASTER_PASSWORD, place.wire.clone())
+                .unwrap();
+            let key = DeviceKey::Wrapping { key: next };
+            place.opens_and_syncs(Credential::Device { key }, "opened by the new key");
+            place.turn_off(MASTER_PASSWORD, place.wire.clone()).unwrap();
+        }
+    });
+}
+
+#[test]
+fn an_overtaken_turn_off_takes_its_marker_along() {
+    everywhere(|place| {
+        let (other, _) = place.paired();
+        let marked = || {
+            place.phone.store.lock();
+            let path = place.phone._dir.0.join("vault.sqlite");
+            place.h.rt.block_on(async {
+                let options = SqliteConnectOptions::new().filename(path);
+                let mut vault = options.connect().await.unwrap();
+                let marked = "SELECT COUNT(*) FROM slots WHERE name = 'device-off'";
+                let marked: i64 = sqlx::query_scalar(marked)
+                    .fetch_one(&mut vault)
+                    .await
+                    .unwrap();
+                vault.close().await.unwrap();
+                marked == 1
+            })
+        };
+        for by_device in [false, true] {
+            let key = hardware();
+            place
+                .turn_on(&key, MASTER_PASSWORD, place.wire.clone())
+                .unwrap();
+            assert_eq!(
+                place.turn_off(MASTER_PASSWORD, place.faulty(Fault::RequestLost)),
+                Err(ObsidianError::SyncTransport)
+            );
+            assert!(marked());
+            other
+                .store
+                .enrol_device(
+                    DeviceKey::Wrapping { key: hardware() },
+                    Some(place.credential(MASTER_PASSWORD)),
+                    Some(place.wire.clone()),
+                )
+                .unwrap();
+            let credential = match by_device {
+                true => Credential::Device {
+                    key: DeviceKey::Wrapping { key },
+                },
+                false => place.credential(MASTER_PASSWORD),
+            };
+            place.phone.store.unlock(credential).unwrap();
+            assert_eq!(place.sync(), Ok(SyncNowOutcome::Synced));
+            assert!(place.phone.has_device_unlock());
+            assert!(!marked(), "opened by the device {by_device}");
+            let credential = place.credential(MASTER_PASSWORD);
+            place.phone.store.unlock(credential).unwrap();
+        }
+    });
+}
+
+#[test]
+fn restarts_after_a_finished_turn_off_change_nothing_more() {
+    everywhere(|place| {
+        place
+            .turn_on(&hardware(), MASTER_PASSWORD, place.wire.clone())
+            .unwrap();
+        assert_eq!(
+            place.turn_off(MASTER_PASSWORD, place.faulty(Fault::AnswerLost)),
+            Err(ObsidianError::SyncTransport)
+        );
+        let restart = || {
+            let phone = place.phone.reopened(place.credential(MASTER_PASSWORD));
+            let synced = phone.store.sync_now(place.wire.clone());
+            assert_eq!(synced, Ok(SyncNowOutcome::Synced));
+            assert!(!phone.has_device_unlock());
+            phone.store.lock();
+            place.count("SELECT COUNT(*) FROM sync_registry_entries")
+        };
+        let entries = restart();
+        assert_eq!([restart(), restart()], [entries; 2]);
     });
 }
 

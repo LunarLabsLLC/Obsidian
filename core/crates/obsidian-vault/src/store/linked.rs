@@ -313,17 +313,34 @@ impl VaultStore {
             Nonce::generate()?,
         )?;
         let mut changes = vec![Change::Slot(PENDING_IDENTITY_SLOT, sealed)];
-        if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
-            let turns_off = self
-                .held_identity_key
-                .as_ref()
-                .is_some_and(|held| held.turns_off_device);
-            changes.push(match turns_off {
-                true => Change::Slot(DEVICE_OFF_SLOT, self.device.0.to_vec()),
-                false => Change::DeleteSlot(DEVICE_OFF_SLOT),
-            });
-        }
+        changes.extend(self.device_off_change()?);
         self.apply(changes)
+    }
+
+    pub fn mark_waiting_identity(&mut self) -> Result<(), VaultError> {
+        if db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_none() {
+            return Ok(());
+        }
+        match self.device_off_change()? {
+            Some(change) => self.apply(vec![change]),
+            None => Ok(()),
+        }
+    }
+
+    fn device_off_change(&self) -> Result<Option<Change>, VaultError> {
+        let turns_off = self
+            .held_identity_key
+            .as_ref()
+            .is_some_and(|held| held.turns_off_device);
+        if db::slot(&self.connection, DEVICE_SLOT)?.is_none()
+            || turns_off == self.device_off_marked()?
+        {
+            return Ok(None);
+        }
+        Ok(Some(match turns_off {
+            true => Change::Slot(DEVICE_OFF_SLOT, self.device.0.to_vec()),
+            false => Change::DeleteSlot(DEVICE_OFF_SLOT),
+        }))
     }
 
     pub fn pending_identity_rotation(&self) -> Result<Option<PendingIdentity>, VaultError> {
@@ -361,7 +378,11 @@ impl VaultStore {
         if db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_none() {
             return Ok(());
         }
-        self.apply(vec![Change::DeleteSlot(PENDING_IDENTITY_SLOT)])
+        let mut changes = vec![Change::DeleteSlot(PENDING_IDENTITY_SLOT)];
+        if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+            changes.push(Change::DeleteSlot(DEVICE_OFF_SLOT));
+        }
+        self.apply(changes)
     }
 
     pub fn complete_identity_rotation(

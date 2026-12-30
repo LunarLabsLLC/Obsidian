@@ -918,6 +918,7 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         via: Via,
     ) -> Result<(), SessionError> {
+        store.mark_waiting_identity()?;
         for _ in 0..MAX_SYNC_ATTEMPTS {
             if self.resume_identity_rotation(client, store)? {
                 return Ok(());
