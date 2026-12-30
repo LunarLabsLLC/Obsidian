@@ -468,7 +468,6 @@ section:has(> .fields) + .popup__option {
 }
 .popup .field-row__value,
 .popup .field-row__value :is(.ident, .secret) {
-  font-family: inherit;
   font-size: 15px;
   font-weight: 500;
   line-height: 1.4;
