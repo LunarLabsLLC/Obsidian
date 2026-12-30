@@ -184,6 +184,9 @@ pub fn execute(
         }
         Command::Server(ServerCommand::Recovery { cancel }) => recovery::claims(store, *cancel),
         Command::Device(DeviceCommand::List) => device::list(store),
+        Command::Device(DeviceCommand::Rename { device, name }) => {
+            device::rename(store, device, name)
+        }
         Command::Device(DeviceCommand::DismissWarning) => device::dismiss_warning(store),
         Command::Security(SecurityCommand::Report) => security::report(store),
         Command::Security(SecurityCommand::Breaches { check, source }) => {

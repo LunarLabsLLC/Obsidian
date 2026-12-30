@@ -5,7 +5,8 @@ use obsidian_sync::{
     Client, PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError, SyncedDevicesResponse,
 };
 use obsidian_vault::{
-    AccountCredential, DeviceId, ListedDevice, SignInReplaced, Unlock, VaultError, VaultStore, Via,
+    AccountCredential, DeviceId, DeviceLabel, ListedDevice, SignInReplaced, Unlock, VaultError,
+    VaultStore, Via,
 };
 use serde_json::{Value, json};
 
@@ -145,6 +146,32 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
                 }))
                 .collect::<Vec<_>>()
         ),
+    ))
+}
+
+pub fn system_name() -> Option<String> {
+    let system = rustix::system::uname();
+    system.nodename().to_str().ok().map(str::to_owned)
+}
+
+pub fn rename(store: &mut VaultStore, wanted: &str, name: &str) -> Result<Reply, CliError> {
+    let device = resolve(store, wanted)?;
+    if !store.active_devices().contains(&device) {
+        return Err(CliError::Invalid(format!("no active device {wanted}")));
+    }
+    let label = DeviceLabel {
+        name: Some(name.to_owned()),
+        ..store.device_label(device)
+    };
+    store.set_device_label(device, &label)?;
+    let name = store.device_label(device).name;
+    Ok(Reply::new(
+        format!(
+            "Named device {} {:?}. Devices on Obsidian 1.0.0 must be updated to keep syncing.\n",
+            hex(device.0),
+            name.as_deref().unwrap_or_default()
+        ),
+        json!({"device": hex(device.0), "name": name}),
     ))
 }
 

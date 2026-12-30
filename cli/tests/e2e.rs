@@ -7075,6 +7075,84 @@ fn a_silent_server_holds_the_device_list_for_three_seconds_and_no_thread_after_i
     assert_eq!(threads(), before);
 }
 
+fn devices_are_named(server: &Server) {
+    let system = Command::new("uname").arg("-n").output().unwrap().stdout;
+    let system = String::from_utf8(system).unwrap();
+    let own = |home: &Home| {
+        let mut listed = devices(home);
+        listed.retain(|device| device["this_device"] == true);
+        listed.remove(0)
+    };
+    let name_of = |home: &Home, device: &str| {
+        let mut listed = devices(home).into_iter();
+        let found = listed.find(|listed| listed["device"] == device);
+        found.unwrap()["name"].clone()
+    };
+    let a = Home::new();
+    let kit = a.init();
+    a.with_password(&["server", "signup", &server.url], "");
+    let (account, secret_key) = (&kit["account"], &kit["secret_key"]);
+    let b = signed_in(
+        server,
+        account.as_str().unwrap(),
+        PASSWORD,
+        secret_key.as_str().unwrap(),
+    );
+    for home in [&a, &b] {
+        assert_eq!(own(home)["name"], system.trim());
+        assert!(own(home)["added_on"].is_string());
+    }
+    let added_on = own(&b)["added_on"].clone();
+    let id = own(&b)["device"].as_str().unwrap().to_owned();
+    let rename = |wanted: &str, name: &str| {
+        a.run(
+            &["--password-stdin", "device", "rename", wanted, name],
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    b.with_password(&["sync"], "");
+    a.with_password(&["sync"], "");
+    let renamed = rename(&id[..8], " Kestrel\u{202e} phone ");
+    assert_eq!(
+        String::from_utf8_lossy(&renamed.stdout),
+        format!(
+            "Named device {id} \"Kestrel phone\". Devices on Obsidian 1.0.0 must be updated to keep syncing.\n"
+        )
+    );
+    for refused in [
+        rename(&id, "\u{202e}"),
+        rename("Kestrel phone", "Kestrel other"),
+    ] {
+        assert!(!refused.status.success());
+    }
+    a.with_password(&["sync"], "");
+    b.with_password(&["sync"], "");
+    for home in [&a, &b] {
+        assert_eq!(name_of(home, &id), "Kestrel phone");
+    }
+    assert_eq!(own(&b)["added_on"], added_on);
+
+    let revoking = a.on_a_terminal(
+        &["--json", "--password-stdin", "device", "revoke", &id],
+        &format!("{PASSWORD}\n"),
+    );
+    revoked_off_a_terminal(&a, &revoking);
+    let refused = rename(&id, "Kestrel other");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no active device"));
+    a.with_password(&["sync"], "");
+    assert!(name_of(&a, &id).is_null());
+}
+
+#[test]
+fn devices_are_named_on_sqlite() {
+    devices_are_named(&Server::start(None));
+}
+
+#[test]
+fn devices_are_named_on_postgres() {
+    on_postgres(devices_are_named);
+}
+
 fn linked_device_lifecycle(server: &Server) {
     let a = Home::new();
     let kit = a.init();
@@ -7450,8 +7528,11 @@ fn a_waiting_recovery_key_is_confirmed_only_while_it_is_the_current_one() {
     assert!(told.contains(unchecked), "{told}");
 }
 
-fn retry_signup_after_lost_registration(database_url: Option<String>) {
-    let proxy = CommitDrop::start("/v1/auth/opaque/register/finish");
+const PASSWORD_REGISTRATION: &str = "/v1/auth/opaque/register/finish";
+const ACCOUNT_REGISTRATION: &str = "/v1/accounts";
+
+fn retry_signup_after_lost_registration(lost: &'static str, database_url: Option<String>) {
+    let proxy = CommitDrop::start(lost);
     let server = Server::behind(&proxy.url, database_url);
     proxy.front(&server);
     for replace_key in [false, true] {
@@ -7463,6 +7544,10 @@ fn retry_signup_after_lost_registration(database_url: Option<String>) {
         assert!(!home.run(&signup, &input).status.success());
         assert_eq!(proxy.seen.load(Ordering::SeqCst), 1);
         proxy.pass();
+        if lost == ACCOUNT_REGISTRATION {
+            let this = &devices(&home)[0];
+            assert!(this["name"].is_string() && this["added_on"].is_string());
+        }
 
         if replace_key {
             replace_recovery_key(&home);
@@ -7488,13 +7573,17 @@ fn retry_signup_after_lost_registration(database_url: Option<String>) {
 
 #[test]
 fn retry_signup_after_lost_registration_on_sqlite() {
-    retry_signup_after_lost_registration(None);
+    for lost in [PASSWORD_REGISTRATION, ACCOUNT_REGISTRATION] {
+        retry_signup_after_lost_registration(lost, None);
+    }
 }
 
 #[test]
 fn retry_signup_after_lost_registration_on_postgres() {
-    if let Some(database_url) = postgres_url() {
-        retry_signup_after_lost_registration(Some(database_url));
+    for lost in [PASSWORD_REGISTRATION, ACCOUNT_REGISTRATION] {
+        if let Some(database_url) = postgres_url() {
+            retry_signup_after_lost_registration(lost, Some(database_url));
+        }
     }
 }
 
@@ -8535,6 +8624,13 @@ fn linked_recovery_hold(server: &Server) {
     assert_ne!(new_secret_key, secret_key);
     assert!(!r.data().join("recovery-claim").exists());
     assert_eq!(titles_with(&r, NEW_PASSWORD), titles(&a));
+    let listed = r.json(
+        &["--password-stdin", "device", "list"],
+        &format!("{NEW_PASSWORD}\n"),
+    );
+    let mut listed = listed.as_array().unwrap().iter();
+    let own = listed.find(|device| device["this_device"] == true).unwrap();
+    assert!(own["name"].is_string() && own["added_on"].is_string());
 
     refused_sign_in(server, &account, PASSWORD, &secret_key);
     let d = signed_in(server, &account, NEW_PASSWORD, &new_secret_key);

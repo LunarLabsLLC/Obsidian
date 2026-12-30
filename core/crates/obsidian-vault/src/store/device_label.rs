@@ -1,7 +1,13 @@
 use super::*;
 use crate::DeviceLabel;
 use crate::model::device_label;
-use obsidian_model::UnknownFields;
+use obsidian_model::{UnknownFields, date_of};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceNaming {
+    Named,
+    NotNamedYet,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum LabelUse {
@@ -68,6 +74,45 @@ impl VaultStore {
             vault.set_device_label(latest, text.as_deref())
         })?;
         self.replace_vault(personal, updated)
+    }
+
+    pub fn settle_device_labels(
+        &mut self,
+        system_name: Option<&str>,
+        added_now_at_offset: Option<i32>,
+    ) -> Result<DeviceNaming, VaultError> {
+        let this = self.device_id();
+        if !self.item_writes_blocked(false) {
+            let personal = self.personal_vault();
+            let current = &self.personal_state(personal)?.vault;
+            let shuts_out_old_versions = current.unknown().keys().next().is_some();
+            let mut kept = current.clone();
+            for removed in self.devices().iter().filter(|it| it.revoked.is_some()) {
+                for id in self.registry.lineage(removed.device) {
+                    kept.set_device_label(id, None)?;
+                }
+            }
+            self.replace_vault(personal, kept)?;
+            let label = self.device_label(this);
+            if let Some(name) = system_name
+                && label.name.is_none()
+                && (shuts_out_old_versions || self.active_devices() == [this])
+            {
+                let today = |offset| date_of(self.unix_now().cast_signed() + i64::from(offset));
+                let label = DeviceLabel {
+                    name: Some(name.to_owned()),
+                    added_on: label.added_on.or_else(|| added_now_at_offset.map(today)),
+                };
+                match self.set_device_label(this, &label) {
+                    Ok(()) | Err(VaultError::TooLarge | VaultError::InvalidField) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        Ok(match self.device_label(this).name {
+            Some(_) => DeviceNaming::Named,
+            None => DeviceNaming::NotNamedYet,
+        })
     }
 
     pub(crate) fn with_label_room(

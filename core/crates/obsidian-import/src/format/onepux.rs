@@ -6,7 +6,7 @@ use zeroize::Zeroizing;
 use zip::ZipArchive;
 use zip::result::ZipError;
 
-use obsidian_model::{FieldKind, ItemKind};
+use obsidian_model::{FieldKind, ItemKind, date_of};
 
 use super::lenient::Lenient;
 use super::{bounded, json_error, text};
@@ -351,7 +351,7 @@ fn plain(value: &Value) -> Option<(FieldKind, Zeroizing<String>)> {
         return owned(FieldKind::Reference, text);
     }
     if let Some(text) = value.date.get() {
-        return match text.trim().parse::<i64>().map(day) {
+        return match text.trim().parse::<i64>().map(date_of) {
             Ok(date) => owned(FieldKind::Date, &date),
             Err(_) => owned(FieldKind::Text, text),
         };
@@ -369,24 +369,6 @@ fn plain(value: &Value) -> Option<(FieldKind, Zeroizing<String>)> {
     .flatten()
     .next()
     .and_then(|text| owned(FieldKind::Text, text))
-}
-
-fn day(seconds: i64) -> String {
-    let z = seconds.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    format!("{:04}-{month:02}-{day:02}", year + i64::from(month <= 2))
 }
 
 fn month(text: &str) -> String {
@@ -424,11 +406,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn epoch_seconds_become_calendar_dates() {
-        assert_eq!(day(0), "1970-01-01");
-        assert_eq!(day(951_782_400), "2000-02-29");
-        assert_eq!(day(1_893_456_000), "2030-01-01");
-        assert_eq!(day(-1), "1969-12-31");
+    fn a_card_month_gets_its_dash() {
         assert_eq!(month("203001"), "2030-01");
         assert_eq!(month(" 12 "), "12");
     }

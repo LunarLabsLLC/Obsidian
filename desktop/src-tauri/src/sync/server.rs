@@ -205,10 +205,12 @@ fn sync_linked(
     client: &mut Client,
     store: &mut VaultStore,
 ) -> Result<SyncPresentation, SessionError> {
-    Ok(match session.sync_unless_maintenance(client, store)? {
-        SyncOutcome::Synced => SyncPresentation::Synced,
-        SyncOutcome::Maintenance { banner } => SyncPresentation::Maintenance { banner },
-    })
+    Ok(
+        match session.sync_unless_maintenance(client, store, None)? {
+            SyncOutcome::Synced => SyncPresentation::Synced,
+            SyncOutcome::Maintenance { banner } => SyncPresentation::Maintenance { banner },
+        },
+    )
 }
 
 fn session_error(server: &str, error: SessionError) -> AppError {

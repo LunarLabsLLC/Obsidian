@@ -12,6 +12,7 @@ mod kit;
 mod listed;
 mod long_registry;
 mod lost_key;
+mod named;
 mod new_keys;
 mod organization;
 mod posing;

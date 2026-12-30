@@ -1,5 +1,5 @@
 use obsidian_model::{
-    AttachmentId, Field, FieldKind, Item, ItemKind, MAX_FIELDS, MAX_ITEM_LEN, ModelError,
+    AttachmentId, Field, FieldKind, Item, ItemKind, MAX_FIELDS, MAX_ITEM_LEN, ModelError, date_of,
     is_valid_display_text, is_valid_text,
 };
 use proptest::prelude::*;
@@ -387,4 +387,12 @@ fn a_new_website_gets_a_free_name_after_the_last_one() {
             assert_ne!(item.new_website_name(), name);
         }
     }
+}
+
+#[test]
+fn epoch_seconds_become_calendar_dates() {
+    assert_eq!(date_of(0), "1970-01-01");
+    assert_eq!(date_of(951_782_400), "2000-02-29");
+    assert_eq!(date_of(1_893_456_000), "2030-01-01");
+    assert_eq!(date_of(-1), "1969-12-31");
 }
