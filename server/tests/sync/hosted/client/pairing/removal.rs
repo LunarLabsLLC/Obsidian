@@ -12,11 +12,13 @@ mod kit;
 mod listed;
 mod long_registry;
 mod lost_key;
+mod new_keys;
 mod organization;
 mod posing;
 mod recovery_key;
 mod refused;
 mod replaced;
+mod stalled;
 
 const EPOCHS: &str = "/v1/epochs";
 const CHANGE_START: &str = "/v1/auth/opaque/change/start";

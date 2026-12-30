@@ -171,7 +171,7 @@ impl PairingApproval {
     pub fn end(&mut self) -> Option<DeviceId> {
         self.attempts_left = 0;
         self.mailbox = None;
-        self.added.then_some(self.device)
+        (self.added && self.needs_code).then_some(self.device)
     }
 
     fn require_open(&self) -> Result<(), SyncError> {

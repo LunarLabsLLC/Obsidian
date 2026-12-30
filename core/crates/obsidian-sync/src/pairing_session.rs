@@ -274,6 +274,13 @@ impl PairingScan {
         Ok(())
     }
 
+    fn check_approver(&self, store: &VaultStore) -> Result<(), SyncError> {
+        if self.approver != Some(store.sync_signer()?.verifying_key()) {
+            return Err(SyncError::PairingKeysChanged);
+        }
+        Ok(())
+    }
+
     pub fn reveal_read(
         &self,
         client: &Client,
@@ -283,6 +290,7 @@ impl PairingScan {
     ) -> Result<ClientRequest, SyncError> {
         check_server(client, &self.qr)?;
         check_scanned(&self.qr, now_ms)?;
+        self.check_approver(store)?;
         let id = data_encoding::HEXLOWER.encode(&self.qr.challenge_id());
         client.request(
             Some(&store.sync_signer()?),
@@ -323,6 +331,7 @@ impl PairingScan {
         if client.needs_pull {
             return Err(SyncError::StaleResponse);
         }
+        self.check_approver(store)?;
         let mut candidate = client.state().clone();
         let key = store
             .prepare_pairing(

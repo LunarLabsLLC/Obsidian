@@ -2449,11 +2449,21 @@ class VaultViewModelTest {
     }
 
     @Test
-    fun aDraftNeverPrintsItsPasswords() {
-        val draft = LoginDraft(password = "typed password", writtenPassword = "written password")
-        val printed = VaultUiState(draft = draft).toString()
-        assertFalse(printed.contains(draft.password))
-        assertFalse(printed.contains(draft.writtenPassword))
+    fun theStateNeverPrintsASecret() {
+        val secret = "marker"
+        val draft = LoginDraft(password = secret, writtenPassword = secret)
+        val generator = GeneratorState(revealed = secret)
+        val state = VaultUiState(
+            password = secret,
+            repeat = secret,
+            recoveryKey = secret,
+            revealedValue = secret,
+            generator = generator,
+            draft = draft,
+        )
+        for (printed in listOf(draft, generator, state)) {
+            assertFalse(printed.toString().contains(secret), printed::class.simpleName)
+        }
     }
 
     @Test

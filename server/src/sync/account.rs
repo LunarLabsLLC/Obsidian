@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use axum::Extension;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -9,7 +11,6 @@ use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, AccountIdentity, ServerInfo, ServerLimits,
     SignupMode, WIRE_VERSION,
 };
-use obsidian_vault::relay::RelayRegistry;
 
 use super::error::SyncFailure;
 use super::receipt::{cbor, require_cbor, sign};
@@ -68,11 +69,16 @@ pub async fn create(
 ) -> Result<Response, SyncFailure> {
     require_cbor(&headers)?;
     let request = AccountCreateRequest::from_cbor(&body)?;
+    drop(body);
     if request.invite.is_some() || !request.restored_vault_keyring {
         remove_refused(&state, principal.account).await?;
         return Err(SyncFailure::unsupported());
     }
-    let (registry, signer) = RelayRegistry::register(&request.entries)?;
+    let entries: Arc<[Vec<u8>]> = request.entries.into();
+    let (registry, signer) = state
+        .registry_cache
+        .register(principal.account, entries.clone())
+        .await?;
     if registry.server() != state.public_url
         || registry.receipt_key() != Some(state.receipt_key.verifying_key())
         || !registry
@@ -92,9 +98,8 @@ pub async fn create(
     let created = match db::account_of_owner(&mut *ledger.tx, principal.account).await? {
         Some(existing) if existing == account => {
             let stored =
-                db::registry_entries(&mut *ledger.tx, account, None, request.entries.len() + 1)
-                    .await?;
-            if stored != request.entries {
+                db::registry_entries(&mut *ledger.tx, account, None, entries.len() + 1).await?;
+            if stored[..] != entries[..] {
                 return Err(SyncFailure::conflict());
             }
             false
@@ -123,8 +128,7 @@ pub async fn create(
                 },
             )
             .await?;
-            let added =
-                db::append_entries(&mut ledger.tx, account, 0, &request.entries, false).await?;
+            let added = db::append_entries(&mut ledger.tx, account, 0, &entries, false).await?;
             if !db::charge(&mut *ledger.tx, account, db::int(added)).await? {
                 return Err(SyncFailure::quota_exceeded());
             }

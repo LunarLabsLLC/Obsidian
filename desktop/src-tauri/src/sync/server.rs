@@ -86,6 +86,7 @@ pub fn signup(
     credential: AccountCredential<'_>,
 ) -> AppResult<(String, Option<String>)> {
     store.require_confirmed_recovery_key()?;
+    store.require_sign_up_room()?;
     if !all_devices_updated && store.holds_restored_vault_key()? {
         return Err(AppError::RestoredVaultsNeedUpdates);
     }
@@ -454,7 +455,7 @@ fn desktop_sync_preserves_the_account_blocked_code() {
 
 #[cfg(test)]
 pub mod tests {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::process::{Child, Command, Stdio};
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -464,6 +465,7 @@ pub mod tests {
 
     use obsidian_cli::net::auth;
     use obsidian_sync::session::{HttpRequest, HttpResponse, SessionError, Transport};
+    use obsidian_vault::{MAX_REGISTRY_ENTRIES, SIGN_UP_RESERVED_ENTRIES, VaultError, VaultStore};
 
     use super::LiveTransport;
     use crate::error::AppError;
@@ -764,13 +766,10 @@ pub mod tests {
         assert_eq!(session.unsynced_changes(), Ok(Some(0)));
     }
 
-    #[test]
-    fn signup_does_not_connect_before_the_recovery_key_is_confirmed() {
-        use std::io::ErrorKind;
-
+    fn refused_before_connecting(name: &str, prepare: impl FnOnce(&mut VaultStore)) -> AppError {
         use super::{AccountCredential, account_id, parse_secret_key, signup};
 
-        let device = Scratch::new("unconfirmed-signup");
+        let device = Scratch::new(name);
         let session = &device.session;
         let kit = session.create_account(PASSWORD, None, None).unwrap();
         let account = account_id(&kit.account).unwrap();
@@ -784,6 +783,7 @@ pub mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
 
         let result = session.with(|open| {
+            prepare(&mut open.store);
             let live = session.live(open);
             signup(
                 &mut open.store,
@@ -797,12 +797,29 @@ pub mod tests {
         });
 
         assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+        result.unwrap_err()
+    }
+
+    #[test]
+    fn signup_does_not_connect_before_the_recovery_key_is_confirmed() {
         assert_eq!(
-            result,
-            Err(AppError::from(
-                obsidian_vault::VaultError::RecoveryKeyUnconfirmed
-            ))
+            refused_before_connecting("unconfirmed-signup", |_| {}),
+            AppError::from(VaultError::RecoveryKeyUnconfirmed)
         );
+    }
+
+    #[test]
+    fn signup_does_not_connect_a_vault_with_too_much_history() {
+        let refused = refused_before_connecting("long-signup", |store| {
+            store.confirm_recovery_key().unwrap();
+            let held = store.sync_state().unwrap().registry_entries().len();
+            let most = MAX_REGISTRY_ENTRIES - SIGN_UP_RESERVED_ENTRIES;
+            for _ in 0..(most - held) / 2 + 1 {
+                let passing = store.create_vault("Passing").unwrap();
+                store.delete_vault(passing, false).unwrap();
+            }
+        });
+        assert_eq!(refused, AppError::from(VaultError::TooMuchHistory));
     }
 
     fn forward(mut client: TcpStream, backend: &str, answered: impl FnOnce(&str)) {

@@ -114,6 +114,8 @@ pub enum ObsidianError {
     PairingIncomplete,
     #[error("the new device may already have finished pairing; check the device list")]
     PairingUnconfirmed,
+    #[error("this device got new keys after the code was shown; start again on the new device")]
+    PairingKeysChanged,
     #[error("the typed code is not the one the new device shows")]
     PairingCodeMismatch,
     #[error("the new device is connecting to another server")]
@@ -186,6 +188,8 @@ pub enum ObsidianError {
     SignInReplaced,
     #[error("this is not the Recovery Key that waits to be confirmed")]
     RecoveryKeyMismatch,
+    #[error("this vault has too much history to connect to a server")]
+    TooMuchHistory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -247,6 +251,7 @@ impl From<VaultError> for ObsidianError {
     fn from(error: VaultError) -> Self {
         match error {
             VaultError::TooLarge | VaultError::InvalidField => Self::InvalidInput,
+            VaultError::TooMuchHistory => Self::TooMuchHistory,
             VaultError::VaultLimit => Self::VaultLimit,
             VaultError::SignupKeyMismatch => Self::SignupKeyMismatch,
             VaultError::Malformed | VaultError::NonCanonical => Self::InvalidData,
@@ -402,6 +407,7 @@ impl From<SyncError> for ObsidianError {
             SyncError::WrongCode => Self::PairingCodeMismatch,
             SyncError::PairingOver => Self::PairingUsed,
             SyncError::PairingUnconfirmed => Self::PairingUnconfirmed,
+            SyncError::PairingKeysChanged => Self::PairingKeysChanged,
             SyncError::OtherServer => Self::PairingOtherServer,
             SyncError::NoSecretKey => Self::InvalidData,
             SyncError::NotRemovable => Self::NotAllowed,

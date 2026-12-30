@@ -45,7 +45,7 @@ pub use receipt::{
 };
 pub use registry::{
     Hash, ListedDevice, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_REGISTRY_BYTES,
-    MAX_REGISTRY_ENTRIES, MAX_VAULTS, Via,
+    MAX_REGISTRY_ENTRIES, MAX_SIGN_UP_BYTES, MAX_VAULTS, SIGN_UP_RESERVED_ENTRIES, Via,
 };
 pub use security::{
     BreachCoverage, BreachFinding, BreachRequest, FlaggedItem, SecurityEntry, SecurityFinding,

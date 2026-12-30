@@ -6,6 +6,14 @@
   src: url("inter-latin-wght-normal.woff2") format("woff2");
 }
 
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+  src: url("jetbrains-mono-latin-wght-normal.woff2") format("woff2");
+}
+
 :root {
   color-scheme: light dark;
   --paper: light-dark(#fff, #29233a);
@@ -103,6 +111,10 @@ button:disabled { cursor: default; opacity: .65; }
 .field dt { font-size: .875rem; font-weight: 640; color: var(--muted); }
 .field dd, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .value { flex: 1 1 12rem; min-width: 0; color: var(--ink); white-space: pre-wrap; }
+.secret {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-ligatures: no-contextual;
+}
 @media (max-width: 480px) {
   body { padding: 32px 20px; }
   .brand { width: 60px; height: 60px; }

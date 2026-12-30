@@ -95,6 +95,7 @@ pub fn signup(
         )));
     }
     store.require_confirmed_recovery_key()?;
+    store.require_sign_up_room()?;
     if !all_devices_updated && store.holds_restored_vault_key()? {
         return Err(CliError::Invalid(
             "a restore added vaults here, and Obsidian 1.0.0 cannot sign in to such an account; update Obsidian on every device you sign in on, then run this again with --all-devices-updated. Nothing was sent"

@@ -111,12 +111,12 @@ function copyButton(value, label) {
   return control
 }
 
-function fieldRow(list, { name, value, concealed }) {
+function fieldRow(list, { name, value, concealed }, secret) {
   const row = element('div', undefined, 'field')
   const label = name || 'Value'
   row.append(element('dt', label))
   const detail = element('dd')
-  const display = element('p', concealed ? '••••••••' : value, 'value')
+  const display = element('p', concealed ? '••••••••' : value, secret ? 'value secret' : 'value')
   const actions = element('div', undefined, 'actions')
   if (concealed) {
     let revealed = false
@@ -125,6 +125,7 @@ function fieldRow(list, { name, value, concealed }) {
       reveal.textContent = revealed ? 'Hide' : 'Show'
       reveal.setAttribute('aria-label', `${reveal.textContent} ${label}`)
       display.textContent = revealed ? value : '••••••••'
+      display.classList.toggle('secret', revealed)
     })
     reveal.setAttribute('aria-label', `Show ${label}`)
     actions.append(reveal)
@@ -137,9 +138,10 @@ function fieldRow(list, { name, value, concealed }) {
 
 function showCopy(copy, status, download) {
   const content = JSON.parse(copy.describe())
+  document.fonts.load('1rem "JetBrains Mono"').catch(() => {})
   document.body.classList.add('shared')
   const values = element('dl', undefined, 'values')
-  if (content.kind === 'text') fieldRow(values, { name: 'Text', value: content.text })
+  if (content.kind === 'text') fieldRow(values, { name: 'Text', value: content.text }, true)
   for (const field of content.fields ?? []) {
     if (field.value !== null) fieldRow(values, field)
   }

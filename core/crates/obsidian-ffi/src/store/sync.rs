@@ -296,6 +296,7 @@ impl ObsidianStore {
                 Some((server, _)) if server == server_url => Client::open(store)?,
                 Some(_) => return Err(ObsidianError::NotAllowed),
                 None => {
+                    store.require_sign_up_room()?;
                     let info = fetch_server_info(&server_url, |request| {
                         self.send_sync(transport.as_ref(), request)
                     })?;
