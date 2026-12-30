@@ -5745,6 +5745,7 @@ fn the_device_list_names_this_device_before_and_after_sync_and_a_removal() {
             removed_at_entry: None,
             name: None,
             added_on: None,
+            continues: Vec::new(),
         }]
     );
     store

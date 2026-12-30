@@ -56,13 +56,14 @@ impl Via {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListedDevice {
     pub device: DeviceId,
     pub joined: Option<Via>,
     pub via: Option<Via>,
     pub added: u64,
     pub revoked: Option<u64>,
+    pub continues: Vec<ListedDevice>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1137,13 +1138,37 @@ impl Registry {
         lineage
     }
 
-    fn password_adder(&self, device: DeviceId) -> Option<DeviceId> {
+    fn renewed_from(&self, device: DeviceId) -> Option<DeviceId> {
         let record = self.devices.get(&device)?;
         let adder = record.adder?;
-        let rotated = self.devices.get(&adder).is_some_and(|old| {
-            old.successor == Some(device) && old.removed == Some(record.added + 1)
-        });
-        (record.via == Some(Via::PasswordCredential) && !rotated).then_some(adder)
+        let old = self.devices.get(&adder)?;
+        (old.successor == Some(device) && old.removed == Some(record.added + 1)).then_some(adder)
+    }
+
+    pub(crate) fn renewals(&self, device: DeviceId) -> Vec<DeviceId> {
+        std::iter::successors(Some(device), |id| self.renewed_from(*id)).collect()
+    }
+
+    fn continued(&self, device: DeviceId) -> Option<ListedDevice> {
+        let record = self.devices.get(&device)?;
+        if self.renewed_from(record.successor?) == Some(device) {
+            return None;
+        }
+        let first = self.devices.get(self.renewals(device).last()?)?;
+        Some(ListedDevice {
+            device,
+            joined: first.via,
+            via: record.via,
+            added: first.added,
+            revoked: record.removed,
+            continues: Vec::new(),
+        })
+    }
+
+    fn password_adder(&self, device: DeviceId) -> Option<DeviceId> {
+        let record = self.devices.get(&device)?;
+        let renewed = self.renewed_from(device).is_some();
+        (record.via == Some(Via::PasswordCredential) && !renewed).then_some(record.adder?)
     }
 
     pub(crate) fn joined_as_sign_in_identity(&self, device: DeviceId) -> bool {
@@ -1163,10 +1188,10 @@ impl Registry {
             .iter()
             .filter(|(_, record)| record.successor.is_none())
             .map(|(device, record)| {
-                let first = self
-                    .predecessors(*device)
-                    .into_iter()
-                    .filter_map(|id| self.devices.get(&id))
+                let predecessors = self.predecessors(*device);
+                let first = predecessors
+                    .iter()
+                    .filter_map(|id| self.devices.get(id))
                     .chain(std::iter::once(record))
                     .min_by_key(|record| record.added)
                     .unwrap_or(record);
@@ -1176,6 +1201,10 @@ impl Registry {
                     via: record.via,
                     added: first.added,
                     revoked: record.removed,
+                    continues: predecessors
+                        .into_iter()
+                        .filter_map(|id| self.continued(id))
+                        .collect(),
                 }
             })
             .collect()
@@ -4290,6 +4319,98 @@ mod tests {
             listed,
             vec![(FIRST, None, None), (SECOND, Some(Via::Recovery), None)]
         );
+    }
+
+    #[test]
+    fn an_entry_reports_the_devices_it_continues_and_no_renewal() {
+        let keys = keys();
+        let id = |byte| DeviceId([byte; ID_LEN]);
+        let key = |byte| SigningKey::from_seed(SymmetricKey::from_bytes([byte; KEY_LEN]));
+        let (mut registry, genesis) = genesis(&keys, LOCAL_SERVER);
+        let mut entries = vec![genesis];
+        let mut append = |kind, signer, signers: &[&SigningKey]| {
+            entries.push(
+                registry
+                    .append(kind, Signer::Device(signer), signers)
+                    .unwrap(),
+            );
+            let opened = Registry::from_entries(entries.iter().map(Vec::as_slice)).unwrap();
+            assert_eq!(opened.listed_devices(), registry.listed_devices());
+            opened
+        };
+        let added = |device: u8, via| EntryKind::AddDevice {
+            device: id(device),
+            key: key(device).verifying_key(),
+            encryption: Some(dek(device)),
+            via,
+            browser: false,
+        };
+        let replaced = |old, new| EntryKind::ReplaceDevice {
+            old,
+            new,
+            last: BTreeMap::new(),
+        };
+        let continues = |registry: &Registry| -> Vec<_> {
+            let listed = registry.listed_devices().into_iter();
+            listed
+                .filter(|listed| !listed.continues.is_empty())
+                .map(|listed| (listed.device, listed.continues))
+                .collect()
+        };
+        append(added(0x50, Via::PasswordCredential), FIRST, &[&keys.first]);
+        append(added(0x60, Via::Pairing), FIRST, &[&keys.first]);
+        append(added(0x61, Via::DeviceCredential), id(0x60), &[&key(0x60)]);
+        append(
+            replaced(id(0x60), id(0x61)),
+            id(0x61),
+            &[&key(0x61), &key(0x60)],
+        );
+        append(
+            added(0x51, Via::PasswordCredential),
+            id(0x50),
+            &[&key(0x50)],
+        );
+        let renewed = append(
+            replaced(id(0x50), id(0x51)),
+            id(0x51),
+            &[&key(0x51), &key(0x50)],
+        );
+        assert_eq!(continues(&renewed), []);
+        let listed = renewed.listed_devices();
+        let shown = listed.iter().find(|it| it.device == id(0x51)).unwrap();
+        assert_eq!(
+            (shown.joined, shown.added),
+            (Some(Via::PasswordCredential), 1)
+        );
+
+        let old = |device, joined, via, added, revoked| ListedDevice {
+            device,
+            joined,
+            via,
+            added,
+            revoked: Some(revoked),
+            continues: Vec::new(),
+        };
+        let paired = old(
+            id(0x61),
+            Some(Via::Pairing),
+            Some(Via::DeviceCredential),
+            2,
+            7,
+        );
+        let taken = append(
+            replaced(id(0x61), id(0x51)),
+            id(0x51),
+            &[&key(0x51), &key(0x61)],
+        );
+        assert_eq!(continues(&taken), [(id(0x51), vec![paired.clone()])]);
+        let first = old(FIRST, None, None, 0, 8);
+        let taken = append(
+            replaced(FIRST, id(0x51)),
+            id(0x51),
+            &[&key(0x51), &keys.first],
+        );
+        assert_eq!(continues(&taken), [(id(0x51), vec![first, paired])]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use obsidian_ffi::{DeviceJoin, DeviceView};
 use obsidian_sync::SignInSetup;
+use obsidian_vault::DeviceLabel;
 
 use super::super::check::Paired;
 use super::replaced::device_of;
@@ -56,6 +57,36 @@ fn the_device_list_holds_every_entry_of_the_account() {
 }
 
 #[test]
+fn key_changes_and_sign_ins_of_the_owner_continue_no_other_device() {
+    everywhere(|place| {
+        let phone = &place.phone;
+        let unlocked = |password| phone.store.unlock(place.credential(password)).unwrap();
+        let continues_nothing = |phone: &Phone| {
+            phone.store.sync_now(place.wire.clone()).unwrap();
+            let listed = phone.store.devices().unwrap();
+            assert!(listed.iter().all(|entry| entry.continues.is_empty()));
+        };
+        let (paired, device) = place.paired();
+        let signed_in = place.fresh_sign_in().unwrap();
+        for phone in [phone, &paired, &signed_in] {
+            continues_nothing(phone);
+        }
+        let before = this(phone).device_id;
+        place.change_keys().unwrap();
+        unlocked(MASTER_PASSWORD);
+        assert_ne!(this(phone).device_id, before);
+        for phone in [phone, &paired, &signed_in] {
+            continues_nothing(phone);
+        }
+        place.remove(phone, &device).unwrap();
+        for phone in [phone, &signed_in] {
+            continues_nothing(phone);
+        }
+        continues_nothing(&place.fresh_sign_in().unwrap());
+    });
+}
+
+#[test]
 fn an_entry_a_stolen_phone_adds_is_listed_until_it_is_removed() {
     everywhere(|place| {
         let (stolen, device) = place.paired();
@@ -97,6 +128,16 @@ fn a_stolen_phone_continues_as(planting: bool, joined: DeviceJoin) {
     everywhere(|place| {
         let stolen = Paired::new(place);
         let own = (DeviceId(*stolen.qr.pairing_id()), &stolen.key);
+        let named = |name: &str| (Some(name.to_owned()), Some("2026-12-27".to_owned()));
+        let sign_in = obsidian_vault::sign_in_identity_device(&place.stored_identity());
+        place.phone.store.lock();
+        let mut store = place.opened(&place.phone);
+        for (device, name) in [(own.0, "Lost phone"), (sign_in.unwrap().1, "Sign-in")] {
+            let (name, added_on) = named(name);
+            let label = DeviceLabel { name, added_on };
+            store.set_device_label(device, &label).unwrap();
+        }
+        drop(store);
         let (genuine, mut state) = place.sign_in_state();
         let planted = planting.then(|| place.adds(&state, own));
         if planting {
@@ -119,7 +160,17 @@ fn a_stolen_phone_continues_as(planting: bool, joined: DeviceJoin) {
         let listed = entry(phone, &taken).unwrap();
         assert_eq!(listed.joined_by, Some(joined));
         assert_eq!(listed.removed_at_entry, None);
+        let shown = if planting { "Lost phone" } else { "Sign-in" };
+        assert_eq!((listed.name, listed.added_on), named(shown));
         assert_eq!(active(phone), place.active());
+        let continues: Vec<_> = listed
+            .continues
+            .into_iter()
+            .map(|old| (old.device_id, old.joined_by, (old.name, old.added_on)))
+            .collect();
+        let lost = HEXLOWER.encode(&own.0.0);
+        let hidden = (lost, Some(DeviceJoin::Pairing), named("Lost phone"));
+        assert_eq!(continues, if planting { vec![] } else { vec![hidden] });
 
         place.remove(phone, &taken).unwrap();
         assert!(!place.is_active(&taken));

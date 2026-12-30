@@ -30,6 +30,8 @@ pub struct DeviceView {
     pub removed_at_entry: Option<u64>,
     pub name: Option<String>,
     pub added_on: Option<String>,
+    #[uniffi(default = [])]
+    pub continues: Vec<DeviceView>,
 }
 
 #[uniffi::export]
@@ -48,22 +50,28 @@ impl ObsidianStore {
 
     pub fn devices(&self) -> Result<Vec<DeviceView>, ObsidianError> {
         self.with(|session| {
-            let this = session.store.device_id();
-            Ok(session
-                .store
+            let store = &session.store;
+            let this = store.device_id();
+            let view = |listed: &ListedDevice, label: DeviceLabel, continues| DeviceView {
+                device_id: hex(&listed.device.0),
+                this_device: listed.device == this,
+                joined_by: listed.joined.map(Into::into),
+                added_at_entry: listed.added,
+                removed_at_entry: listed.revoked,
+                name: label.name,
+                added_on: label.added_on,
+                continues,
+            };
+            Ok(store
                 .devices()
                 .into_iter()
                 .map(|listed| {
-                    let label = session.store.device_label(listed.device);
-                    DeviceView {
-                        device_id: hex(&listed.device.0),
-                        this_device: listed.device == this,
-                        joined_by: listed.joined.map(Into::into),
-                        added_at_entry: listed.added,
-                        removed_at_entry: listed.revoked,
-                        name: label.name,
-                        added_on: label.added_on,
-                    }
+                    let continued = listed.continues.iter().map(|old| {
+                        let label = store.continued_device_label(old.device);
+                        view(old, label, Vec::new())
+                    });
+                    let label = store.device_label(listed.device);
+                    view(&listed, label, continued.collect())
                 })
                 .collect())
         })
