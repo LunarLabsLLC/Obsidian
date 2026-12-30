@@ -1641,6 +1641,9 @@ impl VaultStore {
         {
             db::delete_slot(&tx, PENDING_VAULT_SLOT)?;
         }
+        if self.identity_rotation_overtaken(&next.entries)? {
+            db::delete_slot(&tx, PENDING_IDENTITY_SLOT)?;
+        }
         db::put_slot(&tx, SYNC_SLOT, bytes)?;
         db::put_authenticated_time(&tx, authenticated)?;
         let sealed = self.put_account(&tx, &mut account)?;

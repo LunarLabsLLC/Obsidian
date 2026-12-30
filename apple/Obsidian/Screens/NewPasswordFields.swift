@@ -1,7 +1,7 @@
 import ObsidianVault
 import SwiftUI
 
-struct NewPasswordFields: View {
+struct NewPasswordFields: View, PrintsNoSecrets {
     let label: String
     @Binding var password: String
     @Binding var repeated: String

@@ -1,9 +1,10 @@
 use std::io::Write;
 
 use obsidian_import::{
-    Format, Import, ImportError, ImportedItem, Lost, SkipReason, Warning, needs_password, parse,
+    Format, Import, ImportError, ImportedItem, KnownItems, Lost, SkipReason, Warning,
+    needs_password, parse,
 };
-use obsidian_model::FieldKind;
+use obsidian_model::{FieldKind, MAX_FIELDS};
 use obsidian_otp::{Algorithm, OtpKind, OtpUri, UriError};
 
 const PASSWORD: &[u8] = b"correct horse battery staple";
@@ -166,6 +167,183 @@ fn bitwarden_json_carries_every_item_type_and_reports_what_it_drops() {
     let key = &import.items[4];
     assert_eq!(kind(key, "private-key"), Some(FieldKind::Hidden));
     assert_eq!(text(key, "fingerprint"), Some("SHA256:synthetic"));
+}
+
+type Uris<'a> = &'a [(&'a str, &'a str)];
+
+fn bitwarden_login(uris: Uris) -> ImportedItem {
+    let uris = uris
+        .iter()
+        .map(|(rule, uri)| format!(r#"{{"match":{rule},"uri":{uri:?}}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let json = format!(
+        r#"{{"encrypted":false,"folders":[],"items":[{{"type":1,"name":"Shop","notes":"kept",
+        "login":{{"username":"alice","password":"pw","uris":[{uris}]}}}}]}}"#
+    );
+    parse(json.as_bytes(), None).unwrap().items.remove(0)
+}
+
+fn addresses(imported: &ImportedItem) -> Vec<String> {
+    let fields = imported.item.fields().iter();
+    let shown = fields
+        .filter(|field| field.name().starts_with("url") || field.name().starts_with("website"));
+    shown
+        .map(|field| match field.as_text() {
+            Some(text) => format!("{}:{}={text}", field.name(), field.kind().name()),
+            None => format!("{}={:?}", field.name(), field.as_bool()),
+        })
+        .collect()
+}
+
+#[test]
+fn bitwarden_match_settings_keep_every_address_and_offer_only_websites() {
+    const SHOP: &str = "https://shop.example/login";
+    const PAY: &str = "https://pay.example";
+    let shop = "url:url=https://shop.example/login";
+    let pay = "website-2:url=https://pay.example";
+    let exact = "url-exact=Some(true)";
+    let cases: [(Uris, &[&str]); 20] = [
+        (&[("null", SHOP), ("null", PAY)], &[shop, pay]),
+        (&[("0", SHOP), ("0", PAY)], &[shop, pay]),
+        (&[("0", SHOP), ("null", PAY)], &[shop, pay]),
+        (&[("1", SHOP), ("1", PAY)], &[exact, shop, pay]),
+        (&[("2", SHOP), ("2", PAY)], &[exact, shop, pay]),
+        (&[("0", SHOP), ("1", PAY)], &[exact, shop, pay]),
+        (&[("2", SHOP), ("null", PAY)], &[exact, shop, pay]),
+        (&[("9", SHOP), ("0", PAY)], &[exact, shop, pay]),
+        (&[("null", SHOP), ("\"3\"", PAY)], &[exact, shop, pay]),
+        (&[("3", SHOP), ("3", PAY)], &[exact, shop, pay]),
+        (&[("0", SHOP), ("3", PAY)], &[exact, shop, pay]),
+        (
+            &[("5", PAY), ("3", SHOP)],
+            &[exact, "url-never:text=https://pay.example", shop],
+        ),
+        (&[("0", SHOP), ("3", " ")], &[shop]),
+        (
+            &[("5", SHOP), ("5", PAY)],
+            &[
+                "url-never:text=https://shop.example/login",
+                "url-never-2:text=https://pay.example",
+            ],
+        ),
+        (
+            &[("5", "pay.example/a b")],
+            &["url-never:text=pay.example/a b"],
+        ),
+        (&[("4", SHOP), ("4", PAY)], &[exact, shop, pay]),
+        (
+            &[("4", "pay.example:8443/.*")],
+            &[exact, "url:url=pay.example:8443/.*"],
+        ),
+        (
+            &[("4", r"https://pay\.example/.*"), ("4", SHOP)],
+            &[exact, r"url-never:text=https://pay\.example/.*", shop],
+        ),
+        (
+            &[("4", r"^https://.*"), ("4", "https?://pay.example")],
+            &[
+                "url-never:text=^https://.*",
+                "url-never-2:text=https?://pay.example",
+            ],
+        ),
+        (
+            &[("4", "https://(pay|shop).example"), ("4", "pay.example:")],
+            &[
+                "url-never:text=https://(pay|shop).example",
+                "url-never-2:text=pay.example:",
+            ],
+        ),
+    ];
+    for (uris, expected) in cases {
+        let login = bitwarden_login(uris);
+        assert_eq!(addresses(&login), expected, "{uris:?}");
+        assert!(login.warnings.is_empty(), "{uris:?}");
+    }
+}
+
+#[test]
+fn bitwarden_logins_with_match_settings_are_known_when_imported_again() {
+    let shapes: [Uris; 7] = [
+        &[("1", "https://shop.example"), ("4", "pay.example")],
+        &[("3", "https://shop.example")],
+        &[("5", "https://shop.example")],
+        &[
+            ("5", "https://pay.example"),
+            ("null", "https://shop.example"),
+        ],
+        &[
+            ("null", "https://shop.example"),
+            ("5", "https://pay.example"),
+        ],
+        &[("5", "pay.example/a b"), ("0", "https://shop.example")],
+        &[
+            ("4", r"https://pay\.example"),
+            ("0", "https://shop.example"),
+        ],
+    ];
+    for uris in shapes {
+        let before = uris.iter().map(|(_, uri)| ("null", *uri));
+        let before = bitwarden_login(&before.collect::<Vec<_>>());
+        let now = bitwarden_login(uris);
+        for stored in [&before, &now] {
+            let mut known = KnownItems::default();
+            known.insert(&stored.item, true);
+            assert_eq!(known.find_duplicate(&now.item), Some(true), "{uris:?}");
+        }
+    }
+    let mut known = KnownItems::default();
+    known.insert(
+        &bitwarden_login(&[("0", "https://shop.example")]).item,
+        true,
+    );
+    let further = bitwarden_login(&[("0", "https://shop.example"), ("5", "https://pay.example")]);
+    assert_eq!(known.find_duplicate(&further.item), None);
+}
+
+#[test]
+fn a_bitwarden_login_that_is_offered_is_not_dropped_for_one_that_is_not() {
+    for site in ["https://shop.example", "shop.example/a b"] {
+        let never = bitwarden_login(&[("5", site)]);
+        let offered = bitwarden_login(&[("0", site)]);
+        let known = |stored: &ImportedItem, new: &ImportedItem| {
+            let mut known = KnownItems::default();
+            known.insert(&stored.item, false);
+            known.find_duplicate(&new.item)
+        };
+        assert_eq!(known(&never, &offered), None, "{site}");
+        assert_eq!(known(&offered, &never), Some(false), "{site}");
+        assert_eq!(known(&never, &never), Some(false), "{site}");
+    }
+}
+
+#[test]
+fn bitwarden_logins_with_the_most_fields_keep_the_exact_option() {
+    let sites: Vec<String> = (0..200).map(|n| format!("https://s{n}.example")).collect();
+    let uris: Vec<_> = sites.iter().map(|site| ("3", site.as_str())).collect();
+    let login = bitwarden_login(&uris);
+    assert_eq!(login.item.fields().len(), MAX_FIELDS);
+    let exact = login.item.field("url-exact");
+    assert_eq!(exact.and_then(|field| field.as_bool()), Some(true));
+}
+
+#[test]
+fn strange_bitwarden_match_values_only_mean_an_unknown_setting() {
+    let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let wide = format!("[{}0]", "0,".repeat(100_000));
+    let values = [
+        "1e400", "-5", "5.0", "256", "true", "\"5\"", "{}", &nested, &wide,
+    ];
+    for value in values {
+        let login = bitwarden_login(&[(value, "https://shop.example")]);
+        let expected = ["url-exact=Some(true)", "url:url=https://shop.example"];
+        assert_eq!(
+            addresses(&login),
+            expected,
+            "{}",
+            &value[..value.len().min(9)]
+        );
+    }
 }
 
 #[test]

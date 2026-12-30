@@ -4,7 +4,7 @@ import SwiftUI
 import UIKit
 #endif
 
-struct UnlockScreen: View {
+struct UnlockScreen: View, PrintsNoSecrets {
     @EnvironmentObject private var model: AppModel
     @Environment(\.palette) private var palette
     @Environment(\.dynamicTypeSize) private var typeSize

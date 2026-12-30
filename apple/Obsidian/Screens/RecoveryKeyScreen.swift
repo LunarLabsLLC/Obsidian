@@ -1,7 +1,7 @@
 import ObsidianVault
 import SwiftUI
 
-struct RecoveryKeyScreen: View {
+struct RecoveryKeyScreen: View, PrintsNoSecrets {
     let recoveryKey: String
     @State private var checking = false
 
@@ -14,7 +14,7 @@ struct RecoveryKeyScreen: View {
     }
 }
 
-private struct RecoveryKeyShowStep: View {
+private struct RecoveryKeyShowStep: View, PrintsNoSecrets {
     let recoveryKey: String
     let next: () -> Void
     @EnvironmentObject private var model: AppModel
@@ -72,7 +72,7 @@ private struct RecoveryKeyShowStep: View {
     }
 }
 
-private struct RecoveryKeyConfirmStep: View {
+private struct RecoveryKeyConfirmStep: View, PrintsNoSecrets {
     let recoveryKey: String
     let back: () -> Void
     @EnvironmentObject private var model: AppModel

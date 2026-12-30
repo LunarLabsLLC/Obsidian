@@ -90,7 +90,7 @@ for (const name of browsers) {
 
     beforeAll(async () => {
       const dir = scratch(`websites-${name}`);
-      writeFileSync(join(dir, "vault.obsidian"), websitesVaultBytes(WEBSITES));
+      writeFileSync(join(dir, "vault.obsidian"), websitesVaultBytes(WEBSITES, at("team.example")));
       driver = name === "firefox" ? await firefoxDriver(dir, join(dist, "firefox")) : await chromiumDriver(dir, join(dist, "chromium"));
       const setup = await driver.extension("setup.html");
       await setup.waitForSelector("#choose");

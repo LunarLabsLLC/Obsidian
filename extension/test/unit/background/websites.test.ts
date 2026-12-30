@@ -13,6 +13,7 @@ const fields = [
   url("https://one.example.com"),
   url("https://two.example.org:8443/login"),
   { ...url("https://help.example.net"), name: "support" },
+  { ...url("https://never.example.com.test"), name: "url-never", type: "text" },
 ];
 const calls: unknown[][] = [];
 
@@ -39,7 +40,7 @@ test("a login is found on each of its websites and named after the one in the ta
   };
   expect(on("https://one.example.com/")).toEqual({ host: "one.example.com", port: null, fills: true });
   expect(on("https://www.example.org/")).toEqual({ host: "two.example.org", port: "8443", fills: true });
-  for (const page of [null, "https://help.example.net/", "https://example.org.evil.test/"])
+  for (const page of [null, "https://help.example.net/", "https://never.example.com.test/", "https://example.org.evil.test/"])
     expect(on(page)).toEqual({ host: "one.example.com", port: null, fills: false });
 });
 

@@ -1,7 +1,8 @@
 #if os(iOS)
+import ObsidianVault
 import SwiftUI
 
-struct RecoveryKeyTextView: UIViewRepresentable {
+struct RecoveryKeyTextView: UIViewRepresentable, PrintsNoSecrets {
     @Binding var text: String
     @Binding var focused: Bool
     let size: CGFloat

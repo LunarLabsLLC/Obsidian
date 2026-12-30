@@ -59,7 +59,7 @@ export function accountVaultBytes(port: number): { bytes: Uint8Array; secretKey:
   return { bytes: storage.bytes, secretKey };
 }
 
-export function websitesVaultBytes(websites: string[]): Uint8Array {
+export function websitesVaultBytes(websites: string[], neverOffered: string): Uint8Array {
   loadSetupModule();
   const storage = new Memory();
   createVault(storage, PASSWORD, "constrained");
@@ -73,6 +73,7 @@ export function websitesVaultBytes(websites: string[]): Uint8Array {
         { name: "username", type: "text", value: BANK.username },
         { name: "password", type: "hidden", value: BANK.password },
         ...websites.map((value) => ({ name: "url", type: "text", value })),
+        { name: "url-never", type: "text", value: neverOffered },
       ],
     }),
   );
