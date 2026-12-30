@@ -4,6 +4,7 @@ mod aliases;
 #[path = "../common/mod.rs"]
 mod common;
 mod crossing_changes;
+mod deleted_vaults;
 mod deletion_operations;
 mod device_labels;
 mod devices;
