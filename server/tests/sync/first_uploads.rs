@@ -1,12 +1,14 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use super::crossing_changes::everything;
+use super::crossing_changes::{everything, second_vault};
 use super::epochs::{reopen, rotate_keys};
 use super::kept_originals::{
     ON_TOP, Same, Step, delete, favour, favourite, on_both, tag, tags, title,
 };
-use super::late_pushes::{answer_pushes, arrive, copied, refusal};
+use super::late_pushes::{
+    answer_pushes, arrive, copied, hold_push, lose_all_after_one_push, refusal,
+};
 use super::lost_replies::push_without_reply;
 use super::*;
 use obsidian_vault::{Attachment, AttachmentId, CounterDrift};
@@ -610,6 +612,476 @@ fn edits_after_two_unanswered_uploads_outlive_a_deletion_elsewhere() {
             assert_eq!(tags(&a, item), ["sent"], "{lands}");
         }
     });
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Known {
+    Answered,
+    New,
+    Changed,
+    Pulled,
+    Never,
+    Moved,
+    HalfMoved,
+    HalfMovedUnanswered,
+}
+
+fn both_move(h: &Harness, (known, deleted, reversed): (Known, bool, bool)) {
+    let case = format!("{known:?}, vault deleted {deleted}, reversed {reversed}");
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let mut vaults = [(); 2].map(|()| second_vault(&mut session, &mut a, &mut b));
+    vaults.sort_unstable();
+    if reversed {
+        vaults.reverse();
+    }
+    let [between, work] = vaults;
+    a.vault = work;
+    let item = add_entry(&mut a, "first", SECRET);
+    let move_to = |device: &mut Device, vault| {
+        let from = std::mem::replace(&mut device.vault, vault);
+        let moved = device.store.move_item_to_vault(from, item, vault, None);
+        assert_eq!(moved, Ok(item), "{case}");
+    };
+    if known != Known::New {
+        sync(&mut session, &mut a).unwrap();
+        rename(&mut a, item, "sent");
+        tag(&mut a, item, &["sent"]);
+    }
+    let half = matches!(known, Known::HalfMoved | Known::HalfMovedUnanswered);
+    if half {
+        move_to(&mut a, between);
+    }
+    match known {
+        Known::Answered => sync(&mut session, &mut a).unwrap(),
+        Known::Never => drop(hold_push(&mut session, &mut a)),
+        Known::HalfMoved => {
+            lose_all_after_one_push(&mut session);
+            sync(&mut session, &mut a).unwrap_err();
+            session.transport.intercept = None;
+        }
+        _ => push_without_reply(&mut session, &mut a),
+    }
+    rename(&mut a, item, "later");
+    if known == Known::Pulled {
+        session.pull(&mut a.client, &mut a.store).unwrap();
+    }
+    if known == Known::Moved {
+        move_to(&mut a, between);
+    }
+    move_to(&mut a, personal);
+    for (_, edit, _) in EDITS {
+        edit(&mut a, item);
+    }
+    sync(&mut session, &mut b).unwrap();
+    b.vault = if half { between } else { work };
+    if known == Known::Never {
+        favour(&mut b, item, true);
+    }
+    if deleted {
+        session
+            .delete_vault(&mut b.client, &mut b.store, b.vault, false)
+            .unwrap();
+    } else {
+        move_to(&mut b, personal);
+        sync(&mut session, &mut b).unwrap();
+    }
+    reopen(&mut a);
+    for _ in 0..2 {
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+    }
+    assert_eq!(everything(&a), everything(&b), "{case}");
+    for (name, _, kept) in EDITS {
+        assert!(kept(&a, item), "{case}, {name}");
+    }
+}
+
+const KNOWN: [(Known, bool); 11] = [
+    (Known::Answered, false),
+    (Known::New, false),
+    (Known::Changed, false),
+    (Known::Pulled, false),
+    (Known::Never, false),
+    (Known::Moved, false),
+    (Known::Moved, true),
+    (Known::HalfMoved, false),
+    (Known::HalfMoved, true),
+    (Known::HalfMovedUnanswered, false),
+    (Known::HalfMovedUnanswered, true),
+];
+
+#[test]
+fn an_edit_survives_when_both_devices_move_the_item() {
+    on_each(
+        &KNOWN.map(|(known, reversed)| (known, false, reversed)),
+        both_move,
+    );
+}
+
+#[test]
+fn an_edit_to_a_moved_item_survives_when_its_vault_is_deleted_elsewhere() {
+    on_each(
+        &KNOWN.map(|(known, reversed)| (known, true, reversed)),
+        both_move,
+    );
+}
+
+fn older_copy_moved(h: &Harness, (deleted, reversed): (bool, bool)) {
+    let case = format!("vault deleted {deleted}, reversed {reversed}");
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let mut vaults = [(); 2].map(|()| second_vault(&mut session, &mut a, &mut b));
+    vaults.sort_unstable();
+    if reversed {
+        vaults.reverse();
+    }
+    let [between, work] = vaults;
+    a.vault = work;
+    let item = add_entry(&mut a, "first", SECRET);
+    sync(&mut session, &mut a).unwrap();
+    rename(&mut a, item, "mine");
+    let store = &mut a.store;
+    store.move_item_to_vault(work, item, between, None).unwrap();
+    lose_all_after_one_push(&mut session);
+    sync(&mut session, &mut a).unwrap_err();
+    session.transport.intercept = None;
+    let store = &mut a.store;
+    store
+        .move_item_to_vault(between, item, personal, None)
+        .unwrap();
+    a.vault = personal;
+    sync(&mut session, &mut b).unwrap();
+    b.vault = work;
+    rename(&mut b, item, "theirs");
+    if deleted {
+        session
+            .delete_vault(&mut b.client, &mut b.store, work, false)
+            .unwrap();
+    } else {
+        let store = &mut b.store;
+        store
+            .move_item_to_vault(work, item, personal, None)
+            .unwrap();
+        sync(&mut session, &mut b).unwrap();
+    }
+    reopen(&mut a);
+    for _ in 0..2 {
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+    }
+    assert_eq!(everything(&a), everything(&b), "{case}");
+    assert_eq!(title(&a, item), "theirs", "{case}");
+    let record = a.store.item(personal, item).unwrap();
+    let older = record.history().iter();
+    let mut titles = older.map(|older| older.item().unwrap().title().to_owned());
+    assert!(titles.any(|title| title == "mine"), "{case}");
+}
+
+#[test]
+fn a_title_stays_in_the_history_when_the_other_device_moves_the_older_copy() {
+    let cases = [(false, false), (false, true), (true, false), (true, true)];
+    on_each(&cases, older_copy_moved);
+}
+
+fn lose_replies_after(session: &mut Session<Wire<'_>>, answered: usize) {
+    let mut pushes = 0;
+    session.transport.tamper = Some(Box::new(move |request, response| {
+        let push = request.method == HttpMethod::Post && request.url.ends_with("/commits");
+        pushes += usize::from(push);
+        if push && pushes > answered {
+            return HttpResponse {
+                status: 504,
+                body: Vec::new(),
+            };
+        }
+        response
+    }));
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Taken {
+    Older,
+    Newer,
+    NewerUnanswered,
+    NewerNeverAnswered,
+    OlderNothingArrived,
+}
+
+fn half_moved_on_both(
+    h: &Harness,
+    (taken, reversed): (Taken, bool),
+    [mine, later, theirs]: [Edit<'_>; 3],
+) -> (Device, ItemId) {
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let mut vaults = [(); 2].map(|()| second_vault(&mut session, &mut a, &mut b));
+    vaults.sort_unstable();
+    if reversed {
+        vaults.reverse();
+    }
+    let [between, work] = vaults;
+    a.vault = work;
+    let item = add_entry(&mut a, "first", SECRET);
+    sync(&mut session, &mut a).unwrap();
+    mine(&mut a, item);
+    let store = &mut a.store;
+    store.move_item_to_vault(work, item, between, None).unwrap();
+    match taken {
+        Taken::Older | Taken::Newer => lose_all_after_one_push(&mut session),
+        Taken::NewerUnanswered => lose_replies_after(&mut session, 1),
+        Taken::NewerNeverAnswered => lose_replies_after(&mut session, 0),
+        Taken::OlderNothingArrived => drop(answer_pushes(&mut session, 504, &[])),
+    }
+    sync(&mut session, &mut a).unwrap_err();
+    session.transport.intercept = None;
+    session.transport.tamper = None;
+    let store = &mut a.store;
+    store
+        .move_item_to_vault(between, item, personal, None)
+        .unwrap();
+    a.vault = personal;
+    later(&mut a, item);
+    sync(&mut session, &mut b).unwrap();
+    let older = matches!(taken, Taken::Older | Taken::OlderNothingArrived);
+    b.vault = if older { work } else { between };
+    theirs(&mut b, item);
+    let from = std::mem::replace(&mut b.vault, personal);
+    let store = &mut b.store;
+    store
+        .move_item_to_vault(from, item, personal, None)
+        .unwrap();
+    lose_all_after_one_push(&mut session);
+    sync(&mut session, &mut b).unwrap_err();
+    session.transport.intercept = None;
+    for _ in 0..2 {
+        sync(&mut session, &mut a).unwrap();
+        sync(&mut session, &mut b).unwrap();
+    }
+    assert_eq!(everything(&a), everything(&b), "{taken:?}, {reversed}");
+    (a, item)
+}
+
+#[test]
+fn an_edit_survives_when_both_devices_only_moved_the_item_halfway() {
+    let taken = [Taken::Older, Taken::Newer, Taken::NewerUnanswered];
+    let both = [false, true];
+    let cases =
+        taken.map(|taken| both.map(|reversed| both.map(|renamed| (renamed, (taken, reversed)))));
+    on_each(cases.as_flattened().as_flattened(), |h, case| {
+        let (renamed, half) = case;
+        let edits: [Edit<'_>; 3] = [
+            &|a, item| {
+                if renamed {
+                    rename(a, item, "mine");
+                    rename(a, item, "first");
+                }
+                tag(a, item, &["mine"]);
+                favour(a, item, true);
+            },
+            &|a, item| tag(a, item, &["later"]),
+            &|b, item| rename(b, item, "theirs"),
+        ];
+        let (a, item) = half_moved_on_both(h, half, edits);
+        assert_eq!(title(&a, item), "theirs", "{case:?}");
+        assert_eq!(tags(&a, item), ["later"], "{case:?}");
+        assert!(favourite(&a, item), "{case:?}");
+    });
+}
+
+#[test]
+fn a_title_survives_when_the_older_copy_is_edited_and_moved_halfway() {
+    let cases = [(Taken::Older, false), (Taken::Older, true)];
+    on_each(&cases, |h, case| {
+        let edits: [Edit<'_>; 3] = [
+            &|a, item| {
+                rename(a, item, "mine");
+                tag(a, item, &["mine"]);
+            },
+            &|_, _| {},
+            &|b, item| {
+                rename(b, item, "theirs");
+                tag(b, item, &["theirs"]);
+            },
+        ];
+        let (a, item) = half_moved_on_both(h, case, edits);
+        let record = a.store.item(a.vault, item).unwrap();
+        let older = record.history().iter();
+        let mut titles: Vec<_> = older
+            .map(|older| older.item().unwrap().title().to_owned())
+            .collect();
+        titles.push(title(&a, item));
+        for kept in ["mine", "theirs"] {
+            assert!(titles.contains(&kept.to_owned()), "{case:?}, {titles:?}");
+        }
+    });
+}
+
+#[test]
+fn values_removed_from_the_newer_copy_stay_removed_after_half_a_move() {
+    let cases = [(Taken::Newer, false), (Taken::Newer, true)];
+    on_each(&cases, |h, case| {
+        let edits: [Edit<'_>; 3] = [
+            &|a, item| {
+                rename(a, item, "mine");
+                tag(a, item, &["mine"]);
+                favour(a, item, true);
+            },
+            &|_, _| {},
+            &|b, item| {
+                rename(b, item, "theirs");
+                tag(b, item, &[]);
+                favour(b, item, false);
+            },
+        ];
+        let (a, item) = half_moved_on_both(h, case, edits);
+        assert_eq!(title(&a, item), "theirs", "{case:?}");
+        assert!(tags(&a, item).is_empty(), "{case:?}");
+        assert!(!favourite(&a, item), "{case:?}");
+    });
+}
+
+fn edits_outlive_half_a_move(h: &Harness, case: (Taken, bool)) {
+    let edits: [Edit<'_>; 3] = [
+        &|a, item| {
+            favour(a, item, true);
+            tag(a, item, &["mine"]);
+            rename(a, item, "mine");
+        },
+        &|a, item| tag(a, item, &["later"]),
+        &|b, item| rename(b, item, "theirs"),
+    ];
+    let (a, item) = half_moved_on_both(h, case, edits);
+    assert_eq!(title(&a, item), "theirs", "{case:?}");
+    assert_eq!(tags(&a, item), ["later"], "{case:?}");
+    assert!(favourite(&a, item), "{case:?}");
+    let record = a.store.item(a.vault, item).unwrap();
+    let older = record.history().iter();
+    let mut titles = older.map(|older| older.item().unwrap().title().to_owned());
+    assert!(titles.any(|title| title == "mine"), "{case:?}");
+}
+
+#[test]
+fn a_later_edit_survives_while_the_vault_the_item_left_still_holds_it() {
+    let taken = Taken::NewerNeverAnswered;
+    on_each(&[(taken, false), (taken, true)], edits_outlive_half_a_move);
+}
+
+#[test]
+fn every_edit_survives_when_no_upload_of_the_first_move_arrived() {
+    let taken = Taken::OlderNothingArrived;
+    on_each(&[(taken, false), (taken, true)], edits_outlive_half_a_move);
+}
+
+fn edited_between_two_moves(h: &Harness, (left, halfway, reversed): (bool, bool, bool)) {
+    let case = format!("left the first vault {left}, halfway {halfway}, reversed {reversed}");
+    let theirs: &[&str] = if halfway { &["theirs"] } else { &[] };
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let mut vaults = [(); 2].map(|()| second_vault(&mut session, &mut a, &mut b));
+    vaults.sort_unstable();
+    if reversed {
+        vaults.reverse();
+    }
+    let [between, work] = vaults;
+    a.vault = work;
+    let item = add_entry(&mut a, "first", SECRET);
+    sync(&mut session, &mut a).unwrap();
+    tag(&mut a, item, &["mine"]);
+    let store = &mut a.store;
+    store.move_item_to_vault(work, item, between, None).unwrap();
+    if left {
+        lose_replies_after(&mut session, 1);
+    } else {
+        lose_all_after_one_push(&mut session);
+    }
+    sync(&mut session, &mut a).unwrap_err();
+    session.transport.intercept = None;
+    session.transport.tamper = None;
+    sync(&mut session, &mut b).unwrap();
+    b.vault = between;
+    tag(&mut b, item, theirs);
+    for device in [&mut b, &mut a] {
+        let store = &mut device.store;
+        store
+            .move_item_to_vault(between, item, personal, None)
+            .unwrap();
+        device.vault = personal;
+    }
+    if halfway {
+        lose_all_after_one_push(&mut session);
+    }
+    assert_eq!(sync(&mut session, &mut b).is_err(), halfway, "{case}");
+    session.transport.intercept = None;
+    reopen(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{case}");
+    assert_eq!(tags(&a, item), theirs, "{case}");
+}
+
+#[test]
+fn an_edit_elsewhere_survives_when_the_item_only_moved_on_here() {
+    let states = [(false, false), (false, true), (true, false)];
+    let cases =
+        states.map(|(left, halfway)| [false, true].map(|reversed| (left, halfway, reversed)));
+    on_each(cases.as_flattened(), edited_between_two_moves);
+}
+
+fn trash_state_of_a_moved_item(h: &Harness, (before, after, arrives): (bool, bool, bool)) {
+    let case = format!("trashed before {before}, after {after}, arrives {arrives}");
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let work = second_vault(&mut session, &mut a, &mut b);
+    a.vault = work;
+    let item = add_entry(&mut a, "first", SECRET);
+    let set_trashed = |device: &mut Device, trashed| {
+        let (store, vault) = (&mut device.store, device.vault);
+        if store.item(vault, item).unwrap().trashed().is_some() == trashed {
+            return;
+        }
+        let changed = if trashed {
+            store.trash_item(vault, item)
+        } else {
+            store.restore_item(vault, item)
+        };
+        changed.unwrap();
+    };
+    set_trashed(&mut a, before);
+    sync(&mut session, &mut a).unwrap();
+    set_trashed(&mut a, !before);
+    if arrives {
+        push_without_reply(&mut session, &mut a);
+    } else {
+        hold_push(&mut session, &mut a);
+    }
+    set_trashed(&mut a, false);
+    let store = &mut a.store;
+    store
+        .move_item_to_vault(work, item, personal, None)
+        .unwrap();
+    a.vault = personal;
+    set_trashed(&mut a, after);
+    sync(&mut session, &mut b).unwrap();
+    session
+        .delete_vault(&mut b.client, &mut b.store, work, false)
+        .unwrap();
+    reopen(&mut a);
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{case}");
+    let record = a.store.item(personal, item).unwrap();
+    assert_eq!(record.trashed().is_some(), after, "{case}");
+}
+
+#[test]
+fn a_moved_item_keeps_its_trash_state_when_its_vault_is_deleted_elsewhere() {
+    let both = [false, true];
+    let states = both.map(|before| both.map(|after| both.map(|arrives| (before, after, arrives))));
+    on_each(
+        states.as_flattened().as_flattened(),
+        trash_state_of_a_moved_item,
+    );
 }
 
 #[test]
