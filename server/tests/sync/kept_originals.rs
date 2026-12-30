@@ -14,12 +14,12 @@ pub fn on_both(run: fn(&Harness)) {
     }
 }
 
-fn tag(device: &mut Device, item: ItemId, tags: &[&str]) {
+pub fn tag(device: &mut Device, item: ItemId, tags: &[&str]) {
     let edit = RecordEdit::Tags(tags.iter().map(|tag| (*tag).to_owned()).collect());
     device.store.edit_item(device.vault, item, edit).unwrap();
 }
 
-fn favour(device: &mut Device, item: ItemId, favourite: bool) {
+pub fn favour(device: &mut Device, item: ItemId, favourite: bool) {
     let vault = device.vault;
     device.store.set_favourite(vault, item, favourite).unwrap();
 }
@@ -42,12 +42,12 @@ pub fn title(device: &Device, item: ItemId) -> String {
     record.item().title().to_owned()
 }
 
-fn tags(device: &Device, item: ItemId) -> Vec<String> {
+pub fn tags(device: &Device, item: ItemId) -> Vec<String> {
     let record = device.store.item(device.vault, item).unwrap();
     record.tags().to_vec()
 }
 
-fn favourite(device: &Device, item: ItemId) -> bool {
+pub fn favourite(device: &Device, item: ItemId) -> bool {
     let record = device.store.item(device.vault, item).unwrap();
     record.favourite().is_some()
 }
@@ -311,7 +311,7 @@ fn an_edit_elsewhere_on_top_of_a_late_new_item_merges_with_the_later_change() {
     on_both(|h| edits_on_top_merge(h, Arrival::Late, true, true));
 }
 
-type Same = fn(&Device, ItemId) -> bool;
+pub type Same = fn(&Device, ItemId) -> bool;
 
 const UNDONE_THERE: [(&str, Step, Step, Same); 4] = [
     (
@@ -426,6 +426,54 @@ fn items_moved_back_stay(h: &Harness) {
 #[test]
 fn an_item_moved_back_after_a_lost_answer_stays() {
     on_both(items_moved_back_stay);
+}
+
+fn moved_out_of_a_deleted_vault(h: &Harness, moved_first: bool, into_trash: bool) {
+    let case = format!("moved first {moved_first}, into trash {into_trash}");
+    let (mut session, mut a, mut b) = two_devices(h);
+    let personal = a.vault;
+    let work = second_vault(&mut session, &mut a, &mut b);
+    (a.vault, b.vault) = (work, work);
+    let item = add_entry(&mut a, "old", "JBSWY3DPEHPK3PXP");
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    for step in [moved_first, !moved_first] {
+        if step {
+            let store = &mut a.store;
+            store
+                .move_item_to_vault(work, item, personal, None)
+                .unwrap();
+            a.vault = personal;
+        } else {
+            rename(&mut a, item, "new");
+            tag(&mut a, item, &["mine"]);
+        }
+    }
+    favour(&mut b, item, true);
+    session
+        .delete_vault(&mut b.client, &mut b.store, work, into_trash)
+        .unwrap();
+    sync(&mut session, &mut a).unwrap();
+    sync(&mut session, &mut b).unwrap();
+    assert_eq!(everything(&a), everything(&b), "{case}");
+    let shown = a.store.items(personal).unwrap().len();
+    assert_eq!(shown, usize::from(!into_trash), "{case}");
+    assert_eq!(title(&a, item), "new", "{case}");
+    assert_eq!(tags(&a, item), ["mine"], "{case}");
+    let record = a.store.item(personal, item).unwrap();
+    assert!(record.favourite().is_some(), "{case}");
+    assert_eq!(record.trashed().is_some(), into_trash, "{case}");
+}
+
+#[test]
+fn an_edit_to_an_item_moved_out_of_a_vault_survives_its_deletion_elsewhere() {
+    on_both(|h| {
+        for moved_first in [false, true] {
+            for into_trash in [false, true] {
+                moved_out_of_a_deleted_vault(h, moved_first, into_trash);
+            }
+        }
+    });
 }
 
 fn moved_back_elsewhere_stays(h: &Harness) {
