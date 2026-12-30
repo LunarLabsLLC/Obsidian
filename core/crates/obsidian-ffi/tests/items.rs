@@ -55,6 +55,7 @@ fn login(vault_id: &str, title: &str, username: &str, secret: &str, url: &str) -
         password: Some(secret.as_bytes().to_vec().into()),
         website: url.to_owned(),
         note: String::new(),
+        opened: None,
     }
 }
 

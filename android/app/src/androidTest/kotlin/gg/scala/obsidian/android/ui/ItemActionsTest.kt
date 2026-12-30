@@ -2,12 +2,16 @@ package gg.scala.obsidian.android.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.hasText
@@ -15,6 +19,7 @@ import androidx.compose.ui.test.isHeading
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -74,6 +79,23 @@ class ItemActionsTest {
             assertFalse(copyPassword.action())
             assertEquals(listOf(copy, copy), copies)
         }
+    }
+
+    @Test
+    fun keyboardFocusStaysWhenAnEarlierFieldDisappears() {
+        val state = mutableStateOf(VaultUiState(route = Route.LIST, detail = detail))
+        lateinit var input: InputModeManager
+        compose.setContent {
+            input = LocalInputModeManager.current
+            ObsidianTheme { ObsidianApp(state.value, inertActions(), ZoneOffset.UTC) }
+        }
+        compose.runOnIdle { assertTrue(input.requestInputMode(InputMode.Keyboard)) }
+        compose.onNodeWithContentDescription("Copy email").requestFocus().assertIsFocused()
+
+        compose.runOnIdle {
+            state.value = state.value.copy(detail = detail.copy(fields = detail.fields.filter { it.name != "username" }))
+        }
+        compose.onNodeWithContentDescription("Copy email").assertIsFocused()
     }
 
     @Test

@@ -4,7 +4,7 @@ import { CopyButton, Totp } from '../kit/controls';
 import { announce, openDialog } from '../kit/overlay';
 import { Icon, Secret, Strength } from '../kit/visual';
 import { type Finding, findingSummary, isFair, severity } from '../security/model';
-import { fieldLabel, formatDate, typeOf, versionText } from './model';
+import { fieldKey, fieldLabel, formatDate, typeOf, versionText } from './model';
 import { ItemTile } from './Row';
 import { vaultIcon } from './VaultTile';
 
@@ -65,11 +65,21 @@ function website(value: string) {
   }
 }
 
-function ConcealedValue({ handle, field, label }: { handle: number; field: FieldView; label: string }) {
+function ConcealedValue({
+  handle,
+  field,
+  name,
+  label
+}: {
+  handle: number;
+  field: FieldView;
+  name: string;
+  label: string;
+}) {
   const [value, setValue] = useState<string | null>(null);
   const noun = label.toLowerCase();
-  const id = `field-${handle}-${field.name}`;
-  useEffect(() => setValue(null), [handle, field.name]);
+  const id = `field-${handle}-${name}`;
+  useEffect(() => setValue(null), [handle, name]);
   return (
     <>
       <dd className="field-row__value">
@@ -87,7 +97,7 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
           onClick={async () => {
             if (value !== null) return setValue(null);
             try {
-              setValue(await api.reveal(handle, field.name));
+              setValue(await api.reveal(handle, name));
             } catch {
               announce(`${label} could not be shown`);
             }
@@ -102,18 +112,12 @@ function ConcealedValue({ handle, field, label }: { handle: number; field: Field
             className="btn btn--primary copy-key"
             copied="Password copied"
             size={20}
-            copy={() => api.copy(handle, field.name)}
+            copy={() => api.copy(handle, name)}
           >
             Copy password
           </CopyButton>
         ) : (
-          <CopyButton
-            label={`Copy ${noun}`}
-            what={label}
-            tip="top-end"
-            size={20}
-            copy={() => api.copy(handle, field.name)}
-          />
+          <CopyButton label={`Copy ${noun}`} what={label} tip="top-end" size={20} copy={() => api.copy(handle, name)} />
         )}
       </dd>
     </>
@@ -163,13 +167,14 @@ function FieldRow({
   onOpen: (field: string) => void;
 }) {
   const label = fieldLabel(detail.kind, field.name);
+  const name = fieldKey(detail, field);
   const copy = (
     <CopyButton
       label={`Copy ${label.toLowerCase()}`}
       what={label}
       tip="top-end"
       size={20}
-      copy={() => api.copy(detail.handle, field.name)}
+      copy={() => api.copy(detail.handle, name)}
     />
   );
   if (field.kind === 'totp') {
@@ -179,7 +184,7 @@ function FieldRow({
     return (
       <div className="field-row">
         <dt className="field-row__label">{label}</dt>
-        <ConcealedValue handle={detail.handle} field={field} label={label} />
+        <ConcealedValue handle={detail.handle} field={field} name={name} label={label} />
       </div>
     );
   }
@@ -205,7 +210,7 @@ function FieldRow({
             className="icon-btn"
             aria-label={`Open ${host}`}
             data-tip="top-end"
-            onClick={() => onOpen(field.name)}
+            onClick={() => onOpen(name)}
           >
             <Icon name="action.open" size={20} />
           </button>
@@ -352,7 +357,7 @@ export function DetailView({
               {title && <h2 className="section-head">{title}</h2>}
               <dl className="fields">
                 {fields.map(field => (
-                  <FieldRow key={field.name} detail={detail} field={field} onOpen={onOpen} />
+                  <FieldRow key={fieldKey(detail, field)} detail={detail} field={field} onOpen={onOpen} />
                 ))}
               </dl>
             </section>

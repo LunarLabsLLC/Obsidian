@@ -73,6 +73,7 @@ final class PresentationTests: XCTestCase {
                 ItemFieldView(name: "username", kind: "text", concealed: false, value: "mara@example.com"),
                 ItemFieldView(name: "password", kind: "hidden", concealed: true, value: nil),
                 ItemFieldView(name: "url", kind: "url", concealed: false, value: "https://mail.example.com"),
+                ItemFieldView(name: "url", kind: "url", concealed: false, value: "https://second.example.com"),
             ]
         )
         let draft = LoginDraft.from(detail)

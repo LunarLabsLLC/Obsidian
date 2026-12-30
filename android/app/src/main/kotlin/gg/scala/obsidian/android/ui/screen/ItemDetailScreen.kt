@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -259,19 +260,21 @@ fun ItemDetailScreen(
             }
             findings?.invoke()
             fields.forEachIndexed { index, field ->
-                DetailField(
-                    field = field,
-                    revealed = revealedField == field.name,
-                    revealedValue = revealedValue,
-                    revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == field.name },
-                    expired = expiredReveal == field.name,
-                    copied = copied == field.name,
-                    wide = wide,
-                    divided = index < fields.lastIndex,
-                    onReveal = onReveal,
-                    onCopy = onCopy.takeIf { field !== password },
-                    copyFocus = copyFocus[field.name],
-                )
+                key(field.name) {
+                    DetailField(
+                        field = field,
+                        revealed = revealedField == field.name,
+                        revealedValue = revealedValue,
+                        revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == field.name },
+                        expired = expiredReveal == field.name,
+                        copied = copied == field.name,
+                        wide = wide,
+                        divided = index < fields.lastIndex,
+                        onReveal = onReveal,
+                        onCopy = onCopy.takeIf { field !== password },
+                        copyFocus = copyFocus[field.name],
+                    )
+                }
             }
         }
     }

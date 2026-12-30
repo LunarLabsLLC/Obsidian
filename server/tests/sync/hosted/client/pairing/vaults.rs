@@ -16,6 +16,7 @@ fn a_new_device_joins_with(vaults: usize) {
                     password: None,
                     website: String::new(),
                     note: String::new(),
+                    opened: None,
                 })
                 .unwrap();
             store.sync_now(place.wire.clone()).unwrap();
