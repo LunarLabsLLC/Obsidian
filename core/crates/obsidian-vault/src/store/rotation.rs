@@ -258,13 +258,19 @@ pub(crate) enum Stage {
     Written,
 }
 
-pub(crate) struct RotationSeals<'a> {
+pub struct RotationSeals<'a> {
     pub(super) device_key: Option<&'a dyn DeviceWrappingKey>,
     password: Option<&'a [u8]>,
     account: Option<AccountCredential<'a>>,
     new_password: bool,
-    pub(super) argon2: Argon2Profile,
+    pub(super) argon2: Option<Argon2Profile>,
     pub(super) via: Via,
+}
+
+impl<'a> RotationSeals<'a> {
+    pub(super) fn current_password(&self) -> Option<&'a [u8]> {
+        self.password.filter(|_| !self.new_password)
+    }
 }
 
 pub(super) struct EpochRecovery {
@@ -284,7 +290,7 @@ pub(super) struct EpochState {
     pub(super) device: DeviceId,
     pub(super) signer: SigningKey,
     pub(super) encryption: SymmetricKey,
-    pub(super) argon2: Argon2Profile,
+    pub(super) argon2: Option<Argon2Profile>,
     pub(super) vaults: BTreeMap<VaultId, VaultState>,
     pub(super) recovery_public: Option<SealingPublicKey>,
     pub(super) recovery_displayed: bool,
@@ -418,7 +424,7 @@ impl VaultStore {
                     password: None,
                     account: None,
                     new_password: false,
-                    argon2: self.argon2,
+                    argon2: None,
                     via: Via::DeviceCredential,
                 }
             }
@@ -448,7 +454,7 @@ impl VaultStore {
         Ok(())
     }
 
-    pub(super) fn rotation_seals<'a>(
+    pub fn rotation_seals<'a>(
         &self,
         rotation: &Rotation<'a>,
     ) -> Result<RotationSeals<'a>, VaultError> {
@@ -480,19 +486,13 @@ impl VaultStore {
             }
             Some(RotationPassword::New(password, profile)) => {
                 crate::keys::require_strength(password)?;
-                if self
-                    .vaults
-                    .values()
-                    .any(|state| profile.is_weaker_than(state.head.header().argon2))
-                {
-                    return Err(VaultError::Downgrade);
-                }
-                (Some(password), true, profile, None)
+                self.check_profile(profile)?;
+                (Some(password), true, Some(profile), None)
             }
             None if device_key.is_none() && self.has_master_password()? => {
                 return Err(VaultError::CredentialRequired);
             }
-            None => (None, false, self.argon2, None),
+            None => (None, false, None, None),
         };
         Ok(RotationSeals {
             device_key,
@@ -935,7 +935,7 @@ impl VaultStore {
         fresh: &Identity,
         next: &SymmetricKey,
         epoch: u64,
-        argon2: Argon2Profile,
+        argon2: Option<Argon2Profile>,
     ) -> Result<BTreeMap<VaultId, (u64, [u8; 32])>, VaultError> {
         let connection = &self.connection;
         self.reseal_outboxes(next)?;
@@ -1004,7 +1004,7 @@ impl VaultStore {
             header.epoch = epoch;
             header.rekey = true;
             header.min_suite = header.min_suite.max(registry.suite_floor());
-            header.argon2 = argon2;
+            header.argon2 = argon2.unwrap_or(header.argon2);
             header.vault_key =
                 Some(vault_key.wrap_for_user(account_of(registry.account()), epoch, next)?);
             let leaves = db::leaves(connection, *vault)?;
@@ -1040,7 +1040,7 @@ impl VaultStore {
                     epoch,
                     next,
                     credential,
-                    seals.argon2,
+                    seals.argon2.ok_or(VaultError::InvalidField)?,
                 )?;
                 changes.push(slot);
                 changes.push(password_identity_slot(
@@ -1052,7 +1052,7 @@ impl VaultStore {
             (Some(password), _) => {
                 let (slot, identity_key) = PasswordSlot::seal_deriving(
                     password,
-                    seals.argon2,
+                    seals.argon2.ok_or(VaultError::InvalidField)?,
                     PasswordTarget::UserKey,
                     next,
                 )?;
@@ -2372,6 +2372,34 @@ mod tests {
                 .epoch(),
             1
         );
+    }
+
+    #[test]
+    fn a_waiting_rotation_finishes_with_the_password_after_the_device_key_is_lost() {
+        let key = FixedKey::fixed();
+        let fixture = fixture();
+        let (mut store, recovery_key) = seeded(&fixture.path, Kind::Both, &key);
+        interrupted(
+            &mut store,
+            &rotation(Kind::Both, &key, &recovery_key),
+            Stage::Prepared,
+            None,
+        );
+        let password = || Some(RotationPassword::Current(PASSWORD));
+        assert_eq!(
+            store.resume_rotation(None, password()).err(),
+            Some(VaultError::CredentialRequired)
+        );
+        store
+            .remove_device_key(&Unlock::Password(PASSWORD))
+            .unwrap();
+        store.resume_rotation(None, password()).unwrap();
+        assert_eq!(store.epoch(), 1);
+        drop(store);
+        assert!(VaultStore::unlock(&fixture.path, Unlock::Device(&key)).is_err());
+        let store = VaultStore::unlock(&fixture.path, Unlock::Password(PASSWORD)).unwrap();
+        assert!(!store.needs_device_enrolment());
+        assert!(!store.rotation_pending().unwrap());
     }
 
     #[test]

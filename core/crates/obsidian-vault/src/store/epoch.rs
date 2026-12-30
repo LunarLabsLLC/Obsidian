@@ -794,9 +794,13 @@ impl VaultStore {
     }
 
     pub fn complete_linked_epoch(&mut self, rotation: Rotation<'_>) -> Result<(), VaultError> {
-        let opened = self.open_linked_epoch()?.ok_or(VaultError::NotFound)?;
         let seals = self.rotation_seals(&rotation)?;
-        self.install_epoch(|store| store.write_linked_epoch(&seals, opened))
+        self.complete_sealed_epoch(&seals)
+    }
+
+    pub fn complete_sealed_epoch(&mut self, seals: &RotationSeals<'_>) -> Result<(), VaultError> {
+        let opened = self.open_linked_epoch()?.ok_or(VaultError::NotFound)?;
+        self.install_epoch(|store| store.write_linked_epoch(seals, opened))
     }
 
     fn write_linked_epoch(
@@ -1285,7 +1289,7 @@ impl VaultStore {
                     self.registry.epoch(),
                     &self.user_key,
                     *credential,
-                    self.argon2,
+                    self.argon2.ok_or(VaultError::InvalidField)?,
                 )?;
                 changes.push(slot);
                 Some(identity_key)
@@ -1293,7 +1297,7 @@ impl VaultStore {
             (PASSWORD_SLOT, Unlock::Password(password)) => {
                 let (slot, identity_key) = PasswordSlot::seal_deriving(
                     password,
-                    self.argon2,
+                    self.argon2.ok_or(VaultError::InvalidField)?,
                     PasswordTarget::UserKey,
                     &self.user_key,
                 )?;
@@ -1311,11 +1315,11 @@ impl VaultStore {
             }
             _ => return Ok(()),
         };
-        if let Some(identity_key) = identity_key
+        if let Some(identity_key) = &identity_key
             && db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_some()
         {
             changes.push(password_identity_slot(
-                &identity_key,
+                identity_key,
                 self.store,
                 self.parts(),
             )?);
@@ -1335,7 +1339,13 @@ impl VaultStore {
                 }),
             )
         });
-        self.apply(changes)
+        self.apply(changes)?;
+        if let Some(identity_key) = identity_key
+            && self.device_unlock_left_identity()?
+        {
+            self.hold_opened_key(&identity_key.into(), unlock, false)?;
+        }
+        Ok(())
     }
 }
 

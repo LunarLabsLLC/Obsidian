@@ -66,7 +66,13 @@ final class KeychainUnlockKey: WrappingKey, @unchecked Sendable {
     }
 }
 
-public struct UnlockKeyStore {
+protocol UnlockKeys: Sendable {
+    func create() throws -> DeviceKey
+    func load(reason: String) async throws -> DeviceKey
+    @discardableResult func remove() -> OSStatus
+}
+
+public struct UnlockKeyStore: UnlockKeys {
     public let service: String
     private let account = "device-unlock-key"
 

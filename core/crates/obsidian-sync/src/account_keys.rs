@@ -285,6 +285,10 @@ impl<T: Transport> Session<T> {
         store
             .reauthenticate(Unlock::Account(change.credential))
             .map_err(pairing_credential_error)?;
+        let rotation = change.rotation();
+        store
+            .rotation_seals(&rotation)
+            .map_err(pairing_credential_error)?;
         let server = store
             .linked_server()
             .ok_or(SyncError::InvalidField)?
@@ -292,7 +296,6 @@ impl<T: Transport> Session<T> {
             .to_owned();
         let at_once = self.takes_both_at_once(&server)?;
         let account = AccountId(client.state().account().0);
-        let rotation = change.rotation();
         let mut ticket = change.ticket;
         let mut removed = false;
         let before = store.recovery_target().map(|(_, current)| current);

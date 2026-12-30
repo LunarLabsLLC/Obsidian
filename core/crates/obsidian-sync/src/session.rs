@@ -6,7 +6,7 @@ use obsidian_crypto::{DeviceWrappingKey, random_bytes};
 use obsidian_keys::ServiceWrite;
 use obsidian_vault::{
     AccountCredential, BackupContents, DeviceId, MAX_VAULTS, PendingEpoch, RestoreReport, Rotation,
-    SyncState, UnansweredPush, Unlock, VaultId, VaultStore, Via,
+    RotationSeals, SyncState, UnansweredPush, Unlock, VaultId, VaultStore, Via,
 };
 use serde::Serialize;
 
@@ -22,6 +22,7 @@ use crate::{
 use crate::account_keys::NextCredential;
 use crate::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use crate::cbor::encode;
+use crate::pairing_session::pairing_credential_error;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
     PendingServiceWrites, SettledServiceWrites, list_writes, settle_writes,
@@ -796,8 +797,11 @@ impl<T: Transport> Session<T> {
         credential: AccountCredential<'_>,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), SessionError> {
+        let proven = store
+            .prove(Unlock::Account(credential))
+            .map_err(pairing_credential_error)?;
         self.rotate_identity_then(client, store, Via::PasswordCredential, |store| {
-            store.complete_identity_rotation(Unlock::Account(credential), device_key)
+            store.complete_identity_rotation(proven, device_key)
         })
     }
 
@@ -824,6 +828,9 @@ impl<T: Transport> Session<T> {
             return Ok(false);
         };
         let response = self.send(IdentityRotation::probe(client, &pending, stamp()?)?)?;
+        if !matches!(response.status, 200 | 401 | 403 | 404) {
+            return Err(refused(&response));
+        }
         if IdentityRotation::landed(&pending, response.status, &response.body)? {
             return Ok(true);
         }
@@ -844,6 +851,43 @@ impl<T: Transport> Session<T> {
             }
         }
         Err(SessionError::Contended)
+    }
+
+    pub fn finish_identity_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
+        if !store.can_finish_identity_rotation()? {
+            return Ok(false);
+        }
+        match self.settle_identity(client, store) {
+            Ok(true) if store.finish_identity_rotation()? => {
+                *client = Client::open(store)?;
+                Ok(true)
+            }
+            Ok(_) | Err(SessionError::Refused { .. } | SessionError::Contended) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn settle_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
+        if self.resume_identity_rotation(client, store)? {
+            return Ok(true);
+        }
+        if !store.device_unlock_left_identity()? {
+            return Ok(false);
+        }
+        self.pull(client, store)?;
+        if !store.can_finish_identity_rotation()? {
+            return Ok(false);
+        }
+        self.land_identity(client, store, Via::PasswordCredential)?;
+        Ok(true)
     }
 
     fn land_identity(
@@ -874,11 +918,15 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
-        rotation: Rotation<'_>,
+        seals: &RotationSeals<'_>,
     ) -> Result<bool, SessionError> {
         let landed = self.resume_landing(client, store, &mut None)?;
         if landed {
-            self.complete_key_rotation(client, store, rotation)?;
+            self.complete_sealed_rotation(client, store, seals)?;
+        } else if store.device_unlock_left_identity()? {
+            self.pull(client, store)?;
+            store.hold_sealed_identity_key(seals)?;
+            self.finish_identity_rotation(client, store)?;
         }
         Ok(landed)
     }
@@ -1042,7 +1090,17 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         rotation: Rotation<'_>,
     ) -> Result<(), SessionError> {
-        store.complete_linked_epoch(rotation)?;
+        let seals = store.rotation_seals(&rotation)?;
+        self.complete_sealed_rotation(client, store, &seals)
+    }
+
+    fn complete_sealed_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+        seals: &RotationSeals<'_>,
+    ) -> Result<(), SessionError> {
+        store.complete_sealed_epoch(seals)?;
         *client = Client::open(store)?;
         match self.pull(client, store) {
             Err(

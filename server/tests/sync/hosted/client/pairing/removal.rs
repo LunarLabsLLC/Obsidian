@@ -11,6 +11,7 @@ mod elsewhere;
 mod kit;
 mod listed;
 mod long_registry;
+mod lost_key;
 mod new_keys;
 mod organization;
 mod posing;
@@ -44,7 +45,7 @@ impl Place {
         })
     }
 
-    fn paired(&self) -> (Phone, String) {
+    pub(super) fn paired(&self) -> (Phone, String) {
         self.rest();
         let (offer, scan, code) = self.matched();
         self.confirm(&scan, &code).unwrap();
@@ -80,7 +81,7 @@ impl Place {
         }
     }
 
-    fn remove(&self, phone: &Phone, device: &str) -> Removed {
+    pub(super) fn remove(&self, phone: &Phone, device: &str) -> Removed {
         self.remove_over(phone, device, self.wire.clone())
     }
 
