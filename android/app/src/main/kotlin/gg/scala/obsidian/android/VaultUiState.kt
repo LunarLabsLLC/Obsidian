@@ -188,3 +188,6 @@ data class VaultUiState(
 
 internal val ItemView.password: ItemFieldView?
     get() = fields.singleOrNull { it.name == "password" && it.concealed }
+
+internal fun ItemView.key(field: ItemFieldView): String =
+    if (fields.count { it.name == field.name } > 1) field.id else field.name

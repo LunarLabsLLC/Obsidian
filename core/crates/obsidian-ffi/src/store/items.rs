@@ -138,11 +138,8 @@ impl ObsidianStore {
                 return Err(ObsidianError::Locked);
             }
             let record = session.store.item(vault(&vault_id)?, item(&item_id)?)?;
-            let otp = record
-                .display_fields()
-                .find(|field| field.name() == field_name)
-                .and_then(otp)
-                .ok_or(ObsidianError::NotFound)?;
+            let otp =
+                otp(named(&session.fields, record, &field_name)?).ok_or(ObsidianError::NotFound)?;
             let OtpKind::Totp { period } = otp.kind() else {
                 return Err(ObsidianError::NotFound);
             };
@@ -178,16 +175,7 @@ impl ObsidianStore {
                 return Err(ObsidianError::Locked);
             }
             let record = session.store.item(vault(vault_id)?, item(item_id)?)?;
-            let field = match record
-                .display_fields()
-                .find(|field| field.name() == field_name)
-            {
-                Some(field) => field,
-                None => identified(&session.fields, record)?
-                    .into_iter()
-                    .find_map(|(id, field)| (id == field_name).then_some(field))
-                    .ok_or(ObsidianError::NotFound)?,
-            };
+            let field = named(&session.fields, record, field_name)?;
             let text = field.as_text().ok_or(ObsidianError::NotFound)?;
             Ok(SecretBytes::from(text.as_bytes().to_vec()))
         })
@@ -249,6 +237,23 @@ fn identified<'a>(
             Ok((format!("{}-{twin}", hex(&tag)), field))
         })
         .collect()
+}
+
+fn named<'a>(
+    tagger: &FieldTagger,
+    record: &'a Record,
+    name_or_id: &str,
+) -> Result<&'a Field, ObsidianError> {
+    match record
+        .display_fields()
+        .find(|field| field.name() == name_or_id)
+    {
+        Some(field) => Ok(field),
+        None => identified(tagger, record)?
+            .into_iter()
+            .find_map(|(id, field)| (id == name_or_id).then_some(field))
+            .ok_or(ObsidianError::NotFound),
+    }
 }
 
 fn otp(field: &Field) -> Option<OtpUri> {

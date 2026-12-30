@@ -704,6 +704,10 @@ fn a_one_time_code_is_calculated_without_its_secret_leaving_the_store() {
             "counter",
             "otpauth://hotp/Example:mara?secret=JBSWY3DPEHPK3PXP&counter=1",
         ),
+        (
+            "totp",
+            "otpauth://totp/Example:mara?secret=JBSWY3DPEHPK3PXP&digits=8",
+        ),
     ] {
         mail.push(Field::text(name, FieldKind::Totp, uri).unwrap())
             .unwrap();
@@ -721,13 +725,16 @@ fn a_one_time_code_is_calculated_without_its_secret_leaving_the_store() {
     let generation = store.unlock_generation().unwrap();
     let fields = store.item(personal.clone(), id.clone()).unwrap().fields;
     let periods: Vec<_> = fields.iter().map(|field| field.code_period).collect();
-    assert_eq!(periods, [Some(60), None]);
+    assert_eq!(periods, [Some(60), None, Some(30)]);
     assert!(fields.iter().all(|field| field.value.is_none()));
 
     let code = |name: &str, generation| {
         store.one_time_code(personal.clone(), id.clone(), name.to_owned(), generation)
     };
-    assert!(code("totp", generation).is_ok());
+    let digits = |name: &str| code(name, generation).unwrap().bytes().len();
+    assert_eq!(digits("totp"), 6);
+    assert_eq!(digits(&fields[0].id), 6);
+    assert_eq!(digits(&fields[2].id), 8);
     assert_eq!(
         code("counter", generation).err(),
         Some(ObsidianError::NotFound)

@@ -7,6 +7,7 @@ import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachRunView
 import gg.scala.obsidian.ffi.DeviceKeyException
 import gg.scala.obsidian.ffi.FlaggedItemView
+import gg.scala.obsidian.ffi.ItemFieldView
 import gg.scala.obsidian.ffi.ObsidianException
 import gg.scala.obsidian.ffi.PasswordStrength
 import gg.scala.obsidian.ffi.ProtectionLevel
@@ -33,6 +34,7 @@ import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -880,6 +882,35 @@ class VaultViewModelTest {
         assertEquals(listOf("One-time code" to "revealed-code-totp"), copied)
         assertTrue(vault.revealReads.isEmpty())
         assertNull(model.ui.value.revealedField)
+    }
+
+    @Test
+    fun fieldsThatShareANameAreToldApart() = runTest(dispatcher) {
+        val vault = FakeVault(created = true)
+        vault.seedLogin("Forge")
+        vault.extraFields = listOf(
+            ItemFieldView("password", "hidden", true, null, id = "saved"),
+            ItemFieldView("password", "text", false, "hint", id = "a"),
+            ItemFieldView("totp", "totp", true, null, 30u, "b"),
+            ItemFieldView("totp", "totp", true, null, 30u, "c"),
+        )
+        val model = unlocked(vault)
+        val item = model.ui.value.items.single()
+        model.open(item)
+        advanceUntilIdle()
+        val view = assertNotNull(model.ui.value.detail)
+        assertEquals(listOf("username", "url", "saved", "a", "b", "c"), view.fields.map(view::key))
+
+        model.reveal("c")
+        runCurrent()
+        assertEquals("c", model.ui.value.revealedField)
+        assertEquals("revealed-code-c", model.ui.value.revealedValue)
+        model.copy("c", "One-time code")
+        advanceUntilIdle()
+        model.copyPassword(item)
+        advanceUntilIdle()
+        assertEquals(listOf("One-time code" to "revealed-code-c", "Password" to "revealed-saved"), copied)
+        assertEquals(listOf("saved"), vault.revealReads)
     }
 
     @Test
