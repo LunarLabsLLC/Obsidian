@@ -96,7 +96,23 @@ class SeveralWebsitesTest {
         compose.onNodeWithText("secret of e").performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Hide code").assertCountEquals(1)
         compose.onAllNodesWithContentDescription("Show code").assertCountEquals(1)
-        compose.runOnIdle { assertEquals(listOf("e"), revealed) }
+        compose.runOnIdle {
+            assertEquals(listOf("e"), revealed)
+            state.value = state.value.copy(revealedField = null, revealedValue = null, expiredReveal = "e")
+        }
+        compose.onAllNodesWithContentDescription("code hidden", useUnmergedTree = true).assertCountEquals(1)
+    }
+
+    @Test
+    fun theCopyBarTakesTheSavedPassword() {
+        val fields = listOf(
+            ItemFieldView("password", "hidden", true, null, id = "saved"),
+            ItemFieldView("password", "text", false, "hint", id = "hint"),
+        )
+        state.value = state.value.copy(detail = detail.copy(fields = fields))
+        compose.onAllNodesWithContentDescription("Copy password")[1].performClick()
+        compose.onNodeWithContentDescription("Password copied").assertExists()
+        compose.runOnIdle { assertEquals(listOf("saved"), copied) }
     }
 
     @Test
