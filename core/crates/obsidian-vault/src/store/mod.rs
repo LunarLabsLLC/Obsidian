@@ -700,7 +700,8 @@ impl VaultStore {
             && (db::slot(&vault_store.connection, PENDING_IDENTITY_SLOT)?.is_some()
                 || vault_store.device_unlock_left_identity()?)
         {
-            vault_store.hold_opened_key(key, &unlock, false)?;
+            let turns_off = vault_store.device_off_marked()?;
+            vault_store.hold_opened_key(key, &unlock, turns_off)?;
         }
         let writable = !vault_store
             .connection

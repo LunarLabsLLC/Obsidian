@@ -856,7 +856,7 @@ pub mod tests {
         client.write_all(&response).unwrap();
     }
 
-    fn locked_after<T>(
+    pub fn locked_after<T>(
         session: &crate::vault::Session,
         front: &TcpListener,
         backend: &str,
