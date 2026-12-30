@@ -117,7 +117,7 @@ pub fn value(reference: &Reference, record: &Record) -> Result<Zeroizing<String>
     let name = reference.field_name();
     record
         .item()
-        .field(name)
+        .field_or_website(name)
         .and_then(Field::as_text)
         .map(|value| Zeroizing::new(value.to_owned()))
         .ok_or_else(|| CliError::NotFound(format!("field {name} of item {}", reference.item)))

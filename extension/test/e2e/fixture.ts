@@ -87,7 +87,7 @@ export function vaultBytes(port: number): Uint8Array {
   createVault(storage, PASSWORD, "constrained");
   const vault = Vault.unlock(storage, PASSWORD);
   const personal = vault.personalVault();
-  const login = (title: string, username: string, password: string, url: string, extra: object[] = []) =>
+  const login = (title: string, username: string, password: string, url: string, extra: object[] = [], website = "url") =>
     vault.addItem(
       personal,
       JSON.stringify({
@@ -96,7 +96,7 @@ export function vaultBytes(port: number): Uint8Array {
         fields: [
           { name: "username", type: "text", value: username },
           { name: "password", type: "hidden", value: password },
-          { name: "url", type: "url", value: url },
+          { name: website, type: "url", value: url },
           ...extra,
         ],
       }),
@@ -104,7 +104,7 @@ export function vaultBytes(port: number): Uint8Array {
   login(BANK.title, BANK.username, BANK.password, `http://bank.example:${port}/login`, [
     { name: "totp", type: "totp", value: `otpauth://totp/Bank:alice?secret=${BANK.totp}&issuer=Bank` },
   ]);
-  login(MAIL.title, MAIL.username, MAIL.password, `http://mail.example:${port}/`);
+  login(MAIL.title, MAIL.username, MAIL.password, `http://mail.example:${port}/`, [], "website");
   for (const member of TEAM) login(member.title, member.username, member.password, `http://team.example:${port}/`);
   for (const member of CROWD) login(member.title, member.username, member.password, `http://crowd.example:${port}/`);
   vault.addItem(

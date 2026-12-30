@@ -55,6 +55,7 @@ class FakeVault(
     val itemReads = mutableListOf<String>()
     val revealReads = mutableListOf<String>()
     val codeFields = mutableListOf<String>()
+    var extraFields = emptyList<ItemFieldView>()
     var breachPlanReads = 0
     var failUnlockWith: Exception? = null
     var failEnrolWith: Exception? = null
@@ -234,6 +235,7 @@ class FakeVault(
                 if (held.first.password != null) add(ItemFieldView("password", "hidden", true, null))
                 add(ItemFieldView("url", "url", false, held.first.website))
                 codeFields.forEach { add(ItemFieldView(it, "hidden", true, null, codePeriod = 30u)) }
+                addAll(extraFields)
             },
         ).also { duringItem?.also { duringItem = null }?.invoke() }
     }

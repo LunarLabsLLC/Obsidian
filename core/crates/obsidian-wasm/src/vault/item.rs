@@ -1,5 +1,5 @@
 use data_encoding::HEXLOWER;
-use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, WEBSITE_FIELD};
 use obsidian_vault::{ID_LEN, ItemId, Record, VaultId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -55,12 +55,15 @@ pub(super) fn summary(vault: VaultId, id: ItemId, record: &Record) -> Value {
 
 pub(super) fn detail(vault: VaultId, id: ItemId, record: &Record) -> Value {
     let item = record.item();
+    let mut websites = item.websites();
     let fields: Vec<Value> = record
         .display_fields()
         .map(|field| {
+            let website = item.is_website(field).then(|| websites.next()).flatten();
+            let field = website.unwrap_or(field);
             let concealed = field.kind().is_concealed();
             json!({
-                "name": field.name(),
+                "name": website.map_or(field.name(), |_| WEBSITE_FIELD),
                 "type": field.kind().name(),
                 "concealed": concealed,
                 "value": if concealed { None } else { value(field) },

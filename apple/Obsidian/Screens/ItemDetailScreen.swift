@@ -14,8 +14,8 @@ struct ItemDetailScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     title
                         .padding(.bottom, Space.x20)
-                    ForEach(detail.fields, id: \.name) { field in
-                        row(field, last: field.name == detail.fields.last?.name)
+                    ForEach(Array(detail.fields.enumerated()), id: \.offset) { index, field in
+                        row(field, last: index == detail.fields.count - 1)
                     }
                 }
                 .padding(.horizontal, gutter)
@@ -72,14 +72,14 @@ struct ItemDetailScreen: View {
 
     private func row(_ field: ItemFieldView, last: Bool) -> some View {
         let label = Messages.label(for: field.name)
-        let site = field.name == "url" && !field.concealed ? field.value.flatMap(Website.init) : nil
+        let site = field.website
         let note = field.name == "note" && !field.concealed
         return ValueRow(
             label: label,
             value: site.map { address($0) } ?? Text(field.value ?? ""),
             style: note ? .note : .value,
             concealed: field.concealed,
-            revealed: model.revealed[field.name],
+            revealed: model.revealed[detail.key(of: field)],
             last: last
         ) {
             if field.concealed {
@@ -96,7 +96,7 @@ struct ItemDetailScreen: View {
                 .accessibilityIdentifier("open-\(label.lowercased())")
                 .help("Open \(label.lowercased())")
             }
-            if field.name == detail.password?.name {
+            if field == detail.password {
                 #if os(macOS)
                 copyKey(field)
                     .padding(.leading, Space.x8)
@@ -127,10 +127,10 @@ struct ItemDetailScreen: View {
     #endif
 
     private func revealButton(_ field: ItemFieldView, label: String) -> some View {
-        let shown = model.revealed[field.name] != nil
+        let shown = model.revealed[detail.key(of: field)] != nil
         let name = "\(shown ? "Hide" : "Show") \(label)"
         return Button {
-            Task { await model.toggleReveal(field: field.name, of: detail.summary) }
+            Task { await model.toggleReveal(field: detail.key(of: field), of: detail.summary) }
         } label: {
             Icon(shown ? .actionConceal : .actionReveal)
         }
@@ -158,7 +158,7 @@ struct ItemDetailScreen: View {
         #else
         let compact = false
         #endif
-        let done = model.copied == password.name
+        let done = model.copied == detail.key(of: password)
         return Button(done ? "Password copied" : "Copy password") { copy(password) }
             .buttonStyle(PrimaryButtonStyle(icon: .actionCopy, done: done, compact: compact))
             .accessibilityLabel("Copy password")
@@ -167,13 +167,16 @@ struct ItemDetailScreen: View {
 
     private func copy(_ field: ItemFieldView) {
         #if os(macOS)
-        let quietly = field.name == detail.password?.name
+        let quietly = field == detail.password
         #else
         let quietly = false
         #endif
         Task {
             await model.copy(
-                field: field.name, of: detail.summary, label: Messages.label(for: field.name), quietly: quietly
+                field: detail.key(of: field),
+                of: detail.summary,
+                label: Messages.label(for: field.name),
+                quietly: quietly
             )
         }
     }
@@ -183,5 +186,15 @@ extension ItemView {
     var password: ItemFieldView? {
         let matches = fields.filter { $0.name == "password" && $0.concealed }
         return matches.count == 1 ? matches.first : nil
+    }
+
+    func key(of field: ItemFieldView) -> String {
+        fields.filter { $0.name == field.name }.count > 1 ? field.id : field.name
+    }
+}
+
+extension ItemFieldView {
+    var website: Website? {
+        kind == "url" && !concealed ? value.flatMap(Website.init) : nil
     }
 }
