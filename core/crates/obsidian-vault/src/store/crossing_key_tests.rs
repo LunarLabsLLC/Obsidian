@@ -662,6 +662,8 @@ fn the_time_a_key_change_went_out_alone_belongs_to_that_change() {
     reopen(&mut synced, &fixture.path);
     let store = &mut synced.store;
     assert_eq!(store.linked_epoch_sent_alone(), Ok(Some(120)));
+    store.reset_linked_epoch_sent_alone(90).unwrap();
+    assert_eq!(store.linked_epoch_sent_alone(), Ok(Some(90)));
     let sent = db::slot(&store.connection, ROTATION_SENT_SLOT).unwrap();
     store.discard_linked_epoch().unwrap();
     assert_eq!(store.linked_epoch_sent_alone(), Ok(None));

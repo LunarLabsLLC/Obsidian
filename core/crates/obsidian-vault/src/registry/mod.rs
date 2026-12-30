@@ -701,9 +701,10 @@ impl Registry {
                 old: device, last, ..
             } = &entry.kind
                 && pinned.iter().any(|(vault, counters)| {
-                    counters
-                        .get(device)
-                        .is_some_and(|seen| last.get(vault).is_none_or(|last| last < seen))
+                    !next.retired(*vault)
+                        && counters
+                            .get(device)
+                            .is_some_and(|seen| last.get(vault).is_none_or(|last| last < seen))
                 })
             {
                 return Err(VaultError::RetirementBelowPin);
@@ -3448,6 +3449,93 @@ mod tests {
             )
             .unwrap();
         Entry::from_cbor(&bytes).unwrap()
+    }
+
+    #[test]
+    fn only_a_verified_deletion_before_the_retirement_lifts_the_pins_of_a_vault() {
+        let keys = keys();
+        let (mut base, _) = genesis(&keys, LOCAL_SERVER);
+        paired(&mut base, &keys);
+        let append = |registry: &mut Registry, kind, signing: &[&SigningKey]| {
+            let bytes = registry
+                .append(kind, Signer::Device(FIRST), signing)
+                .unwrap();
+            Entry::from_cbor(&bytes).unwrap()
+        };
+        let add = EntryKind::VaultAdd {
+            vault: WORK,
+            kind: VaultKind::Personal,
+        };
+        append(&mut base, add, &[&keys.first]);
+        let pinned = BTreeMap::from([
+            (PERSONAL, BTreeMap::from([(FIRST, 4), (SECOND, 2)])),
+            (WORK, BTreeMap::from([(SECOND, 7)])),
+        ]);
+        let delete = || EntryKind::VaultDelete { vault: WORK };
+        for replace in [false, true] {
+            let batch = |last: BTreeMap<VaultId, u64>, deleted_first: Option<bool>| {
+                let mut writer = base.clone();
+                let mut entries = Vec::new();
+                if deleted_first == Some(true) {
+                    entries.push(append(&mut writer, delete(), &[&keys.first]));
+                }
+                if replace {
+                    let kind = EntryKind::ReplaceDevice {
+                        old: SECOND,
+                        new: FIRST,
+                        last,
+                    };
+                    entries.push(append(&mut writer, kind, &[&keys.first, &keys.second]));
+                } else {
+                    let kind = EntryKind::RevokeDevice {
+                        device: SECOND,
+                        last,
+                    };
+                    entries.push(append(&mut writer, kind, &[&keys.first]));
+                }
+                entries.push(append(&mut writer, epoch_kind(&[], None), &[&keys.first]));
+                if deleted_first == Some(false) {
+                    entries.push(append(&mut writer, delete(), &[&keys.first]));
+                }
+                entries
+            };
+            let kept = BTreeMap::from([(PERSONAL, 2)]);
+            let refused = [
+                batch(kept.clone(), None),
+                batch(kept.clone(), Some(false)),
+                batch(BTreeMap::from([(PERSONAL, 2), (WORK, 6)]), Some(false)),
+                batch(BTreeMap::from([(PERSONAL, 1)]), Some(true)),
+                batch(BTreeMap::new(), Some(true)),
+            ];
+            for entries in refused {
+                let mut receiver = base.clone();
+                assert_eq!(
+                    receiver.receive(&entries, &pinned).err(),
+                    Some(VaultError::RetirementBelowPin)
+                );
+                assert_eq!(receiver, base);
+            }
+            let honest = batch(kept.clone(), Some(true));
+            let mut whole = base.clone();
+            whole.receive(&honest, &pinned).unwrap();
+            assert!(whole.active(SECOND).is_none());
+            for cut in 1..honest.len() {
+                let mut receiver = base.clone();
+                let (page, rest) = honest.split_at(cut);
+                receiver.receive_page(page, &pinned, false).unwrap();
+                receiver.receive_page(rest, &pinned, true).unwrap();
+                assert_eq!(receiver, whole);
+            }
+            let mut forged = honest;
+            let bytes = base.signed_unchecked(delete(), Signer::Device(FIRST), &[&keys.second]);
+            forged[0] = Entry::from_cbor(&bytes).unwrap();
+            let mut receiver = base.clone();
+            assert_eq!(
+                receiver.receive(&forged, &pinned).err(),
+                Some(VaultError::Tampered)
+            );
+            assert_eq!(receiver, base);
+        }
     }
 
     #[test]

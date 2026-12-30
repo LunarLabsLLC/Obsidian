@@ -435,6 +435,29 @@ fn a_key_change_held_without_the_credential_outlives_a_later_refusal() {
 }
 
 #[test]
+fn a_key_change_withheld_with_the_credential_outlives_a_later_refusal() {
+    everywhere(|place| {
+        let held = Held::default();
+        let holding = Arc::clone(&held);
+        let wire = place.between(move |wire, request| {
+            if path(wire, &request) != KEYS_AT_ONCE {
+                return wire.send(request);
+            }
+            *holding.lock().unwrap() = Some(request);
+            Err(SyncTransportError::Failed)
+        });
+        place.change_keys_over(wire).unwrap_err();
+        let waiting = place.waiting().unwrap();
+        for _ in 0..2 {
+            let invalid = refusal(SyncErrorCode::InvalidRequest);
+            let refusing = place.answers_new_keys(false, false, 400, invalid);
+            place.change_keys_over(refusing).unwrap_err();
+        }
+        lands_late(place, &held, waiting);
+    });
+}
+
+#[test]
 fn a_key_change_sent_both_ways_at_once_outlives_a_refusal() {
     everywhere(|place| {
         let held = Held::default();
@@ -479,7 +502,7 @@ fn a_key_change_sent_long_ago_without_the_credential_does_not_block_the_next_one
             let sent = stamp().now_secs.checked_add_signed(-age).unwrap();
             place
                 .opened(&place.phone)
-                .note_linked_epoch_sent_alone(sent)
+                .reset_linked_epoch_sent_alone(sent)
                 .unwrap();
             let mut refused = false;
             let wire = place.between(move |wire, request| {
@@ -493,6 +516,8 @@ fn a_key_change_sent_long_ago_without_the_credential_does_not_block_the_next_one
             });
             assert_eq!(place.change_keys_over(wire).is_err(), kept, "{age}");
             assert_eq!(place.waiting(), waiting.filter(|_| kept), "{age}");
+            let sent = place.opened(&place.phone).linked_epoch_sent_alone();
+            assert!(sent.unwrap() <= Some(stamp().now_secs), "{age}");
             assert_eq!(place.change_keys().is_err(), kept && place.hosted, "{age}");
             place.change_keys().unwrap();
             place.fresh_sign_in().unwrap();
