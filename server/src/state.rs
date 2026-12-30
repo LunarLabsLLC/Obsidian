@@ -8,6 +8,7 @@ use obsidian_sync::{JTI_LEN, PROOF_CLOCK_WINDOW_SECS};
 use sqlx::AnyPool;
 use tokio::sync::{Mutex, MutexGuard};
 
+use crate::api::cbor::MAX_BODY_LEN;
 use crate::api::client_ip::TrustedProxies;
 use crate::api::wire::DEVICE_ID_LEN;
 use crate::audit::{AuditRetention, StartCheck};
@@ -17,6 +18,10 @@ use crate::auth::sealed::Sealer;
 use crate::auth::setup_key;
 use crate::config::{BlobBackend, BreachSource, Config, SignupMode, TwoStepMinimum};
 use crate::mail::{MailError, Mailer};
+use crate::serve::uploads::{
+    OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, SHARED_UPLOAD_BYTES, SMALL_UPLOAD_BYTES,
+    UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, Uploads,
+};
 use crate::store;
 use crate::store::blobs::{BlobError, Blobs, FsBlobs};
 use crate::store::hosted::{Registration, TicketKind};
@@ -49,6 +54,7 @@ pub const RECOVERY_CLAIMS_PER_SOURCE_PER_MINUTE: u32 = 30;
 pub const MAILBOX_READS_PER_MINUTE: u32 = 60;
 pub const ATTACHMENT_REQUESTS_PER_MINUTE: u32 = 600;
 pub const LINKS_PER_HOUR: u32 = 60;
+pub const NEW_DEVICES_PER_HOUR: u32 = 10;
 pub const DELETION_OPERATIONS_PER_HOUR: u32 = 60;
 pub const OPERATOR_REQUESTS_PER_MINUTE: u32 = 300;
 pub const LINK_REQUESTS_PER_SOURCE_PER_MINUTE: u32 = 240;
@@ -132,6 +138,9 @@ pub struct Inner {
     pub enrolments: Expiring<[u8; LOGIN_ID_LEN], ()>,
     pub credential_changes: Expiring<[u8; LOGIN_ID_LEN], ()>,
     pub replays: Expiring<ReplayKey, ()>,
+    pub uploads: Uploads,
+    pub small_uploads: Uploads,
+    pub open_uploads: Uploads,
     pub sealer: Sealer,
     pub login_limiter: RateLimit,
     pub login_source_limiter: RateLimit,
@@ -142,6 +151,7 @@ pub struct Inner {
     pub mailbox_limiter: RateLimit,
     pub attachment_limiter: RateLimit,
     pub link_limiter: RateLimit,
+    pub device_limiter: RateLimit,
     pub deletion_operation_limiter: RateLimit,
     pub link_source_limiter: RateLimit,
     pub link_passcode_limiter: RateLimit,
@@ -230,6 +240,9 @@ impl AppState {
                 REPLAY_CAPACITY,
                 REPLAYS_PER_SOURCE_WHEN_CROWDED,
             ),
+            uploads: Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, SHARED_UPLOAD_BYTES),
+            small_uploads: Uploads::new(SMALL_UPLOAD_BYTES, MAX_BODY_LEN, 0),
+            open_uploads: Uploads::new(OPEN_UPLOAD_BYTES, OPEN_UPLOAD_BYTES_PER_SOURCE, 0),
             sealer,
             login_limiter: RateLimit::new("login", LOGIN_ATTEMPTS_PER_MINUTE, minute),
             login_source_limiter: RateLimit::new(
@@ -256,6 +269,11 @@ impl AppState {
                 minute,
             ),
             link_limiter: RateLimit::new("link", LINKS_PER_HOUR, Duration::from_secs(3600)),
+            device_limiter: RateLimit::new(
+                "device",
+                NEW_DEVICES_PER_HOUR,
+                Duration::from_secs(3600),
+            ),
             deletion_operation_limiter: RateLimit::new(
                 "deletion-operation",
                 DELETION_OPERATIONS_PER_HOUR,

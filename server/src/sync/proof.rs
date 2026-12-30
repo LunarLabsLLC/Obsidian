@@ -8,7 +8,9 @@ use obsidian_sync::{JTI_LEN, MAX_COMMIT_REQUEST_LEN};
 
 use super::error::SyncFailure;
 use crate::AppState;
-use crate::auth::proof::verify;
+use crate::api::cbor::MAX_BODY_LEN;
+use crate::auth::proof::{Signer, verify};
+use crate::serve::uploads::own_share;
 use crate::store::blocks;
 use crate::store::deletion;
 use crate::store::sync::{self, SyncAccountId};
@@ -54,15 +56,23 @@ async fn verified(
 ) -> Result<Response, SyncFailure> {
     let db = &state.db;
     let verified = verify(&state, request, limit, |account, device| async move {
-        if let Some((key, owner)) = sync::device_key(db, account, device).await? {
-            return Ok(Some((key, Some(owner))));
+        if let Some((key, owner, devices)) = sync::device_key(db, account, device).await? {
+            return Ok(Some(Signer {
+                key,
+                owner: Some(owner),
+                upload_share: own_share(devices),
+            }));
         }
         Ok(deletion::deleted_device_key(db, account, device)
             .await?
-            .map(|key| (key, None)))
+            .map(|key| Signer {
+                key,
+                owner: None,
+                upload_share: MAX_BODY_LEN,
+            }))
     })
     .await?;
-    let owner = verified.found.ok_or_else(SyncFailure::account_gone)?;
+    let owner = verified.owner.ok_or_else(SyncFailure::account_gone)?;
     if reject_blocked && blocks::is_blocked(db, owner).await? {
         return Err(SyncFailure::account_blocked());
     }

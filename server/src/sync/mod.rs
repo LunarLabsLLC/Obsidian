@@ -26,6 +26,7 @@ use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 
 use crate::AppState;
 use crate::auth::proof::require_account_proof;
+use crate::serve::uploads::hold_open_sync_upload;
 
 pub fn routes(state: &AppState, key_changes: bool) -> Router<AppState> {
     let signed_writes = Router::new()
@@ -240,6 +241,7 @@ pub fn routes(state: &AppState, key_changes: bool) -> Router<AppState> {
         .route("/v1/links/{id}/files/{file}/parts/{part}", get(link::file))
         .route("/v1/recovery/claims", post(recovery::start))
         .route("/v1/recovery/claims/{id}/release", post(recovery::release))
+        .route_layer(from_fn_with_state(state.clone(), hold_open_sync_upload))
         .merge(signed)
         .merge(deletion)
         .merge(rotation)
