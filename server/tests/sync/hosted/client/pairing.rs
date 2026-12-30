@@ -336,19 +336,7 @@ impl Place {
     }
 
     fn item(&self, phone: &Phone, title: &str) {
-        phone
-            .store
-            .save_login(LoginInput {
-                vault_id: phone.vault_ids().remove(0),
-                item_id: None,
-                title: title.to_owned(),
-                username: String::new(),
-                password: None,
-                website: String::new(),
-                note: String::new(),
-                opened: None,
-            })
-            .unwrap();
+        save(phone, title).unwrap();
         phone.store.sync_now(self.wire.clone()).unwrap();
     }
 
@@ -359,6 +347,20 @@ impl Place {
         titles.sort();
         titles
     }
+}
+
+fn save(phone: &Phone, title: &str) -> Result<(), ObsidianError> {
+    let input = LoginInput {
+        vault_id: phone.vault_ids().remove(0),
+        item_id: None,
+        title: title.to_owned(),
+        username: String::new(),
+        password: None,
+        website: String::new(),
+        note: String::new(),
+        opened: None,
+    };
+    phone.store.save_login(input).map(drop)
 }
 
 fn everywhere(check: impl Fn(&Arc<Place>) + Sync) {
