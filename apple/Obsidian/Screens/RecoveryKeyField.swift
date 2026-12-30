@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct RecoveryKeyField: View {
+struct RecoveryKeyField: View, PrintsNoSecrets {
     @Binding var text: String
     @Binding var focused: Bool
     var error: String?

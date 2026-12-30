@@ -467,7 +467,7 @@ struct InputBox<Content: View>: View {
     }
 }
 
-struct SecretField: View {
+struct SecretField: View, PrintsNoSecrets {
     let label: String
     @Binding var text: String
     var prompt: String?
@@ -545,7 +545,7 @@ struct SecretField: View {
     }
 }
 
-struct SecretInput: View {
+struct SecretInput: View, PrintsNoSecrets {
     let label: String
     @Binding var text: String
     var prompt: Text?
@@ -572,7 +572,7 @@ struct SecretInput: View {
     }
 }
 
-struct PlainField: View {
+struct PlainField: View, PrintsNoSecrets {
     let label: String
     @Binding var text: String
     var prompt: String?
@@ -735,7 +735,7 @@ struct FocusLine: View {
     }
 }
 
-struct ValueRow<Buttons: View>: View {
+struct ValueRow<Buttons: View>: View, PrintsNoSecrets {
     let label: String
     let value: Text
     var style = TypeStyle.value

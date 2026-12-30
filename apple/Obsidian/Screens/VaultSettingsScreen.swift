@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct VaultSettingsScreen: View {
+struct VaultSettingsScreen: View, PrintsNoSecrets {
     #if os(iOS)
     let back: () -> Void
     #endif

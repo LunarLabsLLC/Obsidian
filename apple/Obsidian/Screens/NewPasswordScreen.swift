@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct NewPasswordScreen: View {
+struct NewPasswordScreen: View, PrintsNoSecrets {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var password = ""
