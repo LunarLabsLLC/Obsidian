@@ -484,9 +484,7 @@ impl ObsidianStore {
         password: Option<SecretBytes>,
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
-            if session.pending_recovery_key.is_some()
-                && !session.store.pending_rotation_replaces_recovery_key()?
-            {
+            if session.pending_recovery_key.is_some() {
                 key_change::require_master_password(&session.store, password.is_some())?;
             }
             let recovery_key = session
@@ -610,6 +608,11 @@ impl ObsidianStore {
         transport: Option<Arc<dyn SyncTransport>>,
     ) -> Result<(), ObsidianError> {
         self.with_released_write(|session| {
+            let store = &session.store;
+            if store.rotation_pending()? || store.pending_linked_epoch()?.is_some() {
+                let given = password.is_some() && new_password_profile.is_none();
+                key_change::require_master_password(store, given)?;
+            }
             let platform = key.as_ref().map(PlatformKey::new);
             let device_key = platform
                 .as_ref()
@@ -674,10 +677,8 @@ impl ObsidianStore {
         self.with_released_write(|session| {
             require_hardware(session, &credential)?;
             let recovered = may_have_leaked && recovery_key.is_some();
-            key_change::require_master_password(
-                &session.store,
-                recovered || !matches!(credential, Credential::Device { .. }),
-            )?;
+            let proves = !matches!(credential, Credential::Device { .. });
+            key_change::require_master_password(&session.store, recovered || proves)?;
             let entered = recovery_key.as_ref().map(recovery).transpose()?;
             let platform = key.as_ref().map(PlatformKey::new);
             let extra = platform
@@ -690,9 +691,19 @@ impl ObsidianStore {
                         Unlock::RecoveryKey(recovery_key) => (extra, Some(*recovery_key)),
                         Unlock::Password(_) | Unlock::Account(_) => (extra, None),
                     };
-                    let proven = session.store.prove(unlock)?;
+                    let store = &mut session.store;
+                    let proven = store.prove(unlock)?;
+                    let rotation = Rotation {
+                        recovery: match typed.or(entered.as_ref()) {
+                            Some(recovery_key) => RotationRecovery::Entered(recovery_key),
+                            None => RotationRecovery::None,
+                        },
+                        device_key,
+                        password: Some(RotationPassword::New(password.bytes(), argon2(profile))),
+                    };
+                    let over = transport.as_deref().filter(|_| proves);
+                    let linked = store.syncs_registry()?;
                     if !may_have_leaked {
-                        let store = &mut session.store;
                         let checked = match store.check_master_password(
                             password.bytes(),
                             argon2(profile),
@@ -701,6 +712,12 @@ impl ObsidianStore {
                             Ok(checked) => checked,
                             Err(refused) => return Ok(Err(downgrade(refused))),
                         };
+                        if let Some(transport) = over {
+                            match self.finish_waiting_change(store, transport, &rotation) {
+                                Ok(false) => {}
+                                finished => return Ok(finished.map(drop)),
+                            }
+                        }
                         let mut weaker = false;
                         let set = |store: &mut VaultStore| {
                             store
@@ -729,20 +746,10 @@ impl ObsidianStore {
                             false => changed,
                         });
                     }
-                    Ok(session
-                        .store
-                        .rotate_keys(Rotation {
-                            recovery: match typed.or(entered.as_ref()) {
-                                Some(recovery_key) => RotationRecovery::Entered(recovery_key),
-                                None => RotationRecovery::None,
-                            },
-                            device_key,
-                            password: Some(RotationPassword::New(
-                                password.bytes(),
-                                argon2(profile),
-                            )),
-                        })
-                        .map_err(downgrade))
+                    Ok(match over.filter(|_| linked) {
+                        Some(transport) => self.change_leaked_keys(store, transport, rotation),
+                        None => store.rotate_keys(rotation).map_err(downgrade),
+                    })
                 })?;
             set.map_err(
                 |error| match (error, platform.as_ref().and_then(PlatformKey::failure)) {

@@ -117,6 +117,61 @@ impl ObsidianStore {
         })
     }
 
+    pub(super) fn finish_waiting_change(
+        &self,
+        store: &mut VaultStore,
+        transport: &dyn SyncTransport,
+        rotation: &Rotation<'_>,
+    ) -> Result<bool, ObsidianError> {
+        if store.is_read_only() || store.pending_linked_epoch()?.is_none() {
+            return Ok(false);
+        }
+        let seals = store.rotation_seals(rotation).map_err(downgrade)?;
+        self.over_sync(store, transport, |sync, client, store| {
+            sync.resume_key_rotation(client, store, &seals)
+        })
+    }
+
+    pub(super) fn change_leaked_keys(
+        &self,
+        store: &mut VaultStore,
+        transport: &dyn SyncTransport,
+        rotation: Rotation<'_>,
+    ) -> Result<(), ObsidianError> {
+        match rotation.recovery {
+            RotationRecovery::Entered(recovery_key) => {
+                store.reauthenticate(Unlock::RecoveryKey(recovery_key))?;
+            }
+            _ if store.pending_recovery_key()?.is_none() => {
+                return Err(ObsidianError::CredentialTooWeak);
+            }
+            _ => {}
+        }
+        store.rotation_seals(&rotation).map_err(downgrade)?;
+        self.finish_waiting_change(store, transport, &rotation)?;
+        self.over_sync(store, transport, |sync, client, store| {
+            sync.pull(client, store)
+        })?;
+        let recovery = match (store.pending_recovery_key()?, rotation.recovery) {
+            (Some(_), _) => RotationRecovery::New,
+            (None, RotationRecovery::Entered(recovery_key))
+                if store
+                    .reauthenticate(Unlock::RecoveryKey(recovery_key))
+                    .is_err() =>
+            {
+                return Err(ObsidianError::RecoveryKeyReplacedElsewhere);
+            }
+            (None, entered) => entered,
+        };
+        let fresh = Rotation {
+            recovery,
+            ..rotation
+        };
+        self.over_sync(store, transport, |sync, client, store| {
+            sync.rotate_keys(client, store, fresh, None, None)
+        })
+    }
+
     fn change_account_keys(
         &self,
         store: &mut VaultStore,

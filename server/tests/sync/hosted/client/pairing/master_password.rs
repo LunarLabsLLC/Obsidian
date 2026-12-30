@@ -112,6 +112,19 @@ impl Linked {
         recovery: RotationRecovery<'_>,
         password: Option<RotationPassword<'_>>,
     ) {
+        self.wire.lose_reply_once(EPOCHS);
+        assert_eq!(
+            self.rotate(recovery, password),
+            Err(SessionError::Unreachable)
+        );
+        self.phone.store.unlock(typed(MASTER_PASSWORD)).unwrap();
+    }
+
+    fn rotate(
+        &self,
+        recovery: RotationRecovery<'_>,
+        password: Option<RotationPassword<'_>>,
+    ) -> Result<(), SessionError> {
         self.phone.store.lock();
         let path = self.phone._dir.0.join("vault.sqlite");
         let mut store = VaultStore::unlock(&path, Unlock::Password(MASTER_PASSWORD)).unwrap();
@@ -121,19 +134,13 @@ impl Linked {
             device_key: Some(&RawKey(self.key.clone())),
             password,
         };
-        self.wire.lose_reply_once(EPOCHS);
-        assert_eq!(
-            Session::new(Raw(self.wire.clone())).rotate_keys(
-                &mut client,
-                &mut store,
-                rotation,
-                None,
-                None
-            ),
-            Err(SessionError::Unreachable)
-        );
-        drop(store);
-        self.phone.store.unlock(typed(MASTER_PASSWORD)).unwrap();
+        Session::new(Raw(self.wire.clone())).rotate_keys(
+            &mut client,
+            &mut store,
+            rotation,
+            None,
+            None,
+        )
     }
 
     fn change(
@@ -148,19 +155,6 @@ impl Linked {
             false,
             None,
             key,
-            Some(self.wire.clone()),
-        )
-    }
-
-    fn resume(
-        &self,
-        key: Option<DeviceKey>,
-        profile: PasswordProfile,
-    ) -> Result<(), ObsidianError> {
-        self.phone.store.resume_rotation(
-            key,
-            Some(NEXT_PASSWORD.to_vec().into()),
-            Some(profile),
             Some(self.wire.clone()),
         )
     }
@@ -248,10 +242,22 @@ fn a_refused_password_change_leaves_server_and_phone_unchanged_on_postgres() {
 fn a_refused_resume_leaves_server_and_phone_unchanged(h: Harness) {
     let linked = Linked::on(h);
     linked.change_keys_without_an_answer();
-    linked.refuses(Linked::resume);
+    linked.refuses(Linked::change);
+    linked.refuses_device_unlock_alone();
     let head = linked.registry_head();
+    linked.wire.paths();
+    assert_eq!(
+        linked.phone.store.resume_rotation(
+            Some(linked.device_key()),
+            Some(NEXT_PASSWORD.to_vec().into()),
+            Some(PasswordProfile::Standard),
+            Some(linked.wire.clone()),
+        ),
+        Err(ObsidianError::MasterPasswordRequired)
+    );
+    assert_eq!(linked.wire.paths(), Vec::<String>::new());
     linked
-        .resume(Some(linked.device_key()), PasswordProfile::Standard)
+        .change(Some(linked.device_key()), PasswordProfile::Standard)
         .unwrap();
     assert_eq!(linked.registry_head(), head);
     linked.opens(NEXT_PASSWORD);
@@ -294,24 +300,40 @@ fn device_unlock_alone_replaces_the_recovery_key_and_still_opens(h: Harness) {
         unlock();
         linked.syncs();
     };
-    unlock();
-    let head = linked.registry_head();
-    linked.wire.paths();
-    assert_eq!(
-        replace(linked.wire.clone()),
-        Err(ObsidianError::MasterPasswordRequired)
-    );
-    assert_eq!(linked.wire.paths(), Vec::<String>::new());
-    assert_eq!(linked.registry_head(), head);
-    linked.opens(MASTER_PASSWORD);
+    let refuses = || {
+        unlock();
+        let head = linked.registry_head();
+        linked.wire.paths();
+        assert_eq!(
+            replace(linked.wire.clone()),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+        assert_eq!(linked.wire.paths(), Vec::<String>::new());
+        assert_eq!(linked.registry_head(), head);
+        linked.opens(MASTER_PASSWORD);
+    };
+    let shown = || store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    refuses();
 
     linked.start_without_an_answer(RotationRecovery::New, None);
+    refuses();
     let head = linked.registry_head();
-    unlock();
-    let shown = replace(linked.wire.clone()).unwrap();
+    store
+        .resume_rotation(
+            Some(linked.device_key()),
+            Some(MASTER_PASSWORD.to_vec().into()),
+            None,
+            Some(linked.wire.clone()),
+        )
+        .unwrap();
     assert_eq!(linked.registry_head(), head);
+    linked.opens(MASTER_PASSWORD);
+    opens(shown());
+
+    linked.rotate(RotationRecovery::New, None).unwrap();
+    unlock();
     assert!(!store.unlock_methods().unwrap().password);
-    opens(shown);
+    opens(shown());
 
     for answered in [false, true] {
         for at in 0.. {
