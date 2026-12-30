@@ -132,6 +132,7 @@ export interface Snapshot {
 }
 
 export interface FieldView {
+  id: string;
   name: string;
   kind: string;
   concealed: boolean;
@@ -199,7 +200,8 @@ export interface FieldInput {
   name: string;
   kind: string;
   value: string | null;
-  previousName?: string | null;
+  origin?: string;
+  added?: boolean;
 }
 
 export interface ItemInput {
@@ -213,7 +215,7 @@ export interface ItemInput {
 
 export interface Opened {
   title: string;
-  fields: string[];
+  fields: { id: string; name: string }[];
 }
 
 export type GeneratorOptions =

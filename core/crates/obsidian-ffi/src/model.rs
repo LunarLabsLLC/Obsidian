@@ -143,6 +143,8 @@ pub struct VaultView {
     pub personal: bool,
     #[uniffi(default = None)]
     pub icon: Option<VaultIcon>,
+    #[uniffi(default = false)]
+    pub organisation: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

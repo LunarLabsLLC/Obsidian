@@ -7,7 +7,7 @@ struct NameDraft: Equatable {
     }
 
     enum Refusal {
-        case tooLong, notSaved
+        case tooLong, deleted, notSaved
     }
 
     let subject: Subject
@@ -41,6 +41,14 @@ struct NameDraft: Equatable {
     var error: String? {
         if refusal == .tooLong { return "This name is too long. Use a shorter one." }
         return empty && subject != .account ? "Give the vault a name." : nil
+    }
+
+    var notice: String? {
+        switch refusal {
+        case .deleted: return "This vault was deleted."
+        case .notSaved: return Messages.notFinished
+        case .tooLong, nil: return nil
+        }
     }
 
     var savable: Bool {

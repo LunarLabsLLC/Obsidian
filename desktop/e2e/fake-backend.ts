@@ -47,6 +47,8 @@ export interface FakeOptions {
   importPreview?: unknown;
   stuckSignOuts?: number;
   holdDiscard?: boolean;
+  holdSave?: boolean;
+  holdTrash?: boolean;
   exportFails?: boolean;
   backupResults?: ({ saved: string | null } | { error: ErrorCode })[];
   holdBackup?: boolean;
@@ -154,6 +156,7 @@ export function installFakeBackend(options: FakeOptions) {
     : null;
   let stuckSignOuts = options.stuckSignOuts ?? 0;
   let next = 1;
+  let nextField = 0;
   for (const seed of options.items ?? []) {
     items.push({
       ...seed,
@@ -257,6 +260,11 @@ export function installFakeBackend(options: FakeOptions) {
   };
   type Dismissal = { check: string; password: string };
   const dismissals = new Map<number, Dismissal[]>();
+  const fieldIds = new WeakMap<Field, string>();
+  const fieldId = (field: Field) => {
+    if (!fieldIds.has(field)) fieldIds.set(field, `field-${++nextField}`);
+    return fieldIds.get(field) as string;
+  };
   const passwordOf = (item: Item) => item.fields.find(field => field.name === 'password')?.value ?? '';
   const audited = () => items.filter(item => !item.trashed && passwordOf(item));
   const isDismissed = (item: Item, check: string) =>
@@ -686,6 +694,7 @@ export function installFakeBackend(options: FakeOptions) {
         versions: item.versions,
         otpAccount: item.trashed ? null : (item.otpAccount ?? null),
         fields: item.fields.map(field => ({
+          id: fieldId(field),
           name: field.name,
           kind: field.kind,
           concealed: concealed.has(field.kind),
@@ -850,7 +859,9 @@ export function installFakeBackend(options: FakeOptions) {
       );
       return null;
     },
-    reveal: args => find(args.handle)?.fields.find(field => field.name === args.field)?.value ?? fail('failed'),
+    reveal: args =>
+      find(args.handle)?.fields.find(field => [field.name, fieldId(field)].includes(String(args.field)))?.value ??
+      fail('failed'),
     copy_field: () => 30,
     copy_text: () => 30,
     totp: () => ({ code: '123456', remaining: 20, period: 30 }),
@@ -870,27 +881,32 @@ export function installFakeBackend(options: FakeOptions) {
       const length = String(args.password ?? '').length;
       return { score: length >= 16 ? 4 : 1, tooShort: length < 12, meetsPolicy: length >= 16 };
     },
-    save_item: args => {
+    save_item: async args => {
+      if (options.holdSave) {
+        const proceed = await new Promise<boolean>(resolve => Object.assign(window, { __finishSave: resolve }));
+        if (!proceed) return fail('failed', 'Obsidian could not finish that. Try again.');
+      }
       const input = args.item as {
         handle: number | null;
         vault: string;
         kind: string;
         title: string;
-        fields: { name: string; kind: string; value: string | null; previousName?: string | null }[];
-        opened?: { title: string; fields: string[] } | null;
+        fields: { name: string; kind: string; value: string | null; origin?: string; added?: boolean }[];
+        opened?: { title: string; fields: { id: string; name: string }[] } | null;
       };
+      if (!vaults.some(vault => vault.id === input.vault)) {
+        return fail('failed', 'Obsidian could not finish that. Try again.');
+      }
       const previous = input.handle === null ? undefined : find(input.handle);
       const fields = input.fields
         .map(field => ({
           name: field.name,
           kind: field.kind,
-          value:
-            field.value ?? previous?.fields.find(old => old.name === (field.previousName ?? field.name))?.value ?? ''
+          value: field.value ?? previous?.fields.find(old => fieldId(old) === field.origin)?.value ?? ''
         }))
         .filter(field => field.value !== '');
-      const named = new Set(input.fields.flatMap(field => [field.name, field.previousName ?? field.name]));
       for (const old of previous?.fields ?? []) {
-        if (input.opened && !named.has(old.name) && !input.opened.fields.includes(old.name)) fields.push(old);
+        if (input.opened && !input.opened.fields.some(field => field.id === fieldId(old))) fields.push(old);
       }
       if (previous) {
         Object.assign(previous, {
@@ -922,7 +938,8 @@ export function installFakeBackend(options: FakeOptions) {
       if (item) item.favourite = Boolean(args.favourite);
       return null;
     },
-    trash_items: args => {
+    trash_items: async args => {
+      if (options.holdTrash) await new Promise(resolve => Object.assign(window, { __finishTrash: resolve }));
       for (const handle of args.handles as number[]) {
         const item = find(handle);
         if (item) item.trashed = true;
@@ -960,6 +977,11 @@ export function installFakeBackend(options: FakeOptions) {
     __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => undefined },
     __fakeCalls: calls,
     __fakeEmit: emit,
+    __fakeDropVault: (id: string) =>
+      vaults.splice(
+        vaults.findIndex(vault => vault.id === id),
+        1
+      ),
     print: () => calls.push({ cmd: 'window.print', args: {} })
   });
 }

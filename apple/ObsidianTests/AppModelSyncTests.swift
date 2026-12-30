@@ -151,10 +151,39 @@ final class AppModelSyncTests: XCTestCase {
         await sync.value
         await save.value
 
+        XCTAssertEqual(vault.nameAttempts, 1)
         XCTAssertEqual(vault.nameEdits, [.init(vaultId: "vault-1", icon: .plane)])
         XCTAssertNil(model.naming)
         XCTAssertEqual(model.vaults.first?.name, "Home base")
         XCTAssertEqual(model.glyph(for: "vault-1"), .vaultTravel)
+    }
+
+    func testANameSavedDuringASyncSeesThatItDeletedTheVault() async throws {
+        let vault = linkedVault()
+        vault.catalog.append(VaultView(id: "homelab", name: "Homelab", personal: false))
+        let model = await opened(vault)
+        await model.selectVault("homelab")
+        model.renameVault()
+        model.naming?.name = "Lab"
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        let save = Task { await model.saveName() }
+        for _ in 0..<100 where !model.savingName {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(model.savingName)
+        XCTAssertNil(model.naming?.notice)
+        vault.catalog.removeLast()
+
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(model.naming?.notice, "This vault was deleted.")
+        XCTAssertEqual(model.naming?.name, "Lab")
+        XCTAssertFalse(model.savingName)
+        XCTAssertNil(model.selectedVaultId)
+        XCTAssertEqual(model.vaults, vault.catalog)
+        XCTAssertTrue(vault.nameEdits.isEmpty)
     }
 
     func testASyncLeavesTheTypedNameAlone() async {
@@ -295,7 +324,35 @@ final class AppModelSyncTests: XCTestCase {
         XCTAssertEqual(model.syncState, .maintenance(nil))
     }
 
-    func testQueuedSaveLeavesNewerAndReplacementDraftsIntact() async throws {
+    func testASaveWaitingOnASyncThatDeletesTheVaultIsReported() async throws {
+        let vault = linkedVault()
+        let work = VaultView(id: "work", name: "Work", personal: false)
+        vault.catalog.append(work)
+        let model = await opened(vault)
+        await model.selectVault(work.id)
+        model.newLogin()
+        model.editing?.title = "Local edit"
+        let draft = try XCTUnwrap(model.editing)
+        let saveBlocked = expectation(description: "Store was busy on save")
+        vault.onSaveBusy = { saveBlocked.fulfill() }
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        let save = Task { await model.save(draft) }
+        let blocked = await XCTWaiter.fulfillment(of: [saveBlocked], timeout: 5)
+        vault.catalog.removeLast()
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(blocked, .completed)
+        XCTAssertEqual(model.vaults, vault.catalog)
+        XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+        XCTAssertEqual(model.toast?.failure, true)
+        XCTAssertEqual(model.editing, draft)
+        XCTAssertFalse(model.savingLogin)
+        XCTAssertTrue(model.items.isEmpty)
+    }
+
+    func testQueuedSaveWritesTheNewerTextAndLeavesAReplacementDraftIntact() async throws {
         for replace in [false, true] {
             let vault = linkedVault()
             let model = await opened(vault)
@@ -320,10 +377,90 @@ final class AppModelSyncTests: XCTestCase {
             await save.value
 
             XCTAssertEqual(blocked, .completed)
-            XCTAssertEqual(model.editing, remaining)
-            XCTAssertTrue(model.items.isEmpty)
-            XCTAssertNil(model.toast)
+            XCTAssertFalse(model.savingLogin)
+            if replace {
+                XCTAssertEqual(model.editing, remaining)
+                XCTAssertTrue(model.items.isEmpty)
+                XCTAssertNil(model.toast)
+            } else {
+                XCTAssertNil(model.editing)
+                XCTAssertEqual(model.items.map(\.title), ["Newer edit"])
+                XCTAssertEqual(model.toast?.text, "Newer edit saved.")
+            }
         }
+    }
+
+    func testAnEditTypedOnDuringASyncIsSavedAsItIsOnceTheSyncEnds() async throws {
+        let titles = [("Newer edit", "Newer edit saved."), (" ", "Give this item a title before you save it.")]
+        for (title, message) in titles {
+            let vault = linkedVault()
+            vault.seed(["Stored"])
+            let model = await opened(vault)
+            await model.open(try XCTUnwrap(model.items.first))
+            model.editSelected()
+            model.editing?.title = "Submitted"
+            let submitted = try XCTUnwrap(model.editing)
+            let saveBlocked = expectation(description: "Store was busy on save")
+            vault.onSaveBusy = { saveBlocked.fulfill() }
+            let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+            let save = Task { await model.save(submitted) }
+            let blocked = await XCTWaiter.fulfillment(of: [saveBlocked], timeout: 5)
+            model.editing?.title = title
+            model.editing?.passwordField = "typed password"
+            let newer = model.editing
+            resume.signal()
+            await sync.value
+            await save.value
+
+            XCTAssertEqual(blocked, .completed)
+            XCTAssertEqual(model.toast?.text, message)
+            XCTAssertFalse(model.savingLogin)
+            let saved = title == "Newer edit"
+            XCTAssertEqual(model.editing, saved ? nil : newer)
+            XCTAssertEqual(model.items.map(\.title), [saved ? title : "Stored"])
+            let itemId = try XCTUnwrap(model.items.first?.itemId)
+            XCTAssertEqual(vault.savedPassword(itemId), saved ? "typed password" : "secret of Stored")
+        }
+    }
+
+    func testASyncUpdatesTheOpenLoginAndLeavesAShownPasswordShown() async throws {
+        let vault = linkedVault()
+        vault.seed(["Stored"])
+        let model = await opened(vault)
+        let item = try XCTUnwrap(model.items.first)
+        await model.open(item)
+        await model.toggleReveal(field: "password", of: item)
+        var change = try XCTUnwrap(vault.savedLogin(item.itemId))
+        change.title = "Changed elsewhere"
+        try vault.saveLogin(change)
+
+        await model.syncNow()
+
+        XCTAssertEqual(model.detail?.summary.title, "Changed elsewhere")
+        XCTAssertNotNil(model.revealed["password"])
+    }
+
+    func testClosingTheEditorDropsAQueuedSave() async throws {
+        let vault = linkedVault()
+        let model = await opened(vault)
+        model.newLogin()
+        model.editing?.title = "Submitted"
+        let submitted = try XCTUnwrap(model.editing)
+        let saveBlocked = expectation(description: "Store was busy on save")
+        vault.onSaveBusy = { saveBlocked.fulfill() }
+        let (sync, resume) = try await pauseSync(vault) { await model.syncNow() }
+        let save = Task { await model.save(submitted) }
+        let blocked = await XCTWaiter.fulfillment(of: [saveBlocked], timeout: 5)
+        model.discardDraft(for: EditorDeparture(vault: nil, proceed: nil))
+        resume.signal()
+        await sync.value
+        await save.value
+
+        XCTAssertEqual(blocked, .completed)
+        XCTAssertNil(model.editing)
+        XCTAssertTrue(model.items.isEmpty)
+        XCTAssertNil(model.toast)
+        XCTAssertFalse(model.savingLogin)
     }
 
     func testNewerDraftUsesTheItemIDFromAnAlreadyStartedCreate() async throws {
@@ -361,6 +498,7 @@ final class AppModelSyncTests: XCTestCase {
         XCTAssertEqual(model.items.first?.vaultId, work.id)
         newer.itemId = savedID
         XCTAssertEqual(model.editing, newer)
+        XCTAssertTrue(model.draftChanged)
         XCTAssertNil(model.toast)
 
         let revised = try XCTUnwrap(model.editing)

@@ -11,7 +11,7 @@ mod sync;
 
 pub use devices::{DeviceJoin, DeviceView};
 pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
-pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
+pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput, OpenedLogin};
 pub use organizations::{HandoverState, OrganizationHandover};
 pub use pairing::{PairedAccount, PairingOffer, PairingScan, pairing_accept, pairing_offer};
 pub use security::{
@@ -40,8 +40,8 @@ use obsidian_model::is_valid_display_text;
 use obsidian_otp::MAX_TEXT_LEN;
 use obsidian_vault::{
     AccountCredential, BackupContents, BackupFile, BackupOpenError, FieldTagger, ID_LEN, ItemId,
-    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
-    VaultId, VaultStore, Via,
+    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, Vault,
+    VaultError, VaultId, VaultKind, VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
@@ -1504,13 +1504,18 @@ fn vault_views(session: &Session) -> Vec<VaultView> {
         .store
         .vaults()
         .into_iter()
-        .map(|(id, vault)| VaultView {
-            id: hex(&id.0),
-            name: vault.name().to_owned(),
-            personal: id == session.store.personal_vault(),
-            icon: vault.icon().map(Into::into),
-        })
+        .map(|(id, vault)| vault_view(id, vault, session.store.personal_vault()))
         .collect()
+}
+
+fn vault_view(id: VaultId, vault: &Vault, personal: VaultId) -> VaultView {
+    VaultView {
+        id: hex(&id.0),
+        name: vault.name().to_owned(),
+        personal: id == personal,
+        icon: vault.icon().map(Into::into),
+        organisation: vault.kind() == VaultKind::Organisation,
+    }
 }
 
 fn folder_views(session: &Session, vault_id: &str) -> Result<Vec<FolderView>, ObsidianError> {
@@ -1595,6 +1600,27 @@ mod tests {
         });
         assert_eq!(error.err(), Some(ObsidianError::Locked));
         assert!(!store.is_locked());
+        store.lock();
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn only_an_organisation_vault_is_marked_as_one() {
+        let directory = std::env::temp_dir().join(format!(
+            "obsidian-ffi-unit-{}",
+            HEXLOWER.encode(&obsidian_crypto::random_bytes::<8>().unwrap())
+        ));
+        let path = directory.join("vault.sqlite");
+        let store = ObsidianStore::new(path.to_string_lossy().into_owned());
+        store.create(password()).unwrap();
+        store.create_vault("Work".to_owned(), None).unwrap();
+        let own = store.vaults().unwrap();
+        assert_eq!(own.len(), 2);
+        assert!(own.iter().all(|vault| !vault.organisation));
+        let shared = Vault::organisation("Shared").unwrap();
+        let view = vault_view(VaultId([9; ID_LEN]), &shared, VaultId([1; ID_LEN]));
+        assert!(view.organisation);
+        assert!(!view.personal);
         store.lock();
         let _ = std::fs::remove_dir_all(directory);
     }

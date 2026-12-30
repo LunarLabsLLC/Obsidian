@@ -377,7 +377,7 @@ impl Session {
                 Ok(store)
             });
         match installed {
-            Ok(store) => opening.finish_open(Open::new(store)),
+            Ok(store) => opening.finish_open(Open::new(store)?),
             Err(error) => {
                 let _ = self.forget_device();
                 Err(error)
@@ -1009,6 +1009,12 @@ pub mod tests {
         assert_eq!(
             first.session.status().server.as_deref(),
             Some(server.url.as_str())
+        );
+        assert_eq!(
+            first.session.create_vault("La\u{200b}b", None),
+            Err(AppError::Invalid(
+                "use at most 256 bytes and no hidden or control characters".to_owned()
+            ))
         );
         add_login(&first.session, "Example Travel");
         assert_eq!(first.session.sync_now().unwrap().unwrap().items, 1);

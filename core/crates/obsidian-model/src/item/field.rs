@@ -6,6 +6,7 @@ use crate::{AttachmentId, FieldKind, ID_LEN, ItemId, ModelError, is_valid_displa
 pub const MAX_LINE_LEN: usize = 4096;
 pub const MAX_MULTILINE_LEN: usize = 32 * 1024;
 const MAX_NUMBER_LEN: usize = 64;
+pub const WEBSITE_FIELD: &str = "url";
 
 enum Value {
     Text(Zeroizing<String>),
@@ -81,6 +82,10 @@ impl Field {
 
     pub fn kind(&self) -> &FieldKind {
         &self.kind
+    }
+
+    pub(super) fn website_number(&self) -> Option<u32> {
+        website_number(&self.name).filter(|_| self.kind == FieldKind::Url)
     }
 
     pub fn section(&self) -> Option<&str> {
@@ -168,6 +173,20 @@ impl Field {
         };
         field.check()?;
         Ok(field)
+    }
+}
+
+pub(super) fn website_number(name: &str) -> Option<u32> {
+    if name == WEBSITE_FIELD {
+        return Some(0);
+    }
+    match name.strip_prefix("website")? {
+        "" => Some(1),
+        rest => rest
+            .strip_prefix('-')?
+            .parse()
+            .ok()
+            .filter(|number| *number > 0),
     }
 }
 

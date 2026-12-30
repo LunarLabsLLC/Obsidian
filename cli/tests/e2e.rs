@@ -5513,6 +5513,86 @@ fn the_agent_sends_only_the_requested_output_format() {
 }
 
 #[test]
+fn a_website_lands_where_the_apps_read_it_and_an_edit_changes_it_in_place() {
+    let home = Home::new();
+    home.init();
+    let run = |args: &[&str]| {
+        home.json(
+            &[&["--password-stdin"], args].concat(),
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    let websites = |title: &str| -> Vec<(String, String)> {
+        run(&["item", "get", title])["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|field| field["type"] == "url")
+            .map(|field| {
+                let text = |key: &str| field[key].as_str().unwrap().to_owned();
+                (text("name"), text("value"))
+            })
+            .collect()
+    };
+    let pairs = |fields: &[(&str, &str)]| -> Vec<(String, String)> {
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    let read = |reference: &str| run(&["read", reference])["value"].clone();
+    const ONE: &str = "https://one.example";
+    const TWO: &str = "https://two.example";
+    const NEW: &str = "https://new.example";
+
+    run(&[
+        "item", "add", "--title", "Fresh", "--url", ONE, "--url", TWO,
+    ]);
+    assert_eq!(
+        websites("Fresh"),
+        pairs(&[("url", ONE), ("website-2", TWO)])
+    );
+    run(&["item", "edit", "Fresh", "--url", NEW]);
+    assert_eq!(
+        websites("Fresh"),
+        pairs(&[("url", NEW), ("website-2", TWO)])
+    );
+    assert_eq!(read("obsidian://Personal/Fresh/url"), NEW);
+    assert_eq!(read("obsidian://Personal/Fresh/website"), NEW);
+    assert_eq!(read("obsidian://Personal/Fresh/website-2"), TWO);
+
+    let one = format!("website:url={ONE}");
+    let two = format!("website-2:url={TWO}");
+    run(&[
+        "item", "add", "--title", "Earlier", "--field", &one, "--field", &two,
+    ]);
+    assert_eq!(read("obsidian://Personal/Earlier/url"), ONE);
+    run(&["item", "edit", "Earlier", "--url", NEW]);
+    assert_eq!(
+        websites("Earlier"),
+        pairs(&[("website", NEW), ("website-2", TWO)])
+    );
+    run(&[
+        "item", "edit", "Earlier", "--url", NEW, "--url", ONE, "--url", TWO,
+    ]);
+    assert_eq!(
+        websites("Earlier"),
+        pairs(&[("website", NEW), ("website-2", ONE), ("website-3", TWO)])
+    );
+    assert_eq!(read("obsidian://Personal/Earlier/website"), NEW);
+
+    let shop = format!("website:url={ONE}");
+    let pay = format!("url:url={TWO}");
+    run(&[
+        "item", "add", "--title", "Both", "--field", &shop, "--field", &pay,
+    ]);
+    assert_eq!(read("obsidian://Personal/Both/url"), TWO);
+    run(&["item", "edit", "Both", "--url", NEW]);
+    assert_eq!(read("obsidian://Personal/Both/url"), NEW);
+    assert_eq!(websites("Both"), pairs(&[("website", ONE), ("url", NEW)]));
+}
+
+#[test]
 fn an_import_previews_skips_duplicates_and_lands_every_item() {
     let home = Home::new();
     home.init();

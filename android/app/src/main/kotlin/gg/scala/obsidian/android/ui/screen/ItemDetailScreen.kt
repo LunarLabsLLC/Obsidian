@@ -25,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -260,20 +261,22 @@ fun ItemDetailScreen(
             }
             findings?.invoke()
             fields.forEachIndexed { index, field ->
-                val key = view.key(field)
-                DetailField(
-                    field = field,
-                    revealed = revealedField == key,
-                    revealedValue = revealedValue,
-                    revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == key },
-                    expired = expiredReveal == key,
-                    copied = copied == key,
-                    wide = wide,
-                    divided = index < fields.lastIndex,
-                    onReveal = { onReveal(key) },
-                    onCopy = { label: String -> onCopy(key, label) }.takeIf { field !== password },
-                    copyFocus = copyFocus[field.name],
-                )
+                val name = view.key(field)
+                key(name) {
+                    DetailField(
+                        field = field,
+                        revealed = revealedField == name,
+                        revealedValue = revealedValue,
+                        revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == name },
+                        expired = expiredReveal == name,
+                        copied = copied == name,
+                        wide = wide,
+                        divided = index < fields.lastIndex,
+                        onReveal = { onReveal(name) },
+                        onCopy = { label: String -> onCopy(name, label) }.takeIf { field !== password },
+                        copyFocus = copyFocus[field.name],
+                    )
+                }
             }
         }
     }

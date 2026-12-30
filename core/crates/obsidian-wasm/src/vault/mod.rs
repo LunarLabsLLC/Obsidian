@@ -158,7 +158,7 @@ impl Vault {
         let record = self.store.item(vault, id).map_err(js_error)?;
         record
             .display_fields()
-            .find(|candidate| candidate.name() == field)
+            .find(|candidate| record.item().shown_name(candidate) == field)
             .and_then(item::value)
             .ok_or_else(|| js_error(VaultError::NotFound))
     }

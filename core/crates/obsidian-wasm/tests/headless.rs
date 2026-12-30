@@ -209,6 +209,45 @@ fn passkey_signing_material_is_omitted_from_item_bindings() {
 }
 
 #[wasm_bindgen_test]
+fn every_website_of_a_login_is_read_with_the_first_one_first() {
+    let storage = memory_storage();
+    assert!(create_vault(&storage, PASSWORD, "constrained").is_ok());
+    let mut vault = Vault::unlock(storage, PASSWORD).ok().unwrap();
+    let personal = vault.personal_vault();
+    let (shop, pay) = ("https://shop.example", "https://pay.example");
+    for (names, websites) in [
+        (["website", "url"], [pay, shop]),
+        (["url", "website-2"], [shop, pay]),
+        (["website", "website-2"], [shop, pay]),
+    ] {
+        let login = serde_json::json!({
+            "type": "login",
+            "title": "Shop",
+            "fields": [
+                {"name": names[0], "type": "url", "value": shop},
+                {"name": "username", "type": "text", "value": "mira"},
+                {"name": names[1], "type": "url", "value": pay},
+            ],
+        });
+        let id = vault.add_item(&personal, &login.to_string()).ok().unwrap();
+        let detail = parse(vault.item(&personal, &id));
+        let read: Vec<_> = detail["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|field| field["name"] == "url")
+            .map(|field| field["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(read, websites);
+        assert_eq!(detail["fields"][1]["name"], "username");
+        assert_eq!(
+            vault.reveal(&personal, &id, "url").ok().unwrap(),
+            websites[0]
+        );
+    }
+}
+
+#[wasm_bindgen_test]
 fn the_security_report_and_dismissals_cross_the_wasm_boundary() {
     let storage = memory_storage();
     assert!(create_vault(&storage, PASSWORD, "constrained").is_ok());
@@ -218,6 +257,13 @@ fn the_security_report_and_dismissals_cross_the_wasm_boundary() {
         .add_item(&personal, &weak_login("Shop", "1234"))
         .ok()
         .unwrap();
+
+    let detail = parse(vault.item(&personal, &weak));
+    assert_eq!(detail["fields"][2]["name"], "url");
+    assert_eq!(
+        vault.reveal(&personal, &weak, "url").ok().unwrap(),
+        "https://Shop.Example.net/in"
+    );
 
     let report = parse(vault.security_report());
     assert_eq!(report["checked"], 1);

@@ -38,11 +38,16 @@ struct LoginDraft: Equatable, Identifiable {
     }
 
     mutating func typePassword(_ typed: String, over shown: String? = nil) {
-        guard typed != passwordField, !keepsPassword || typed != shown else { return }
+        guard !typed.hasSameBytes(as: passwordField), !keepsPassword || !typed.hasSameBytes(as: shown) else { return }
         keepsPassword = false
         password = savedPassword && shown == nil
             ? typed.trimmingCharacters(in: CharacterSet(charactersIn: Self.savedDot))
             : typed
+    }
+
+    mutating func recordWrite(of written: LoginDraft, as itemId: String) {
+        self.itemId = itemId
+        savedPassword = written.keepsPassword || !written.password.isEmpty
     }
 
     static func from(_ detail: ItemView) -> LoginDraft {
@@ -50,7 +55,7 @@ struct LoginDraft: Equatable, Identifiable {
         draft.title = detail.summary.title
         draft.savedPassword = detail.fields.contains { $0.name == "password" }
         draft.keepsPassword = draft.savedPassword
-        for field in detail.fields where !field.concealed {
+        for field in detail.fields.reversed() where !field.concealed {
             switch field.name {
             case "username": draft.username = field.value ?? ""
             case "url": draft.url = field.value ?? ""
@@ -59,6 +64,12 @@ struct LoginDraft: Equatable, Identifiable {
             }
         }
         return draft
+    }
+}
+
+private extension String {
+    func hasSameBytes(as other: String?) -> Bool {
+        other.map { utf8.elementsEqual($0.utf8) } ?? false
     }
 }
 
@@ -184,6 +195,7 @@ final class AppModel: ObservableObject {
     private var itemsRequest = 0
     private var flagsWork: Task<Void, Never>?
     private var detailRequest = 0
+    private var detailRead = 0
     private var revealRequest = 0
     private var rowCopyRequest = 0
     private var pendingWork = 0
@@ -619,13 +631,15 @@ final class AppModel: ObservableObject {
         await work(generation, tracksBusy: !loaded) { [session] in
             let vaults = try session.vaults()
             let accountName = try session.accountName()
+            let scope = vaults.contains { $0.id == vaultId } ? vaultId : nil
             let matches = try session.items(query: query)
-            let items = vaultId.map { id in matches.filter { $0.vaultId == id } } ?? matches
-            return (vaults: vaults, accountName: accountName, items: items)
+            let items = scope.map { id in matches.filter { $0.vaultId == id } } ?? matches
+            return (vaults: vaults, accountName: accountName, scope: scope, items: items)
         } then: { [weak self] result in
             guard let self else { return }
             if vaults != result.vaults { vaults = result.vaults }
             if accountName != result.accountName { accountName = result.accountName }
+            if selectedVaultId != result.scope { selectedVaultId = result.scope }
             items = result.items
             loaded = true
             if let selected, !items.contains(where: { $0.matchesDestination(of: selected) }) {
@@ -635,6 +649,8 @@ final class AppModel: ObservableObject {
         } whileCurrent: {
             self.itemsRequest == request && !Task.isCancelled
         }
+        guard itemsRequest == request, !Task.isCancelled, let selected else { return }
+        await loadDetail(of: selected)
     }
 
     private func refreshFlags() {
@@ -661,14 +677,30 @@ final class AppModel: ObservableObject {
     func open(_ item: ItemSummary) async {
         guard phase == .open, items.contains(where: { $0.matchesDestination(of: item) }) else { return }
         selected = item
+        await loadDetail(of: item)
+    }
+
+    private func loadDetail(of item: ItemSummary) async {
+        detailRead += 1
+        let read = detailRead
         let request = detailRequest
-        await work(generation) { [session] in
-            try session.item(vaultId: item.vaultId, itemId: item.itemId)
-        } then: { [weak self] detail in
-            guard detail.summary.matchesDestination(of: item) else { return }
-            self?.detail = detail
+        let reveal = revealRequest
+        let shown = Array(revealed.keys)
+        await work(generation, tracksBusy: detail == nil) { [session] in
+            let detail = try session.item(vaultId: item.vaultId, itemId: item.itemId)
+            let values = shown.map { field in
+                (field, try? session.value(vaultId: item.vaultId, itemId: item.itemId, field: field))
+            }
+            return (detail: detail, values: values)
+        } then: { [weak self] result in
+            guard let self, result.detail.summary.matchesDestination(of: item) else { return }
+            if detail != result.detail { detail = result.detail }
+            guard revealRequest == reveal else { return }
+            for (field, value) in result.values where revealed[field] != nil && revealed[field] != value {
+                revealed[field] = value
+            }
         } whileCurrent: {
-            self.detailRequest == request
+            self.detailRequest == request && self.detailRead == read
         }
     }
 
@@ -800,36 +832,60 @@ final class AppModel: ObservableObject {
     }
 
     func save(_ draft: LoginDraft) async {
-        guard phase == .open, !savingLogin, !Task.isCancelled, editing == draft,
-              vaults.contains(where: { $0.id == draft.vaultId }) else { return }
+        guard phase == .open, !savingLogin, !Task.isCancelled, editing == draft else { return }
         savingLogin = true
         failure = nil
         let era = generation
         let selection = detailRequest
-        let revision = editorRevision
         defer {
             if era == generation { savingLogin = false }
         }
+        var revision: Int
+        var written: Bool
+        repeat {
+            guard let latest = editing, latest.id == draft.id else { return }
+            revision = editorRevision
+            written = await write(latest, era: era, selection: selection)
+        } while !written && revision != editorRevision
+    }
+
+    private func write(_ draft: LoginDraft, era: Int, selection: Int) async -> Bool {
+        let revision = editorRevision
+        let saved = draft.itemId == nil ? nil : savedDraft
+        let opened = saved.map {
+            OpenedLogin(title: $0.title, username: $0.username, website: $0.url, note: $0.note)
+        }
+        let keepsStored = draft.password.isEmpty
+            ? !draft.removesPassword
+            : draft.password.hasSameBytes(as: saved?.password)
+        var written = false
         await work(era, finishWhenStale: true) { [session] in
             let input = LoginInput(
                 vaultId: draft.vaultId,
                 itemId: draft.itemId,
                 title: draft.title,
                 username: draft.username,
-                password: draft.password.isEmpty && !draft.removesPassword ? nil : Data(draft.password.utf8),
+                password: keepsStored ? nil : Data(draft.password.utf8),
                 website: draft.url,
-                note: draft.note
+                note: draft.note,
+                opened: opened
             )
             return try session.saveLogin(input)
         } then: { [weak self] itemId in
+            written = true
             guard let self else { return }
             let closesEditor = revision == editorRevision && !Task.isCancelled
             if closesEditor {
                 editing = nil
-            } else if draft.itemId == nil, editing?.id == draft.id, editing?.itemId == nil {
-                editing?.itemId = itemId
+            } else if editing?.id == draft.id {
+                savedDraft = draft
+                savedDraft?.recordWrite(of: draft, as: itemId)
+                editing?.recordWrite(of: draft, as: itemId)
             }
             let closedRevision = editorRevision
+            let outdated = !closesEditor && detail?.summary.vaultId == draft.vaultId
+                && detail?.summary.itemId == itemId
+            if outdated { detail = nil }
             await refresh()
             guard closesEditor, era == generation, closedRevision == editorRevision else { return }
             if draft.itemId != nil, selection == detailRequest,
@@ -839,13 +895,15 @@ final class AppModel: ObservableObject {
             guard era == generation, closedRevision == editorRevision else { return }
             show(Messages.saved(draft.title))
         } whileCurrent: {
-            self.editorRevision == revision && !Task.isCancelled &&
-                self.vaults.contains(where: { $0.id == draft.vaultId })
+            self.editorRevision == revision && !Task.isCancelled
         }
+        return written
     }
 
+    var renamableVault: VaultView? { vaults.first { $0.id == selectedVaultId && !$0.organisation } }
+
     func renameVault() {
-        guard phase == .open, naming == nil, let vault = vaults.first(where: { $0.id == selectedVaultId }) else { return }
+        guard phase == .open, naming == nil, let vault = renamableVault else { return }
         naming = NameDraft(subject: .vault(vault.id), name: vault.name, icon: vault.shownIcon)
     }
 
@@ -866,6 +924,7 @@ final class AppModel: ObservableObject {
         defer {
             if era == generation { savingName = false }
         }
+        guard await waitForSyncToDrain(era) else { return }
         await work(era) { [session] () throws -> Void in
             switch draft.subject {
             case .vault(let id):
@@ -879,12 +938,13 @@ final class AppModel: ObservableObject {
             guard era == generation else { return }
             naming = nil
         } failed: { [weak self] error in
-            if case ObsidianError.NameTooLong = error {
-                self?.naming?.refusal = .tooLong
-            } else {
-                self?.naming?.refusal = .notSaved
+            switch (error, draft.subject) {
+            case (ObsidianError.NameTooLong, _): self?.naming?.refusal = .tooLong
+            case (ObsidianError.NotFound, .vault): self?.naming?.refusal = .deleted
+            default: self?.naming?.refusal = .notSaved
             }
         }
+        if naming?.refusal == .deleted { await refresh() }
     }
 
     func enrolBiometrics(password: String) async {

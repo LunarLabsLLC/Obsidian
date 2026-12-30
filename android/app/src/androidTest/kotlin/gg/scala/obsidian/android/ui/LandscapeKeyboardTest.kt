@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.InterceptPlatformTextInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -16,11 +17,18 @@ import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -34,6 +42,7 @@ import gg.scala.obsidian.android.VaultUiState
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import gg.scala.obsidian.ffi.VaultIcon
 import kotlinx.coroutines.awaitCancellation
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -81,6 +90,84 @@ class LandscapeKeyboardTest {
     }
 
     @Test
+    fun aTapCountsWhileTheEditorScrollsForTheKeyboard() {
+        var presses = 0
+        show(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")),
+            actions = inertActions(changeDraft = { presses++ }),
+        )
+        compose.onNodeWithContentDescription("Password").requestFocus()
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        val eye = compose.onNodeWithContentDescription("Show password")
+        val before = eye.getUnclippedBoundsInRoot().top
+        keyboard = true
+        compose.mainClock.advanceTimeUntil { eye.isDisplayed() && eye.getUnclippedBoundsInRoot().top < before }
+        eye.performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(1, presses)
+    }
+
+    @Test
+    fun movingToTheNotesWithTheKeyboardOpenShowsThemAndComesToRest() {
+        show(VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")))
+        keyboard = true
+        compose.onNodeWithContentDescription("Website").requestFocus()
+        compose.waitForIdle()
+        val notes = compose.onNodeWithContentDescription("Notes").requestFocus()
+        compose.waitForIdle()
+        val shown = notes.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("$shown", shown.top >= 0.dp && shown.bottom <= ABOVE_KEYBOARD)
+    }
+
+    @Test
+    fun aSlowTapCountsWhenItStartsWhileTheEditorScrolls() {
+        var presses = 0
+        show(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")),
+            actions = inertActions(changeDraft = { presses++ }),
+        )
+        compose.onNodeWithContentDescription("Password").requestFocus()
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        val eye = compose.onNodeWithContentDescription("Show password")
+        val before = eye.getUnclippedBoundsInRoot().top
+        keyboard = true
+        compose.mainClock.advanceTimeUntil { eye.isDisplayed() && eye.getUnclippedBoundsInRoot().top < before }
+        eye.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(1_000)
+        eye.performTouchInput {
+            moveBy(Offset(1f, 0f))
+            up()
+        }
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(1, presses)
+    }
+
+    @Test
+    fun aTapThatStopsAFlingPressesNothing() {
+        var presses = 0
+        show(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")),
+            actions = inertActions(changeDraft = { presses++ }),
+        )
+        keyboard = true
+        compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        val eye = compose.onNodeWithContentDescription("Show password")
+        compose.onNode(hasScrollAction() and hasAnyDescendant(hasContentDescription("Show password")))
+            .performTouchInput { swipeUp(durationMillis = 40) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.mainClock.advanceTimeUntil { eye.isDisplayed() }
+        eye.performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(0, presses)
+    }
+
+    @Test
     fun theVaultNameAndItsErrorStayReachableWithLargeText() {
         val error = "This name is too long. Use a shorter one."
         show(
@@ -98,7 +185,11 @@ class LandscapeKeyboardTest {
         }
     }
 
-    private fun show(state: VaultUiState, fontScale: Float = 1f) = compose.setContent {
+    private fun show(
+        state: VaultUiState,
+        fontScale: Float = 1f,
+        actions: VaultActions = inertActions(),
+    ) = compose.setContent {
         DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(WINDOW)) {
             val density = LocalDensity.current
             val insets = WindowInsetsCompat.Builder().setInsets(
@@ -116,7 +207,7 @@ class LandscapeKeyboardTest {
                 ) {
                     InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
                         ObsidianTheme {
-                            ObsidianApp(state, inertActions(), ZoneOffset.UTC, insets = WindowInsets.ime)
+                            ObsidianApp(state, actions, ZoneOffset.UTC, insets = WindowInsets.ime)
                         }
                     }
                 }
