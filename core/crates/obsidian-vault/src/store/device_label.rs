@@ -47,11 +47,17 @@ pub(super) fn labels_to_drop(
 
 impl VaultStore {
     pub fn device_label(&self, device: DeviceId) -> DeviceLabel {
-        let labelled = self.vault(self.personal_vault()).and_then(|vault| {
-            let mut lineage = self.registry.lineage(device).into_iter();
-            lineage.find_map(|id| vault.device_label(id))
-        });
-        labelled.unwrap_or_default()
+        self.first_label(self.registry.lineage(device))
+    }
+
+    pub fn continued_device_label(&self, device: DeviceId) -> DeviceLabel {
+        self.first_label(self.registry.renewals(device))
+    }
+
+    fn first_label(&self, devices: Vec<DeviceId>) -> DeviceLabel {
+        self.vault(self.personal_vault())
+            .and_then(|vault| devices.into_iter().find_map(|id| vault.device_label(id)))
+            .unwrap_or_default()
     }
 
     pub fn set_device_label(

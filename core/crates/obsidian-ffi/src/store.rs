@@ -39,9 +39,9 @@ use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_model::is_valid_display_text;
 use obsidian_otp::MAX_TEXT_LEN;
 use obsidian_vault::{
-    AccountCredential, BackupContents, BackupFile, BackupOpenError, FieldTagger, ID_LEN, ItemId,
-    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, Vault,
-    VaultError, VaultId, VaultKind, VaultStore, Via,
+    AccountCredential, BackupContents, BackupFile, BackupOpenError, DeviceLabel, FieldTagger,
+    ID_LEN, ItemId, ListedDevice, Protection, RestoreReport, Rotation, RotationPassword,
+    RotationRecovery, Unlock, Vault, VaultError, VaultId, VaultKind, VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
