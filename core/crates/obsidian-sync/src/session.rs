@@ -22,6 +22,7 @@ use crate::{
 use crate::account_keys::NextCredential;
 use crate::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use crate::cbor::encode;
+use crate::pairing_session::pairing_credential_error;
 use crate::recovery::{RecoveryConfirmationResponse, confirm_request, confirmation_request};
 use crate::service_account::{
     PendingServiceWrites, SettledServiceWrites, list_writes, settle_writes,
@@ -796,8 +797,11 @@ impl<T: Transport> Session<T> {
         credential: AccountCredential<'_>,
         device_key: Option<&dyn DeviceWrappingKey>,
     ) -> Result<(), SessionError> {
+        let proven = store
+            .prove(Unlock::Account(credential))
+            .map_err(pairing_credential_error)?;
         self.rotate_identity_then(client, store, Via::PasswordCredential, |store| {
-            store.complete_identity_rotation(Unlock::Account(credential), device_key)
+            store.complete_identity_rotation(proven, device_key)
         })
     }
 
@@ -824,6 +828,9 @@ impl<T: Transport> Session<T> {
             return Ok(false);
         };
         let response = self.send(IdentityRotation::probe(client, &pending, stamp()?)?)?;
+        if !matches!(response.status, 200 | 401 | 403 | 404) {
+            return Err(refused(&response));
+        }
         if IdentityRotation::landed(&pending, response.status, &response.body)? {
             return Ok(true);
         }
@@ -844,6 +851,24 @@ impl<T: Transport> Session<T> {
             }
         }
         Err(SessionError::Contended)
+    }
+
+    pub fn finish_identity_rotation(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
+        if !store.can_finish_identity_rotation()? {
+            return Ok(false);
+        }
+        match self.resume_identity_rotation(client, store) {
+            Ok(true) if store.finish_identity_rotation()? => {
+                *client = Client::open(store)?;
+                Ok(true)
+            }
+            Ok(_) | Err(SessionError::Refused { .. } | SessionError::Contended) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn land_identity(

@@ -16,6 +16,7 @@ use obsidian_sync::{
 use super::*;
 
 mod check;
+mod device_unlock;
 mod removal;
 mod vaults;
 
@@ -437,6 +438,7 @@ fn a_new_device_joins_after_the_code_and_the_master_password() {
             ),
             Err(ObsidianError::PairingCodeMismatch)
         );
+        place.wire.paths();
         assert_eq!(
             place.phone.store.pairing_confirm(
                 scan.clone(),
@@ -446,6 +448,7 @@ fn a_new_device_joins_after_the_code_and_the_master_password() {
             ),
             Err(ObsidianError::WrongCredential)
         );
+        assert!(place.wire.paths().is_empty());
         assert_eq!(place.added(), 0);
         place.confirm(&scan, &code).unwrap();
         assert_eq!(place.added(), 1);
