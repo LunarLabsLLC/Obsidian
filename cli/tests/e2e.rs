@@ -1308,6 +1308,37 @@ fn unlocked(home: &Home) -> (obsidian_account::AccountId, obsidian_vault::VaultS
     (account, store)
 }
 
+#[test]
+fn a_vault_with_too_much_history_is_not_sent_to_a_server() {
+    let home = Home::new();
+    home.init();
+    let (_, mut store) = unlocked(&home);
+    let most = obsidian_vault::MAX_REGISTRY_ENTRIES - obsidian_vault::SIGN_UP_RESERVED_ENTRIES;
+    let held = store.sync_state().unwrap().registry_entries().len();
+    for _ in 0..(most - held) / 2 + 1 {
+        let passing = store.create_vault("Passing").unwrap();
+        store.delete_vault(passing, false).unwrap();
+    }
+    drop(store);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let refused = home.run(
+        &["--password-stdin", "server", "signup", &url],
+        &format!("{PASSWORD}\n"),
+    );
+    assert!(!refused.status.success());
+    let refused = shown(&refused);
+    assert!(
+        refused.contains("this vault has too much history to connect to a server"),
+        "{refused}"
+    );
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 fn send(http: &obsidian_cli::net::http::Http, request: obsidian_sync::ClientRequest) -> u16 {
     http.exchange(obsidian_sync::session::HttpRequest::from_client(&request))
         .unwrap()

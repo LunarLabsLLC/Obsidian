@@ -479,6 +479,7 @@ class VaultViewModel(
         is ObsidianException.InvalidInput -> "Check the sync server address and invite."
         is ObsidianException.SyncHttp -> "The sync server returned HTTP ${failure.status}."
         is ObsidianException.SyncTransport -> "Couldn’t reach the sync server. Try again."
+        is ObsidianException.TooMuchHistory -> "This vault has too much history to connect to a server."
         else -> message(failure)
     }
 

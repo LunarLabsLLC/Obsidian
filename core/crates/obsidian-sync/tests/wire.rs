@@ -2,16 +2,19 @@ use obsidian_crypto::{RecoveryId, RecoveryKey, SealingKey, SigningKey, Symmetric
 use obsidian_sync::{
     AccountCreateRequest, AccountCreateResponse, BreachSource, CommitWriteRequest,
     CommitWriteResponse, CommitsReadResponse, CounterDrift, HeadRef, HeadsResponse, HttpMethod,
-    JTI_LEN, MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN, MAX_URL_LEN,
-    MailboxCreateRequest, MailboxCreateResponse, MailboxKind, MailboxReadResponse,
-    PAIRING_OFFLINE_SERVER, PROOF_CLOCK_WINDOW_SECS, PairingPayload, PairingQr, ReceiptVault,
-    RecoveryProof, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse, RequestProof,
-    SealedPairingPayload, ServerInfo, ServerLimits, ServerReceipt, SignupMode,
-    SnapshotPageResponse, SyncError, SyncErrorBody, SyncErrorCode, VaultHead, VaultPin, WireRecord,
-    WireRecordState, cbor, check_proof_window, counter_drift, pairing_verification_code,
-    validate_htu, validate_server_url,
+    JTI_LEN, MAX_ENVELOPE_WIRE_LEN, MAX_INVITE_LEN, MAX_MAILBOX_BLOB_LEN,
+    MAX_REGISTRY_BATCH_ENTRIES, MAX_URL_LEN, MailboxCreateRequest, MailboxCreateResponse,
+    MailboxKind, MailboxReadResponse, PAIRING_OFFLINE_SERVER, PROOF_CLOCK_WINDOW_SECS,
+    PairingPayload, PairingQr, ReceiptVault, RecoveryProof, RegistryAppendRequest,
+    RegistryAppendResponse, RegistryResponse, RequestProof, SealedPairingPayload, ServerInfo,
+    ServerLimits, ServerReceipt, SignupMode, SnapshotPageResponse, SyncError, SyncErrorBody,
+    SyncErrorCode, VaultHead, VaultPin, WireRecord, WireRecordState, cbor, check_proof_window,
+    counter_drift, pairing_verification_code, validate_htu, validate_server_url,
 };
-use obsidian_vault::{AccountId, DeviceId, ID_LEN, ItemId, VaultId};
+use obsidian_vault::{
+    AccountId, DeviceId, ID_LEN, ItemId, MAX_ENTRY_LEN, MAX_REGISTRY_ENTRIES, MAX_SIGN_UP_BYTES,
+    SIGN_UP_RESERVED_ENTRIES, VaultId,
+};
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
 use zeroize::Zeroizing;
@@ -532,6 +535,33 @@ fn api_messages_round_trip_and_enforce_caps() {
         Some(SyncError::TooLarge)
     );
 
+    let create_with = |entries| AccountCreateRequest {
+        entries: vec![vec![1]; entries],
+        ..create_modern.clone()
+    };
+    let longest = create_with(MAX_REGISTRY_ENTRIES);
+    assert_eq!(
+        AccountCreateRequest::from_cbor(&longest.to_cbor().unwrap()).unwrap(),
+        longest
+    );
+    assert_eq!(
+        create_with(MAX_REGISTRY_ENTRIES + 1).to_cbor().err(),
+        Some(SyncError::TooLarge)
+    );
+
+    let mut fullest =
+        vec![
+            vec![1; MAX_SIGN_UP_BYTES / (MAX_REGISTRY_ENTRIES - SIGN_UP_RESERVED_ENTRIES) + 1];
+            MAX_REGISTRY_ENTRIES - SIGN_UP_RESERVED_ENTRIES
+        ];
+    fullest.extend([vec![1; MAX_ENTRY_LEN], vec![1; MAX_ENTRY_LEN]]);
+    let fullest = AccountCreateRequest {
+        entries: fullest,
+        invite: Some(vec![1; MAX_INVITE_LEN]),
+        ..create_modern.clone()
+    };
+    assert!(fullest.to_cbor().is_ok());
+
     let create_resp = AccountCreateResponse {
         receipt: receipt_bytes.clone(),
     };
@@ -559,6 +589,15 @@ fn api_messages_round_trip_and_enforce_caps() {
     assert_eq!(
         RegistryAppendRequest::from_cbor(&reg_append.to_cbor().unwrap()).unwrap(),
         reg_append
+    );
+    let append_with = |entries| RegistryAppendRequest {
+        entries: vec![vec![1]; entries],
+        deleted: Vec::new(),
+    };
+    assert!(append_with(MAX_REGISTRY_BATCH_ENTRIES).to_cbor().is_ok());
+    assert_eq!(
+        append_with(MAX_REGISTRY_BATCH_ENTRIES + 1).to_cbor().err(),
+        Some(SyncError::TooLarge)
     );
     let reg_append_resp = RegistryAppendResponse {
         receipt: receipt_bytes.clone(),

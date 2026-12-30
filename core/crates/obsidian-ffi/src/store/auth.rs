@@ -335,6 +335,7 @@ pub(super) fn sign_up(
         }
 
         store.require_confirmed_recovery_key()?;
+        store.require_sign_up_room()?;
         let existing = pinned.as_ref().map(|_| Client::open(store)).transpose()?;
         let signed_up = existing
             .as_ref()
