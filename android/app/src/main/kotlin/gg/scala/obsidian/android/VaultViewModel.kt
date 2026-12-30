@@ -1835,7 +1835,7 @@ class VaultViewModel(
             val read = {
                 try {
                     val (view, editable) = readDetail(item.vaultId, item.itemId)
-                    val stored = view.fields.any { it.name == field }
+                    val stored = view.fields.any { view.key(it) == field }
                     Triple(view, editable, if (field != null && stored) readField(view, field) else null)
                 } catch (_: ObsidianException.NotFound) {
                     null

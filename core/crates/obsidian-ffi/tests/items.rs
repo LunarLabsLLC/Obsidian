@@ -748,3 +748,36 @@ fn a_one_time_code_is_calculated_without_its_secret_leaving_the_store() {
         .unwrap();
     assert_eq!(code("totp", generation).err(), Some(ObsidianError::Locked));
 }
+
+#[test]
+fn a_website_shown_under_another_name_is_copied_by_the_shown_name() {
+    let directory = TempDir::new();
+    drop(opened(&directory));
+    let mut vault = VaultStore::unlock(
+        &directory.0.join("vault.sqlite"),
+        Unlock::Password(b"long master password"),
+    )
+    .unwrap();
+    let personal = vault.personal_vault();
+    let mut item = Item::new(ItemKind::Login, "Example").unwrap();
+    item.push(Field::text("website", FieldKind::Url, "https://one.example").unwrap())
+        .unwrap();
+    let id = HEXLOWER.encode(&vault.add_item(personal, item).unwrap().0);
+    drop(vault);
+
+    let store = directory.store("vault.sqlite");
+    store
+        .unlock(Credential::Password {
+            password: password(),
+        })
+        .unwrap();
+    let personal = HEXLOWER.encode(&personal.0);
+    let field = store.item(personal.clone(), id.clone()).unwrap().fields[0].clone();
+    assert_eq!(field.name, "url");
+    for key in [field.name, field.id] {
+        let copied = store
+            .reveal_field(personal.clone(), id.clone(), key)
+            .unwrap();
+        assert_eq!(copied.bytes(), b"https://one.example");
+    }
+}
