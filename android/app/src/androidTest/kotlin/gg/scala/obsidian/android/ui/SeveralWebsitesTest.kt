@@ -99,6 +99,17 @@ class SeveralWebsitesTest {
         compose.runOnIdle { assertEquals(listOf("e"), revealed) }
     }
 
+    @Test
+    fun aWebsiteWithoutASchemeOpensOverHttps() {
+        val fields = listOf("dock.example.com/path", "ftp://dock.example.com", "not a website")
+            .mapIndexed { index, value -> ItemFieldView("website-$index", "url", false, value) }
+        state.value = state.value.copy(detail = detail.copy(fields = fields))
+        fields.forEach { compose.onAllNodesWithText(it.value!!).assertCountEquals(1) }
+        compose.onAllNodesWithContentDescription("Open website").assertCountEquals(1)
+        tap("Open website")
+        compose.runOnIdle { assertEquals(listOf("https://dock.example.com/path"), opened) }
+    }
+
     private companion object {
         val websites = listOf(
             ItemFieldView("url", "url", false, "https://harbour.example.com", id = "a"),

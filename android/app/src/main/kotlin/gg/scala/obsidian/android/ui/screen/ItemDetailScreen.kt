@@ -95,7 +95,7 @@ internal const val COPIED_MILLIS = 1_500L
 
 private const val HIDDEN_VALUE = "••••••••••••"
 private const val HIDDEN_CODE = "••• •••"
-private val WEB_ADDRESS = Regex("(https?://)([^/?#]+)(.*)", RegexOption.IGNORE_CASE)
+private val WEB_ADDRESS = Regex("(https?://|(?!.*(?:://|\\s)))([^/?#]+)(.*)", RegexOption.IGNORE_CASE)
 private val order = listOf("username", "password", "totp", "url", "note")
 private val BAR_INSET = 28.dp
 
@@ -387,10 +387,11 @@ private fun DetailField(
             }
             if (address != null) {
                 val links = LocalUriHandler.current
+                val link = if ("://" in address.value) address.value else "https://${address.value}"
                 GlyphButton(
                     icon = R.drawable.ic_action_open,
                     description = "Open website",
-                    onClick = { runCatching { links.openUri(address.value) } },
+                    onClick = { runCatching { links.openUri(link) } },
                     modifier = button,
                 )
             }
