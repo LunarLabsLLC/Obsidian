@@ -4,6 +4,7 @@ mod common;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
@@ -14,9 +15,10 @@ use axum::http::{Request, StatusCode};
 use axum::middleware::from_fn;
 use axum::routing::{get, post};
 use common::{CLIENT_IP, enrol, log_in, proof, sign_up, sqlite_server};
-use http_body::Frame;
+use http_body::{Frame, SizeHint};
 use http_body_util::{BodyExt, Empty};
 use obsidian_crypto::SigningKey;
+use obsidian_server::api::cbor::MAX_BODY_LEN;
 use obsidian_server::api::client_ip::TrustedProxies;
 use obsidian_server::api::wire::ErrorBody;
 use obsidian_server::auth::pending::Rejected;
@@ -24,14 +26,17 @@ use obsidian_server::serve::connections::{
     Admitted, CONNECTIONS_PER_ADDRESS, CONNECTIONS_PER_NETWORK, Connections,
 };
 use obsidian_server::serve::slow_body::{
-    IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, refuse_slow_bodies,
+    IDLE_LIMIT, MIN_BYTES_PER_SEC, RATE_GRACE, START_GRACE, refuse_slow_bodies,
+};
+use obsidian_server::serve::uploads::{
+    Held, SHARED_UPLOAD_BYTES, UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, Uploads, own_share,
 };
 use obsidian_server::serve::{HEADER_TIMEOUT, serve};
 use obsidian_sync::auth::MAX_KEY_CHANGE_REQUEST_LEN;
 use obsidian_sync::cbor::decode_canonical;
 use obsidian_sync::{
-    HANDLING_GRACE_SECS, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_EPOCH_REQUEST_LEN,
-    PROOF_CLOCK_WINDOW_SECS, latest_landing_secs,
+    HANDLING_GRACE_SECS, HttpMethod, MAX_COMMIT_REQUEST_LEN, MAX_DEVICES_PER_ACCOUNT,
+    MAX_EPOCH_REQUEST_LEN, PROOF_CLOCK_WINDOW_SECS, latest_landing_secs,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -54,7 +59,7 @@ impl Trickle {
             chunk,
             every,
             left: total,
-            next: Box::pin(sleep(every)),
+            next: Box::pin(sleep(Duration::ZERO)),
         }
     }
 }
@@ -79,7 +84,10 @@ impl HttpBody for Trickle {
     }
 }
 
-async fn upload(body: Trickle) -> (StatusCode, Duration) {
+async fn upload<B>(body: B) -> (StatusCode, Duration)
+where
+    B: HttpBody<Data = Bytes, Error = std::convert::Infallible> + Send + 'static,
+{
     let app = Router::new()
         .route(
             "/",
@@ -96,19 +104,36 @@ async fn upload(body: Trickle) -> (StatusCode, Duration) {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_body_that_never_starts_is_refused_after_the_start_grace() {
+    let silent = Empty::new().with_trailers(std::future::pending());
+    let (status, took) = upload(silent).await;
+    assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
+    let late = START_GRACE + Duration::from_secs(1);
+    assert!(took >= START_GRACE && took < late, "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_small_body_on_a_slow_link_finishes() {
+    let body = Trickle::new(MAX_BODY_LEN, 1200, Duration::from_secs(1));
+    let (status, took) = upload(body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(took > Duration::from_secs(50), "{took:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_body_that_stops_arriving_is_refused_after_the_idle_limit() {
     let gap = IDLE_LIMIT + Duration::from_secs(1);
-    let (status, took) = upload(Trickle::new(2, 1, gap)).await;
+    let (status, took) = upload(Trickle::new(2 << 16, 1 << 16, gap)).await;
     assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     assert!(took >= IDLE_LIMIT && took < gap, "{took:?}");
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_body_that_arrives_byte_by_byte_is_refused_after_the_grace_period() {
+async fn a_body_that_arrives_byte_by_byte_is_refused_after_the_start_grace() {
     let (status, took) = upload(Trickle::new(1000, 1, Duration::from_secs(7))).await;
     assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
     assert!(
-        took >= RATE_GRACE && took < RATE_GRACE + Duration::from_secs(1),
+        took >= START_GRACE && took < START_GRACE + Duration::from_secs(1),
         "{took:?}"
     );
 }
@@ -158,6 +183,128 @@ async fn an_upload_with_pauses_shorter_than_the_idle_limit_finishes() {
     let pause = IDLE_LIMIT - Duration::from_secs(1);
     let (status, _) = upload(Trickle::new(1 << 20, 1 << 19, pause)).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+struct Buffer(Vec<u8>, #[expect(dead_code)] Arc<()>);
+
+impl AsRef<[u8]> for Buffer {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+struct Crumbs {
+    left: usize,
+    alive: Arc<()>,
+    most: usize,
+    told: Option<oneshot::Sender<usize>>,
+}
+
+impl HttpBody for Crumbs {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        self.most = self.most.max(Arc::strong_count(&self.alive) - 1);
+        if self.left == 0 {
+            let most = self.most;
+            self.told.take().unwrap().send(most).unwrap();
+            return Poll::Ready(None);
+        }
+        self.left -= 1;
+        let buffer = Buffer(vec![self.left as u8; 8192], self.alive.clone());
+        let crumb = Bytes::from_owner(buffer).slice(..1);
+        Poll::Ready(Some(Ok(Frame::data(crumb))))
+    }
+}
+
+#[tokio::test]
+async fn a_body_in_small_pieces_does_not_keep_the_buffers_it_arrived_in() {
+    let app = Router::new()
+        .route("/", post(async |body: Body| body))
+        .layer(from_fn(refuse_slow_bodies));
+    let (told, most) = oneshot::channel();
+    let sent = 100_000;
+    let body = Crumbs {
+        left: sent,
+        alive: Arc::new(()),
+        most: 0,
+        told: Some(told),
+    };
+    let request = Request::post("/").body(Body::new(body)).unwrap();
+    let mut body = app.oneshot(request).await.unwrap().into_body();
+    let mut pieces = Vec::new();
+    while let Some(frame) = body.frame().await {
+        pieces.push(frame.unwrap().into_data().unwrap());
+    }
+    let expected: Vec<u8> = (0..sent).rev().map(|left| left as u8).collect();
+    assert_eq!(pieces.concat(), expected);
+    assert!(pieces.len() <= 2, "{}", pieces.len());
+    assert!(most.await.unwrap() <= 1);
+}
+
+struct Sized(u64);
+
+impl HttpBody for Sized {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        Poll::Pending
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        SizeHint::with_exact(self.0)
+    }
+}
+
+fn take(uploads: &Uploads, owner: u8, bytes: u64) -> Result<Option<Held>, Rejected> {
+    uploads.hold((vec![owner], vec![]), 60, &Body::new(Sized(bytes)), 100)
+}
+
+#[test]
+fn owners_that_hold_many_bytes_leave_room_for_the_others() {
+    let uploads = Uploads::new(100, 60, 0);
+    let first = take(&uploads, 1, 50).unwrap();
+    assert_eq!(take(&uploads, 1, 1).err(), Some(Rejected::Crowded));
+    assert!(take(&uploads, 1, 0).unwrap().is_none());
+    let second = take(&uploads, 2, 25).unwrap();
+    assert_eq!(take(&uploads, 2, 1).err(), Some(Rejected::Crowded));
+    let third = take(&uploads, 3, 12).unwrap();
+    assert!(first.is_some() && second.is_some() && third.is_some());
+    assert!(take(&uploads, 4, 13).unwrap().is_some());
+    drop((first, second));
+    assert!(take(&uploads, 1, 40).unwrap().is_some());
+}
+
+#[test]
+fn every_device_keeps_a_share_that_the_others_cannot_take() {
+    for devices in 1..=MAX_DEVICES_PER_ACCOUNT {
+        let uploads = Uploads::new(UPLOAD_BYTES, UPLOAD_BYTES_PER_DEVICE, SHARED_UPLOAD_BYTES);
+        let share = own_share(devices);
+        let hold = |device: usize, bytes: usize| {
+            let sender = (vec![1], vec![device as u8]);
+            uploads.hold(sender, share, &Body::new(Sized(bytes as u64)), bytes)
+        };
+        let mut held = Vec::new();
+        for device in 1..devices {
+            for bytes in (0..25).rev().map(|bit| 1 << bit) {
+                while let Ok(upload) = hold(device, bytes) {
+                    held.push(upload);
+                }
+            }
+            assert_eq!(hold(device, 1).err(), Some(Rejected::OverQuota));
+        }
+        assert!(share >= MAX_COMMIT_REQUEST_LEN);
+        assert!(devices > 6 || share == MAX_KEY_CHANGE_REQUEST_LEN);
+        assert!(hold(0, share).is_ok(), "{devices} devices");
+    }
 }
 
 #[tokio::test]
@@ -260,6 +407,23 @@ async fn a_connection_that_never_finishes_its_headers_is_closed() {
             answer.starts_with(b"HTTP/1.1 200"),
             sent.ends_with("\r\n\r\n")
         );
+    }
+}
+
+#[tokio::test]
+async fn a_connection_does_not_buffer_more_than_a_generous_header() {
+    let router = Router::new().route("/", get(|| async {}));
+    let (address, _stop, _server) = listen(router, untrusting()).await;
+    for (header, status) in [(32 * 1024, "200"), (256 * 1024, "431")] {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let request = format!(
+            "GET / HTTP/1.1\r\nhost: x\r\nconnection: close\r\nx: {}\r\n\r\n",
+            "7".repeat(header)
+        );
+        client.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = [0; 12];
+        client.read_exact(&mut answer).await.unwrap();
+        assert_eq!(answer, format!("HTTP/1.1 {status}").as_bytes());
     }
 }
 

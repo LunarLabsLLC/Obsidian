@@ -4,6 +4,7 @@ mod aliases;
 #[path = "../common/mod.rs"]
 mod common;
 mod crossing_changes;
+mod deleted_vaults;
 mod deletion_operations;
 mod device_labels;
 mod devices;
@@ -27,6 +28,7 @@ mod registry_changes;
 mod restore;
 mod service_accounts;
 mod snapshot_limit;
+mod upload_room;
 
 use std::path::PathBuf;
 
@@ -348,6 +350,13 @@ fn bearer(method: HttpMethod, read: &obsidian_sync::PairingRead<'_>, body: Vec<u
 }
 
 fn verified_pairing(session: &mut Session<Wire<'_>>, a: &mut Device) -> VerifiedPairing {
+    try_pairing(session, a).unwrap_or_else(|refused| panic!("{}", refused.status))
+}
+
+fn try_pairing(
+    session: &mut Session<Wire<'_>>,
+    a: &mut Device,
+) -> Result<VerifiedPairing, HttpResponse> {
     let now = now_ms();
     let info = ServerInfo::from_cbor(
         &session
@@ -398,7 +407,9 @@ fn verified_pairing(session: &mut Session<Wire<'_>>, a: &mut Device) -> Verified
     let appended = session
         .send(HttpRequest::from_client(append.request()))
         .unwrap();
-    assert_eq!(appended.status, 200);
+    if appended.status != 200 {
+        return Err(appended);
+    }
     let mailbox = append
         .accept(&mut a.client, &mut a.store, &appended.body, now, stamp())
         .unwrap();
@@ -457,7 +468,7 @@ fn verified_pairing(session: &mut Session<Wire<'_>>, a: &mut Device) -> Verified
             .receive_snapshot(pin.vault, &history, page.records, receipt)
             .unwrap();
     }
-    bootstrap.finish(now).unwrap()
+    Ok(bootstrap.finish(now).unwrap())
 }
 
 fn pair(session: &mut Session<Wire<'_>>, a: &mut Device) -> Device {

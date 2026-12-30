@@ -284,7 +284,11 @@ export function userLabel(field: string) {
 }
 
 export function openedFrom(detail: Detail): Opened {
-  return { title: detail.title, fields: detail.fields.map(field => field.name) };
+  return { title: detail.title, fields: detail.fields.map(({ id, name }) => ({ id, name })) };
+}
+
+export function fieldKey(detail: Detail, { id, name }: { id: string; name: string }) {
+  return detail.fields.filter(field => field.name === name).length > 1 ? id : name;
 }
 
 export function editedValue(value: string | null, opened: string | null) {

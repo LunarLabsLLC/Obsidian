@@ -9,6 +9,8 @@ use obsidian_sync::{
     MAX_REGISTRY_BATCH_ENTRIES, RegistryAppendRequest, RegistryAppendResponse, RegistryResponse,
 };
 use obsidian_vault::relay::{RelayError, RelayRegistry};
+use obsidian_vault::sign_in_identity_device;
+use sqlx::AnyConnection;
 
 use super::error::SyncFailure;
 use super::proof::SyncPrincipal;
@@ -16,6 +18,7 @@ use super::receipt::{cbor, cursor, require_cbor, require_empty, sign_for};
 use crate::AppState;
 use crate::audit::Event;
 use crate::state::timestamp;
+use crate::store::accounts;
 use crate::store::sync as db;
 
 pub(super) fn after_cursor(query: Option<&str>) -> Result<Option<u64>, SyncFailure> {
@@ -51,6 +54,29 @@ pub async fn read(
     }
     .to_cbor()?;
     Ok(cbor(StatusCode::OK, body))
+}
+
+pub(super) async fn store_devices(
+    state: &AppState,
+    tx: &mut AnyConnection,
+    principal: &SyncPrincipal,
+    registry: &RelayRegistry,
+) -> Result<(), SyncFailure> {
+    let account = principal.account;
+    let known = db::active_devices(&mut *tx, account).await?;
+    let active = registry.devices().filter(|device| device.active).count();
+    let signed_in = accounts::sign_in_material(&mut *tx, principal.owner)
+        .await?
+        .and_then(|material| material.identity)
+        .and_then(|identity| sign_in_identity_device(&identity).ok())
+        .is_some_and(|(_, identity)| identity.0 == principal.device);
+    let key = [account.as_slice(), &[u8::from(signed_in)]].concat();
+    for _ in known..active {
+        if !state.device_limiter.allow(&mut *tx, key.clone()).await? {
+            return Err(SyncFailure::rate_limited());
+        }
+    }
+    Ok(db::store_devices(tx, account, registry, timestamp()).await?)
 }
 
 pub async fn append(
@@ -142,7 +168,7 @@ pub async fn append(
         registry.recovery(),
     )
     .await?;
-    db::store_devices(&mut ledger.tx, principal.account, &registry, timestamp()).await?;
+    store_devices(&state, &mut ledger.tx, &principal, &registry).await?;
     let heads = db::vault_heads(&mut ledger.tx, principal.account).await?;
     ledger
         .append(

@@ -115,6 +115,10 @@ impl Place {
 
     fn fresh_sign_in_with(&self, password: &[u8]) -> Result<Phone, ObsidianError> {
         self.rest();
+        self.sign_in_with(password)
+    }
+
+    fn sign_in_with(&self, password: &[u8]) -> Result<Phone, ObsidianError> {
         let password = || password.to_vec().into();
         let phone = Phone::new();
         if self.hosted {
@@ -283,6 +287,31 @@ impl Place {
             wire.send(request)
         })
     }
+}
+
+#[test]
+fn a_device_away_during_a_vault_deletion_and_a_removal_syncs_again() {
+    everywhere(|place| {
+        let work = place
+            .phone
+            .store
+            .create_vault("Work".to_owned(), Some(place.wire.clone()))
+            .unwrap();
+        let (_, stolen) = place.paired();
+        let (away, _) = place.paired();
+        assert!(away.vault_ids().contains(&work));
+        place
+            .phone
+            .store
+            .delete_vault(work, false, Some(place.wire.clone()))
+            .unwrap();
+        place.remove(&place.phone, &stolen).unwrap();
+        place.item(&place.phone, "after");
+        assert_eq!(place.titles(&away), ["after"]);
+        assert_eq!(away.vault_ids(), place.phone.vault_ids());
+        place.item(&away, "from-away");
+        assert_eq!(place.titles(&place.phone), ["after", "from-away"]);
+    });
 }
 
 #[test]
@@ -866,4 +895,23 @@ fn a_replaced_recovery_key_is_the_one_asked_for_after_an_interruption() {
     assert_eq!(replace(&asked), (Ok(()), true));
     drop(store);
     place.fresh_sign_in().unwrap();
+}
+
+#[test]
+fn a_sign_in_adds_a_device_while_pairing_has_to_wait() {
+    everywhere(|place| {
+        place.rest();
+        let (_, scan, code) = place.matched();
+        place.h.rt.block_on(async {
+            let db = &place.h.server.state.db;
+            let account = "SELECT id FROM sync_accounts";
+            let mut key: Vec<u8> = sqlx::query_scalar(account).fetch_one(db).await.unwrap();
+            key.push(0);
+            let limiter = &place.h.server.state.device_limiter;
+            while limiter.allow(db, key.clone()).await.unwrap() {}
+        });
+        let limited = ObsidianError::SyncHttp { status: 429 };
+        assert_eq!(place.confirm(&scan, &code), Err(limited));
+        place.sign_in_with(MASTER_PASSWORD).unwrap();
+    });
 }

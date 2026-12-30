@@ -61,6 +61,7 @@ import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.awaitCancellation
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -197,6 +198,73 @@ class CompactNavigationTest {
         compose.onNodeWithText("All items").performClick()
         compose.runOnIdle { height.value = TALL }
         compose.onNodeWithText("Security check").assertIsDisplayed()
+    }
+
+    @Test
+    fun theSortAndFilterMenusStayOpenWhenTheListGetsTall() {
+        val height = mutableStateOf(SHORT)
+        showResizable(mutableStateOf(VaultUiState(route = Route.LIST, items = listOf(first))), height)
+        for ((menu, choice) in listOf("Sort items" to "Alphabetical", "Filter" to "Login")) {
+            compose.runOnIdle { height.value = SHORT }
+            compose.onNodeWithContentDescription(menu).performClick()
+            compose.runOnIdle { height.value = TALL }
+            compose.onNodeWithText(choice).assertIsDisplayed().performClick()
+            compose.onNodeWithText(menu).assertDoesNotExist()
+            compose.onNodeWithText(choice).assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun aLongNoticeAboveTheListIsNotCutOffWithLargeText() {
+        val notice = "Device unlock was turned off. ".repeat(6)
+        val state = VaultUiState(route = Route.LIST, items = many, deviceUnlockOff = notice)
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(320.dp, 640.dp))) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    ObsidianTheme { ObsidianApp(state, inertActions(), ZoneOffset.UTC) }
+                }
+            }
+        }
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(notice).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val text = layouts.single()
+        assertFalse(text.isLineEllipsized(text.lineCount - 1))
+        compose.onNodeWithContentDescription("Filter").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun dismissingAHalfScrolledNoticeShowsTheFirstRowButKeepsAPlaceInTheRows() {
+        val quiet = VaultUiState(route = Route.LIST, items = many)
+        val noticed = quiet.copy(deviceUnlockOff = "Device unlock was turned off. ".repeat(6))
+        val state = mutableStateOf(quiet)
+        val height = mutableStateOf(640.dp)
+        val actions = inertActions(dismissDeviceUnlockOff = { state.value = quiet })
+        compose.setContent {
+            DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(DpSize(412.dp, height.value))) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.3f)) {
+                    ObsidianTheme { ObsidianApp(state.value, actions, ZoneOffset.UTC) }
+                }
+            }
+        }
+        val list = compose.onNode(hasScrollToIndexAction())
+        val row = compose.onNodeWithText("Login 1")
+        for (size in listOf(640.dp, 380.dp)) {
+            compose.runOnIdle {
+                height.value = size
+                state.value = quiet
+            }
+            list.performScrollToIndex(0)
+            val top = row.assertIsDisplayed().getUnclippedBoundsInRoot().top
+            compose.runOnIdle { state.value = noticed }
+            list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100f) }
+            compose.onNodeWithContentDescription("Dismiss").performClick()
+            assertEquals(top, row.assertIsDisplayed().getUnclippedBoundsInRoot().top)
+
+            compose.runOnIdle { state.value = noticed }
+            list.performScrollToIndex(20)
+            compose.runOnIdle { state.value = quiet }
+            compose.onNodeWithText("Login 19").assertIsDisplayed()
+        }
     }
 
     @Test

@@ -13,6 +13,7 @@ use crate::AppState;
 use crate::auth::{device, hosted, opaque, proof};
 use crate::instance;
 use crate::serve::slow_body::refuse_slow_bodies;
+use crate::serve::uploads::hold_open_upload;
 
 pub fn router(state: AppState) -> Router {
     #[cfg(debug_assertions)]
@@ -58,16 +59,18 @@ fn with_routes(state: AppState, key_changes: bool) -> Router {
         )
         .route("/v1/auth/opaque/login/start", post(opaque::login_start))
         .route("/v1/auth/opaque/login/finish", post(opaque::login_finish))
-        .merge(writes)
-        .merge(signed)
-        .merge(crate::admin::routes(&state))
-        .merge(crate::sync::routes(&state, key_changes))
-        .fallback(error::not_found);
+        .merge(writes);
     let router = if state.hosted.is_some() {
         router.route("/v1/auth/hosted", post(hosted::sign_in))
     } else {
         router
     };
+    let router = router
+        .route_layer(from_fn_with_state(state.clone(), hold_open_upload))
+        .merge(signed)
+        .merge(crate::admin::routes(&state))
+        .merge(crate::sync::routes(&state, key_changes))
+        .fallback(error::not_found);
     #[cfg(debug_assertions)]
     let router = router.layer(from_fn(observe::debug_panic));
     router

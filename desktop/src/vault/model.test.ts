@@ -132,10 +132,24 @@ describe('saving an edit form', () => {
       versions: 1,
       otpAccount: null,
       fields: [
-        { name: 'username', kind: 'text', concealed: false, value: 'mara@example.com', section: null, strength: null },
-        { name: 'password', kind: 'hidden', concealed: true, value: null, section: null, strength: 4 }
+        {
+          id: 'a1',
+          name: 'username',
+          kind: 'text',
+          concealed: false,
+          value: 'mara@example.com',
+          section: null,
+          strength: null
+        },
+        { id: 'b2', name: 'password', kind: 'hidden', concealed: true, value: null, section: null, strength: 4 }
       ]
     };
-    expect(openedFrom(detail)).toEqual({ title: 'Example Travel', fields: ['username', 'password'] });
+    expect(openedFrom(detail)).toEqual({
+      title: 'Example Travel',
+      fields: [
+        { id: 'a1', name: 'username' },
+        { id: 'b2', name: 'password' }
+      ]
+    });
   });
 });

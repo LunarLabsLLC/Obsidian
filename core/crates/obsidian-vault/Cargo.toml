@@ -7,6 +7,7 @@ publish.workspace = true
 
 [features]
 fuzzing = []
+testing = []
 
 [dependencies]
 obsidian-crypto = { version = "0.0.0", path = "../obsidian-crypto" }

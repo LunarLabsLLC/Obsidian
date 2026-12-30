@@ -128,3 +128,30 @@ test('a local vault shows the name over This device only', async ({ page }) => {
   await start(page, { accountName: 'Mara Demo' });
   await expect(account(page)).toHaveText('MDMara DemoThis device only');
 });
+
+test('a login whose vault was deleted elsewhere keeps its text and saves in another vault', async ({ page }) => {
+  await page.clock.install();
+  await start(page, { server: 'https://vault.example.org' });
+  await row(page, 'Homelab').click();
+  await page.getByRole('button', { name: 'New item' }).first().click();
+  await page.getByRole('option', { name: 'Login' }).click();
+  const title = page.getByRole('textbox', { name: 'Title' });
+  await title.fill('Router');
+  await expect(page.getByRole('button', { name: 'Vault: Homelab' })).toBeVisible();
+
+  await page.evaluate(() => (window as unknown as { __fakeDropVault: (id: string) => void }).__fakeDropVault('lab'));
+  await page.clock.runFor(5 * 60 * 1000);
+  await expect(row(page, 'Homelab')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByText('Obsidian could not finish that. Try again.')).toBeVisible();
+  await expect(title).toHaveValue('Router');
+
+  await page.getByRole('button', { name: 'Save in vault' }).click();
+  await page.getByRole('menuitemradio', { name: 'Personal' }).click();
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(
+    page.getByRole('region', { name: 'Item details' }).getByRole('heading', { name: 'Router' })
+  ).toBeVisible();
+  const saved = await calls(page, 'save_item');
+  expect(saved.map(call => (call.item as { vault: string }).vault)).toEqual(['lab', 'personal']);
+});

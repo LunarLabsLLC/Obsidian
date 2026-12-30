@@ -1497,8 +1497,10 @@ impl VaultStore {
         }
         if matches!(scope, SyncScope::Pull) {
             for id in base.vault_ids().filter(|id| !next.vaults.contains_key(id)) {
-                if base.receipt(id).is_none()
-                    || (local.vault_head(id) != base.vault_head(id) && self.holds_unsent(id))
+                let unconfirmed =
+                    base.receipt(id).is_none() || local.vault_head(id) != base.vault_head(id);
+                if next.registry.vaults().contains_key(&id)
+                    || (unconfirmed && self.holds_unsent(id))
                 {
                     return Err(VaultError::Stale);
                 }
@@ -1743,7 +1745,7 @@ impl VaultStore {
                     (previous, &remote),
                     (prefix, commits),
                     &landed_versions,
-                    commits[..landed].last().unwrap_or(&pinned.head),
+                    (base, commits[..landed].last().unwrap_or(&pinned.head)),
                     (&next.registry, authenticated),
                 )?;
             }
@@ -1767,6 +1769,14 @@ fn last_change(commits: &[Commit], item: ItemId) -> Option<Hlc> {
         .max()
 }
 
+fn written_at(commits: &[Commit], item: ItemId, version: u64) -> Option<(u64, Hlc)> {
+    commits
+        .iter()
+        .flat_map(|commit| &commit.header().changes)
+        .find(|change| change.item == item && change.version == version && change.put.is_some())
+        .map(|change| (version, change.hlc))
+}
+
 fn confirmed_item(
     base: &SyncVault,
     row: &db::RecordRow,
@@ -1783,13 +1793,23 @@ fn confirmed_item(
 }
 
 impl VaultStore {
+    pub(super) fn moved_from(&self, synced: &SyncState, item: ItemId) -> Option<LiveRecord> {
+        self.outbox.iter().find_map(|(vault, outbox)| {
+            let moved = outbox.items.get(&item)?;
+            let origin = moved.base.as_ref()?;
+            let confirmed = synced.confirmed(*vault)?.records.get(&item)?;
+            let known = moved.local == Presence::Deleted && origin.version == confirmed.version;
+            known.then(|| origin.clone())
+        })
+    }
+
     fn rebase_sync_vault(
         &self,
         snapshots: (&SyncVault, &SyncVault, &SyncVault),
         opened: (&VaultState, &VaultState),
         history: (&[Commit], &[Commit]),
         landed: &BTreeMap<ItemId, u64>,
-        confirmed: &Commit,
+        (synced, confirmed): (&SyncState, &Commit),
         (registry, authenticated): (&Registry, u64),
     ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
@@ -1831,9 +1851,18 @@ impl VaultStore {
                     edited.base = Some(sent);
                     continue;
                 }
+                let written = confirmed.and_then(|version| written_at(history.1, *item, version));
+                if let (Some(written), Presence::Live(local)) = (written, &edited.local) {
+                    let remote = target.entries.get(item).map(|row| {
+                        live_from_record(&row.value, row.version, FieldClock::at(written.1))
+                    });
+                    let remote = remote.transpose()?.map(|remote| remote.fields);
+                    edited.base = Some(local.landed_at(written, remote.as_ref()));
+                    continue;
+                }
                 let kept = edited.base.as_ref().map(|kept| kept.version);
                 match before.map(|record| record.row(id)).transpose()?.flatten() {
-                    None => edited.base = None,
+                    None => edited.base = self.moved_from(synced, *item),
                     Some(row) if kept != Some(row.version) && same_epoch => {
                         edited.base = confirmed_item(base, &row, &previous.key, history.0)?;
                     }
