@@ -33,6 +33,7 @@ final class FakeVault: Vault, @unchecked Sendable {
     var valueFailure: ObsidianError?
     var passwords: [String] = []
     var queries: [String] = []
+    var extraFields: [ItemFieldView] = []
     var flagged: [FlaggedItemView] = []
     var flagFailure: ObsidianError?
     var duringFlags: (@Sendable () -> Void)?
@@ -244,7 +245,7 @@ final class FakeVault: Vault, @unchecked Sendable {
         if input.password != nil {
             fields.append(ItemFieldView(name: "password", kind: "password", concealed: true, value: nil))
         }
-        return ItemView(summary: summary(id: itemId, input: input), fields: fields)
+        return ItemView(summary: summary(id: itemId, input: input), fields: fields + extraFields)
     }
 
     func value(vaultId: String, itemId: String, field: String) throws -> String {

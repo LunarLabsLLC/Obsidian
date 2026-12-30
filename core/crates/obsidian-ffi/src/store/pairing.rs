@@ -157,7 +157,7 @@ pub fn pairing_accept(
             store.discard();
             return Err(ObsidianError::PairingUsed);
         }
-        Ok(Session::new(store, None))
+        Session::new(store, None)
     })
 }
 

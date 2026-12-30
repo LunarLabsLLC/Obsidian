@@ -703,8 +703,9 @@ final class AppModel: ObservableObject {
         rowCopyRequest += 1
         let request = rowCopyRequest
         await work(generation) { [session] () -> String? in
-            guard let password = try session.item(vaultId: item.vaultId, itemId: item.itemId).password else { return nil }
-            return try session.value(vaultId: item.vaultId, itemId: item.itemId, field: password.name)
+            let detail = try session.item(vaultId: item.vaultId, itemId: item.itemId)
+            guard let password = detail.password else { return nil }
+            return try session.value(vaultId: item.vaultId, itemId: item.itemId, field: detail.key(of: password))
         } then: { [weak self] value in
             guard let self else { return }
             guard let value else {

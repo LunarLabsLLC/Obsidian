@@ -39,9 +39,9 @@ use obsidian_crypto::{Argon2Profile, DeviceWrappingKey, RecoveryKey};
 use obsidian_model::is_valid_display_text;
 use obsidian_otp::MAX_TEXT_LEN;
 use obsidian_vault::{
-    AccountCredential, BackupContents, BackupFile, BackupOpenError, ID_LEN, ItemId, Protection,
-    RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError, VaultId,
-    VaultStore, Via,
+    AccountCredential, BackupContents, BackupFile, BackupOpenError, FieldTagger, ID_LEN, ItemId,
+    Protection, RestoreReport, Rotation, RotationPassword, RotationRecovery, Unlock, VaultError,
+    VaultId, VaultStore, Via,
 };
 
 use crate::anchor::{AnchorWarning, FreshnessAnchor, PlatformAnchor};
@@ -56,6 +56,7 @@ use crate::{
 
 struct Session {
     store: VaultStore,
+    fields: FieldTagger,
     generation: u64,
     protection: Option<ProtectionLevel>,
     new_recovery_key: Option<RecoveryKey>,
@@ -74,9 +75,10 @@ struct PendingRestore {
 }
 
 impl Session {
-    fn new(store: VaultStore, protection: Option<ProtectionLevel>) -> Self {
-        Self {
+    fn new(store: VaultStore, protection: Option<ProtectionLevel>) -> Result<Self, ObsidianError> {
+        Ok(Self {
             store,
+            fields: FieldTagger::new()?,
             generation: 0,
             protection,
             new_recovery_key: None,
@@ -84,7 +86,7 @@ impl Session {
             pending_restore: None,
             restore_request: None,
             listed_recoveries: BTreeSet::new(),
-        }
+        })
     }
 }
 
@@ -177,7 +179,7 @@ impl ObsidianStore {
             let Some(store) = created.0.take() else {
                 return Err(ObsidianError::Internal);
             };
-            let mut session = Session::new(store, None);
+            let mut session = Session::new(store, None)?;
             session.new_recovery_key = Some(recovery_key);
             created_account = Some(AccountCreated {
                 account_id: hex(&account.0),
@@ -360,7 +362,7 @@ impl ObsidianStore {
         self.open_with(false, |_| {
             let (store, protection) =
                 with_credential(&self.path, credential, |unlock| self.open_store(unlock))?;
-            Ok(Session::new(store, protection))
+            Session::new(store, protection)
         })
     }
 
@@ -1243,7 +1245,7 @@ impl ObsidianStore {
                 install(store, &recovery_key)?;
             }
             let store = created.0.take().ok_or(ObsidianError::Internal)?;
-            let mut session = Session::new(store, protection);
+            let mut session = Session::new(store, protection)?;
             if show_once {
                 session.new_recovery_key = Some(recovery_key);
             }

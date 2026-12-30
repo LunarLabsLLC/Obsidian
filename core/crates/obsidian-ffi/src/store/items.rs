@@ -1,6 +1,8 @@
+use std::collections::HashMap;
+
 use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{OtpKind, OtpUri};
-use obsidian_vault::{ItemId, Record, RecordEdit, VaultId};
+use obsidian_vault::{FieldTagger, ItemId, Record, RecordEdit, VaultId};
 
 use super::{ObsidianStore, hex, item, vault};
 use crate::{ObsidianError, SecretBytes};
@@ -29,6 +31,8 @@ pub struct ItemFieldView {
     pub value: Option<String>,
     #[uniffi(default = None)]
     pub code_period: Option<u32>,
+    #[uniffi(default = "")]
+    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -77,9 +81,9 @@ impl ObsidianStore {
             let record = session.store.item(vault, id)?;
             Ok(ItemView {
                 summary: summary(vault, id, record),
-                fields: record
-                    .display_fields()
-                    .map(|field| {
+                fields: identified(&session.fields, record)?
+                    .into_iter()
+                    .map(|(id, field)| {
                         let concealed = field.kind().is_concealed();
                         ItemFieldView {
                             name: field.name().to_owned(),
@@ -87,6 +91,7 @@ impl ObsidianStore {
                             concealed,
                             value: if concealed { None } else { visible(field) },
                             code_period: code_period(field),
+                            id,
                         }
                     })
                     .collect(),
@@ -173,10 +178,16 @@ impl ObsidianStore {
                 return Err(ObsidianError::Locked);
             }
             let record = session.store.item(vault(vault_id)?, item(item_id)?)?;
-            let field = record
+            let field = match record
                 .display_fields()
                 .find(|field| field.name() == field_name)
-                .ok_or(ObsidianError::NotFound)?;
+            {
+                Some(field) => field,
+                None => identified(&session.fields, record)?
+                    .into_iter()
+                    .find_map(|(id, field)| (id == field_name).then_some(field))
+                    .ok_or(ObsidianError::NotFound)?,
+            };
             let text = field.as_text().ok_or(ObsidianError::NotFound)?;
             Ok(SecretBytes::from(text.as_bytes().to_vec()))
         })
@@ -222,6 +233,22 @@ impl ObsidianStore {
             }
         })
     }
+}
+
+fn identified<'a>(
+    tagger: &FieldTagger,
+    record: &'a Record,
+) -> Result<Vec<(String, &'a Field)>, ObsidianError> {
+    let mut twins = HashMap::new();
+    record
+        .display_fields()
+        .map(|field| {
+            let tag = tagger.tag(field)?;
+            let twin = twins.entry(tag).or_insert(0);
+            *twin += 1;
+            Ok((format!("{}-{twin}", hex(&tag)), field))
+        })
+        .collect()
 }
 
 fn otp(field: &Field) -> Option<OtpUri> {

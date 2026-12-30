@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -402,6 +403,105 @@ fn a_copied_field_comes_back_only_for_a_field_that_exists() {
 }
 
 #[test]
+fn fields_that_share_a_name_are_told_apart_by_their_id() {
+    let directory = TempDir::new();
+    drop(opened(&directory));
+    let path = directory.0.join("vault.sqlite");
+    let fields = [
+        ("password", FieldKind::Hidden, "mail password"),
+        ("url", FieldKind::Url, "https://one.example.com"),
+        ("url", FieldKind::Url, "https://two.example.com"),
+        ("website-2", FieldKind::Url, "https://three.example.com"),
+        ("url", FieldKind::Hidden, "hidden one"),
+        ("url", FieldKind::Hidden, "hidden two"),
+        ("url", FieldKind::Hidden, "hidden two"),
+    ];
+    let mut vault = VaultStore::unlock(&path, Unlock::Password(b"long master password")).unwrap();
+    let personal = vault.personal_vault();
+    let mut item = Item::new(ItemKind::Login, "Example Mail").unwrap();
+    for (name, kind, value) in &fields {
+        item.push(Field::text(name, kind.clone(), value).unwrap())
+            .unwrap();
+    }
+    let item_id = HEXLOWER.encode(&vault.add_item(personal, item).unwrap().0);
+    let vault_id = HEXLOWER.encode(&personal.0);
+    drop(vault);
+
+    let store = directory.store("vault.sqlite");
+    let unlock = || {
+        store
+            .unlock(Credential::Password {
+                password: password(),
+            })
+            .unwrap();
+        store.item(vault_id.clone(), item_id.clone()).unwrap()
+    };
+    let reveal = |field: &str| {
+        store
+            .reveal_field(vault_id.clone(), item_id.clone(), field.to_owned())
+            .map(|value| String::from_utf8(value.bytes().to_vec()).unwrap())
+    };
+    let detail = unlock();
+    let websites: Vec<_> = detail
+        .fields
+        .iter()
+        .filter(|field| field.kind == "url")
+        .map(|field| (field.name.as_str(), field.value.as_deref().unwrap()))
+        .collect();
+    assert_eq!(
+        websites,
+        [
+            ("url", "https://one.example.com"),
+            ("url", "https://two.example.com"),
+            ("website-2", "https://three.example.com"),
+        ]
+    );
+    assert_eq!(detail.fields.len(), fields.len());
+    for (field, (name, _, value)) in detail.fields.iter().zip(&fields) {
+        assert_eq!(field.name, *name);
+        assert_eq!(reveal(&field.id).unwrap(), *value);
+    }
+    let ids: BTreeSet<_> = detail.fields.iter().map(|field| &field.id).collect();
+    assert_eq!(ids.len(), fields.len());
+    assert_eq!(reveal("password").unwrap(), "mail password");
+    assert_eq!(reveal("url").unwrap(), "https://one.example.com");
+    assert_eq!(
+        store.item(vault_id.clone(), item_id.clone()).unwrap(),
+        detail
+    );
+
+    store
+        .save_login(LoginInput {
+            item_id: Some(item_id.clone()),
+            password: None,
+            ..login(&vault_id, "Example Mail", "", "", "https://new.example.com")
+        })
+        .unwrap();
+    assert!(matches!(
+        reveal(&detail.fields[1].id),
+        Err(ObsidianError::NotFound)
+    ));
+    assert_eq!(
+        reveal(&detail.fields[2].id).unwrap(),
+        "https://two.example.com"
+    );
+
+    store.lock();
+    let reopened = unlock();
+    assert!(
+        detail
+            .fields
+            .iter()
+            .zip(&reopened.fields)
+            .all(|(old, new)| old.id != new.id)
+    );
+    assert!(matches!(
+        reveal(&detail.fields[2].id),
+        Err(ObsidianError::NotFound)
+    ));
+}
+
+#[test]
 fn a_queued_field_reveal_cannot_read_from_a_later_unlock() {
     let directory = TempDir::new();
     let store = opened(&directory);
@@ -527,7 +627,14 @@ fn a_queued_login_save_cannot_write_after_lock_and_unlock() {
             generation,
         )
         .unwrap();
-    let original = store.item(work.clone(), id.clone()).unwrap();
+    let without_ids = || {
+        let mut detail = store.item(work.clone(), id.clone()).unwrap();
+        for field in &mut detail.fields {
+            field.id.clear();
+        }
+        detail
+    };
+    let original = without_ids();
     let mut edit = login(&work, "Updated Mail", "mara", "mail password", "");
     edit.item_id = Some(id.clone());
     let queued_save = || store.save_login_in_generation(edit, generation);
@@ -542,7 +649,7 @@ fn a_queued_login_save_cannot_write_after_lock_and_unlock() {
         })
         .unwrap();
     assert_eq!(queued_save(), Err(ObsidianError::Locked));
-    assert_eq!(store.item(work.clone(), id.clone()).unwrap(), original);
+    assert_eq!(without_ids(), original);
 
     store.lock();
     store
@@ -550,7 +657,7 @@ fn a_queued_login_save_cannot_write_after_lock_and_unlock() {
             password: password(),
         })
         .unwrap();
-    assert_eq!(store.item(work.clone(), id.clone()).unwrap(), original);
+    assert_eq!(without_ids(), original);
     let mut edit = login(&work, "Updated Mail", "mara", "mail password", "");
     edit.item_id = Some(id.clone());
     let generation = store.unlock_generation().unwrap();
