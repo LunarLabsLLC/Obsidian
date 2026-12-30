@@ -219,7 +219,7 @@ impl Session {
             Err(VaultError::Crypto(_)) => return Err(AppError::DeviceUnlockUnavailable),
             opened => opened?,
         };
-        opening.finish_open(Open::new(store))
+        opening.finish_open(Open::new(store)?)
     }
 
     pub(super) fn forget_device_key(&self) -> AppResult<()> {

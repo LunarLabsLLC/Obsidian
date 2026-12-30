@@ -11,7 +11,7 @@ mod sync;
 
 pub use devices::{DeviceJoin, DeviceView};
 pub use hosted::{HostedAccount, HostedSignIn, built_in_server_url};
-pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput};
+pub use items::{ItemFieldView, ItemSummary, ItemView, LoginInput, OpenedLogin};
 pub use organizations::{HandoverState, OrganizationHandover};
 pub use pairing::{PairedAccount, PairingOffer, PairingScan, pairing_accept, pairing_offer};
 pub use security::{

@@ -96,6 +96,233 @@ final class EditorTests: XCTestCase {
         return (model, item.itemId)
     }
 
+    func testSavingALoginMovedToTrashElsewhereSaysSoAndKeepsTheText() async throws {
+        for refreshed in [false, true] {
+            let fake = FakeVault(created: true)
+            let (model, itemId) = try await editing(fake)
+            model.editing?.title = "Updated mail"
+            model.editing?.passwordField = "typed password"
+            let draft = try XCTUnwrap(model.editing)
+            fake.trashed = [itemId]
+            if refreshed { await model.refresh() }
+
+            await model.save(draft)
+
+            XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+            XCTAssertEqual(model.toast?.failure, true)
+            XCTAssertEqual(model.editing, draft)
+            XCTAssertFalse(model.savingLogin)
+            XCTAssertEqual(fake.savedPassword(itemId), "secret of Example Mail")
+        }
+    }
+
+    func testTypingBackToTheOldTextWhileItIsReplacedStaysUnsaved() async throws {
+        let fake = FakeVault(created: true)
+        let (model, _) = try await editing(fake)
+        let opened = try XCTUnwrap(model.editing)
+        model.editing?.title = "Updated mail"
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing?.title = opened.title }
+            }
+        }
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertTrue(model.items.contains { $0.title == "Updated mail" })
+        XCTAssertEqual(model.editing, opened)
+        XCTAssertTrue(model.draftChanged)
+    }
+
+    func testAFieldChangedOrClearedDuringAWriteIsSavedAsShownTheNextTime() async throws {
+        let fields: [WritableKeyPath<LoginDraft, String>] = [\.username, \.passwordField, \.url, \.note]
+        for existing in [false, true] {
+            for field in fields {
+                for newer in ["", "newer"] {
+                    let fake = FakeVault(created: true)
+                    let model: AppModel
+                    if existing {
+                        model = try await editing(fake).model
+                    } else {
+                        model = await opened(fake)
+                        model.newLogin()
+                    }
+                    model.editing?.title = "Written"
+                    for field in fields { model.editing?[keyPath: field] = "first" }
+                    fake.during = {
+                        DispatchQueue.main.sync {
+                            MainActor.assumeIsolated { model.editing?[keyPath: field] = newer }
+                        }
+                    }
+                    await model.save(try XCTUnwrap(model.editing))
+
+                    let shown = try XCTUnwrap(model.editing)
+                    let itemId = try XCTUnwrap(shown.itemId)
+                    XCTAssertEqual(shown[keyPath: field], newer)
+                    XCTAssertEqual(shown.removesPassword, field == \.passwordField && newer.isEmpty)
+                    XCTAssertTrue(model.draftChanged)
+                    XCTAssertEqual(fake.savedLogin(itemId)?.username, "first")
+                    XCTAssertEqual(fake.savedPassword(itemId), "first")
+
+                    await model.save(shown)
+
+                    let label = "\(existing) \(field) \(newer)"
+                    XCTAssertNil(model.editing, label)
+                    XCTAssertEqual(model.items.count, existing ? 2 : 3, label)
+                    let saved = try XCTUnwrap(fake.savedLogin(itemId))
+                    XCTAssertEqual(saved.username, shown.username, label)
+                    XCTAssertEqual(fake.savedPassword(itemId) ?? "", shown.passwordField, label)
+                    XCTAssertEqual(saved.website, shown.url, label)
+                    XCTAssertEqual(saved.note, shown.note, label)
+                }
+            }
+        }
+    }
+
+    func testAnUntouchedSavedPasswordStaysWhenAnotherFieldChangesDuringAWrite() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        model.editing?.title = "Written"
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing?.username = "newer" }
+            }
+        }
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertEqual(model.editing?.passwordField, LoginDraft.savedDots)
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertNil(model.editing)
+        XCTAssertEqual(fake.savedLogin(itemId)?.username, "newer")
+        XCTAssertEqual(fake.savedPassword(itemId), "secret of Example Mail")
+    }
+
+    func testTypingBackToWhatWasWrittenLeavesNothingToSave() async throws {
+        let fake = FakeVault(created: true)
+        let model = await opened(fake)
+        model.newLogin()
+        model.editing?.title = "Written"
+        model.editing?.passwordField = "first"
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing?.passwordField = "" }
+            }
+        }
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertTrue(model.draftChanged)
+        model.editing?.passwordField = "first"
+        XCTAssertFalse(model.draftChanged)
+    }
+
+    private func savingWhileTyping(
+        _ fake: FakeVault, closing: Bool, readable: Bool
+    ) async throws -> (model: AppModel, item: ItemSummary) {
+        let (model, _) = try await editing(fake)
+        let item = try XCTUnwrap(model.selected)
+        let leave = EditorDeparture(vault: nil, proceed: nil)
+        await model.toggleSavedPassword()
+        model.editing?.title = "Written"
+        model.editing?.username = "written"
+        if !readable { fake.itemFailure = .NotAllowed }
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated {
+                    model.editing?.username = "newer"
+                    if closing { model.discardDraft(for: leave) }
+                }
+            }
+        }
+        await model.save(try XCTUnwrap(model.editing))
+        if !closing {
+            XCTAssertEqual(model.editing?.username, "newer")
+            XCTAssertNotNil(model.revealed["password"])
+            model.discardDraft(for: leave)
+        }
+        XCTAssertNil(model.editing)
+        XCTAssertEqual(fake.savedLogin(item.itemId)?.username, "written")
+        return (model, item)
+    }
+
+    func testDiscardingNewerTextShowsAndEditsWhatWasWritten() async throws {
+        for closing in [false, true] {
+            let fake = FakeVault(created: true)
+            let (model, item) = try await savingWhileTyping(fake, closing: closing, readable: true)
+
+            XCTAssertEqual(model.detail?.summary.title, "Written")
+            XCTAssertEqual(model.detail?.fields.first { $0.name == "username" }?.value, "written")
+            model.editSelected()
+            XCTAssertEqual(model.editing?.title, "Written")
+            XCTAssertEqual(model.editing?.username, "written")
+            model.editing?.username = "next"
+            await model.save(try XCTUnwrap(model.editing))
+
+            XCTAssertEqual(fake.savedLogin(item.itemId)?.title, "Written")
+            XCTAssertEqual(fake.savedLogin(item.itemId)?.username, "next")
+            XCTAssertEqual(fake.savedPassword(item.itemId), "secret of Example Mail")
+        }
+    }
+
+    func testAnUnreadableLoginAfterAWriteOffersNoOldValuesToEdit() async throws {
+        for closing in [false, true] {
+            let fake = FakeVault(created: true)
+            let (model, item) = try await savingWhileTyping(fake, closing: closing, readable: false)
+
+            XCTAssertNil(model.detail)
+            XCTAssertEqual(model.toast?.failure, true)
+            model.editSelected()
+            XCTAssertNil(model.editing)
+
+            fake.itemFailure = nil
+            await model.open(item)
+            model.editSelected()
+            XCTAssertEqual(model.editing?.title, "Written")
+            XCTAssertEqual(model.editing?.username, "written")
+        }
+    }
+
+    func testADraftThatReplacesAnotherDuringItsWriteStaysItsOwn() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        let written = try XCTUnwrap(model.selected)
+        var replacement = LoginDraft(vaultId: written.vaultId, itemId: nil)
+        replacement.title = "Another login"
+        model.editing?.title = "Written"
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing = replacement }
+            }
+        }
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertEqual(fake.savedLogin(itemId)?.title, "Written")
+        XCTAssertEqual(model.editing, replacement)
+        XCTAssertFalse(model.draftChanged)
+        await model.save(try XCTUnwrap(model.editing))
+        XCTAssertEqual(fake.savedLogin(itemId)?.title, "Written")
+        XCTAssertTrue(model.items.contains { $0.title == "Another login" && $0.itemId != itemId })
+    }
+
+    func testARefusedSaveIsReportedEvenWhileTyping() async throws {
+        let fake = FakeVault(created: true)
+        let (model, itemId) = try await editing(fake)
+        model.editing?.title = "Updated mail"
+        fake.trashed = [itemId]
+        fake.during = {
+            DispatchQueue.main.sync {
+                MainActor.assumeIsolated { model.editing?.title = "Newer mail" }
+            }
+        }
+
+        await model.save(try XCTUnwrap(model.editing))
+
+        XCTAssertEqual(model.toast?.text, "Obsidian could not finish that. Try again.")
+        XCTAssertEqual(model.editing?.title, "Newer mail")
+        XCTAssertFalse(model.savingLogin)
+    }
+
     func testShowingTheSavedPasswordIsNotAnEdit() async throws {
         let fake = FakeVault(created: true)
         let (model, itemId) = try await editing(fake)

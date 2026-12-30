@@ -97,7 +97,7 @@ final class VaultAppearanceTests: XCTestCase {
         let model = await renaming(fake)
         let gate = DispatchSemaphore(value: 0)
         model.naming?.name = "Lab"
-        fake.nameFailure = .NotFound
+        fake.nameFailure = .NameNotAllowed
         fake.during = { gate.wait() }
         let save = Task { await model.saveName() }
         defer { gate.signal() }
@@ -108,6 +108,10 @@ final class VaultAppearanceTests: XCTestCase {
         gate.signal()
         await save.value
         try await namePictures(model, named: "62-rename-not-saved", showing: ["Lab", "Try again.", "Save"])
+        fake.nameFailure = nil
+        fake.catalog.removeLast()
+        await model.saveName()
+        try await namePictures(model, named: "68-rename-deleted", showing: ["Lab", "This vault was deleted.", "Save"])
     }
 
     func testChangingTheAccountName() async throws {

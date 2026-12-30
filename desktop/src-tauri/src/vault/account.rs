@@ -285,7 +285,7 @@ impl Session {
             server: kit.server.clone(),
             created: Some(created),
         };
-        opening.finish_open(Open::new(store))?;
+        opening.finish_open(Open::new(store)?)?;
         let mut pending = self.kit.lock().map_err(|_| AppError::Locked)?;
         opening.check()?;
         *pending = Some(kit);
@@ -494,7 +494,7 @@ impl Session {
         files::private_dir(&self.dir)?;
         let Some(account) = VaultStore::account_id(&path)? else {
             let store = VaultStore::unlock(&path, Unlock::Password(password.as_bytes()))?;
-            return opening.finish_open(Open::new(store));
+            return opening.finish_open(Open::new(store)?);
         };
         let (text, location) = match typed_key {
             Some(typed) => (Zeroizing::new(typed.to_owned()), None),
@@ -518,7 +518,7 @@ impl Session {
             let kept = self.secret_keys().reseal(&encoded);
             self.set_secret_key_location(kept.ok());
         }
-        opening.finish_open(Open::new(store))?;
+        opening.finish_open(Open::new(store)?)?;
         self.resume_kit(opening, account, password, &encoded);
         opening.check()
     }

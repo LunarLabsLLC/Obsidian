@@ -21,7 +21,7 @@ pub use store::{
     BreachConsentState, BreachCoverageView, BreachFindingView, BreachOutcome, BreachPlanView,
     BreachRunView, CheckedServer, DeviceJoin, DeviceView, FlaggedItemView, HandoverState,
     HostedAccount, HostedSignIn, ItemFieldView, ItemSummary, ItemView, LoginInput, ObsidianStore,
-    OrganizationHandover, PairedAccount, PairingOffer, PairingScan, SecurityCheck,
+    OpenedLogin, OrganizationHandover, PairedAccount, PairingOffer, PairingScan, SecurityCheck,
     SecurityEntryView, SecurityFindingView, SecurityReportView, SecurityReportWithBreachView,
     SyncBreachSource, SyncMethod, SyncNowOutcome, SyncRequest, SyncResponse, SyncServerInfo,
     SyncSignupMode, SyncStatus, SyncTransport, SyncTransportError, VaultSyncStatus,

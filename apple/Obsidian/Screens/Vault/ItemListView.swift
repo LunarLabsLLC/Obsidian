@@ -138,7 +138,7 @@ struct ItemListView: View {
         Menu {
             #if os(iOS)
             scopePicker
-            if model.selectedVaultId != nil {
+            if model.renamableVault != nil {
                 Button {
                     searchFocused.wrappedValue = false
                     model.renameVault()
