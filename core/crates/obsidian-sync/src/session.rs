@@ -551,17 +551,48 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
     ) -> Result<bool, SessionError> {
         self.settle_recovery_confirmation(client, store)?;
-        let local = store.sync_state()?;
-        let pending: Vec<VaultId> = local
-            .vault_ids()
-            .filter(|vault| local.vault_head(*vault).is_some() && !synced(client, &local, *vault))
-            .collect();
-        for vault in pending {
-            if self.push_vault(client, store, vault)? {
-                return Ok(true);
+        let mut tried = BTreeSet::new();
+        let mut repeats = 0;
+        let mut outcome = Ok(false);
+        loop {
+            let local = store.sync_state()?;
+            let unsent: Vec<VaultId> = local
+                .vault_ids()
+                .filter(|vault| !synced(client, &local, *vault))
+                .collect();
+            if outcome.is_ok() {
+                repeats += unsent.iter().filter(|vault| tried.remove(*vault)).count();
+                if repeats > MAX_SYNC_ATTEMPTS {
+                    outcome = Err(SessionError::Contended);
+                }
+            }
+            let pending = || unsent.iter().filter(|vault| !tried.contains(*vault));
+            let next = match pending().find(|vault| !store.moved_items_into(**vault, &unsent)) {
+                None if outcome.is_ok() => {
+                    pending().min_by_key(|vault| match unanswered_push(client, store, **vault) {
+                        Ok(Some(sent)) if sent.refused => 0,
+                        Ok(Some(_)) => 1,
+                        _ => 2,
+                    })
+                }
+                free => free,
+            };
+            let Some(vault) = next.copied() else {
+                return outcome;
+            };
+            tried.insert(vault);
+            match self.push_vault(client, store, vault) {
+                Ok(false) => {}
+                Err(SessionError::Contended) => outcome = outcome.and(Err(SessionError::Contended)),
+                Err(
+                    full @ SessionError::Refused {
+                        code: Some(SyncErrorCode::QuotaExceeded),
+                        ..
+                    },
+                ) => outcome = Err(full),
+                stopped => return stopped,
             }
         }
-        Ok(false)
     }
 
     pub fn settle_recovery_confirmation(
@@ -979,8 +1010,16 @@ impl<T: Transport> Session<T> {
         if let Some(next) = with {
             let (root_key, epoch) = store.next_account_root_key(next.credential)?;
             let credential = self.finish_credential(next, (&root_key, epoch))?;
-            let rotation = EpochRotation::resume(client, store, Some(credential), stamp()?)?;
+            let earlier = store.linked_epoch_sent_alone()?;
+            let stamp = stamp()?;
+            store.note_linked_epoch_sent_alone(stamp.now_secs)?;
+            let rotation = EpochRotation::resume(client, store, Some(credential), stamp)?;
             let response = self.send(HttpRequest::from_client(rotation.request()))?;
+            if refused_as_invalid(&response)
+                && let Some(earlier) = earlier
+            {
+                store.reset_linked_epoch_sent_alone(earlier)?;
+            }
             next.stored = matches!(response.status, 200 | 201);
             if credential_refused(&response) {
                 return Err(SyncError::WrongCredential.into());
@@ -1015,8 +1054,9 @@ impl<T: Transport> Session<T> {
 }
 
 fn synced(client: &Client, local: &SyncState, vault: VaultId) -> bool {
-    client.latest_receipt(vault).is_some()
-        && local.vault_head(vault) == client.state().vault_head(vault)
+    let head = local.vault_head(vault);
+    head.is_none()
+        || (client.latest_receipt(vault).is_some() && head == client.state().vault_head(vault))
 }
 
 fn unanswered_push(
@@ -1052,8 +1092,9 @@ fn credential_refused(response: &HttpResponse) -> bool {
 
 fn may_land_without_credential(store: &mut VaultStore) -> Result<bool, SessionError> {
     let now = stamp()?.now_secs;
-    let Some(sent) = store.linked_epoch_sent_alone()? else {
-        store.note_linked_epoch_sent_alone(now)?;
+    let sent = store.linked_epoch_sent_alone()?;
+    let Some(sent) = sent.filter(|sent| *sent <= now) else {
+        store.reset_linked_epoch_sent_alone(now)?;
         return Ok(true);
     };
     Ok(now <= sent.saturating_add(latest_landing_secs(MAX_KEY_CHANGE_REQUEST_LEN)))

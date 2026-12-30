@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android
 
 import gg.scala.obsidian.ffi.ObsidianException
+import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.VaultIcon
 import gg.scala.obsidian.ffi.VaultView
 import kotlinx.coroutines.Dispatchers
@@ -207,6 +208,60 @@ class NameTest {
         model.saveName()
         advanceUntilIdle()
         assertEquals(1, vault.vaultEdits.size)
+    }
+
+    @Test
+    fun aVaultDeletedElsewhereIsNamedAndLeavesTheList() = runTest(dispatcher) {
+        val vault = vault()
+        val model = unlocked(vault)
+        model.newLogin()
+        model.draft { it.copy(title = "Router") }
+        model.saveDraft()
+        advanceUntilIdle()
+        model.open(homelab)
+        assertTrue(model.ui.value.items.isEmpty())
+        model.renameVault()
+        model.typeName("Lab")
+        vault.catalog -= homelab
+        repeat(2) {
+            save(model)
+            assertEquals("This vault was deleted.", model.ui.value.nameDraft?.failure)
+            assertEquals("Lab", model.ui.value.nameDraft?.name)
+        }
+        assertEquals(vault.catalog, model.ui.value.vaults)
+        model.leaveName()
+        assertEquals(Route.LIST, model.ui.value.route)
+        assertNull(model.ui.value.selectedVaultId)
+        assertEquals("Router", model.ui.value.items.single().title)
+        assertNull(model.ui.value.error)
+        assertTrue(vault.vaultEdits.isEmpty())
+    }
+
+    @Test
+    fun aSavePressedDuringASyncWaitsForItAndSeesWhatItBrought() = runTest(dispatcher) {
+        for (deleted in listOf(false, true)) {
+            val vault = vault().apply {
+                syncServerUrl = "https://sync.example.org"
+                syncRegistered = true
+            }
+            val model = unlocked(vault)
+            model.open(homelab)
+            vault.syncResponse = {
+                model.renameVault()
+                model.typeName("Lab")
+                model.saveName()
+                dispatcher.scheduler.runCurrent()
+                assertEquals(true, model.ui.value.nameDraft?.saving)
+                if (deleted) vault.catalog -= homelab
+                SyncNowOutcome.Synced
+            }
+            model.syncNow()
+            advanceUntilIdle()
+            assertEquals("This vault was deleted.".takeIf { deleted }, model.ui.value.nameDraft?.failure)
+            assertEquals(if (deleted) Route.NAME else Route.LIST, model.ui.value.route)
+            assertEquals(if (deleted) 0 else 1, vault.vaultEdits.size)
+            assertEquals(vault.catalog, model.ui.value.vaults)
+        }
     }
 
     private fun vault() = FakeVault(created = true).apply { catalog = catalog + homelab }

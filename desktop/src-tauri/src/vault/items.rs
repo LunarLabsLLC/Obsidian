@@ -1,4 +1,4 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, is_valid_display_text};
 use obsidian_otp::{Algorithm, Digits, MAX_TEXT_LEN, OtpKind, OtpUri, Period, Secret};
 use obsidian_vault::{ItemId, Record, RecordEdit, VaultError, VaultIcon, VaultId, VaultKind};
 use qrcode::{Color, EcLevel, QrCode, types::QrError};
@@ -698,7 +698,8 @@ impl Session {
 fn vault_name(name: &str) -> AppResult<&str> {
     match name.trim() {
         "" => Err(AppError::Invalid("give the vault a name".to_owned())),
-        name => short_name(name),
+        name if is_valid_display_text(short_name(name)?) => Ok(name),
+        _ => Err(display_text_error(VaultError::InvalidField)),
     }
 }
 

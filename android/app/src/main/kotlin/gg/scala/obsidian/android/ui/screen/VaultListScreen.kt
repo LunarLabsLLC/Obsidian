@@ -52,6 +52,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 private val SHORT_LIST = 240.dp
+private const val HEAD_ITEM = "head"
 private const val MAINTENANCE_ITEM = "server-maintenance"
 internal const val MAINTENANCE_TITLE = "Server maintenance"
 internal const val MAINTENANCE_DETAIL =
@@ -88,6 +89,8 @@ fun VaultListScreen(
     val current = state.vaults.firstOrNull { it.id == state.selectedVaultId }
     var alphabetical by rememberSaveable { mutableStateOf(false) }
     var kind by rememberSaveable(state.selectedVaultId) { mutableStateOf<String?>(null) }
+    var sorting by remember { mutableStateOf(false) }
+    var filtering by remember { mutableStateOf(false) }
     val shown = state.items
         .filter { kind == null || it.kind == kind }
         .let { items -> if (alphabetical) items.sortedBy { it.title.lowercase() } else items }
@@ -119,20 +122,21 @@ fun VaultListScreen(
             )
         }
         ListHead(
-            kinds = state.items.map { it.kind }.distinct(),
             kind = kind,
             alphabetical = alphabetical,
-            onKind = { kind = it },
-            onAlphabetical = { alphabetical = it },
+            onSort = { sorting = true },
+            onFilter = { filtering = true },
             button = if (wide) Modifier.size(Sizes.tile) else Modifier,
         )
     }
     val selectedItem = if (state.draft != null) state.draft.itemId else state.detail?.summary?.itemId
     val selectedVault = if (state.draft != null) state.draft.vaultId else state.detail?.summary?.vaultId
     BoxWithConstraints(Modifier.weight(1f)) {
-        val short = maxHeight < SHORT_LIST * LocalDensity.current.fontScale
-        DisposableEffect(short, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
-            if (listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
+        val needed = if (state.deviceUnlockOff == null) SHORT_LIST else SHORT_LIST * 2
+        val short = maxHeight < needed * LocalDensity.current.fontScale
+        DisposableEffect(short, state.deviceUnlockOff, state.maintenanceEntry, shown.firstOrNull()?.itemId) {
+            val atHead = listState.layoutInfo.visibleItemsInfo.firstOrNull()?.key == HEAD_ITEM
+            if (atHead || listState.firstVisibleItemIndex <= 1 && listState.firstVisibleItemScrollOffset == 0) {
                 listState.requestScrollToItem(0)
             }
             onDispose {}
@@ -141,7 +145,7 @@ fun VaultListScreen(
             bar()
             if (!short) head()
             LazyColumn(modifier = Modifier.fillMaxWidth(), state = listState) {
-                if (short) item(key = "head") { Column { head() } }
+                if (short) item(key = HEAD_ITEM) { Column { head() } }
                 val maintenance = state.syncOutcome as? SyncNowOutcome.Maintenance
                 val entry = state.maintenanceEntry
                 item(key = MAINTENANCE_ITEM) {
@@ -228,19 +232,44 @@ fun VaultListScreen(
             readOnly = state.draftSaving,
         )
     }
+    if (sorting) {
+        ChoiceSheet("Sort items", { sorting = false }) {
+            for ((label, value) in listOf("Recent" to false, "Alphabetical" to true)) {
+                item {
+                    Choice(label, R.drawable.ic_action_sort, alphabetical == value) {
+                        sorting = false
+                        alphabetical = value
+                    }
+                }
+            }
+        }
+    }
+    if (filtering) {
+        ChoiceSheet("Filter", { filtering = false }) {
+            for (option in listOf(null) + state.items.map { it.kind }.distinct()) {
+                item {
+                    Choice(
+                        label = option?.let(::kindName) ?: "All",
+                        icon = option?.let(::kindGlyph) ?: R.drawable.ic_action_filter,
+                        selected = kind == option,
+                    ) {
+                        filtering = false
+                        kind = option
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun ListHead(
-    kinds: List<String>,
     kind: String?,
     alphabetical: Boolean,
-    onKind: (String?) -> Unit,
-    onAlphabetical: (Boolean) -> Unit,
+    onSort: () -> Unit,
+    onFilter: () -> Unit,
     button: Modifier,
 ) {
-    var sorting by remember { mutableStateOf(false) }
-    var filtering by remember { mutableStateOf(false) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -253,35 +282,7 @@ private fun ListHead(
             style = text.group,
             color = colors.textSecondary,
         )
-        GlyphButton(R.drawable.ic_action_sort, "Sort items", { sorting = true }, button)
-        GlyphButton(R.drawable.ic_action_filter, "Filter", { filtering = true }, button)
-    }
-    if (sorting) {
-        ChoiceSheet("Sort items", { sorting = false }) {
-            for ((label, value) in listOf("Recent" to false, "Alphabetical" to true)) {
-                item {
-                    Choice(label, R.drawable.ic_action_sort, alphabetical == value) {
-                        sorting = false
-                        onAlphabetical(value)
-                    }
-                }
-            }
-        }
-    }
-    if (filtering) {
-        ChoiceSheet("Filter", { filtering = false }) {
-            for (option in listOf(null) + kinds) {
-                item {
-                    Choice(
-                        label = option?.let(::kindName) ?: "All",
-                        icon = option?.let(::kindGlyph) ?: R.drawable.ic_action_filter,
-                        selected = kind == option,
-                    ) {
-                        filtering = false
-                        onKind(option)
-                    }
-                }
-            }
-        }
+        GlyphButton(R.drawable.ic_action_sort, "Sort items", onSort, button)
+        GlyphButton(R.drawable.ic_action_filter, "Filter", onFilter, button)
     }
 }
