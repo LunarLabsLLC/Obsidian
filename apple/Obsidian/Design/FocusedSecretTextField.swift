@@ -1,8 +1,9 @@
 #if os(iOS)
+import ObsidianVault
 import SwiftUI
 import UIKit
 
-struct FocusedSecretTextField: UIViewRepresentable {
+struct FocusedSecretTextField: UIViewRepresentable, PrintsNoSecrets {
     @Binding var text: String
     @Binding var focused: Bool
     let label: String

@@ -8,13 +8,15 @@ use hmac::{Hmac, KeyInit, Mac};
 use std::collections::HashMap;
 
 use obsidian_model::{FieldKind, ItemKind};
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use super::{bounded, json_error};
 use crate::builder::{Builder, Collector};
+use crate::duplicate::NEVER_OFFERED;
 use crate::otp::Names;
 use crate::text::non_empty;
 use crate::{Format, Import, ImportError, Lost, SkipReason};
@@ -27,6 +29,10 @@ const SSH_KEY: u8 = 5;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
 const BOOLEAN_FIELD: u8 = 2;
+const BASE_DOMAIN: u8 = 0;
+const REGULAR_EXPRESSION: u8 = 4;
+const NEVER: u8 = 5;
+const UNKNOWN_RULE: u8 = u8::MAX;
 const PBKDF2_SHA256: u8 = 0;
 const ARGON2ID: u8 = 1;
 const PBKDF2_ITERATIONS: std::ops::RangeInclusive<u32> = 5_000..=2_000_000;
@@ -119,6 +125,27 @@ struct Login {
 #[derive(Deserialize)]
 struct Uri {
     uri: Option<String>,
+    #[serde(rename = "match", default, deserialize_with = "match_rule")]
+    rule: Option<u8>,
+}
+
+impl Uri {
+    fn address(&self) -> Option<&str> {
+        non_empty(self.uri.as_deref())
+    }
+
+    fn is_offered(&self) -> bool {
+        self.address().is_some_and(|address| match self.rule {
+            Some(NEVER) => false,
+            Some(REGULAR_EXPRESSION) => is_plain_address(address),
+            _ => true,
+        })
+    }
+}
+
+fn match_rule<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+    let raw = <&RawValue>::deserialize(deserializer)?.get();
+    Ok((raw != "null").then(|| raw.parse().unwrap_or(UNKNOWN_RULE)))
 }
 
 #[derive(Deserialize)]
@@ -238,9 +265,7 @@ fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
         if let Some(login) = &item.login {
             builder.text("username", FieldKind::Text, login.username.as_deref());
             builder.text("password", FieldKind::Hidden, secret(&login.password));
-            for uri in &login.uris {
-                builder.text("url", FieldKind::Url, uri.uri.as_deref());
-            }
+            add_websites(&mut builder, &login.uris);
             builder.otp(
                 "totp",
                 secret(&login.totp),
@@ -309,6 +334,44 @@ fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
         collector.add(builder)?;
     }
     Ok(collector.finish(format))
+}
+
+fn add_websites(builder: &mut Builder, uris: &[Uri]) {
+    let narrow = |uri: &Uri| !matches!(uri.rule, None | Some(BASE_DOMAIN));
+    if uris.iter().any(|uri| uri.is_offered() && narrow(uri)) {
+        builder.flag("url-exact", true);
+    }
+    let mut never = 0;
+    for uri in uris.iter().filter(|uri| uri.address().is_some()) {
+        if uri.is_offered() {
+            builder.text("url", FieldKind::Url, uri.address());
+            continue;
+        }
+        never += 1;
+        let name = match never {
+            1 => NEVER_OFFERED.to_owned(),
+            number => format!("{NEVER_OFFERED}-{number}"),
+        };
+        builder.text(&name, FieldKind::Text, uri.address());
+    }
+}
+
+fn is_plain_address(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    let rest = match pattern.split_once("://") {
+        Some(("http" | "https", rest)) => rest,
+        Some(_) => return false,
+        None => pattern,
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
+    let label = |label: &str| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|letter| letter.is_alphanumeric() || letter == '-')
+    };
+    host.split('.').all(label) && port.parse::<u16>().is_ok()
 }
 
 fn add_identity(builder: &mut Builder, identity: &Identity) {

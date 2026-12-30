@@ -1,39 +1,93 @@
 use std::collections::{HashMap, HashSet};
 
-use obsidian_model::{Field, FieldKind, Item, ItemKind};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, WEBSITE_FIELD};
 use obsidian_otp::{OtpKind, OtpUri};
 use sha2::{Digest, Sha256};
 
+pub(crate) const NEVER_OFFERED: &str = "url-never";
+
 #[derive(Default)]
-pub struct KnownItems(HashMap<DuplicateKey, Vec<(HashSet<String>, bool)>>);
+pub struct KnownItems(HashMap<DuplicateKey, Vec<(Sites, bool)>>);
 
 impl KnownItems {
     pub fn insert(&mut self, item: &Item, stored: bool) {
         let known = self.0.entry(duplicate_key(item)).or_default();
-        known.push((websites(item), stored));
+        known.push((Sites::of(item), stored));
     }
 
     pub fn find_duplicate(&self, item: &Item) -> Option<bool> {
-        let wanted = websites(item);
+        let wanted = Sites::of(item);
         self.0
             .get(&duplicate_key(item))?
             .iter()
-            .find(|(known, _)| wanted.is_subset(known))
+            .find(|(known, _)| wanted.are_covered_by(known))
             .map(|(_, stored)| *stored)
     }
 }
 
-fn websites(item: &Item) -> HashSet<String> {
-    item.fields()
-        .iter()
-        .filter(|field| *item.kind() == ItemKind::Login && *field.kind() == FieldKind::Url)
-        .filter_map(Field::as_text)
-        .map(|url| match address(url) {
-            Some((host, "" | "80" | "443")) => host,
-            Some((host, port)) => format!("{host}:{port}"),
-            None => url.to_owned(),
-        })
-        .collect()
+fn address_fields(item: &Item) -> impl Iterator<Item = &Field> {
+    let login = *item.kind() == ItemKind::Login;
+    let fields = item.fields().iter();
+    fields.filter(move |field| login && holds_address(field))
+}
+
+struct Sites {
+    title: String,
+    websites: HashSet<String>,
+    offered: HashSet<String>,
+    all: HashSet<String>,
+}
+
+impl Sites {
+    fn of(item: &Item) -> Self {
+        let is_url = |field: &&Field| *field.kind() == FieldKind::Url;
+        let is_offered = |field: &&Field| is_url(field) || field.name() == WEBSITE_FIELD;
+        Self {
+            title: title(item),
+            websites: address_fields(item)
+                .filter(is_url)
+                .filter_map(site)
+                .collect(),
+            offered: address_fields(item)
+                .filter(is_offered)
+                .filter_map(site)
+                .collect(),
+            all: address_fields(item).filter_map(site).collect(),
+        }
+    }
+
+    fn are_covered_by(&self, known: &Self) -> bool {
+        (!self.websites.is_empty() || self.title == known.title)
+            && self.websites.is_subset(&known.websites)
+            && self.offered.is_subset(&known.offered)
+            && self.all.is_subset(&known.all)
+    }
+}
+
+fn site(field: &Field) -> Option<String> {
+    let url = field.as_text()?;
+    Some(match address(url) {
+        Some((host, "" | "80" | "443")) => host,
+        Some((host, port)) => format!("{host}:{port}"),
+        None => url.to_owned(),
+    })
+}
+
+fn title(item: &Item) -> String {
+    item.title().trim().to_lowercase()
+}
+
+fn holds_address(field: &Field) -> bool {
+    let numbered = |base| match field.name().strip_prefix(base) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('-')
+            .is_some_and(|number| number.parse::<u32>().is_ok()),
+        None => false,
+    };
+    *field.kind() == FieldKind::Url
+        || (*field.kind() == FieldKind::Text
+            && (numbered(WEBSITE_FIELD) || numbered(NEVER_OFFERED)))
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -61,16 +115,10 @@ fn duplicate_key(item: &Item) -> DuplicateKey {
         .find_map(|name| visible_text(item, name))
         .map(|name| name.trim().to_lowercase())
         .unwrap_or_default();
-    let host = (item.kind() == &ItemKind::Login)
-        .then(|| {
-            item.fields()
-                .iter()
-                .filter(|field| field.kind() == &FieldKind::Url)
-                .filter_map(Field::as_text)
-                .find_map(host)
-        })
-        .flatten();
-    let place = host.unwrap_or_else(|| format!("title:{}", item.title().trim().to_lowercase()));
+    let host = address_fields(item)
+        .filter_map(Field::as_text)
+        .find_map(host);
+    let place = host.unwrap_or_else(|| format!("title:{}", title(item)));
     DuplicateKey {
         kind: item.kind().name().to_owned(),
         place,
@@ -185,6 +233,19 @@ mod tests {
         assert_eq!(
             host("https://[2001:db8::1]:443/"),
             Some("host:2001:db8::1".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_renamed_login_with_the_same_website_is_still_a_duplicate() {
+        let site = Some("https://example.com");
+        let mut known = KnownItems::default();
+        known.insert(&login("Renamed here", site, Some("alice")), true);
+        let again = login("Example", site, Some("alice"));
+        assert_eq!(known.find_duplicate(&again), Some(true));
+        assert_eq!(
+            known.find_duplicate(&login("Example", None, Some("alice"))),
+            None
         );
     }
 
@@ -312,6 +373,55 @@ mod tests {
             known_after(&[&[SHOP, PAY], &[SHOP, HELP]], &[SHOP, HELP]),
             Some(false)
         );
+    }
+
+    #[test]
+    fn logins_without_a_website_are_never_merged_by_an_address_in_their_own_text() {
+        let with = |title: &str, name: &str| {
+            let mut item = login(title, None, Some("alice"));
+            item.push(Field::text(name, FieldKind::Text, "https://one.example").unwrap())
+                .unwrap();
+            item
+        };
+        for name in [
+            "url-never",
+            "url-never-2",
+            "url-neverland",
+            "url-never-x",
+            "url",
+        ] {
+            let mut known = KnownItems::default();
+            known.insert(&with("Router", name), true);
+            assert_eq!(known.find_duplicate(&with("Printer", name)), None, "{name}");
+            assert_eq!(
+                known.find_duplicate(&with("router", name)),
+                Some(true),
+                "{name}"
+            );
+        }
+        let own = |name: &str, text: &str| {
+            let mut item = login("Router", Some("https://shop.example"), Some("alice"));
+            item.push(Field::text(name, FieldKind::Text, text).unwrap())
+                .unwrap();
+            Sites::of(&item).all.len()
+        };
+        assert_eq!(own("url-never-2", "https://one.example"), 2);
+        assert_eq!(own("url-neverland", "https://one.example"), 1);
+        assert_eq!(own("url-never-x", "https://one.example"), 1);
+    }
+
+    #[test]
+    fn a_website_is_not_dropped_for_the_same_address_kept_as_text() {
+        let mut known = KnownItems::default();
+        let mut text = login("Shop", None, Some("alice"));
+        text.push(Field::text("url", FieldKind::Text, "https://shop.example").unwrap())
+            .unwrap();
+        known.insert(&text, true);
+        let website = on(&["https://shop.example"]);
+        assert_eq!(known.find_duplicate(&website), None);
+        known.insert(&website, false);
+        assert_eq!(known.find_duplicate(&text), Some(true));
+        assert_eq!(known.find_duplicate(&website), Some(false));
     }
 
     #[test]

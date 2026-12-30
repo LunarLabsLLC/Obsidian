@@ -1,4 +1,6 @@
+import Combine
 import ObsidianVault
+import SwiftUI
 import XCTest
 
 #if os(macOS)
@@ -117,17 +119,61 @@ final class PresentationTests: XCTestCase {
         XCTAssertEqual(untouched, opened)
     }
 
+    @MainActor
     func testPrintingNeverShowsASecret() {
         let secret = "marker"
         var draft = LoginDraft(vaultId: "vault")
         draft.password = secret
         var backup = BackupOpen()
         backup.key = secret
-        for value in [draft, AppModel.Phase.recoveryKey(secret), backup] as [Any] {
+        let model = AppModel(session: FakeVault(), watchDeviceLock: false, biometry: nil)
+        model.phase = .recoveryKey(secret)
+        model.editing = draft
+        var announced = 0
+        let watching = model.objectWillChange.sink { announced += 1 }
+        model.revealed = ["password": secret]
+        XCTAssertEqual(announced, 1)
+        watching.cancel()
+        let field = ItemFieldView(name: "note", kind: "multiline", concealed: false, value: secret)
+        let summary = ItemSummary(
+            vaultId: "", itemId: "", kind: "login", title: "", subtitle: "", host: nil, updatedUnixSeconds: 1
+        )
+        let typed = Binding.constant(secret)
+        let focused = Binding.constant(false)
+        var values: [Any] = [
+            draft, AppModel.Phase.recoveryKey(secret), backup, model,
+            UnlockScreen(), CreateVaultScreen(), NewPasswordScreen(), RecoveryKeyScreen(recoveryKey: secret),
+            NewPasswordFields(label: "", password: typed, repeated: typed, submit: {}),
+            RecoveryKeyField(text: typed, focused: focused, submit: {}),
+            SecretField(label: "", text: typed), SecretInput(label: "", text: typed, revealed: true),
+            PlainField(label: "", text: typed),
+            ValueRow(label: "", value: Text(""), revealed: secret) { EmptyView() },
+            LoginInput(
+                vaultId: "", itemId: nil, title: "", username: "", password: Data(secret.utf8), website: "", note: secret
+            ),
+            OpenedLogin(title: "", username: "", website: "", note: secret), field,
+            ItemView(summary: summary, fields: [field]), AccountCreated(accountId: "", secretKey: Data(secret.utf8)),
+        ]
+        #if os(iOS)
+        let key = RecoveryKeyTextView(text: typed, focused: focused, size: 1, color: .black, hint: "", submit: {})
+        let password = FocusedSecretTextField(
+            text: typed, focused: focused, label: "", prompt: nil,
+            promptFont: .systemFont(ofSize: 1), promptTracking: 0, revealed: true, submit: nil
+        )
+        values += [
+            key, key.makeCoordinator(), password, password.makeCoordinator(), VaultSettingsScreen(back: {}),
+        ] as [Any]
+        #else
+        values.append(VaultSettingsScreen())
+        #endif
+        for value in values {
             var dumped = ""
             dump(value, to: &dumped)
             for printed in [String(describing: value), String(reflecting: value), dumped] {
                 XCTAssertFalse(printed.contains(secret), "\(type(of: value))")
+            }
+            if value is any PrintsNoSecrets {
+                XCTAssertTrue(Mirror(reflecting: value).children.isEmpty, "\(type(of: value))")
             }
         }
     }
