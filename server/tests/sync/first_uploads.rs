@@ -784,11 +784,12 @@ fn a_title_stays_in_the_history_when_the_other_device_moves_the_older_copy() {
     on_each(&cases, older_copy_moved);
 }
 
-fn lose_replies_after_one_push(session: &mut Session<Wire<'_>>) {
-    let mut answered = false;
+fn lose_replies_after(session: &mut Session<Wire<'_>>, answered: usize) {
+    let mut pushes = 0;
     session.transport.tamper = Some(Box::new(move |request, response| {
         let push = request.method == HttpMethod::Post && request.url.ends_with("/commits");
-        if push && std::mem::replace(&mut answered, true) {
+        pushes += usize::from(push);
+        if push && pushes > answered {
             return HttpResponse {
                 status: 504,
                 body: Vec::new(),
@@ -803,6 +804,8 @@ enum Taken {
     Older,
     Newer,
     NewerUnanswered,
+    NewerNeverAnswered,
+    OlderNothingArrived,
 }
 
 fn half_moved_on_both(
@@ -824,10 +827,11 @@ fn half_moved_on_both(
     mine(&mut a, item);
     let store = &mut a.store;
     store.move_item_to_vault(work, item, between, None).unwrap();
-    if taken == Taken::NewerUnanswered {
-        lose_replies_after_one_push(&mut session);
-    } else {
-        lose_all_after_one_push(&mut session);
+    match taken {
+        Taken::Older | Taken::Newer => lose_all_after_one_push(&mut session),
+        Taken::NewerUnanswered => lose_replies_after(&mut session, 1),
+        Taken::NewerNeverAnswered => lose_replies_after(&mut session, 0),
+        Taken::OlderNothingArrived => drop(answer_pushes(&mut session, 504, &[])),
     }
     sync(&mut session, &mut a).unwrap_err();
     session.transport.intercept = None;
@@ -839,7 +843,8 @@ fn half_moved_on_both(
     a.vault = personal;
     later(&mut a, item);
     sync(&mut session, &mut b).unwrap();
-    b.vault = if taken == Taken::Older { work } else { between };
+    let older = matches!(taken, Taken::Older | Taken::OlderNothingArrived);
+    b.vault = if older { work } else { between };
     theirs(&mut b, item);
     let from = std::mem::replace(&mut b.vault, personal);
     let store = &mut b.store;
@@ -936,6 +941,38 @@ fn values_removed_from_the_newer_copy_stay_removed_after_half_a_move() {
     });
 }
 
+fn edits_outlive_half_a_move(h: &Harness, case: (Taken, bool)) {
+    let edits: [Edit<'_>; 3] = [
+        &|a, item| {
+            favour(a, item, true);
+            tag(a, item, &["mine"]);
+            rename(a, item, "mine");
+        },
+        &|a, item| tag(a, item, &["later"]),
+        &|b, item| rename(b, item, "theirs"),
+    ];
+    let (a, item) = half_moved_on_both(h, case, edits);
+    assert_eq!(title(&a, item), "theirs", "{case:?}");
+    assert_eq!(tags(&a, item), ["later"], "{case:?}");
+    assert!(favourite(&a, item), "{case:?}");
+    let record = a.store.item(a.vault, item).unwrap();
+    let older = record.history().iter();
+    let mut titles = older.map(|older| older.item().unwrap().title().to_owned());
+    assert!(titles.any(|title| title == "mine"), "{case:?}");
+}
+
+#[test]
+fn a_later_edit_survives_while_the_vault_the_item_left_still_holds_it() {
+    let taken = Taken::NewerNeverAnswered;
+    on_each(&[(taken, false), (taken, true)], edits_outlive_half_a_move);
+}
+
+#[test]
+fn every_edit_survives_when_no_upload_of_the_first_move_arrived() {
+    let taken = Taken::OlderNothingArrived;
+    on_each(&[(taken, false), (taken, true)], edits_outlive_half_a_move);
+}
+
 fn edited_between_two_moves(h: &Harness, (left, halfway, reversed): (bool, bool, bool)) {
     let case = format!("left the first vault {left}, halfway {halfway}, reversed {reversed}");
     let theirs: &[&str] = if halfway { &["theirs"] } else { &[] };
@@ -954,7 +991,7 @@ fn edited_between_two_moves(h: &Harness, (left, halfway, reversed): (bool, bool,
     let store = &mut a.store;
     store.move_item_to_vault(work, item, between, None).unwrap();
     if left {
-        lose_replies_after_one_push(&mut session);
+        lose_replies_after(&mut session, 1);
     } else {
         lose_all_after_one_push(&mut session);
     }
