@@ -100,7 +100,6 @@ internal fun EditorPage(
                 Modifier
                     .padding(end = if (card) Space.medium else if (spread) Space.none else Space.small)
                     .offset(x = BAR_PADLOCK_EDGE),
-                deep = true,
             )
         }
         CompositionLocalProvider(LocalBringIntoViewSpec provides spec) {

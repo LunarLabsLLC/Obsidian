@@ -125,14 +125,17 @@ data class ObsidianTypography(
 )
 
 @OptIn(ExperimentalTextApi::class)
-private val inter = FontFamily(
-    listOf(400, 500, 600, 700).map {
-        Font(
-            R.font.inter,
-            FontWeight(it),
-            variationSettings = FontVariation.Settings(FontVariation.weight(it)),
-        )
+private fun family(font: Int, vararg weights: Int) = FontFamily(
+    weights.map {
+        Font(font, FontWeight(it), variationSettings = FontVariation.Settings(FontVariation.weight(it)))
     },
+)
+
+private val inter = family(R.font.inter, 400, 500, 600, 700)
+
+private val secretText = TextStyle(
+    fontFamily = family(R.font.jetbrains_mono, 400, 500, 600),
+    fontFeatureSettings = "calt 0",
 )
 
 private val wholeLine = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
@@ -165,14 +168,12 @@ private val typography = ObsidianTypography(
         lineHeight = 36.sp,
         letterSpacing = (-0.4).sp,
     ),
-    secret = TextStyle(
-        fontFamily = FontFamily.Monospace,
+    secret = secretText.copy(
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp,
     ),
-    code = TextStyle(
-        fontFamily = FontFamily.Monospace,
+    code = secretText.copy(
         fontWeight = FontWeight.Normal,
         fontSize = 13.sp,
         lineHeight = 20.sp,
@@ -209,14 +210,12 @@ private val typography = ObsidianTypography(
         lineHeight = 24.sp,
         letterSpacing = (-0.2).sp,
     ),
-    keyText = TextStyle(
-        fontFamily = FontFamily.Monospace,
+    keyText = secretText.copy(
         fontWeight = FontWeight.Medium,
         fontSize = 15.sp,
         lineHeight = 24.sp,
     ),
-    lastFour = TextStyle(
-        fontFamily = FontFamily.Monospace,
+    lastFour = secretText.copy(
         fontWeight = FontWeight.SemiBold,
         fontSize = 28.sp,
         lineHeight = 36.sp,
