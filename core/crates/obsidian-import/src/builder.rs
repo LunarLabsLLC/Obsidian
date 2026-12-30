@@ -1,4 +1,4 @@
-use obsidian_model::{Field, FieldKind, Item, ItemKind, MAX_FIELDS};
+use obsidian_model::{Field, FieldKind, Item, ItemKind, MAX_FIELDS, WEBSITE_FIELD};
 use obsidian_otp::OtpKind;
 
 use crate::otp::{Names, OtpProblem, normalize};
@@ -133,8 +133,29 @@ impl Builder {
             self.fields.truncate(MAX_FIELDS);
             self.warnings.push(Warning::NotCarried(Lost::ExtraFields));
         }
+        let url = |field: &Field| field.name() == WEBSITE_FIELD;
+        let text = |field: &Field| url(field) && *field.kind() == FieldKind::Text;
+        let mut fields = self.fields.iter();
+        let website = fields.any(|field| url(field) && item.is_website(field));
+        while website && let Some(index) = self.fields.iter().position(text) {
+            let mut names = (2..).map(|number| format!("{WEBSITE_FIELD}-{number}"));
+            let free = |name: &String| self.fields.iter().all(|field| field.name() != name);
+            let name = names.find(free).unwrap_or_default();
+            let field = self.fields.remove(index).renamed(&name);
+            let field = field.map_err(|_| SkipReason::TooLarge)?;
+            self.fields.insert(index, field);
+        }
         item.set_fields(self.fields)
             .map_err(|_| SkipReason::TooLarge)?;
+        let named = item.fields().iter().enumerate();
+        let (websites, others): (Vec<_>, Vec<_>) = named
+            .filter(|(_, field)| url(field))
+            .map(|(index, field)| (index, item.is_website(field)))
+            .partition(|(_, website)| *website);
+        for (index, _) in websites.into_iter().skip(usize::from(others.is_empty())) {
+            item.number_website(index)
+                .map_err(|_| SkipReason::TooLarge)?;
+        }
         item.to_cbor().map_err(|_| SkipReason::TooLarge)?;
         Ok(ImportedItem {
             item,
@@ -238,6 +259,76 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn further_websites_of_a_login_get_names_of_their_own() {
+        let built = |kind, urls: &[(&str, &str)]| -> Vec<String> {
+            let mut builder = Builder::new(kind, Some("Site"));
+            for (name, value) in urls {
+                builder.text(name, FieldKind::Url, Some(value));
+            }
+            let item = builder.finish().unwrap().item;
+            let line = |field: &Field| format!("{}={}", field.name(), field.as_text().unwrap());
+            item.fields().iter().map(line).collect()
+        };
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[("url", "one"), ("url", "two"), ("url", "three")]
+            ),
+            ["url=one", "website-2=two", "website-3=three"]
+        );
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[("url", "one"), ("url", "two"), ("website-2", "own")]
+            ),
+            ["url=one", "website-3=two", "website-2=own"]
+        );
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[("url", "not a url"), ("url", "one"), ("url", "two")]
+            ),
+            ["url-2=not a url", "url=one", "website-2=two"]
+        );
+        assert_eq!(
+            built(
+                ItemKind::Login,
+                &[
+                    ("url", "own words"),
+                    ("url-2", "taken"),
+                    ("url", "one"),
+                    ("url", "more words")
+                ]
+            ),
+            [
+                "url-3=own words",
+                "url-2=taken",
+                "url=one",
+                "url-4=more words"
+            ]
+        );
+        assert_eq!(
+            built(ItemKind::Login, &[("url", "own words")]),
+            ["url=own words"]
+        );
+        let mut builder = Builder::new(ItemKind::Login, Some("Site"));
+        builder.text("url", FieldKind::Url, Some("one"));
+        builder.text("url", FieldKind::Hidden, Some("secret"));
+        builder.text("url", FieldKind::Text, Some("own words"));
+        let item = builder.finish().unwrap().item;
+        let names = item.fields().iter().map(Field::name);
+        assert_eq!(names.collect::<Vec<_>>(), ["website-2", "url", "url-2"]);
+        assert_eq!(
+            built(ItemKind::Server, &[("url", "not a url"), ("url", "one")]),
+            ["url=not a url", "url=one"]
+        );
+        assert_eq!(
+            built(ItemKind::Server, &[("url", "one"), ("url", "two")]),
+            ["url=one", "url=two"]
+        );
+    }
 
     #[test]
     fn values_that_do_not_fit_their_kind_fall_back_to_text() {
