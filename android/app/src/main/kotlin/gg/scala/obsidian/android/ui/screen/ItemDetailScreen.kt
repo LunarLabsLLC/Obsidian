@@ -96,7 +96,10 @@ internal const val COPIED_MILLIS = 1_500L
 
 private const val HIDDEN_VALUE = "••••••••••••"
 private const val HIDDEN_CODE = "••• •••"
-private val WEB_ADDRESS = Regex("(https?://|(?!.*(?:://|\\s)))([^/?#]+)(.*)", RegexOption.IGNORE_CASE)
+private val WEB_ADDRESS = Regex(
+    """(https?://|(?!.*://))((?:[^/?#\\@]*@)?(?:\[[\da-f:.]+]|[^/?#\\@:\[\]"<>^`\{|\}%\p{C}]+)(?::\d*)?)((?:[/?#].*)?)""",
+    RegexOption.IGNORE_CASE,
+)
 private val order = listOf("username", "password", "totp", "url", "note")
 private val BAR_INSET = 28.dp
 
@@ -360,7 +363,7 @@ private fun DetailField(
     val label = labels[field.name] ?: field.name
     val button = if (wide) Modifier.size(Sizes.tile) else Modifier
     val passage = field.kind == "multiline" && !field.concealed
-    val address = field.value?.takeIf { field.kind == "url" }?.let(WEB_ADDRESS::matchEntire)
+    val address = field.value?.takeIf { field.kind == "url" && it.none(Char::isWhitespace) }?.let(WEB_ADDRESS::matchEntire)
     FieldRow(
         label = label,
         modifier = if (passage && onCopy != null) {
@@ -390,7 +393,8 @@ private fun DetailField(
             }
             if (address != null) {
                 val links = LocalUriHandler.current
-                val link = if ("://" in address.value) address.value else "https://${address.value}"
+                val (scheme, host, rest) = address.destructured
+                val link = scheme.lowercase().ifEmpty { "https://" } + host + rest
                 GlyphButton(
                     icon = R.drawable.ic_action_open,
                     description = "Open website",
