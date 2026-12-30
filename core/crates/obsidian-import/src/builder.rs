@@ -133,11 +133,23 @@ impl Builder {
             self.fields.truncate(MAX_FIELDS);
             self.warnings.push(Warning::NotCarried(Lost::ExtraFields));
         }
+        let url = |field: &Field| field.name() == WEBSITE_FIELD;
+        let text = |field: &Field| url(field) && *field.kind() == FieldKind::Text;
+        let mut fields = self.fields.iter();
+        let website = fields.any(|field| url(field) && item.is_website(field));
+        while website && let Some(index) = self.fields.iter().position(text) {
+            let mut names = (2..).map(|number| format!("{WEBSITE_FIELD}-{number}"));
+            let free = |name: &String| self.fields.iter().all(|field| field.name() != name);
+            let name = names.find(free).unwrap_or_default();
+            let field = self.fields.remove(index).renamed(&name);
+            let field = field.map_err(|_| SkipReason::TooLarge)?;
+            self.fields.insert(index, field);
+        }
         item.set_fields(self.fields)
             .map_err(|_| SkipReason::TooLarge)?;
         let named = item.fields().iter().enumerate();
         let (websites, others): (Vec<_>, Vec<_>) = named
-            .filter(|(_, field)| field.name() == WEBSITE_FIELD)
+            .filter(|(_, field)| url(field))
             .map(|(index, field)| (index, item.is_website(field)))
             .partition(|(_, website)| *website);
         for (index, _) in websites.into_iter().skip(usize::from(others.is_empty())) {
@@ -278,11 +290,39 @@ mod tests {
                 ItemKind::Login,
                 &[("url", "not a url"), ("url", "one"), ("url", "two")]
             ),
-            ["url=not a url", "website-2=one", "website-3=two"]
+            ["url-2=not a url", "url=one", "website-2=two"]
         );
         assert_eq!(
-            built(ItemKind::Login, &[("url", "one"), ("url", "own words")]),
-            ["website-2=one", "url=own words"]
+            built(
+                ItemKind::Login,
+                &[
+                    ("url", "own words"),
+                    ("url-2", "taken"),
+                    ("url", "one"),
+                    ("url", "more words")
+                ]
+            ),
+            [
+                "url-3=own words",
+                "url-2=taken",
+                "url=one",
+                "url-4=more words"
+            ]
+        );
+        assert_eq!(
+            built(ItemKind::Login, &[("url", "own words")]),
+            ["url=own words"]
+        );
+        let mut builder = Builder::new(ItemKind::Login, Some("Site"));
+        builder.text("url", FieldKind::Url, Some("one"));
+        builder.text("url", FieldKind::Hidden, Some("secret"));
+        builder.text("url", FieldKind::Text, Some("own words"));
+        let item = builder.finish().unwrap().item;
+        let names = item.fields().iter().map(Field::name);
+        assert_eq!(names.collect::<Vec<_>>(), ["website-2", "url", "url-2"]);
+        assert_eq!(
+            built(ItemKind::Server, &[("url", "not a url"), ("url", "one")]),
+            ["url=not a url", "url=one"]
         );
         assert_eq!(
             built(ItemKind::Server, &[("url", "one"), ("url", "two")]),
