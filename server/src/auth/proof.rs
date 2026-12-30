@@ -67,6 +67,7 @@ pub struct Verified {
     pub account: [u8; 16],
     pub device: DeviceId,
     pub jti: [u8; JTI_LEN],
+    pub iat: u64,
     pub owner: Option<AccountId>,
 }
 
@@ -194,6 +195,7 @@ where
         account,
         device,
         jti,
+        iat: proof.iat(),
         owner: signer.owner,
     })
 }
