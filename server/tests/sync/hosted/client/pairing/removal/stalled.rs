@@ -208,6 +208,7 @@ fn a_push_that_waited_too_long_is_not_saved() {
                 password: None,
                 website: String::new(),
                 note: String::new(),
+                opened: None,
             };
             place.phone.store.save_login(login).unwrap();
             let synced = place
