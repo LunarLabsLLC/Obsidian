@@ -319,16 +319,23 @@ impl ObsidianStore {
         transport: Arc<dyn SyncTransport>,
     ) -> Result<SyncNowOutcome, ObsidianError> {
         self.with_released_write(|session| {
+            let mut refused = None;
             let finished = self.over_sync(
                 &mut session.store,
                 transport.as_ref(),
-                |sync, client, store| sync.finish_identity_rotation(client, store),
+                |sync, client, store| sync.finish_identity_rotation(client, store, &mut refused),
             )?;
             if finished {
                 session.protection = None;
             }
             let mut client = Client::open(&session.store)?;
-            self.run_sync(&mut session.store, &mut client, transport.as_ref())
+            let synced = self.run_sync(&mut session.store, &mut client, transport.as_ref())?;
+            if synced == SyncNowOutcome::Synced
+                && session.store.pending_identity_rotation()?.is_some()
+            {
+                return Err(refused.map_or(ObsidianError::MasterPasswordRequired, Into::into));
+            }
+            Ok(synced)
         })
     }
 }

@@ -377,6 +377,8 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         system_name: Option<&str>,
     ) -> Result<SyncOutcome, SessionError> {
+        let mut refused = None;
+        self.finish_identity_rotation(client, store, &mut refused)?;
         let status = self.maintenance_status(client);
         self.pull(client, store)?;
         let status = status?;
@@ -390,6 +392,10 @@ impl<T: Transport> Session<T> {
         match self.push(client, store) {
             Ok(()) => {
                 self.settle_service_writes(client, store, &settled)?;
+                if store.pending_identity_rotation()?.is_some() {
+                    return Err(refused
+                        .unwrap_or_else(|| obsidian_vault::VaultError::RotationRequired.into()));
+                }
                 Ok(SyncOutcome::Synced)
             }
             Err(SessionError::Refused {
@@ -869,6 +875,7 @@ impl<T: Transport> Session<T> {
         &mut self,
         client: &mut Client,
         store: &mut VaultStore,
+        refused: &mut Option<SessionError>,
     ) -> Result<bool, SessionError> {
         if !store.can_finish_identity_rotation()? {
             return Ok(false);
@@ -878,8 +885,11 @@ impl<T: Transport> Session<T> {
                 *client = Client::open(store)?;
                 Ok(true)
             }
-            Ok(_) | Err(SessionError::Refused { .. } | SessionError::Contended) => Ok(false),
-            Err(error) => Err(error),
+            Err(error @ (SessionError::Refused { .. } | SessionError::Contended)) => {
+                *refused = Some(error);
+                Ok(false)
+            }
+            settled => settled.map(|_| false),
         }
     }
 
@@ -908,6 +918,7 @@ impl<T: Transport> Session<T> {
         store: &mut VaultStore,
         via: Via,
     ) -> Result<(), SessionError> {
+        store.mark_waiting_identity()?;
         for _ in 0..MAX_SYNC_ATTEMPTS {
             if self.resume_identity_rotation(client, store)? {
                 return Ok(());
@@ -942,7 +953,7 @@ impl<T: Transport> Session<T> {
         } else if store.device_unlock_left_identity()? {
             self.pull(client, store)?;
             store.hold_sealed_identity_key(seals)?;
-            self.finish_identity_rotation(client, store)?;
+            self.finish_identity_rotation(client, store, &mut None)?;
         }
         Ok(landed)
     }

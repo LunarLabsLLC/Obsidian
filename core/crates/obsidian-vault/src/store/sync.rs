@@ -1643,6 +1643,9 @@ impl VaultStore {
         }
         if self.identity_rotation_overtaken(&next.entries)? {
             db::delete_slot(&tx, PENDING_IDENTITY_SLOT)?;
+            if db::slot(&tx, DEVICE_SLOT)?.is_some() {
+                db::delete_slot(&tx, DEVICE_OFF_SLOT)?;
+            }
         }
         db::put_slot(&tx, SYNC_SLOT, bytes)?;
         db::put_authenticated_time(&tx, authenticated)?;

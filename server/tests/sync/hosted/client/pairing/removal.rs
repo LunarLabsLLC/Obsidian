@@ -181,17 +181,7 @@ impl Place {
     }
 
     fn restarted(&self) -> Phone {
-        self.phone.store.lock();
-        let path = self.phone._dir.0.join("vault.sqlite");
-        let phone = Phone {
-            store: ObsidianStore::new(path.to_str().unwrap().to_owned()),
-            _dir: Dir(temp_dir()),
-        };
-        phone
-            .store
-            .unlock(self.credential(MASTER_PASSWORD))
-            .unwrap();
-        phone
+        self.phone.reopened(self.credential(MASTER_PASSWORD))
     }
 
     fn log_in(&self, password: &str) -> Result<AccountLogin, SessionError> {

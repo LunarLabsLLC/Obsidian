@@ -146,7 +146,8 @@ impl Session {
                     "confirm your recovery kit before you turn on device unlock".to_owned(),
                 ));
             }
-            open.store.reauthenticate(Unlock::Account(credential))?;
+            let proven = open.store.prove(Unlock::Account(credential))?;
+            open.store.hold_identity_key(&proven);
             let device = KeyringKey::new(kept_or_new(&*keys, &binding)?);
             if open.store.reauthenticate(Unlock::Device(&device)).is_ok() {
                 return Ok(());
@@ -614,6 +615,80 @@ mod tests {
         session.sign_out().unwrap();
         assert_eq!(memory::get(&binding), None);
         assert!(!session.store_path().exists());
+    }
+
+    #[test]
+    fn an_interrupted_turn_off_is_finished_after_a_restart() {
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use crate::sync::server::tests::{locked_after, server_with};
+        use crate::vault::Keeping;
+        use crate::vault::items::tests::add_login;
+
+        let front = TcpListener::bind("127.0.0.1:0").unwrap();
+        front.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", front.local_addr().unwrap());
+        let Some(server) = server_with(&[("OBSIDIAN_PUBLIC_URL", &url)]) else {
+            return;
+        };
+        const CHANGE: &str = "POST /v1/registry";
+        let scratch = Scratch::new("device-interrupted");
+        let first = local(&scratch);
+        let over = |session: &Session, answered: &str, work: &dyn Fn() -> Result<(), AppError>| {
+            locked_after(session, &front, &server.url, answered, work).0
+        };
+        let restarted = |session: &Session| {
+            session.lock();
+            let session = Session::new(scratch.session.dir.clone(), Keeping::Memory);
+            session.unlock(PASSWORD, None).unwrap();
+            session
+        };
+        let enable = |session: &Session, answered| {
+            over(session, answered, &|| {
+                session.enable_device_unlock(PASSWORD)
+            })
+        };
+        let sync = |session: &Session| over(session, "never", &|| session.sync_now().map(drop));
+        over(&first, "never", &|| {
+            first.connect_server(&url, None, false, PASSWORD).map(drop)
+        })
+        .unwrap();
+        enable(&first, "never").unwrap();
+        assert_eq!(
+            over(&first, CHANGE, &|| first.disable_device_unlock(PASSWORD)),
+            Err(AppError::Locked)
+        );
+        let second = restarted(&first);
+        assert_eq!(second.status().device_unlock, "on");
+        sync(&second).unwrap();
+        assert_eq!(second.status().device_unlock, "off");
+        add_login(&second, "Example Travel");
+        sync(&second).unwrap();
+
+        enable(&second, "never").unwrap();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    drop(front.accept());
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            });
+            let disabled = second.disable_device_unlock(PASSWORD);
+            done.store(true, Ordering::SeqCst);
+            assert_eq!(disabled, Err(AppError::Unreachable(url.clone())));
+        });
+        assert_eq!(enable(&second, CHANGE), Err(AppError::Locked));
+        let third = restarted(&second);
+        assert!(sync(&third).is_err());
+        assert_eq!(third.status().device_unlock, "on");
+        enable(&third, "never").unwrap();
+        third.lock();
+        third.unlock_with_device().unwrap();
+        add_login(&third, "Example Forge");
+        sync(&third).unwrap();
+        third.forget_device().unwrap();
     }
 
     #[test]

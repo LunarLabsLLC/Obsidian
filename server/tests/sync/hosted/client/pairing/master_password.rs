@@ -3,6 +3,7 @@ use obsidian_ffi::SyncNowOutcome;
 use obsidian_vault::{Rotation, RotationPassword, RotationRecovery};
 use zeroize::Zeroizing;
 
+use super::device_unlock::{FAULTS, Fault};
 use super::*;
 
 const NEXT_PASSWORD: &[u8] = b"another long master password";
@@ -148,15 +149,37 @@ impl Linked {
         key: Option<DeviceKey>,
         profile: PasswordProfile,
     ) -> Result<(), ObsidianError> {
+        self.change_over(
+            [MASTER_PASSWORD, NEXT_PASSWORD],
+            key,
+            profile,
+            self.wire.clone(),
+        )
+    }
+
+    fn change_over(
+        &self,
+        [current, next]: [&[u8]; 2],
+        key: Option<DeviceKey>,
+        profile: PasswordProfile,
+        wire: Arc<dyn SyncTransport>,
+    ) -> Result<(), ObsidianError> {
         self.phone.store.set_master_password(
-            typed(MASTER_PASSWORD),
-            NEXT_PASSWORD.to_vec().into(),
+            typed(current),
+            next.to_vec().into(),
             profile,
             false,
             None,
             key,
-            Some(self.wire.clone()),
+            Some(wire),
         )
+    }
+
+    fn faulty(&self, fault: Fault) -> Arc<dyn SyncTransport> {
+        Arc::new(Between {
+            wire: self.wire.clone(),
+            step: Mutex::new(fault.on()),
+        })
     }
 
     fn refuses(
@@ -236,6 +259,166 @@ fn a_refused_password_change_leaves_server_and_phone_unchanged_on_sqlite() {
 fn a_refused_password_change_leaves_server_and_phone_unchanged_on_postgres() {
     if let Some(h) = Harness::postgres() {
         a_refused_password_change_leaves_server_and_phone_unchanged(h);
+    }
+}
+
+fn an_unfinished_password_change_is_never_called_synced(h: Harness) {
+    let linked = Linked::on(h);
+    let mut passwords = [MASTER_PASSWORD, NEXT_PASSWORD];
+    for fault in FAULTS {
+        let change = |wire| {
+            let key = Some(linked.device_key());
+            linked.change_over(passwords, key, PasswordProfile::Standard, wire)
+        };
+        let waits = |phone: &Phone| {
+            assert_eq!(
+                phone.store.sync_now(linked.wire.clone()),
+                Err(ObsidianError::MasterPasswordRequired),
+                "{fault:?}"
+            );
+            assert!(phone.has_device_unlock());
+        };
+        assert_eq!(change(linked.faulty(fault)), Err(fault.error()));
+        waits(&linked.phone);
+        let key = linked.device_key();
+        for credential in [Credential::Device { key }, typed(passwords[0])] {
+            let phone = linked.phone.reopened(credential);
+            waits(&phone);
+            phone.store.lock();
+        }
+        linked.phone.store.unlock(typed(passwords[0])).unwrap();
+        change(linked.wire.clone()).unwrap();
+        linked.opens(passwords[1]);
+        save(&linked.phone, "after the repeat").unwrap();
+        linked.syncs();
+        passwords.reverse();
+    }
+}
+
+#[test]
+fn an_unfinished_password_change_is_never_called_synced_on_sqlite() {
+    an_unfinished_password_change_is_never_called_synced(Harness::sqlite());
+}
+
+#[test]
+fn an_unfinished_password_change_is_never_called_synced_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        an_unfinished_password_change_is_never_called_synced(h);
+    }
+}
+
+fn a_turn_off_replaces_another_waiting_change(h: Harness) {
+    let linked = Linked::on(h);
+    let store = &linked.phone.store;
+    let credential = || Some(typed(MASTER_PASSWORD));
+    for fault in FAULTS {
+        for new_password in [false, true] {
+            let wire = linked.faulty(fault);
+            let key = linked.device_key();
+            let waiting = match new_password {
+                true => linked.change_over(
+                    [MASTER_PASSWORD, NEXT_PASSWORD],
+                    Some(key),
+                    PasswordProfile::Standard,
+                    wire,
+                ),
+                false => store.enrol_device(key, credential(), Some(wire)),
+            };
+            assert_eq!(waiting, Err(fault.error()));
+            let offline = Arc::new(Between {
+                wire: linked.wire.clone(),
+                step: Mutex::new(|_: &ClientWire, _| Err(SyncTransportError::Failed)),
+            });
+            assert_eq!(
+                store.remove_device(typed(MASTER_PASSWORD), Some(offline)),
+                Err(ObsidianError::SyncTransport)
+            );
+            let phone = linked.phone.reopened(typed(MASTER_PASSWORD));
+            assert_eq!(
+                phone.store.sync_now(linked.wire.clone()),
+                Ok(SyncNowOutcome::Synced),
+                "{fault:?}, new password {new_password}"
+            );
+            assert!(!phone.has_device_unlock());
+            save(&phone, "after the turn off").unwrap();
+            phone.store.lock();
+            store.unlock(typed(MASTER_PASSWORD)).unwrap();
+            let key = linked.device_key();
+            store
+                .enrol_device(key, credential(), Some(linked.wire.clone()))
+                .unwrap();
+            linked.syncs();
+        }
+    }
+}
+
+#[test]
+fn a_turn_off_replaces_another_waiting_change_on_sqlite() {
+    a_turn_off_replaces_another_waiting_change(Harness::sqlite());
+}
+
+#[test]
+fn a_turn_off_replaces_another_waiting_change_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        a_turn_off_replaces_another_waiting_change(h);
+    }
+}
+
+fn a_plain_sync_finishes_a_turn_off_or_says_that_saving_waits(h: Harness) {
+    let linked = Linked::on(h);
+    let path = linked.phone._dir.0.join("vault.sqlite");
+    let key = RawKey(linked.key.clone());
+    let sync = |unlock| {
+        linked.phone.store.lock();
+        let mut store = VaultStore::unlock(&path, unlock).unwrap();
+        let mut client = Client::open(&store).unwrap();
+        Session::new(Raw(linked.wire.clone())).sync_unless_maintenance(
+            &mut client,
+            &mut store,
+            None,
+        )
+    };
+    for fault in FAULTS {
+        assert_eq!(
+            linked
+                .phone
+                .store
+                .remove_device(typed(MASTER_PASSWORD), Some(linked.faulty(fault))),
+            Err(fault.error())
+        );
+        let waits = match fault {
+            Fault::AnswerLost => SessionError::Refused {
+                status: 401,
+                code: Some(SyncErrorCode::Proof),
+            },
+            _ => VaultError::RotationRequired.into(),
+        };
+        assert_eq!(sync(Unlock::Device(&key)), Err(waits));
+        assert_eq!(
+            sync(Unlock::Password(MASTER_PASSWORD)),
+            Ok(obsidian_sync::session::SyncOutcome::Synced)
+        );
+        let store = &linked.phone.store;
+        store.unlock(typed(MASTER_PASSWORD)).unwrap();
+        assert!(!linked.phone.has_device_unlock());
+        save(&linked.phone, "after a plain sync").unwrap();
+        linked.syncs();
+        let credential = Some(typed(MASTER_PASSWORD));
+        store
+            .enrol_device(linked.device_key(), credential, Some(linked.wire.clone()))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_plain_sync_finishes_a_turn_off_or_says_that_saving_waits_on_sqlite() {
+    a_plain_sync_finishes_a_turn_off_or_says_that_saving_waits(Harness::sqlite());
+}
+
+#[test]
+fn a_plain_sync_finishes_a_turn_off_or_says_that_saving_waits_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        a_plain_sync_finishes_a_turn_off_or_says_that_saving_waits(h);
     }
 }
 
