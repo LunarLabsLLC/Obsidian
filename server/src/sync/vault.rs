@@ -68,6 +68,20 @@ pub async fn heads(
     Ok(cbor(StatusCode::OK, body))
 }
 
+pub async fn synced_devices(
+    State(state): State<AppState>,
+    Extension(principal): Extension<SyncPrincipal>,
+    RawQuery(query): RawQuery,
+    body: Bytes,
+) -> Result<Response, SyncFailure> {
+    if query.is_some() {
+        return Err(SyncFailure::invalid());
+    }
+    require_empty(&body)?;
+    let devices = db::synced_devices(&state.db, principal.account).await?;
+    Ok(cbor(StatusCode::OK, devices.to_cbor()))
+}
+
 enum ReadMode {
     After(Option<u64>),
     History(Option<u64>),

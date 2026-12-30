@@ -348,6 +348,39 @@ impl AccountCreateResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedDevicesResponse {
+    pub synced: Vec<DeviceId>,
+    pub unsynced: Vec<DeviceId>,
+}
+
+impl SyncedDevicesResponse {
+    pub fn to_cbor(&self) -> Vec<u8> {
+        let wire = |ids: &[DeviceId]| ids.iter().map(|id| ByteArray::new(id.0)).collect();
+        encode(&WireSyncedDevices {
+            v: WIRE_VERSION,
+            synced: wire(&self.synced),
+            unsynced: wire(&self.unsynced),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireSyncedDevices = decode_canonical(bytes, MAX_COMMIT_REQUEST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let ids = |wire: Vec<ByteArray<ID_LEN>>| {
+            wire.into_iter()
+                .map(|id| DeviceId(id.into_array()))
+                .collect()
+        };
+        Ok(Self {
+            synced: ids(wire.synced),
+            unsynced: ids(wire.unsynced),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegistryResponse {
     pub entries: Vec<Vec<u8>>,
     pub receipt: Option<Vec<u8>>,
@@ -1579,6 +1612,14 @@ struct WireHeadsResponse {
     vaults: Vec<WireVaultHead>,
     receipt: ByteBuf,
     registry: WireHeadRef,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireSyncedDevices {
+    v: u64,
+    synced: Vec<ByteArray<ID_LEN>>,
+    unsynced: Vec<ByteArray<ID_LEN>>,
 }
 
 #[derive(Serialize, Deserialize)]

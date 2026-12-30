@@ -331,16 +331,18 @@ impl VaultStore {
             return Err(VaultError::NotFound);
         }
         let entry = RegistryEntry::from_cbor(state.entries.last().ok_or(VaultError::NotFound)?)?;
-        if entry.signer != Signer::Device(self.device)
-            || entry.kind
-                != (EntryKind::AddDevice {
-                    device,
-                    key: dsk,
-                    encryption: Some(dek),
-                    via: Via::Pairing,
-                    browser: false,
-                })
+        if entry.kind
+            != (EntryKind::AddDevice {
+                device,
+                key: dsk,
+                encryption: Some(dek),
+                via: Via::Pairing,
+                browser: false,
+            })
         {
+            return Err(VaultError::NotFound);
+        }
+        if entry.signer != Signer::Device(self.device) {
             return Err(VaultError::Tampered);
         }
         let opened = self.reauthenticated(&credential)?;
