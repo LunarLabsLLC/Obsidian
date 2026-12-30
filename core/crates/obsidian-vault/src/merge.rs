@@ -91,6 +91,47 @@ pub(crate) struct LiveRecord {
     pub(crate) version: u64,
 }
 
+impl LiveRecord {
+    pub(crate) fn landed_at(&self, landed: (u64, Hlc), remote: Option<&Fields>) -> Self {
+        let (version, landed) = landed;
+        let mut base = self.clone();
+        base.version = version;
+        base.fields.attachments.clear();
+        let (fields, clock) = (&mut base.fields, &mut base.clock);
+        if let Some(remote) = remote {
+            if clock.item > landed {
+                let mut known = self.fields.history.iter().map(Revision::bytes);
+                let landed_item = known.find(|known| **known == remote.item);
+                fields.item = landed_item.cloned().unwrap_or_default();
+            }
+            if clock.tags > landed {
+                fields.tags.clone_from(&remote.tags);
+            }
+            if clock.folder > landed {
+                fields.folder = remote.folder;
+            }
+            if clock.favourite > landed {
+                fields.favourite = remote.favourite;
+            }
+            if clock.order > landed {
+                fields.order = remote.order;
+            }
+            if clock.trashed > landed {
+                fields.trashed = remote.trashed;
+            }
+        }
+        *clock = FieldClock {
+            item: clock.item.min(landed),
+            tags: clock.tags.min(landed),
+            folder: clock.folder.min(landed),
+            favourite: clock.favourite.min(landed),
+            order: clock.order.min(landed),
+            trashed: clock.trashed.min(landed),
+        };
+        base
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Presence {
     Live(Box<LiveRecord>),

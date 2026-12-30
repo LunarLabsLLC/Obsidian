@@ -286,6 +286,31 @@ impl Place {
 }
 
 #[test]
+fn a_device_away_during_a_vault_deletion_and_a_removal_syncs_again() {
+    everywhere(|place| {
+        let work = place
+            .phone
+            .store
+            .create_vault("Work".to_owned(), Some(place.wire.clone()))
+            .unwrap();
+        let (_, stolen) = place.paired();
+        let (away, _) = place.paired();
+        assert!(away.vault_ids().contains(&work));
+        place
+            .phone
+            .store
+            .delete_vault(work, false, Some(place.wire.clone()))
+            .unwrap();
+        place.remove(&place.phone, &stolen).unwrap();
+        place.item(&place.phone, "after");
+        assert_eq!(place.titles(&away), ["after"]);
+        assert_eq!(away.vault_ids(), place.phone.vault_ids());
+        place.item(&away, "from-away");
+        assert_eq!(place.titles(&place.phone), ["after", "from-away"]);
+    });
+}
+
+#[test]
 fn a_removed_device_is_out_and_everyone_else_stays_in() {
     everywhere(|place| {
         place.item(&place.phone, "before");

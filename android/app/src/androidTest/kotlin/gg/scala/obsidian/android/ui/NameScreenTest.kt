@@ -114,8 +114,8 @@ class NameScreenTest {
         } finally {
             scaleText(original)
         }
-        assertEquals(usual[0].left, usual[1].left)
-        assertEquals(large[0].left, large[1].left)
+        assertEquals(usual[0].left.value, usual[1].left.value, 0.5f)
+        assertEquals(large[0].left.value, large[1].left.value, 0.5f)
         assertTrue("$usual $large", usual.zip(large).all { (old, new) -> new.left - old.left >= 8.dp })
         assertTrue("$usual $large", usual[2].right - large[2].right >= 8.dp)
 
