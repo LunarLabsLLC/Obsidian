@@ -240,7 +240,10 @@ fn changes(before: &Item, after: &Item) -> Vec<FieldChange> {
             None => change(after, field, "added"),
         })
         .collect();
-    found.extend(gone.into_iter().map(|field| change(before, field, "removed")));
+    found.extend(
+        gone.into_iter()
+            .map(|field| change(before, field, "removed")),
+    );
     found
 }
 
