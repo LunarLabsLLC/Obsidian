@@ -1,6 +1,6 @@
 use super::*;
 use crate::commit::Leaf;
-use crate::merge::Sent;
+use crate::merge::{Fields, Sent, content_matches};
 use crate::{
     MAX_REGISTRY_ENTRIES, MAX_SIGN_UP_BYTES, Receipt, ReceiptVault, SIGN_UP_RESERVED_ENTRIES,
     counter_drift,
@@ -1690,6 +1690,9 @@ impl VaultStore {
             kept.sent_until = None;
             for (id, item) in &mut kept.items {
                 if let Some(record) = confirmed.records.get(id) {
+                    if let Some(sent) = item.sent.landed(record.version) {
+                        item.base = Some(sent.clone());
+                    }
                     item.sent.forget_until(record.version);
                 }
             }
@@ -1805,7 +1808,7 @@ impl VaultStore {
                     (prefix, commits),
                     &landed_versions,
                     (base, commits[..landed].last().unwrap_or(&pinned.head)),
-                    (&next.registry, authenticated),
+                    (next, authenticated),
                 )?;
             }
         }
@@ -1852,14 +1855,76 @@ fn confirmed_item(
 }
 
 impl VaultStore {
-    pub(super) fn moved_from(&self, synced: &SyncState, item: ItemId) -> Option<LiveRecord> {
-        self.outbox.iter().find_map(|(vault, outbox)| {
+    pub(super) fn moved_from(
+        &self,
+        synced: &SyncState,
+        next: &SyncState,
+        item: ItemId,
+        remote: &Fields,
+    ) -> Option<LiveRecord> {
+        let place = |vault: &VaultId| {
+            let held = next.vaults.get(vault).is_some_and(|vault| {
+                let record = vault.records.get(&item);
+                record.is_none_or(|record| record.state != SyncRecordState::Deleted)
+            });
+            let mut commits = next.received.get(vault).into_iter().flatten();
+            let changed = |commit: &&Commit| {
+                let mut changes = commit.header().changes.iter();
+                changes.any(|change| change.item == item)
+            };
+            let last = commits.rfind(changed);
+            let emptied_here = last.is_some_and(|last| last.header().device == self.device);
+            (!held && emptied_here, held)
+        };
+        let moved = self.outbox.iter().filter_map(|(vault, outbox)| {
             let moved = outbox.items.get(&item)?;
-            let origin = moved.base.as_ref()?;
-            let confirmed = synced.confirmed(*vault)?.records.get(&item)?;
-            let known = moved.local == Presence::Deleted && origin.version == confirmed.version;
-            known.then(|| origin.clone())
-        })
+            (moved.local == Presence::Deleted).then(|| (place(vault), vault, moved))
+        });
+        let moved: Vec<_> = moved.collect();
+        let source = moved.iter().map(|(place, ..)| *place).min()?;
+        let mut stored = Vec::new();
+        let mut possible = Vec::new();
+        for (_, vault, moved) in moved.into_iter().filter(|(place, ..)| *place == source) {
+            let commits = next.received.get(vault).into_iter().flatten();
+            let landed = commits
+                .filter(|commit| commit.header().device == self.device)
+                .flat_map(|commit| &commit.header().changes)
+                .filter(|change| change.item == item)
+                .map(|change| change.version)
+                .last();
+            let confirmed = || Some(synced.confirmed(*vault)?.records.get(&item)?.version);
+            let known = moved.base.as_ref();
+            match landed.or_else(confirmed) {
+                Some(version) => {
+                    let known = known.filter(|known| known.version <= version);
+                    stored.extend(moved.sent.landed(version).or(known));
+                }
+                None => possible.extend(known),
+            }
+            if !next.vaults.contains_key(vault) {
+                possible.extend(moved.sent.copies());
+            }
+        }
+        let arrived = |origin: &&LiveRecord| origin.clock.order;
+        let same = |origin: &LiveRecord| content_matches(&origin.fields, remote);
+        let alike = |origin: &LiveRecord| same(origin).into_iter().filter(|same| *same).count();
+        let ancestor = |origin: &LiveRecord| {
+            let (known, history) = (&origin.fields, &remote.history);
+            let mut items = history.iter().map(|older| older.bytes());
+            let last = known.history.last();
+            let kept = last.is_none_or(|older| history.contains(older))
+                && (known.item == remote.item || items.any(|item| *item == known.item));
+            kept.then_some(known.history.len())
+        };
+        let exact = possible.iter().filter(|origin| same(origin) == [true; 4]);
+        let origins = stored.iter().chain(exact).copied();
+        origins
+            .max_by_key(|origin| {
+                let trash = origin.fields.trashed == remote.trashed;
+                (ancestor(origin), alike(origin), trash, arrived(origin))
+            })
+            .or_else(|| possible.iter().copied().min_by_key(arrived))
+            .cloned()
     }
 
     fn rebase_sync_vault(
@@ -1869,7 +1934,7 @@ impl VaultStore {
         history: (&[Commit], &[Commit]),
         landed: &BTreeMap<ItemId, u64>,
         (synced, confirmed): (&SyncState, &Commit),
-        (registry, authenticated): (&Registry, u64),
+        (next, authenticated): (&SyncState, u64),
     ) -> Result<RebasedVault, VaultError> {
         let (base, local, remote) = snapshots;
         let (previous, target) = opened;
@@ -1920,7 +1985,15 @@ impl VaultStore {
                     continue;
                 }
                 match before.map(|record| record.row(id)).transpose()?.flatten() {
-                    None => edited.base = self.moved_from(synced, *item),
+                    None => {
+                        let clock = FieldClock::at(target.head.header().hlc);
+                        let row = target.entries.get(item);
+                        let remote =
+                            row.map(|row| live_from_record(&row.value, row.version, clock));
+                        edited.base = remote.transpose()?.and_then(|remote| {
+                            self.moved_from(synced, next, *item, &remote.fields)
+                        });
+                    }
                     Some(row) if kept != Some(row.version) && same_epoch => {
                         edited.base = confirmed_item(base, &row, &previous.key, history.0)?;
                     }
@@ -2050,7 +2123,7 @@ impl VaultStore {
                 base: &base_meta,
                 local: &local_meta,
                 remote: &remote_meta,
-                labels: &labels_to_drop(registry, &fields, LabelUse::Active),
+                labels: &labels_to_drop(&next.registry, &fields, LabelUse::Active),
             },
             Some(authenticated),
         );
