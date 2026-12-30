@@ -2,6 +2,7 @@ package gg.scala.obsidian.android
 
 import gg.scala.obsidian.android.backup.BackupState
 import gg.scala.obsidian.android.backup.RestoreState
+import gg.scala.obsidian.android.devices.DevicesState
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
@@ -29,6 +30,7 @@ enum class Field {
     REPEAT,
     RECOVERY_KEY,
     TITLE,
+    LAST_FOUR,
 }
 
 enum class Route {
@@ -46,6 +48,7 @@ enum class Route {
     BACKUP,
     RESTORE,
     NAME,
+    DEVICES,
 }
 
 /**
@@ -100,6 +103,8 @@ data class LoginDraft(
 
 private const val SAVED_PASSWORD_DOT = '\u2219'
 internal val SAVED_PASSWORD = "$SAVED_PASSWORD_DOT".repeat(12)
+internal const val RECOVERY_KEY_MISMATCH =
+    "That does not match your Recovery Key. Check the last group in the copy you saved."
 internal const val REVEAL_MILLIS = 15_000L
 internal const val CLIPBOARD_NOTE =
     "Obsidian clears it in ${SensitiveClipboard.CLEAR_AFTER_SECONDS} seconds while it runs."
@@ -162,6 +167,8 @@ data class VaultUiState(
     val restoreOffered: Boolean? = null,
     val restore: RestoreState? = null,
     val resuming: Boolean = false,
+    val devicesOffered: Boolean = false,
+    val devices: DevicesState? = null,
     val editableVaultId: String? = null,
     val syncLinked: Boolean = false,
     val syncing: Boolean = false,

@@ -8,6 +8,7 @@ import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachCoverageView
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.BreachRunView
+import gg.scala.obsidian.ffi.DeviceView
 import gg.scala.obsidian.ffi.EmergencyRequestView
 import gg.scala.obsidian.ffi.FlaggedItemView
 import gg.scala.obsidian.ffi.ItemFieldView
@@ -23,6 +24,7 @@ import gg.scala.obsidian.ffi.RestoreSummary
 import gg.scala.obsidian.ffi.SecurityCheck
 import gg.scala.obsidian.ffi.SecurityReportView
 import gg.scala.obsidian.ffi.SecurityReportWithBreachView
+import gg.scala.obsidian.ffi.SignInReplaced
 import gg.scala.obsidian.ffi.SyncNowOutcome
 import gg.scala.obsidian.ffi.SyncServerInfo
 import gg.scala.obsidian.ffi.SyncSignupMode
@@ -125,6 +127,7 @@ class FakeVault(
     override fun pendingRecoveryKey(): String = pending
 
     override fun confirmRecoveryKey() {
+        check(!syncRegistered) { "A linked vault confirms its key with the master password" }
         pending = ""
     }
 
@@ -133,6 +136,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
+        deviceKnown = !deviceMissing
         locked = false
     }
 
@@ -148,6 +152,7 @@ class FakeVault(
         if (syncing) throw ObsidianException.Busy()
         failUnlockWith?.let { throw it }
         interrupted()
+        deviceKnown = !syncRegistered
         locked = false
     }
 
@@ -348,8 +353,86 @@ class FakeVault(
         return id
     }
 
+    var namedAs: Pair<String, Int>? = null
+    var registry = emptyList<DeviceView>()
+    var unfinished: String? = null
+    var keyChangeUnfinished = false
+    var deviceMissing = false
+    private var deviceKnown = true
+    var replacedSignIn: SignInReplaced? = null
+    var newKey = RECOVERY_KEY
+    var failKeyChangeWith: ObsidianException? = null
+    var failCheckWith: ObsidianException? = null
+    val removals = mutableListOf<Pair<String, String>>()
+    val keyChecks = mutableListOf<String>()
+
+    override fun useDeviceName(name: String, utcOffsetSeconds: Int) {
+        namedAs = name to utcOffsetSeconds
+    }
+
+    override fun devices(): List<DeviceView> = unlockedRead { registry }
+
+    override fun unfinishedDeviceRemoval(): String? = unlockedRead { unfinished }
+
+    override fun recoveryKeyChangeUnfinished(): Boolean = unlockedRead { keyChangeUnfinished }
+
+    override fun signInReplaced(): SignInReplaced? = unlockedRead { replacedSignIn }
+
+    override fun dismissSignInReplaced() = unlockedRead { replacedSignIn = null }
+
+    private fun <T> unlockedRead(read: () -> T): T {
+        if (locked) throw ObsidianException.Locked()
+        if (syncing) throw ObsidianException.Busy()
+        return read()
+    }
+
+    override fun removeDevice(deviceId: String, password: ByteArray): String {
+        removals += deviceId to String(password)
+        return changeKeys(password, deviceId) {
+            val entries = registry.size.toULong()
+            registry = registry.map { if (it.deviceId == deviceId) it.copy(removedAtEntry = entries) else it }
+        }
+    }
+
+    override fun replaceRecoveryKey(password: ByteArray): String = changeKeys(password, null) {}
+
+    private fun changeKeys(password: ByteArray, removed: String?, change: () -> Unit): String {
+        handed += password
+        interrupted()
+        val refused = failKeyChangeWith ?: ObsidianException.Locked().takeIf { locked }
+        if (refused is ObsidianException.SyncTransport || refused is ObsidianException.Locked) {
+            unfinished = removed
+            keyChangeUnfinished = true
+        }
+        if (refused != null) throw refused
+        change()
+        unfinished = null
+        keyChangeUnfinished = false
+        pending = newKey
+        return pending
+    }
+
+    override fun checkedNewRecoveryKey(): String {
+        keyChecks += pending
+        if (keyChangeUnfinished) throw ObsidianException.SyncHttp(403.toUShort())
+        failCheckWith?.let { throw it }
+        if (locked) throw ObsidianException.Locked()
+        return pending.ifEmpty { throw ObsidianException.NoPendingRecoveryKey() }
+    }
+
+    override fun confirmNewRecoveryKey(password: ByteArray) {
+        handed += password
+        check(keyChecks.lastOrNull() == pending) { "Confirmed without checking the key first" }
+        failKeyChangeWith?.let { throw it }
+        interrupted()
+        if (locked) throw ObsidianException.Locked()
+        pending = ""
+    }
+
     override fun syncStatus(): SyncStatus {
         syncStatusReads++
+        if (pending.isNotEmpty() && !syncRegistered) throw ObsidianException.NotAllowed()
+        if (!deviceKnown) throw ObsidianException.NotEnrolled()
         return SyncStatus(
             accountId = syncAccountId,
             serverUrl = syncServerUrl,
@@ -383,10 +466,13 @@ class FakeVault(
 
     override fun serverInfo(serverUrl: String): SyncServerInfo = serverInfoResponse
 
-    override fun accountId(): String? = if (created) "00000000000000000000000000000000" else null
+    var hasSecretKey = false
+
+    override fun accountId(): String? = if (created && hasSecretKey) "00000000000000000000000000000000" else null
 
     override fun createAccount(password: ByteArray): AccountCreated {
         handed += password
+        hasSecretKey = true
         created = true
         locked = false
         return AccountCreated(

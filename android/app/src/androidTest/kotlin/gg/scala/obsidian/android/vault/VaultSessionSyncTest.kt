@@ -67,6 +67,23 @@ class VaultSessionSyncTest {
     }
 
     @Test
+    fun theOnlyDeviceTakesTheSystemNameAndCannotBeRemovedWithoutAServer() {
+        val password = "correct horse battery staple 42"
+        session.useDeviceName("Sample phone", 0)
+        session.create(password.toByteArray())
+        session.confirmRecoveryKey()
+        val device = session.devices().single()
+        assertTrue(device.thisDevice)
+        assertNull(device.removedAtEntry)
+        assertNull(session.unfinishedDeviceRemoval())
+        assertThrows(ObsidianException::class.java) { session.removeDevice(device.deviceId, password.toByteArray()) }
+        assertEquals(device.deviceId, session.devices().single().deviceId)
+        assertEquals("", session.pendingRecoveryKey())
+        session.lock()
+        assertThrows(ObsidianException.Locked::class.java) { session.devices() }
+    }
+
+    @Test
     fun newVaultSyncStatusIsUnlinked() {
         session.create("correct horse battery staple 42".toByteArray())
         session.confirmRecoveryKey()

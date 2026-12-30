@@ -14,6 +14,9 @@ import gg.scala.obsidian.android.backup.RestoreState
 import gg.scala.obsidian.android.backup.RestoreStep
 import gg.scala.obsidian.android.backup.counts
 import gg.scala.obsidian.android.backup.review
+import gg.scala.obsidian.android.devices.DevicesState
+import gg.scala.obsidian.android.devices.DevicesStep
+import gg.scala.obsidian.android.devices.kitText
 import gg.scala.obsidian.android.vault.RECOVERY_KEY_LENGTH
 import gg.scala.obsidian.android.vault.UnacceptedProtection
 import gg.scala.obsidian.android.vault.Vault
@@ -22,6 +25,7 @@ import gg.scala.obsidian.ffi.BreachConsentState
 import gg.scala.obsidian.ffi.BreachOutcome
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.DeviceKeyException
+import gg.scala.obsidian.ffi.DeviceView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.ItemView
 import gg.scala.obsidian.ffi.LoginInput
@@ -89,6 +93,7 @@ class VaultViewModel(
     private var restoreHeldUntil: Long? = null
     private var restoreExpiry: Job? = null
     private val restoreLane = worker.limitedParallelism(1)
+    private var heldKit: BackupDocument? = null
     private var findingsJob: Job? = null
     private val findingsLane = worker.limitedParallelism(1)
     val ui: StateFlow<VaultUiState> = state.asStateFlow()
@@ -96,6 +101,10 @@ class VaultViewModel(
     fun start() = work {
         val closed = closed()
         update { closed.copy(resuming = restore != null) }
+    }
+
+    fun useDeviceName(name: String, utcOffsetSeconds: Int) {
+        refusal { session.useDeviceName(name, utcOffsetSeconds) }
     }
 
     fun password(value: String) {
@@ -384,6 +393,11 @@ class VaultViewModel(
             } catch (_: ObsidianException) {
                 null
             }
+            val devices = try {
+                managesDevices()
+            } catch (_: ObsidianException) {
+                false
+            }
             update {
                 if (it.route != Route.SETTINGS) return@update it
                 it.copy(
@@ -391,6 +405,7 @@ class VaultViewModel(
                     biometricStrong = strong,
                     protection = protection,
                     restoreOffered = offered,
+                    devicesOffered = devices,
                 )
             }
         }
@@ -451,6 +466,7 @@ class VaultViewModel(
         val failure = result.exceptionOrNull() ?: after.exceptionOrNull()
         refreshVaultCatalog(request)
         refreshCurrentItems()
+        refusal { showDevices() }
         updateSyncLink(request, if (after.isSuccess) actual else link) {
             when {
                 serverUrl != null && failure is ObsidianException -> it.copy(
@@ -664,6 +680,16 @@ class VaultViewModel(
 
     fun showBackupKit() = work {
         val pending = session.pendingRecoveryKey()
+        val devices = unfinishedDevices()
+        if (devices != null) {
+            val shown = synchronized(gate) {
+                if (backup?.step != BackupStep.KEY_PENDING) return@work
+                show(BackupState())
+                update { it.copy(route = Route.DEVICES, devices = devices, backup = null) }
+            }
+            if (shown && devices.unfinished == null) withItemWrites { showKeptKit() }
+            return@work
+        }
         synchronized(gate) {
             if (backup?.step != BackupStep.KEY_PENDING) return@synchronized
             show(BackupState())
@@ -742,7 +768,8 @@ class VaultViewModel(
     private fun backupReadiness(): BackupStep = try {
         when {
             !session.hasRecoveryKey() -> BackupStep.NO_KEY
-            session.pendingRecoveryKey().isNotEmpty() -> BackupStep.KEY_PENDING
+            session.pendingRecoveryKey().isNotEmpty() ->
+                if (openedAsNoDevice()) BackupStep.KEY_UNCHECKED else BackupStep.KEY_PENDING
             else -> BackupStep.READY
         }
     } catch (_: ObsidianException) {
@@ -764,6 +791,261 @@ class VaultViewModel(
         backupRequest++
         sealedBackup = null
         backup = null
+    }
+
+    fun openDevices() {
+        synchronized(gate) {
+            val current = state.value
+            if (current.route != Route.SETTINGS || !current.devicesOffered || current.busy) return
+            state.update { it.copy(route = Route.DEVICES, devices = DevicesState(), notice = null) }
+        }
+        work {
+            readAfterBusy({ it.route == Route.DEVICES }) { showDevices() }
+            if (!isCurrent { it.devices?.signInReplaced != null }) return@work
+            withItemWrites {
+                val refused = refusal { session.checkedNewRecoveryKey() }
+                if (refused !is ObsidianException.RecoveryKeyReplacedElsewhere) return@withItemWrites
+                update { it.copy(devices = it.devices?.copy(keyReplaced = true)) }
+            }
+        }
+    }
+
+    fun leaveDevices() {
+        synchronized(gate) {
+            val current = state.value
+            val shown = current.devices ?: return
+            if (current.busy && shown.step != DevicesStep.LIST) return
+            val back = shown.back()
+            state.update {
+                it.withoutPassword().copy(route = if (back == null) Route.SETTINGS else it.route, devices = back)
+            }
+            if (back != null) return
+        }
+        loadSettings()
+    }
+
+    fun askToRemoveDevice(device: DeviceView) = editDevices(DevicesStep.LIST) {
+        if (device.thisDevice) it else it.copy(step = DevicesStep.REMOVE, target = device)
+    }
+
+    fun removeDevice() {
+        val target = devicesAt(DevicesStep.REMOVE)?.target ?: return
+        withTypedPassword { password -> advance { keyChange { session.removeDevice(target.deviceId, password) } } }
+    }
+
+    fun replaceRecoveryKey() {
+        if (devicesAt(DevicesStep.KEY_REPLACED) == null) return
+        withTypedPassword { password -> advance { keyChange { session.replaceRecoveryKey(password) } } }
+    }
+
+    fun endDevicesWarning() {
+        if (devicesAt(DevicesStep.LIST)?.signInReplaced == null) return
+        work {
+            withItemWrites {
+                advance {
+                    session.dismissSignInReplaced()
+                    val replaced = isCurrent { it.devices?.keyReplaced == true }
+                    (if (replaced) DevicesStep.KEY_REPLACED else DevicesStep.LIST) to ""
+                }
+            }
+        }
+    }
+
+    fun showNewKit() {
+        if (state.value.busy || state.value.devices == null) return
+        val cutOff = devicesAt(DevicesStep.LIST)?.run { devices.find { it.deviceId == unfinished } }
+        if (cutOff != null) askToRemoveDevice(cutOff) else work { withItemWrites { showKeptKit() } }
+    }
+
+    private fun Work.showKeptKit() = advance {
+        if (keyReplacementUnfinished()) DevicesStep.KEY_REPLACED to "" else keyChange(session::checkedNewRecoveryKey)
+    }
+
+    fun chooseKitLocation(launch: () -> Unit) {
+        if (devicesAt(DevicesStep.KIT) == null) return
+        try {
+            launch()
+        } catch (_: ActivityNotFoundException) {
+            state.update { it.copy(error = BackupFailure.NOT_WRITTEN.message, errorField = null) }
+        }
+    }
+
+    fun kitLocationChosen(document: BackupDocument?) {
+        if (document == null) return
+        synchronized(gate) {
+            heldKit = document
+            if (devicesAt(DevicesStep.KIT) == null) return
+        }
+        work { saveHeldKit() }
+    }
+
+    fun checkKit() = editDevices(DevicesStep.KIT) { it.copy(step = DevicesStep.CHECK_KIT, lastFour = "") }
+
+    fun lastFour(typed: String) {
+        val normalized = recoveryKeyCharacters(typed)
+        if (normalized.length > LAST_FOUR) return
+        state.update {
+            it.copy(devices = it.devices?.copy(lastFour = normalized), error = null, errorField = null)
+        }
+    }
+
+    fun confirmKit() {
+        val shown = devicesAt(DevicesStep.CHECK_KIT) ?: return
+        if (shown.lastFour.length != LAST_FOUR || state.value.password.isEmpty()) return
+        if (shown.lastFour != recoveryKeyCharacters(shown.recoveryKey).takeLast(LAST_FOUR)) {
+            state.update { it.copy(error = RECOVERY_KEY_MISMATCH, errorField = Field.LAST_FOUR) }
+            return
+        }
+        withTypedPassword { password ->
+            advance {
+                val checked = keyChange(session::checkedNewRecoveryKey)
+                if (checked.second != shown.recoveryKey) return@advance checked
+                session.confirmNewRecoveryKey(password)
+                DevicesStep.LIST to ""
+            }
+        }
+    }
+
+    private suspend fun Work.saveHeldKit() = withItemWrites {
+        val document = synchronized(gate) { heldKit } ?: return@withItemWrites
+        advance { keyChange(session::checkedNewRecoveryKey) }
+        val kit = synchronized(gate) {
+            if (!isCurrent()) return@withItemWrites
+            heldKit = null
+            state.value.devices?.takeIf { it.step == DevicesStep.KIT }
+        }
+        if (kit == null) {
+            document.discardIfEmpty()
+            return@withItemWrites
+        }
+        val written = kit.kitText(kit.recoveryKey).toByteArray().consumed { refusal { document.write(it) } == null }
+        update {
+            when {
+                it.devices?.step != DevicesStep.KIT -> it
+                written -> it.copy(devices = it.devices.copy(step = DevicesStep.CHECK_KIT))
+                else -> it.copy(error = BackupFailure.NOT_WRITTEN.message, errorField = null)
+            }
+        }
+    }
+
+    private fun dropHeldKit() = synchronized(gate) { heldKit.also { heldKit = null } }?.discardIfEmpty()
+
+    private fun devicesAt(step: DevicesStep): DevicesState? =
+        state.value.run { devices?.takeIf { !busy && it.step == step } }
+
+    private fun editDevices(at: DevicesStep, change: (DevicesState) -> DevicesState) = synchronized(gate) {
+        val shown = devicesAt(at) ?: return@synchronized
+        state.update { it.withoutPassword().copy(devices = change(shown)) }
+    }
+
+    private fun withTypedPassword(step: Work.(ByteArray) -> Unit) {
+        val typed = state.value.password
+        if (typed.isEmpty()) return
+        work { withItemWrites { typed.toByteArray().consumed { step(it) } } }
+    }
+
+    private fun keyChange(change: () -> String): Pair<DevicesStep, String> = try {
+        changedKey(change)
+    } catch (_: ObsidianException.NotFound) {
+        changedKey(session::checkedNewRecoveryKey)
+    } catch (_: ObsidianException.DeviceAlreadyRemoved) {
+        changedKey(session::checkedNewRecoveryKey)
+    }
+
+    private fun changedKey(change: () -> String): Pair<DevicesStep, String> = try {
+        DevicesStep.KIT to change()
+    } catch (_: ObsidianException.RecoveryKeyReplacedElsewhere) {
+        DevicesStep.KEY_REPLACED to ""
+    } catch (refused: ObsidianException.PasswordChangedElsewhere) {
+        if (state.value.devices?.target == null) throw refused
+        DevicesStep.REMOVED_WITH_OLD_PASSWORD to ""
+    } catch (refused: ObsidianException.PasswordOutdated) {
+        val target = state.value.devices?.target ?: throw refused
+        val active = session.devices().any { it.deviceId == target.deviceId && it.removedAtEntry == null }
+        (if (active) DevicesStep.NOT_REMOVED else DevicesStep.REMOVED_WITH_OLD_PASSWORD) to ""
+    } catch (_: ObsidianException.NoPendingRecoveryKey) {
+        DevicesStep.ALREADY_REMOVED to ""
+    }
+
+    private fun Work.advance(change: () -> Pair<DevicesStep, String>) {
+        val (step, recoveryKey) = try {
+            change()
+        } catch (refused: ObsidianException) {
+            showDevices()
+            update {
+                it.copy(
+                    error = devicesMessage(refused),
+                    errorField = Field.PASSWORD.takeIf { refused is ObsidianException.WrongCredential },
+                )
+            }
+            if ((refused as? ObsidianException.DeviceKey)?.reason is DeviceKeyException.Invalidated) throw refused
+            return
+        }
+        val fresh = readDevices()
+        update {
+            val shown = it.devices ?: return@update it
+            val target = shown.target.takeIf { step != DevicesStep.LIST }
+            val next = if (step == DevicesStep.ALREADY_REMOVED && target == null) DevicesStep.LIST else step
+            it.withoutPassword().copy(
+                devices = shown.refreshed(fresh).copy(
+                    step = next,
+                    target = target,
+                    recoveryKey = recoveryKey,
+                    lastFour = "",
+                    keyReplaced = next == DevicesStep.KEY_REPLACED || (shown.keyReplaced && next == DevicesStep.LIST),
+                ),
+            )
+        }
+    }
+
+    private fun Work.showDevices() {
+        if (!isCurrent { it.route == Route.DEVICES }) return
+        val fresh = readDevices()
+        update { it.copy(devices = it.devices?.refreshed(fresh)) }
+    }
+
+    private fun readDevices(): DevicesState {
+        val status = session.syncStatus()
+        return DevicesState(
+            devices = session.devices(),
+            server = status.serverUrl.orEmpty(),
+            accountId = status.accountId,
+            unfinished = session.unfinishedDeviceRemoval(),
+            kitPending = keyUnsaved(),
+            signInReplaced = session.signInReplaced(),
+        )
+    }
+
+    private fun managesDevices(): Boolean = try {
+        session.accountId() == null && session.syncStatus().registeredLink() != null
+    } catch (_: ObsidianException.NotAllowed) {
+        false
+    } catch (_: ObsidianException.NotEnrolled) {
+        false
+    }
+
+    private fun openedAsNoDevice(): Boolean = refusal { session.syncStatus() } is ObsidianException.NotEnrolled
+
+    private fun keyReplacementUnfinished(): Boolean =
+        session.unfinishedDeviceRemoval() == null && session.recoveryKeyChangeUnfinished()
+
+    private fun keyUnsaved(): Boolean = session.pendingRecoveryKey().isNotEmpty() || keyReplacementUnfinished()
+
+    private fun unfinishedDevices(): DevicesState? =
+        if ((session.unfinishedDeviceRemoval() != null || keyUnsaved()) && managesDevices()) readDevices() else null
+
+    private fun VaultUiState.withoutPassword(): VaultUiState =
+        copy(password = "", revealPassword = false, error = null, errorField = null)
+
+    private fun devicesMessage(refused: ObsidianException): String = when (refused) {
+        is ObsidianException.WrongCredential -> "That master password did not match. Try again."
+        is ObsidianException.DeviceKey -> when (val reason = refused.reason) {
+            is DeviceKeyException.Cancelled -> KeyPrompt.CONFIRM_SUBTITLE
+            else -> deviceKeyMessage(reason)
+        }
+        is ObsidianException.PasswordChangedElsewhere, is ObsidianException.PasswordOutdated -> message(refused)
+        is ObsidianException.SyncHttp if refused.status == FORBIDDEN -> syncMessage(refused)
+        else -> "Obsidian could not finish this. Check your connection and try again."
     }
 
     fun openRestore() {
@@ -1616,25 +1898,27 @@ class VaultViewModel(
     private fun edited(before: LoginDraft?, after: LoginDraft?): Boolean =
         after != null && before?.copy(revealPassword = after.revealPassword) != after
 
-    private fun Work.opened() {
+    private suspend fun Work.opened() {
         val pending = session.pendingRecoveryKey()
-        if (pending.isNotEmpty()) {
+        if (pending.isNotEmpty() && !managesDevices() && !openedAsNoDevice()) {
             update { it.copy(password = "", route = Route.RECOVERY_KEY, recoveryKey = pending) }
             return
         }
         showItems()
     }
 
-    private fun Work.showItems(notice: String? = null) {
+    private suspend fun Work.showItems(notice: String? = null) {
         val nativeGeneration = session.unlockGeneration()
         val vaults = session.vaults()
         val accountName = session.accountName()
         val items = session.items(null)
+        val devices = unfinishedDevices()
         val shown = update {
             nativeUnlockGeneration = nativeGeneration
             forgetRecoveryKey()
             it.copy(
-                route = home(),
+                route = if (devices == null) home() else Route.DEVICES,
+                devices = devices,
                 backup = backup,
                 restore = restore,
                 recoveryKey = "",
@@ -1651,6 +1935,7 @@ class VaultViewModel(
         }
         if (shown) {
             refreshFindings()
+            if (devices != null) saveHeldKit() else dropHeldKit()
             requestSync(perform = session::syncNow)
         }
     }
@@ -1705,6 +1990,7 @@ class VaultViewModel(
             forgetRecoveryKey()
             dropBackup()
             dropRestore()
+            dropHeldKit()
             syncLink = null
             state.value = VaultUiState()
         }
@@ -1893,7 +2179,7 @@ class VaultViewModel(
             if (era != generation || holder != era) return null
             val current = state.value
             when (current.route) {
-                Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK -> Unit
+                Route.LIST, Route.EDIT, Route.SETTINGS, Route.DEVICE_UNLOCK, Route.DEVICES -> Unit
                 else -> return null
             }
             if (current.syncing && serverUrl == null) return null
@@ -2009,6 +2295,8 @@ class VaultViewModel(
         val OUTLIVES_LOCK = setOf(BackupStep.CHOOSING, BackupStep.WRITING)
         val LOCKED_AFTER_RESTART = setOf(Route.LOADING, Route.UNLOCK)
         val CHOOSES_FILE = setOf(RestoreStep.FILE, RestoreStep.KEY)
+        const val LAST_FOUR = 4
+        const val FORBIDDEN: UShort = 403u
         const val HOLD_RESTORE_MILLIS = 300_000L
         const val MISTYPED_RECOVERY_KEY = "This Recovery Key has a mistyped character. Compare each " +
             "group with the copy you saved."

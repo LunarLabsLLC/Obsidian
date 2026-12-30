@@ -13,6 +13,9 @@ use obsidian_ffi::{
 use p256::elliptic_curve::Generate;
 use p256::elliptic_curve::sec1::ToSec1Point;
 
+#[path = "store/android_relay.rs"]
+mod android_relay;
+
 struct TestKey {
     key: SubKey,
     level: Result<ProtectionLevel, DeviceKeyError>,
@@ -5302,6 +5305,133 @@ fn a_failed_turn_off_never_decides_a_later_change() {
         store.lock();
         store.unlock(device(&key)).unwrap();
     }
+}
+
+#[test]
+fn a_cut_off_recovery_key_replacement_is_finished_by_asking_again() {
+    for fault in [Fault::Before, Fault::After] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let (store, old_key) = linked_store(&directory, &relay, master_protection());
+        let replace = || {
+            store
+                .replace_synced_recovery_key(
+                    password_credential(),
+                    None,
+                    Some(master_password()),
+                    relay.transport(),
+                    None,
+                )
+                .map(|key| key.grouped())
+        };
+        assert!(!store.recovery_key_change_unfinished().unwrap());
+        relay.fail(fault, "/v1/epochs");
+        assert_eq!(replace().err(), Some(ObsidianError::SyncTransport));
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        assert!(store.recovery_key_change_unfinished().unwrap());
+        assert_eq!(store.unfinished_device_removal().unwrap(), None);
+        assert!(store.pending_new_recovery_key().unwrap().is_none());
+        assert!(store.checked_new_recovery_key(relay.transport()).is_err());
+
+        let new_key = replace().unwrap();
+        assert_eq!(relay.registry().epoch(), 1);
+        assert!(!store.recovery_key_change_unfinished().unwrap());
+        let checked = store.checked_new_recovery_key(relay.transport()).unwrap();
+        assert_eq!(checked.grouped(), new_key);
+        store.confirm_new_recovery_key(master_password()).unwrap();
+        store.lock();
+        assert!(store.unlock(recovery_credential(&old_key)).is_err());
+        store.unlock(recovery_credential(&new_key)).unwrap();
+    }
+}
+
+#[test]
+fn a_lost_device_key_is_dropped_over_sync_before_a_device_is_removed() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (_, device, id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "laptop.sqlite",
+    );
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store.lock();
+    key.refuse_with(Some(DeviceKeyError::Invalidated));
+    store.unlock(password_credential()).unwrap();
+    assert_eq!(
+        revoke_over(&store, &id, Some(relay.transport())).err(),
+        Some(ObsidianError::CredentialTooWeak)
+    );
+    assert_eq!(
+        store.remove_device(password_credential(), None).err(),
+        Some(ObsidianError::SyncRequired)
+    );
+    store
+        .remove_device(password_credential(), Some(relay.transport()))
+        .unwrap();
+    revoke_over(&store, &id, Some(relay.transport())).unwrap();
+    assert!(!relay.registry().is_active(device));
+}
+
+fn losing_a_download(relay: &Arc<Relay>) -> Arc<dyn obsidian_ffi::SyncTransport> {
+    let relay = relay.transport();
+    let posted = Mutex::new(Some(false));
+    Arc::new(SyncCallback(move |request: obsidian_ffi::SyncRequest| {
+        let mut state = posted.lock().unwrap();
+        if *state == Some(true) {
+            *state = None;
+            return Err(obsidian_ffi::SyncTransportError::Failed);
+        }
+        if state.is_some()
+            && matches!(request.method, obsidian_ffi::SyncMethod::Post)
+            && request.url.ends_with("/v1/registry")
+        {
+            *state = Some(true);
+        }
+        drop(state);
+        relay.send(request)
+    }))
+}
+
+#[test]
+fn device_unlock_changes_even_when_the_download_after_it_fails() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    assert_eq!(
+        store
+            .enrol_device(
+                wrapping(&key),
+                Some(password_credential()),
+                Some(losing_a_download(&relay)),
+            )
+            .err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(store.unlock_methods().unwrap().device_key);
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+    store.sync_now(relay.transport()).unwrap();
+    assert_eq!(
+        store
+            .remove_device(password_credential(), Some(losing_a_download(&relay)))
+            .err(),
+        Some(ObsidianError::SyncTransport)
+    );
+    assert!(!store.unlock_methods().unwrap().device_key);
+    store.sync_now(relay.transport()).unwrap();
 }
 
 #[test]

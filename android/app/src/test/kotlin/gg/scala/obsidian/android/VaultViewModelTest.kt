@@ -916,6 +916,27 @@ class VaultViewModelTest {
     }
 
     @Test
+    fun aShownCodeThatSharesItsNameTurnsOverAndStaysThroughASync() = runTest(dispatcher) {
+        val vault = linkedVault()
+        vault.extraFields = listOf("a", "b").map { ItemFieldView("totp", "totp", true, null, 1u, it) }
+        val model = unlocked(vault)
+        val item = addLogin(model, "first")
+        model.reveal("b")
+        runCurrent()
+        vault.revealedAs = "next"
+        advanceTimeBy(1_001)
+        assertEquals("next-code-b", model.ui.value.revealedValue)
+
+        syncing(model, vault) {
+            vault.revealedAs = "synced"
+            vault.receiveChange(item) { it.copy(title = "Renamed") }
+        }
+        assertEquals("Renamed", model.ui.value.detail!!.summary.title)
+        assertEquals("b", model.ui.value.revealedField)
+        assertEquals("synced-code-b", model.ui.value.revealedValue)
+    }
+
+    @Test
     fun aCodeTurnsOverOnItsPeriod() {
         assertEquals(30_000L, codeMillisLeft(30u, 60_000L))
         assertEquals(1L, codeMillisLeft(30u, 89_999L))
