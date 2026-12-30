@@ -390,11 +390,7 @@ impl VaultStore {
         {
             return Err(VaultError::Stale);
         }
-        for slot in [
-            PENDING_IDENTITY_SLOT,
-            PENDING_VAULT_SLOT,
-            PENDING_ROTATION_SLOT,
-        ] {
+        for slot in [PENDING_IDENTITY_SLOT, PENDING_ROTATION_SLOT] {
             if db::slot(&self.connection, slot)?.is_some() {
                 return Err(VaultError::RotationRequired);
             }
@@ -876,6 +872,7 @@ impl VaultStore {
         self.carry_emergency_keys(connection, &next)?;
         db::delete_slot(connection, ROTATION_BLOBS_SLOT)?;
         db::delete_slot(connection, PENDING_ROTATION_SLOT)?;
+        db::delete_slot(connection, PENDING_VAULT_SLOT)?;
         db::delete_slot(connection, CARRIED_EPOCH_SLOT)?;
         let mut state = self.account.clone();
         state.generation = next_position(state.generation)?;

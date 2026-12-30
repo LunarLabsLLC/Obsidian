@@ -63,7 +63,7 @@ pub use store::{
     OrgRecoveryKeyTrust, OrgTrustError, OrgView, OwnerHandover, OwnerRestart, PendingEpoch,
     PendingIdentity, PreparedVault, Protection, ProvenCredential, RecoverySetter, ReleasedVault,
     ResealPlan, ResealSwap, RestartedOwner, Rotation, RotationPassword, RotationRecovery,
-    RotationSeals, SavedOrg, ServicePin, ServiceReader, SignInBehind, SignInIdentity,
+    RotationSeals, SavedOrg, SentMarks, ServicePin, ServiceReader, SignInBehind, SignInIdentity,
     SignInReplaced, StagedVault, SyncRecord, SyncRecordState, SyncScope, SyncSigner, SyncState,
     UnansweredPush, Unlock, UnlockMethods, VaultStore, sign_in_identity_device,
     sign_in_identity_epoch,

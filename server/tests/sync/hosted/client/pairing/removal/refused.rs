@@ -491,6 +491,31 @@ fn a_key_change_sent_both_ways_at_once_outlives_a_refusal() {
 }
 
 #[test]
+fn a_key_change_sent_both_ways_outlives_a_full_account() {
+    everywhere(|place| {
+        let held = Held::default();
+        let holding = Arc::clone(&held);
+        let wire = place.between(move |wire, request| match path(wire, &request).as_str() {
+            KEYS_AT_ONCE => {
+                *holding.lock().unwrap() = Some(request);
+                Ok(SyncResponse {
+                    status: 404,
+                    body: Vec::new(),
+                })
+            }
+            EPOCHS => Ok(SyncResponse {
+                status: 413,
+                body: refusal(SyncErrorCode::QuotaExceeded),
+            }),
+            _ => wire.send(request),
+        });
+        place.change_keys_over(wire).unwrap_err();
+        let waiting = place.waiting().unwrap();
+        lands_late(place, &held, waiting);
+    });
+}
+
+#[test]
 fn a_key_change_sent_long_ago_without_the_credential_does_not_block_the_next_one() {
     let longest = latest_landing_secs(MAX_KEY_CHANGE_REQUEST_LEN).cast_signed();
     for (age, kept) in [
