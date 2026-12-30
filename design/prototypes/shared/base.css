@@ -813,6 +813,19 @@ select.input {
 .secret__digit { color: var(--color-category-teal-fg); }
 .secret__symbol { color: var(--color-category-violet-fg); }
 
+.secret,
+.t-secret,
+.t-code,
+.input--mono,
+.key-input,
+.key-box__prefix,
+.kit-sheet .key,
+.totp__code,
+.link-box,
+.share__text,
+.viewer__text,
+.viewer__code { font-variant-ligatures: no-contextual !important; }
+
 .well {
   padding: var(--space-12);
   border: 1px solid var(--color-border-default);

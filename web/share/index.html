@@ -14,7 +14,10 @@
 </head>
 <body>
   <main id="app" class="passage">
-    <img class="brand" src="/share-viewer/mark.svg" alt="Obsidian" width="72" height="72">
+    <picture>
+      <source srcset="/share-viewer/mark-on-dark.svg" media="(prefers-color-scheme: dark)">
+      <img class="brand" src="/share-viewer/mark.svg" alt="Obsidian" width="72" height="72">
+    </picture>
     <section id="screen" class="screen">
       <h1 role="status">Checking the link…</h1>
     </section>

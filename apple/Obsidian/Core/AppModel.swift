@@ -12,7 +12,7 @@ struct ToastMessage: Equatable, Identifiable {
     var copied = false
 }
 
-struct LoginDraft: Equatable, Identifiable {
+struct LoginDraft: Equatable, Identifiable, CustomReflectable {
     let id = UUID()
     let vaultId: String
     var itemId: String?
@@ -25,6 +25,7 @@ struct LoginDraft: Equatable, Identifiable {
     var url = ""
     var note = ""
 
+    var customMirror: Mirror { Mirror(self, children: [:]) }
     var heading: String { itemId == nil ? "New login" : "Edit login" }
 
     private static let savedDot = "\u{2219}"
@@ -81,13 +82,15 @@ private extension ItemSummary {
 
 @MainActor
 final class AppModel: ObservableObject {
-    enum Phase: Equatable {
+    enum Phase: Equatable, CustomReflectable {
         case welcome
         case creating
         case recoveryKey(String)
         case locked
         case newPassword
         case open
+
+        var customMirror: Mirror { Mirror(self, children: [:], displayStyle: .enum) }
     }
 
     enum SyncState: Equatable {

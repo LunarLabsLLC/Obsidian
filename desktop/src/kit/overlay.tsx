@@ -33,7 +33,8 @@ interface Overlay {
 const FOCUSABLE =
   'button:not([disabled]):not([tabindex="-1"]), [href], input:not([disabled]), select, textarea, [tabindex="0"]';
 let seq = 0;
-let host: { push: (overlay: Overlay) => void; drop: (id: number) => void } | null = null;
+let closings = 0;
+let host: { push: (overlay: Overlay) => void; drop: (id: number) => void; dropWaiting: () => void } | null = null;
 
 function open(render: Overlay['render']) {
   host?.push({ id: ++seq, render });
@@ -43,12 +44,20 @@ export function OverlayHost() {
   const [list, setList] = useState<Overlay[]>([]);
   host = {
     push: overlay => setList(current => [...current, overlay]),
-    drop: id => setList(current => current.filter(overlay => overlay.id !== id))
+    drop: id => setList(current => current.filter(overlay => overlay.id !== id)),
+    dropWaiting: () => setList(current => current.filter(overlay => list.includes(overlay)))
   };
   return list.map(overlay => <div key={overlay.id}>{overlay.render(() => host?.drop(overlay.id))}</div>);
 }
 
+export function watchClosing() {
+  const before = closings;
+  return () => closings !== before;
+}
+
 export function closeOverlays() {
+  closings += 1;
+  host?.dropWaiting();
   for (const el of document.querySelectorAll<HTMLElement>('.menu, .popover')) el.hidePopover();
   for (const el of document.querySelectorAll<HTMLDialogElement>('dialog[open]')) el.close();
 }

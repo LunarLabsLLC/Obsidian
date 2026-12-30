@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.DeviceConfigurationOverride
 import androidx.compose.ui.test.ForcedSize
 import androidx.compose.ui.test.WindowInsets
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
@@ -26,6 +28,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.test.swipeUp
@@ -60,6 +63,10 @@ class LandscapeKeyboardTest {
     val compose = createComposeRule()
 
     private var keyboard by mutableStateOf(false)
+    private var window by mutableStateOf(WINDOW)
+    private var keyboardHeight by mutableStateOf(KEYBOARD)
+    private var extraPixels by mutableIntStateOf(0)
+    private var note by mutableStateOf("")
 
     @Test
     fun theUnlockButtonStaysReachableWithAndWithoutTheKeyboard() {
@@ -119,6 +126,57 @@ class LandscapeKeyboardTest {
         compose.waitForIdle()
         val shown = notes.assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue("$shown", shown.top >= 0.dp && shown.bottom <= ABOVE_KEYBOARD)
+    }
+
+    @Test
+    fun everyFieldComesToRestWithAnOddNumberOfSparePixels() {
+        show(VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")))
+        keyboard = true
+        keyboardHeight = 236.dp
+        for (extra in 0..3) {
+            extraPixels = extra
+            for (label in listOf("Title", "Password", "Title", "Website")) {
+                compose.onNodeWithContentDescription(label).requestFocus()
+                compose.waitForIdle()
+            }
+        }
+    }
+
+    @Test
+    fun tappingTheNotesWithTheKeyboardClosedLeavesThemAboveIt() {
+        show(VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")))
+        for ((size, height) in listOf(
+            WINDOW to KEYBOARD,
+            DpSize(360.dp, 640.dp) to 290.dp,
+            DpSize(1280.dp, 800.dp) to 330.dp,
+        )) {
+            keyboard = false
+            window = size
+            keyboardHeight = height
+            compose.onNodeWithContentDescription("Title").requestFocus()
+            compose.waitForIdle()
+            val notes = compose.onNodeWithContentDescription("Notes").performScrollTo().performClick()
+            compose.waitForIdle()
+            keyboard = true
+            compose.waitForIdle()
+            assertWithin(notes.getUnclippedBoundsInRoot().bottom.value, (size.height - height).value + 0.5f)
+        }
+    }
+
+    @Test
+    fun theNotesStayInViewWithEveryLetter() {
+        show(
+            VaultUiState(route = Route.EDIT, draft = LoginDraft(title = "Example login")),
+            actions = inertActions(changeDraft = { change -> note = change(LoginDraft(note = note)).note }),
+        )
+        keyboard = true
+        val notes = compose.onNodeWithContentDescription("Notes").requestFocus()
+        for (typed in listOf("a", "ab", "abc")) {
+            notes.performTextInput(typed.takeLast(1))
+            compose.waitForIdle()
+            assertEquals(typed, note)
+            assertEquals(typed, notes.getUnclippedBoundsInRoot(), notes.getBoundsInRoot())
+        }
     }
 
     @Test
@@ -190,15 +248,15 @@ class LandscapeKeyboardTest {
         fontScale: Float = 1f,
         actions: VaultActions = inertActions(),
     ) = compose.setContent {
-        DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(WINDOW)) {
+        DeviceConfigurationOverride(DeviceConfigurationOverride.ForcedSize(window)) {
             val density = LocalDensity.current
             val insets = WindowInsetsCompat.Builder().setInsets(
                 WindowInsetsCompat.Type.ime(),
-                Insets.of(0, 0, 0, if (keyboard) with(density) { KEYBOARD.roundToPx() } else 0),
+                Insets.of(0, 0, 0, if (keyboard) with(density) { keyboardHeight.roundToPx() + extraPixels } else 0),
             ).build()
             val landscape = Configuration(LocalConfiguration.current).apply {
-                screenWidthDp = WINDOW.width.value.toInt()
-                screenHeightDp = WINDOW.height.value.toInt()
+                screenWidthDp = window.width.value.toInt()
+                screenHeightDp = window.height.value.toInt()
             }
             DeviceConfigurationOverride(DeviceConfigurationOverride.WindowInsets(insets)) {
                 CompositionLocalProvider(
@@ -207,7 +265,7 @@ class LandscapeKeyboardTest {
                 ) {
                     InterceptPlatformTextInput({ _, _ -> awaitCancellation() }) {
                         ObsidianTheme {
-                            ObsidianApp(state, actions, ZoneOffset.UTC, insets = WindowInsets.ime)
+                            ObsidianApp(state.copy(draft = state.draft?.copy(note = note)), actions, ZoneOffset.UTC, insets = WindowInsets.ime)
                         }
                     }
                 }
