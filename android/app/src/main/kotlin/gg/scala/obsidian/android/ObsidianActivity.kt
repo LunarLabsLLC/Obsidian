@@ -4,7 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -30,13 +32,16 @@ import gg.scala.obsidian.android.backup.BackupStep
 import gg.scala.obsidian.android.backup.PickedBackupDocument
 import gg.scala.obsidian.android.backup.backupFileName
 import gg.scala.obsidian.android.backup.readBackup
+import gg.scala.obsidian.android.devices.KIT_FILE_NAME
 import gg.scala.obsidian.android.ui.ObsidianApp
 import gg.scala.obsidian.android.ui.VaultActions
+import gg.scala.obsidian.android.ui.screen.devices.DevicesActions
 import gg.scala.obsidian.android.ui.theme.ObsidianTheme
 import gg.scala.obsidian.android.vault.SensitiveClipboard
 import gg.scala.obsidian.android.vault.VaultSession
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 
 private const val STRONG = BiometricManager.Authenticators.BIOMETRIC_STRONG
 internal const val AUTHENTICATORS = STRONG or BiometricManager.Authenticators.DEVICE_CREDENTIAL
@@ -64,14 +69,18 @@ class ObsidianActivity : FragmentActivity() {
             val model: VaultViewModel = viewModel(factory = factory)
             val state by model.ui.collectAsStateWithLifecycle()
             LaunchedEffect(Unit) { model.start() }
+            LifecycleEventEffect(Lifecycle.Event.ON_START) {
+                model.useDeviceName(deviceName(), ZonedDateTime.now().offset.totalSeconds)
+            }
             LifecycleEventEffect(Lifecycle.Event.ON_STOP) { model.leftForeground() }
             LockOnScreenOff(model)
             PickBackupLocation(model, state.backup?.step)
             val chooseRestoreFile = restoreFilePicker(model)
+            val saveKit = kitLocationPicker(model)
             ObsidianTheme {
                 ObsidianApp(
                     state = state,
-                    actions = actions(model, clipboard, chooseRestoreFile),
+                    actions = actions(model, clipboard, chooseRestoreFile, saveKit),
                     zone = ZoneId.systemDefault(),
                     modifier = Modifier.fillMaxSize(),
                     insets = WindowInsets.safeDrawing,
@@ -128,6 +137,17 @@ class ObsidianActivity : FragmentActivity() {
         return { model.chooseRestoreFile { picker.launch(arrayOf("*/*")) } }
     }
 
+    @Composable
+    private fun kitLocationPicker(model: VaultViewModel): () -> Unit {
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            model.kitLocationChosen(uri?.let { PickedBackupDocument(applicationContext.contentResolver, it) })
+        }
+        return { model.chooseKitLocation { picker.launch(KIT_FILE_NAME) } }
+    }
+
+    private fun deviceName(): String =
+        Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME)?.ifBlank { null } ?: Build.MODEL
+
     private fun canAuthenticate(authenticators: Int = AUTHENTICATORS): Boolean =
         BiometricManager.from(this).canAuthenticate(authenticators) ==
             BiometricManager.BIOMETRIC_SUCCESS
@@ -136,6 +156,7 @@ class ObsidianActivity : FragmentActivity() {
         model: VaultViewModel,
         clipboard: SensitiveClipboard,
         chooseRestoreFile: () -> Unit,
+        saveKit: () -> Unit,
     ) = VaultActions(
         password = model::password,
         repeat = model::repeat,
@@ -218,6 +239,25 @@ class ObsidianActivity : FragmentActivity() {
         addRestored = model::addRestored,
         finishRestore = model::finishRestore,
         lock = model::lock,
+        devices = DevicesActions(
+            open = model::openDevices,
+            leave = model::leaveDevices,
+            askToRemove = model::askToRemoveDevice,
+            remove = {
+                KeyPrompt.ask("Remove device", KeyPrompt.CONFIRM_SUBTITLE)
+                model.removeDevice()
+            },
+            endWarning = model::endDevicesWarning,
+            replaceRecoveryKey = {
+                KeyPrompt.ask("Get a new Recovery Key", KeyPrompt.CONFIRM_SUBTITLE)
+                model.replaceRecoveryKey()
+            },
+            showNewKit = model::showNewKit,
+            saveKit = saveKit,
+            checkKit = model::checkKit,
+            lastFour = model::lastFour,
+            confirmKit = model::confirmKit,
+        ),
     )
 
     private companion object {

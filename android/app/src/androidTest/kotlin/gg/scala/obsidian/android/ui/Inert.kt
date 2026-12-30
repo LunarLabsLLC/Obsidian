@@ -1,6 +1,7 @@
 package gg.scala.obsidian.android.ui
 
 import gg.scala.obsidian.android.LoginDraft
+import gg.scala.obsidian.android.ui.screen.devices.DevicesActions
 import gg.scala.obsidian.ffi.BreachPlanView
 import gg.scala.obsidian.ffi.ItemSummary
 import gg.scala.obsidian.ffi.SecurityEntryView
@@ -48,8 +49,10 @@ fun inertActions(
     chooseVaultIcon: (VaultIcon) -> Unit = {},
     saveName: () -> Unit = {},
     leaveName: () -> Unit = {},
+    password: (String) -> Unit = {},
+    devices: DevicesActions = DevicesActions(),
 ) = VaultActions(
-    password = {},
+    password = password,
     repeat = {},
     toggleReveal = {},
     deviceUnlock = {},
@@ -110,4 +113,5 @@ fun inertActions(
     chooseVaultIcon = chooseVaultIcon,
     saveName = saveName,
     leaveName = leaveName,
+    devices = devices,
 )

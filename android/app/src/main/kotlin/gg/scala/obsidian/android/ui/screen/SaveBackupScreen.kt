@@ -105,7 +105,7 @@ private fun Offer(
             )
             return
         }
-        BackupStep.KEY_PENDING -> Banner(
+        BackupStep.KEY_PENDING, BackupStep.KEY_UNCHECKED -> Banner(
             icon = R.drawable.ic_status_info,
             value = "Save and check your Recovery Key first.",
         )

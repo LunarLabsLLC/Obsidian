@@ -21,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.RECOVERY_KEY_MISMATCH
 import gg.scala.obsidian.android.ui.component.Banner
 import gg.scala.obsidian.android.ui.component.FormField
 import gg.scala.obsidian.android.ui.component.Heading
@@ -134,7 +135,7 @@ private fun CheckRecoveryKey(
                 draft = ""
                 onSaved()
             } else {
-                error = "That does not match your Recovery Key. Check the last group in the copy you saved."
+                error = RECOVERY_KEY_MISMATCH
             }
         }
     }
