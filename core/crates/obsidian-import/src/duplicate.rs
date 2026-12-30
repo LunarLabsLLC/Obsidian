@@ -4,6 +4,8 @@ use obsidian_model::{Field, FieldKind, Item, ItemKind};
 use obsidian_otp::{OtpKind, OtpUri};
 use sha2::{Digest, Sha256};
 
+pub(crate) const NEVER_OFFERED: &str = "url-never";
+
 #[derive(Default)]
 pub struct KnownItems(HashMap<DuplicateKey, Vec<(HashSet<String>, bool)>>);
 
@@ -23,11 +25,23 @@ impl KnownItems {
     }
 }
 
-fn websites(item: &Item) -> HashSet<String> {
+fn addresses(item: &Item) -> impl Iterator<Item = &str> {
     item.fields()
         .iter()
-        .filter(|field| *item.kind() == ItemKind::Login && *field.kind() == FieldKind::Url)
+        .filter(|field| *item.kind() == ItemKind::Login && holds_address(field))
         .filter_map(Field::as_text)
+}
+
+fn holds_address(field: &Field) -> bool {
+    let text = field.as_text().unwrap_or_default();
+    *field.kind() == FieldKind::Url
+        || (*field.kind() == FieldKind::Text
+            && field.name().starts_with(NEVER_OFFERED)
+            && Field::text(NEVER_OFFERED, FieldKind::Url, text).is_ok())
+}
+
+fn websites(item: &Item) -> HashSet<String> {
+    addresses(item)
         .map(|url| match address(url) {
             Some((host, "" | "80" | "443")) => host,
             Some((host, port)) => format!("{host}:{port}"),
@@ -61,15 +75,7 @@ fn duplicate_key(item: &Item) -> DuplicateKey {
         .find_map(|name| visible_text(item, name))
         .map(|name| name.trim().to_lowercase())
         .unwrap_or_default();
-    let host = (item.kind() == &ItemKind::Login)
-        .then(|| {
-            item.fields()
-                .iter()
-                .filter(|field| field.kind() == &FieldKind::Url)
-                .filter_map(Field::as_text)
-                .find_map(host)
-        })
-        .flatten();
+    let host = addresses(item).find_map(host);
     let place = host.unwrap_or_else(|| format!("title:{}", item.title().trim().to_lowercase()));
     DuplicateKey {
         kind: item.kind().name().to_owned(),

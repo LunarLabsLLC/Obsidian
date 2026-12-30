@@ -15,6 +15,7 @@ use zeroize::Zeroizing;
 
 use super::{bounded, json_error};
 use crate::builder::{Builder, Collector};
+use crate::duplicate::NEVER_OFFERED;
 use crate::otp::Names;
 use crate::text::non_empty;
 use crate::{Format, Import, ImportError, Lost, SkipReason};
@@ -27,6 +28,9 @@ const SSH_KEY: u8 = 5;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
 const BOOLEAN_FIELD: u8 = 2;
+const EXACT: u64 = 3;
+const REGULAR_EXPRESSION: u64 = 4;
+const NEVER: u64 = 5;
 const PBKDF2_SHA256: u8 = 0;
 const ARGON2ID: u8 = 1;
 const PBKDF2_ITERATIONS: std::ops::RangeInclusive<u32> = 5_000..=2_000_000;
@@ -119,6 +123,8 @@ struct Login {
 #[derive(Deserialize)]
 struct Uri {
     uri: Option<String>,
+    #[serde(rename = "match", default)]
+    rule: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -238,9 +244,7 @@ fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
         if let Some(login) = &item.login {
             builder.text("username", FieldKind::Text, login.username.as_deref());
             builder.text("password", FieldKind::Hidden, secret(&login.password));
-            for uri in &login.uris {
-                builder.text("url", FieldKind::Url, uri.uri.as_deref());
-            }
+            add_websites(&mut builder, &login.uris);
             builder.otp(
                 "totp",
                 secret(&login.totp),
@@ -309,6 +313,48 @@ fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
         collector.add(builder)?;
     }
     Ok(collector.finish(format))
+}
+
+fn add_websites(builder: &mut Builder, uris: &[Uri]) {
+    let (mut exact, mut never) = (false, 0);
+    for uri in uris {
+        let Some(address) = non_empty(uri.uri.as_deref()) else {
+            continue;
+        };
+        let rule = uri.rule.as_u64();
+        if rule == Some(NEVER) || (rule == Some(REGULAR_EXPRESSION) && !is_plain_address(address)) {
+            never += 1;
+            let name = match never {
+                1 => NEVER_OFFERED.to_owned(),
+                number => format!("{NEVER_OFFERED}-{number}"),
+            };
+            builder.text(&name, FieldKind::Text, Some(address));
+        } else {
+            exact |= rule == Some(EXACT);
+            builder.text("url", FieldKind::Url, Some(address));
+        }
+    }
+    if exact {
+        builder.flag("url-exact", true);
+    }
+}
+
+fn is_plain_address(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    let rest = match pattern.split_once("://") {
+        Some(("http" | "https", rest)) => rest,
+        Some(_) => return false,
+        None => pattern,
+    };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
+    let label = |label: &str| {
+        !label.is_empty()
+            && label
+                .chars()
+                .all(|letter| letter.is_alphanumeric() || letter == '-')
+    };
+    host.split('.').all(label) && port.parse::<u16>().is_ok()
 }
 
 fn add_identity(builder: &mut Builder, identity: &Identity) {
