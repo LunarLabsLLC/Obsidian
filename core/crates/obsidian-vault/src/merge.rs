@@ -615,13 +615,19 @@ fn user_edit(base: Option<&LiveRecord>, side: &LiveRecord) -> bool {
 }
 
 fn same_user_fields(left: &Fields, right: &Fields) -> bool {
-    left.item == right.item
-        && left.tags == right.tags
+    content_matches(left, right) == [true; 4]
         && left.folder == right.folder
-        && left.favourite == right.favourite
         && left.order == right.order
         && left.trashed == right.trashed
-        && left.attachments == right.attachments
+}
+
+pub(crate) fn content_matches(left: &Fields, right: &Fields) -> [bool; 4] {
+    [
+        left.item == right.item,
+        left.tags == right.tags,
+        left.favourite == right.favourite,
+        left.attachments == right.attachments,
+    ]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -68,15 +68,59 @@ fn only_a_confirmed_version_is_the_origin_of_a_moved_item() {
         let store = &mut synced.store;
         let state = store.sync_checkpoint().unwrap();
         tag(store, &folders, "later");
+        let base = store.outbox[&id].items[&entry].base.clone();
+        let remote = base.unwrap().fields;
         if !confirmed {
             let outbox = store.outbox.get_mut(&id).unwrap();
             outbox.items.get_mut(&entry).unwrap().base = None;
         }
-        assert!(store.moved_from(&state, entry).is_none());
+        let origin = |store: &VaultStore| store.moved_from(&state, &state, entry, &remote);
+        assert!(origin(store).is_none());
         store.trash_item(id, entry).unwrap();
         store.delete_forever(id, entry).unwrap();
-        assert_eq!(store.moved_from(&state, entry).is_some(), confirmed);
+        assert_eq!(origin(store).is_some(), confirmed);
     }
+}
+
+#[test]
+fn the_last_upload_that_arrived_is_the_origin_of_a_moved_item() {
+    let fixture = fixture();
+    let (mut synced, folders) = sent_and_changed_again(&fixture);
+    let (id, entry) = (folders.id, folders.entry);
+    let store = &mut synced.store;
+    store.mark_sent(id, None, 0).unwrap();
+    let state = store.sync_checkpoint().unwrap();
+    let mut next = state.clone();
+    let commits = db::commits(&store.connection, id).unwrap();
+    let commits = commits
+        .iter()
+        .map(|commit| Commit::from_cbor(commit).unwrap());
+    next.received.insert(id, commits.collect());
+    store.trash_item(id, entry).unwrap();
+    store.delete_forever(id, entry).unwrap();
+    let mut remote = store.outbox[&id].items[&entry].base.clone().unwrap().fields;
+    remote.tags = vec!["elsewhere".into()];
+    let origin = store.moved_from(&state, &next, entry, &remote).unwrap();
+    assert_eq!(origin.fields.tags, ["later"]);
+}
+
+#[test]
+fn the_oldest_known_version_is_the_origin_when_nothing_is_known_to_have_arrived() {
+    let fixture = fixture();
+    let (mut synced, folders) = sent_and_changed_again(&fixture);
+    let (id, entry) = (folders.id, folders.entry);
+    let store = &mut synced.store;
+    store.mark_sent(id, None, 0).unwrap();
+    let mut gone = store.sync_checkpoint().unwrap();
+    gone.vaults.remove(&id);
+    store.trash_item(id, entry).unwrap();
+    store.delete_forever(id, entry).unwrap();
+    assert_eq!(kept(store), [["sent"], ["later"]]);
+    let known = store.outbox[&id].items[&entry].base.clone().unwrap();
+    let mut remote = known.fields.clone();
+    remote.tags = vec!["elsewhere".into()];
+    let origin = store.moved_from(&gone, &gone, entry, &remote);
+    assert_eq!(origin, Some(known));
 }
 
 #[test]
@@ -122,6 +166,8 @@ fn a_pull_that_brings_only_sent_edits_removes_their_copies() {
         assert_eq!(kept(&synced.store), [["later"]]);
         assert_eq!(synced.store.outbox[&folders.id].sent_until, None);
         assert_eq!(tags(&synced.store, &folders), ["latest"]);
+        let edited = &synced.store.outbox[&folders.id].items[&folders.entry];
+        assert_eq!(edited.base.as_ref().unwrap().fields.tags, ["sent"]);
         reopen(&mut synced, &fixture.path);
     }
 }

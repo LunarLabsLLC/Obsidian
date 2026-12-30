@@ -692,7 +692,7 @@ const ORDERS: [[usize; 3]; 6] = [
     [2, 1, 0],
 ];
 
-fn lose_all_after_one_push(session: &mut Session<Wire<'_>>) {
+pub fn lose_all_after_one_push(session: &mut Session<Wire<'_>>) {
     let mut pushes = 0;
     session.transport.intercept = Some(Box::new(move |request| {
         pushes += usize::from(is_push(request));
