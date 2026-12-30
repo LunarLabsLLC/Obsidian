@@ -539,6 +539,9 @@ mod tests {
         let url = |name, value| (name, FieldKind::Url, value);
         let both = [url("url", "one"), url("website-2", "two")];
         assert_eq!(save(&both, "one", "typed"), ["url=typed", "website-2=two"]);
+        assert_eq!(save(&both, "one", "typed "), ["url=typed", "website-2=two"]);
+        assert_eq!(save(&both, "one ", "typed"), ["url=typed", "website-2=two"]);
+        assert_eq!(save(&both, "one", "two "), ["url=two"]);
         assert_eq!(save(&both, "one", ""), ["website-2=two"]);
         assert_eq!(save(&both, "one", "one"), ["url=one", "website-2=two"]);
         assert_eq!(save(&both, "one", "two"), ["url=two"]);

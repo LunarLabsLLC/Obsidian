@@ -356,6 +356,20 @@ fn only_websites_of_the_website_type_count() {
 }
 
 #[test]
+fn every_copy_of_a_typed_website_goes_and_its_neighbours_stay() {
+    let sites = [
+        ("website-3", "one"),
+        ("url", "one"),
+        ("website-2", "one"),
+        ("website-4", "four"),
+    ];
+    let mut item = with_urls(ItemKind::Login, &sites);
+    item.settle_websites(&[(1, false)]).unwrap();
+    let left = item.fields().iter().map(|field| field.name());
+    assert_eq!(left.collect::<Vec<_>>(), ["url", "website-4"]);
+}
+
+#[test]
 fn a_new_website_gets_a_free_name_after_the_last_one() {
     for (urls, name) in [
         (vec![], "url"),
