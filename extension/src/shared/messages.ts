@@ -5,6 +5,7 @@ export interface Candidate {
   vault: string;
   title: string;
   username: string | null;
+  urls: string[];
   url: string | null;
   host: string | null;
   port: string | null;

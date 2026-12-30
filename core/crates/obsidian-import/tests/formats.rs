@@ -123,20 +123,12 @@ fn bitwarden_json_carries_every_item_type_and_reports_what_it_drops() {
     let login = &import.items[0];
     assert_eq!(login.folder.as_deref(), Some("Work"));
     assert_eq!(login.vault, None);
-    let urls: Vec<_> = login
-        .item
-        .fields()
-        .iter()
-        .filter(|field| field.name() == "url")
-        .filter_map(|field| field.as_text())
-        .collect();
     assert_eq!(
-        urls,
-        [
-            "https://intranet.example.com/login",
-            "https://sso.example.com"
-        ]
+        text(login, "url"),
+        Some("https://intranet.example.com/login")
     );
+    assert_eq!(text(login, "website-2"), Some("https://sso.example.com"));
+    assert_eq!(login.item.websites().count(), 2);
     assert_eq!(kind(login, "pin"), Some(FieldKind::Hidden));
     assert_eq!(text(login, "region"), Some("eu"));
     assert_eq!(
@@ -930,15 +922,8 @@ fn onepassword_1pux() {
     assert_eq!(kind(login, "password"), Some(FieldKind::Hidden));
     assert_eq!(kind(login, "form-token"), Some(FieldKind::Hidden));
     assert_eq!(text(login, "note"), Some("account note\nsecond line"));
-    assert_eq!(
-        login
-            .item
-            .fields()
-            .iter()
-            .filter(|field| field.name() == "url")
-            .count(),
-        2
-    );
+    let websites: Vec<_> = login.item.websites().map(|field| field.name()).collect();
+    assert_eq!(websites, ["url", "website-2"]);
     assert_eq!(
         login.item.field("recovery key").unwrap().section(),
         Some("Extras")

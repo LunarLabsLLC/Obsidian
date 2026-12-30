@@ -1457,7 +1457,7 @@ class VaultViewModel(
                         )
                     }
                     revealExpiry = viewModelScope.launch {
-                        val turnover = view.fields.firstOrNull { it.name == name }?.codePeriod
+                        val turnover = view.fields.firstOrNull { view.key(it) == name }?.codePeriod
                             ?.let { codeMillisLeft(it, System.currentTimeMillis()) }
                             ?.takeIf { it < REVEAL_MILLIS }
                         if (turnover != null) {
@@ -1480,7 +1480,7 @@ class VaultViewModel(
 
     private fun readField(view: ItemView, name: String): ByteArray {
         val item = view.summary
-        return if (view.fields.any { it.name == name && it.codePeriod != null }) {
+        return if (view.fields.any { view.key(it) == name && it.codePeriod != null }) {
             session.oneTimeCode(item.vaultId, item.itemId, name, session.unlockGeneration())
         } else {
             session.reveal(item.vaultId, item.itemId, name)
@@ -1510,7 +1510,7 @@ class VaultViewModel(
             request == revealRequest && presentation == detailPresentation && it.isShowing(item)
         }
         read(wanted) {
-            val code = view?.fields?.any { it.name == name && it.codePeriod != null } == true
+            val code = view?.fields?.any { view.key(it) == name && it.codePeriod != null } == true
             copySecret(item, name, label, nativeGeneration, wanted, code) { it.copy(copied = name) }
         }
     }
@@ -1531,7 +1531,7 @@ class VaultViewModel(
                 update { if (wanted(it)) it.copy(notice = "${target.title} has no password") else it }
                 return@read
             }
-            copySecret(target, password.name, "Password", nativeGeneration, wanted) {
+            copySecret(target, view.key(password), "Password", nativeGeneration, wanted) {
                 it.copy(copiedRow = target)
             }
         }
@@ -1836,7 +1836,7 @@ class VaultViewModel(
             val read = {
                 try {
                     val (view, editable) = readDetail(item.vaultId, item.itemId)
-                    val stored = view.fields.any { it.name == field }
+                    val stored = view.fields.any { view.key(it) == field }
                     Triple(view, editable, if (field != null && stored) readField(view, field) else null)
                 } catch (_: ObsidianException.NotFound) {
                     null

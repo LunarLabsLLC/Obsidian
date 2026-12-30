@@ -412,8 +412,8 @@ fn write(store: &VaultStore, granted: &GrantedValue, value: &str) -> Result<Repl
     let name = vault.reference.field_name();
     let field = record
         .item()
-        .field(name)
-        .and_then(|field| Field::text(name, field.kind().clone(), value).ok())
+        .field_or_website(name)
+        .and_then(|field| Field::text(field.name(), field.kind().clone(), value).ok())
         .ok_or_else(|| {
             CliError::Invalid(format!("this value does not fit the type of field {name}"))
         })?;

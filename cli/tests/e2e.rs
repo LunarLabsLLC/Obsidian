@@ -5544,6 +5544,86 @@ fn the_agent_sends_only_the_requested_output_format() {
 }
 
 #[test]
+fn a_website_lands_where_the_apps_read_it_and_an_edit_changes_it_in_place() {
+    let home = Home::new();
+    home.init();
+    let run = |args: &[&str]| {
+        home.json(
+            &[&["--password-stdin"], args].concat(),
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    let websites = |title: &str| -> Vec<(String, String)> {
+        run(&["item", "get", title])["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|field| field["type"] == "url")
+            .map(|field| {
+                let text = |key: &str| field[key].as_str().unwrap().to_owned();
+                (text("name"), text("value"))
+            })
+            .collect()
+    };
+    let pairs = |fields: &[(&str, &str)]| -> Vec<(String, String)> {
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    };
+    let read = |reference: &str| run(&["read", reference])["value"].clone();
+    const ONE: &str = "https://one.example";
+    const TWO: &str = "https://two.example";
+    const NEW: &str = "https://new.example";
+
+    run(&[
+        "item", "add", "--title", "Fresh", "--url", ONE, "--url", TWO,
+    ]);
+    assert_eq!(
+        websites("Fresh"),
+        pairs(&[("url", ONE), ("website-2", TWO)])
+    );
+    run(&["item", "edit", "Fresh", "--url", NEW]);
+    assert_eq!(
+        websites("Fresh"),
+        pairs(&[("url", NEW), ("website-2", TWO)])
+    );
+    assert_eq!(read("obsidian://Personal/Fresh/url"), NEW);
+    assert_eq!(read("obsidian://Personal/Fresh/website"), NEW);
+    assert_eq!(read("obsidian://Personal/Fresh/website-2"), TWO);
+
+    let one = format!("website:url={ONE}");
+    let two = format!("website-2:url={TWO}");
+    run(&[
+        "item", "add", "--title", "Earlier", "--field", &one, "--field", &two,
+    ]);
+    assert_eq!(read("obsidian://Personal/Earlier/url"), ONE);
+    run(&["item", "edit", "Earlier", "--url", NEW]);
+    assert_eq!(
+        websites("Earlier"),
+        pairs(&[("website", NEW), ("website-2", TWO)])
+    );
+    run(&[
+        "item", "edit", "Earlier", "--url", NEW, "--url", ONE, "--url", TWO,
+    ]);
+    assert_eq!(
+        websites("Earlier"),
+        pairs(&[("website", NEW), ("website-2", ONE), ("website-3", TWO)])
+    );
+    assert_eq!(read("obsidian://Personal/Earlier/website"), NEW);
+
+    let shop = format!("website:url={ONE}");
+    let pay = format!("url:url={TWO}");
+    run(&[
+        "item", "add", "--title", "Both", "--field", &shop, "--field", &pay,
+    ]);
+    assert_eq!(read("obsidian://Personal/Both/url"), TWO);
+    run(&["item", "edit", "Both", "--url", NEW]);
+    assert_eq!(read("obsidian://Personal/Both/url"), NEW);
+    assert_eq!(websites("Both"), pairs(&[("website", ONE), ("url", NEW)]));
+}
+
+#[test]
 fn an_import_previews_skips_duplicates_and_lands_every_item() {
     let home = Home::new();
     home.init();
@@ -5644,6 +5724,93 @@ fn an_import_previews_skips_duplicates_and_lands_every_item() {
         &format!("{PASSWORD}\n"),
     );
     assert!(String::from_utf8_lossy(&refused.stderr).contains("encrypted with the account key"));
+}
+
+#[test]
+fn an_import_keeps_every_website_and_never_changes_a_stored_login() {
+    const SHOP: &str = "https://shop.example/login";
+    const PAY: &str = "https://pay.example";
+    const SSO: &str = "https://login.sso.example";
+    let home = Home::new();
+    home.init();
+    let login = |title: &str, sites: [&str; 2], field: [&str; 2]| {
+        serde_json::json!({
+            "type": 1,
+            "name": title,
+            "folderId": "work",
+            "fields": [{"type": 0, "name": field[0], "value": field[1]}],
+            "login": {
+                "username": "zoe",
+                "password": "same-pass-77",
+                "uris": sites.map(|site| serde_json::json!({"uri": site})),
+            },
+        })
+    };
+    let file = home.root.join("logins.json");
+    let import = |items: &[serde_json::Value]| {
+        let export = serde_json::json!({
+            "encrypted": false,
+            "folders": [{"id": "work", "name": "Work"}],
+            "items": items,
+        });
+        std::fs::write(&file, export.to_string()).unwrap();
+        home.json(
+            &["--password-stdin", "import", file.to_str().unwrap()],
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    let get = |title: &str| {
+        home.json(
+            &["--password-stdin", "item", "get", title],
+            &format!("{PASSWORD}\n"),
+        )
+    };
+    home.json(
+        &[
+            "--password-stdin",
+            "item",
+            "add",
+            "--title",
+            "Shop",
+            "--username",
+            "zoe",
+            "--password",
+            "--field",
+            &format!("url:url={SHOP}"),
+        ],
+        &format!("{PASSWORD}\nsame-pass-77\n"),
+    );
+    let stored = get("Shop");
+
+    let items = [
+        login("Shop EU", [PAY, SHOP], ["member number", "12345"]),
+        login("Shop US", [SHOP, PAY], ["member number", "67890"]),
+        login("Office", ["https://office.example", SSO], ["tenant", "A-1"]),
+        login("Azure", ["https://portal.example", SSO], ["tenant", "B-2"]),
+    ];
+    let report = import(&items);
+    assert_eq!(report["imported"], 4);
+    assert_eq!(report["duplicates"], serde_json::json!([]));
+    assert_eq!(
+        titles(&home),
+        ["Azure", "Office", "Shop", "Shop EU", "Shop US"]
+    );
+    for item in &items {
+        let kept = get(item["name"].as_str().unwrap());
+        let kept = kept["fields"].as_array().unwrap();
+        let values: Vec<_> = kept.iter().map(|field| &field["value"]).collect();
+        for uri in item["login"]["uris"].as_array().unwrap() {
+            assert!(values.contains(&&uri["uri"]), "{values:?}");
+        }
+        assert!(values.contains(&&item["fields"][0]["value"]), "{values:?}");
+    }
+
+    let again = import(&items);
+    assert_eq!(again["imported"], 0);
+    assert_eq!(again["duplicates"].as_array().unwrap().len(), 4);
+    assert_eq!(titles(&home).len(), 5);
+    assert_eq!(stored["versions"], 0);
+    assert_eq!(get("Shop"), stored);
 }
 
 #[test]

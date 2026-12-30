@@ -1,8 +1,8 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 
-use obsidian_import::{DuplicateKey, Format, MAX_FILE_LEN, Source, duplicate_key};
+use obsidian_import::{Format, KnownItems, MAX_FILE_LEN, Source};
 use obsidian_vault::{ImportEntry, ImportTarget, VaultId, VaultStore};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -55,10 +55,10 @@ pub fn import(
         .as_deref()
         .map(|name| vault(store, Some(name)))
         .transpose()?;
-    let mut known: HashMap<DuplicateKey, bool> = HashMap::new();
+    let mut known = KnownItems::default();
     for (id, _) in store.vaults() {
         for (_, record) in store.items(id)? {
-            known.insert(duplicate_key(record.item()), true);
+            known.insert(record.item(), true);
         }
     }
     let read_count = import.items.len() + import.skipped.len();
@@ -69,19 +69,18 @@ pub fn import(
     for imported in import.items {
         let title = imported.item.title().to_owned();
         let kind = imported.item.kind().name().to_owned();
-        let key = duplicate_key(&imported.item);
-        if let Some(existing) = known.get(&key) {
+        if let Some(existing) = known.find_duplicate(&imported.item) {
             duplicates.push(json!({
                 "title": title,
                 "type": kind,
-                "matches": if *existing { "existing item" } else { "earlier item in the file" },
+                "matches": if existing { "existing item" } else { "earlier item in the file" },
                 "imported": args.allow_duplicates,
             }));
             if !args.allow_duplicates {
                 continue;
             }
         }
-        known.entry(key).or_insert(false);
+        known.insert(&imported.item, false);
         if !imported.warnings.is_empty() {
             warnings.push(json!({
                 "title": title,

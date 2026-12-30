@@ -65,6 +65,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import gg.scala.obsidian.android.R
+import gg.scala.obsidian.android.key
 import gg.scala.obsidian.android.password
 import gg.scala.obsidian.android.REVEAL_MILLIS
 import gg.scala.obsidian.android.codeMillisLeft
@@ -95,7 +96,7 @@ internal const val COPIED_MILLIS = 1_500L
 
 private const val HIDDEN_VALUE = "••••••••••••"
 private const val HIDDEN_CODE = "••• •••"
-private val WEB_ADDRESS = Regex("(https?://)([^/?#]+)(.*)", RegexOption.IGNORE_CASE)
+private val WEB_ADDRESS = Regex("(https?://|(?!.*(?:://|\\s)))([^/?#]+)(.*)", RegexOption.IGNORE_CASE)
 private val order = listOf("username", "password", "totp", "url", "note")
 private val BAR_INSET = 28.dp
 
@@ -260,18 +261,19 @@ fun ItemDetailScreen(
             }
             findings?.invoke()
             fields.forEachIndexed { index, field ->
-                key(field.name) {
+                val name = view.key(field)
+                key(name) {
                     DetailField(
                         field = field,
-                        revealed = revealedField == field.name,
+                        revealed = revealedField == name,
                         revealedValue = revealedValue,
-                        revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == field.name },
-                        expired = expiredReveal == field.name,
-                        copied = copied == field.name,
+                        revealStartedAtNanos = revealStartedAtNanos.takeIf { revealedField == name },
+                        expired = expiredReveal == name,
+                        copied = copied == name,
                         wide = wide,
                         divided = index < fields.lastIndex,
-                        onReveal = onReveal,
-                        onCopy = onCopy.takeIf { field !== password },
+                        onReveal = { onReveal(name) },
+                        onCopy = { label: String -> onCopy(name, label) }.takeIf { field !== password },
                         copyFocus = copyFocus[field.name],
                     )
                 }
@@ -279,12 +281,13 @@ fun ItemDetailScreen(
         }
     }
     if (password != null) {
-        val done = copied == password.name
+        val key = view.key(password)
+        val done = copied == key
         val caption = if (done) "Password copied" else "Copy password"
         ActionBar(Modifier.align(Alignment.CenterHorizontally)) {
             PrimaryButton(
                 value = caption,
-                onClick = { onCopy(password.name, "Password") },
+                onClick = { onCopy(key, "Password") },
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(copyFocus[password.name]?.let { Modifier.focusRequester(it) } ?: Modifier)
@@ -350,8 +353,8 @@ private fun DetailField(
     copied: Boolean,
     wide: Boolean,
     divided: Boolean,
-    onReveal: (String) -> Unit,
-    onCopy: ((String, String) -> Unit)?,
+    onReveal: () -> Unit,
+    onCopy: ((String) -> Unit)?,
     copyFocus: FocusRequester?,
 ) {
     val label = labels[field.name] ?: field.name
@@ -362,7 +365,7 @@ private fun DetailField(
         label = label,
         modifier = if (passage && onCopy != null) {
             (copyFocus?.let { Modifier.focusRequester(it) } ?: Modifier)
-                .clickable(onClickLabel = copyLabel(field.name), role = Role.Button) { onCopy(field.name, label) }
+                .clickable(onClickLabel = copyLabel(field.name), role = Role.Button) { onCopy(label) }
         } else {
             Modifier
         },
@@ -381,16 +384,17 @@ private fun DetailField(
                     } else {
                         "Show ${label.lowercase()}"
                     },
-                    onClick = { onReveal(field.name) },
+                    onClick = onReveal,
                     modifier = if (revealStartedAtNanos != null) button.then(revealRing(revealStartedAtNanos)) else button,
                 )
             }
             if (address != null) {
                 val links = LocalUriHandler.current
+                val link = if ("://" in address.value) address.value else "https://${address.value}"
                 GlyphButton(
                     icon = R.drawable.ic_action_open,
                     description = "Open website",
-                    onClick = { runCatching { links.openUri(address.value) } },
+                    onClick = { runCatching { links.openUri(link) } },
                     modifier = button,
                 )
             }
@@ -398,7 +402,7 @@ private fun DetailField(
                 GlyphButton(
                     icon = if (copied) R.drawable.ic_action_confirm else R.drawable.ic_action_copy,
                     description = if (copied) "Copied" else copyLabel(field.name),
-                    onClick = { onCopy(field.name, label) },
+                    onClick = { onCopy(label) },
                     modifier = (if (copyFocus == null) button else button.focusRequester(copyFocus))
                         .semantics { if (copied) liveRegion = LiveRegionMode.Polite },
                     tint = if (copied) colors.statusSuccessFg else colors.textPrimary,

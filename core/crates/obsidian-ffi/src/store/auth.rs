@@ -553,7 +553,7 @@ pub(super) fn sign_in(
             ),
             anchor,
         )?;
-        Ok(Session::new(installed, None))
+        Session::new(installed, None)
     })?;
     Ok(server)
 }

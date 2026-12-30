@@ -133,10 +133,12 @@ final class OpenLoginTests: XCTestCase {
                 await model.save(try XCTUnwrap(model.editing))
 
                 var merged = remote
-                merged[index] = "typed"
+                if field != \.url { merged[index] = "typed" }
                 XCTAssertNil(model.editing)
                 XCTAssertEqual(try stored(), merged)
                 XCTAssertEqual(try values(model.detail), merged)
+                let second = model.detail?.fields.first { $0.name == "website-2" }?.value
+                XCTAssertEqual(second, field == \.url ? "typed" : nil)
                 try await tearDown()
             }
         }

@@ -225,7 +225,13 @@ async function onPopup(request: PopupRequest): Promise<unknown> {
       const items = vault
         .candidates(pageUrl)
         .filter((entry) => !request.vault || entry.vault === request.vault)
-        .filter((entry) => !query || [entry.title, entry.username, entry.host].some((text) => text?.toLowerCase().includes(query)));
+        .filter(
+          (entry) =>
+            !query ||
+            [entry.title, entry.username, ...entry.urls.map((url) => parseSiteUrl(url)?.host)].some((text) =>
+              text?.toLowerCase().includes(query),
+            ),
+        );
       const site = pageUrl ? parseSiteUrl(pageUrl) : null;
       const never = await neverSite(pageUrl);
       return {

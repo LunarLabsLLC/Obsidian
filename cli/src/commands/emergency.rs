@@ -163,7 +163,7 @@ fn get(
     };
     let value = record
         .item()
-        .field(name)
+        .field_or_website(name)
         .and_then(item::field_value)
         .ok_or_else(|| CliError::NotFound(format!("field {name}")))?;
     Ok(Reply::new(
