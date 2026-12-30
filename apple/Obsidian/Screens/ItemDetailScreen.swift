@@ -195,6 +195,6 @@ extension ItemView {
 
 extension ItemFieldView {
     var website: Website? {
-        kind == "url" && !concealed ? value.flatMap(Website.init) : nil
+        (kind == "url" || (kind == "text" && name == "url")) && !concealed ? value.flatMap(Website.init) : nil
     }
 }

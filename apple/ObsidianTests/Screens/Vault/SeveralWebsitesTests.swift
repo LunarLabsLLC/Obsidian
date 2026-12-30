@@ -35,6 +35,7 @@ final class SeveralWebsitesTests: XCTestCase {
         let address = "https://harbour.example.com"
         XCTAssertNil(ItemFieldView(name: "url", kind: "hidden", concealed: true, value: address).website)
         XCTAssertNil(ItemFieldView(name: "url", kind: "url", concealed: true, value: address).website)
+        XCTAssertEqual(ItemFieldView(name: "url", kind: "text", concealed: false, value: address).website?.host, "harbour.example.com")
         XCTAssertNil(ItemFieldView(name: "website", kind: "text", concealed: false, value: address).website)
     }
 
