@@ -236,6 +236,19 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_renamed_login_with_the_same_website_is_still_a_duplicate() {
+        let site = Some("https://example.com");
+        let mut known = KnownItems::default();
+        known.insert(&login("Renamed here", site, Some("alice")), true);
+        let again = login("Example", site, Some("alice"));
+        assert_eq!(known.find_duplicate(&again), Some(true));
+        assert_eq!(
+            known.find_duplicate(&login("Example", None, Some("alice"))),
+            None
+        );
+    }
+
     fn note(title: &str, text: &str) -> Item {
         let mut item = Item::new(ItemKind::Note, title).unwrap();
         item.push(Field::text("note", FieldKind::Multiline, text).unwrap())
