@@ -1,5 +1,9 @@
 import Foundation
 
+extension LoginInput: CustomReflectable {
+    public var customMirror: Mirror { Mirror(self, children: [:]) }
+}
+
 public protocol Vault: Sendable {
     var exists: Bool { get }
     var isLocked: Bool { get }

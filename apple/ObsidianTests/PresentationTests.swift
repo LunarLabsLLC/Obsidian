@@ -144,6 +144,9 @@ final class PresentationTests: XCTestCase {
             SecretField(label: "", text: typed), SecretInput(label: "", text: typed, revealed: true),
             PlainField(label: "", text: typed),
             ValueRow(label: "", value: Text(""), revealed: secret) { EmptyView() },
+            LoginInput(
+                vaultId: "", itemId: nil, title: "", username: "", password: Data(secret.utf8), website: "", note: secret
+            ),
         ]
         #if os(iOS)
         let key = RecoveryKeyTextView(text: typed, focused: focused, size: 1, color: .black, hint: "", submit: {})
