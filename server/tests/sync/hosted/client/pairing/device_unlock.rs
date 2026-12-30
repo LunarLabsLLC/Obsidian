@@ -6,6 +6,23 @@ const WRONG_PASSWORD: &[u8] = b"not the master password";
 
 type Changed = Result<(), ObsidianError>;
 
+impl Phone {
+    pub(super) fn reopened(&self, credential: Credential) -> Self {
+        self.store.lock();
+        let path = self._dir.0.join("vault.sqlite");
+        let phone = Self {
+            store: ObsidianStore::new(path.to_str().unwrap().to_owned()),
+            _dir: Dir(temp_dir()),
+        };
+        phone.store.unlock(credential).unwrap();
+        phone
+    }
+
+    pub(super) fn has_device_unlock(&self) -> bool {
+        self.store.unlock_methods().unwrap().device_key
+    }
+}
+
 impl Place {
     pub(super) fn turn_on(
         &self,
@@ -81,41 +98,45 @@ fn a_wrong_password_sends_nothing_and_changes_nothing_about_device_unlock() {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fault {
+pub(super) enum Fault {
     RequestLost,
     AnswerLost,
     Refused,
 }
 
-const FAULTS: [Fault; 3] = [Fault::RequestLost, Fault::AnswerLost, Fault::Refused];
+pub(super) const FAULTS: [Fault; 3] = [Fault::RequestLost, Fault::AnswerLost, Fault::Refused];
 
 impl Fault {
-    fn error(self) -> ObsidianError {
+    pub(super) fn error(self) -> ObsidianError {
         match self {
             Self::RequestLost | Self::AnswerLost => ObsidianError::SyncTransport,
             Self::Refused => ObsidianError::SyncHttp { status: 403 },
+        }
+    }
+
+    pub(super) fn on(self) -> impl FnMut(&ClientWire, SyncRequest) -> Sent + Send + 'static {
+        move |wire, request| {
+            if path(wire, &request) != REGISTRY || !matches!(request.method, SyncMethod::Post) {
+                return wire.send(request);
+            }
+            match self {
+                Self::RequestLost => Err(SyncTransportError::Failed),
+                Self::AnswerLost => {
+                    assert_eq!(wire.send(request)?.status, 200);
+                    Err(SyncTransportError::Failed)
+                }
+                Self::Refused => Ok(SyncResponse {
+                    status: 403,
+                    body: Vec::new(),
+                }),
+            }
         }
     }
 }
 
 impl Place {
     fn faulty(&self, fault: Fault) -> Arc<dyn SyncTransport> {
-        self.between(move |wire, request| {
-            if path(wire, &request) != REGISTRY || !matches!(request.method, SyncMethod::Post) {
-                return wire.send(request);
-            }
-            match fault {
-                Fault::RequestLost => Err(SyncTransportError::Failed),
-                Fault::AnswerLost => {
-                    assert_eq!(wire.send(request)?.status, 200);
-                    Err(SyncTransportError::Failed)
-                }
-                Fault::Refused => Ok(SyncResponse {
-                    status: 403,
-                    body: Vec::new(),
-                }),
-            }
-        })
+        self.between(fault.on())
     }
 
     fn sync(&self) -> Result<SyncNowOutcome, ObsidianError> {
@@ -184,7 +205,7 @@ fn an_unfinished_turn_off_is_settled_by_the_next_sync() {
             if fault == Fault::Refused {
                 let refusing = place.faulty(fault);
                 let synced = place.phone.store.sync_now(refusing);
-                assert_eq!(synced, Ok(SyncNowOutcome::Synced));
+                assert_eq!(synced, Err(fault.error()));
                 assert!(place.device_unlock_is_on());
             }
             assert_eq!(place.sync(), Ok(SyncNowOutcome::Synced), "{fault:?}");
@@ -206,7 +227,51 @@ fn an_unfinished_turn_off_is_settled_by_the_next_sync() {
 }
 
 #[test]
-fn a_turn_off_left_unfinished_before_a_lock_asks_for_the_master_password() {
+fn a_turn_off_left_unfinished_before_a_restart_is_finished_by_the_master_password() {
+    everywhere(|place| {
+        for fault in FAULTS {
+            for asked_first in [false, true] {
+                let key = hardware();
+                let by_device = || Credential::Device {
+                    key: DeviceKey::Wrapping { key: key.clone() },
+                };
+                let sync = |phone: &Phone| phone.store.sync_now(place.wire.clone());
+                place
+                    .turn_on(&key, MASTER_PASSWORD, place.wire.clone())
+                    .unwrap();
+                assert_eq!(
+                    place.turn_off(MASTER_PASSWORD, place.faulty(fault)),
+                    Err(fault.error()),
+                    "{fault:?}"
+                );
+                if asked_first {
+                    let phone = place.phone.reopened(by_device());
+                    assert_eq!(sync(&phone), Err(ObsidianError::MasterPasswordRequired));
+                    assert_eq!(
+                        save(&phone, "too early"),
+                        Err(ObsidianError::RotationRequired)
+                    );
+                    assert!(phone.has_device_unlock());
+                    phone.store.lock();
+                }
+
+                let phone = place.phone.reopened(place.credential(MASTER_PASSWORD));
+                assert_eq!(sync(&phone), Ok(SyncNowOutcome::Synced), "{fault:?}");
+                assert!(!phone.has_device_unlock());
+                place.item(&phone, "after a restart");
+                phone.store.lock();
+                assert!(place.phone.store.unlock(by_device()).is_err());
+                let credential = place.credential(MASTER_PASSWORD);
+                place.phone.store.unlock(credential).unwrap();
+                place.item(&place.phone, "after opening again");
+                assert_eq!(place.added(), 0);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_turn_off_without_an_answer_can_be_repeated_after_a_restart() {
     everywhere(|place| {
         let key = hardware();
         place
@@ -216,20 +281,89 @@ fn a_turn_off_left_unfinished_before_a_lock_asks_for_the_master_password() {
             place.turn_off(MASTER_PASSWORD, place.faulty(Fault::AnswerLost)),
             Err(ObsidianError::SyncTransport)
         );
-        let by_device = || Credential::Device {
-            key: DeviceKey::Wrapping { key: key.clone() },
-        };
-        for credential in [by_device(), place.credential(MASTER_PASSWORD)] {
-            place.phone.store.lock();
-            place.phone.store.unlock(credential).unwrap();
-            assert_eq!(place.sync(), Err(ObsidianError::MasterPasswordRequired));
-            assert!(place.phone.store.unlock_methods().unwrap().device_key);
-        }
-        place.turn_off(MASTER_PASSWORD, place.wire.clone()).unwrap();
-        assert_eq!(place.sync(), Ok(SyncNowOutcome::Synced));
-        assert!(!place.device_unlock_is_on());
-        place.opens_and_syncs(place.credential(MASTER_PASSWORD), "after the repeat");
+        let key = DeviceKey::Wrapping { key };
+        let phone = place.phone.reopened(Credential::Device { key });
+        phone
+            .store
+            .remove_device(place.credential(MASTER_PASSWORD), Some(place.wire.clone()))
+            .unwrap();
+        assert_eq!(
+            phone.store.sync_now(place.wire.clone()),
+            Ok(SyncNowOutcome::Synced)
+        );
+        assert!(!phone.has_device_unlock());
+        place.item(&phone, "after the repeat");
         assert_eq!(place.added(), 0);
+    });
+}
+
+#[test]
+fn a_turn_off_that_was_never_sent_leaves_device_unlock_on_after_a_restart() {
+    everywhere(|place| {
+        let key = hardware();
+        place
+            .turn_on(&key, MASTER_PASSWORD, place.wire.clone())
+            .unwrap();
+        let offline = place.between(|_, _| Err(SyncTransportError::Failed));
+        assert_eq!(
+            place.turn_off(MASTER_PASSWORD, offline),
+            Err(ObsidianError::SyncTransport)
+        );
+        let device = Credential::Device {
+            key: DeviceKey::Wrapping { key },
+        };
+        for credential in [place.credential(MASTER_PASSWORD), device] {
+            let phone = place.phone.reopened(credential);
+            place.item(&phone, "after a turn off that was never sent");
+            assert!(phone.has_device_unlock());
+            phone.store.lock();
+        }
+    });
+}
+
+#[test]
+fn a_new_change_forgets_an_overtaken_turn_off() {
+    everywhere(|place| {
+        let (other, _) = place.paired();
+        let turn_on = |key: &Arc<HardwareKey>, wire| place.turn_on(key, MASTER_PASSWORD, wire);
+        let (key, next) = (hardware(), hardware());
+        turn_on(&key, place.wire.clone()).unwrap();
+        assert_eq!(
+            place.turn_off(MASTER_PASSWORD, place.faulty(Fault::RequestLost)),
+            Err(ObsidianError::SyncTransport)
+        );
+        other
+            .store
+            .enrol_device(
+                DeviceKey::Wrapping { key: hardware() },
+                Some(place.credential(MASTER_PASSWORD)),
+                Some(place.wire.clone()),
+            )
+            .unwrap();
+        let phone = place.phone.reopened(place.credential(MASTER_PASSWORD));
+        let synced = phone.store.sync_now(place.wire.clone());
+        assert_eq!(synced, Ok(SyncNowOutcome::Synced));
+        place.item(&phone, "after the turn off was overtaken");
+        assert!(phone.has_device_unlock());
+        phone.store.lock();
+
+        let password = || place.credential(MASTER_PASSWORD);
+        place.phone.store.unlock(password()).unwrap();
+        assert_eq!(
+            turn_on(&next, place.faulty(Fault::RequestLost)),
+            Err(ObsidianError::SyncTransport)
+        );
+        let phone = place.phone.reopened(password());
+        assert_eq!(
+            phone.store.sync_now(place.wire.clone()),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+        assert!(phone.has_device_unlock());
+        phone.store.lock();
+        place.phone.store.unlock(password()).unwrap();
+        turn_on(&next, place.wire.clone()).unwrap();
+        let key = DeviceKey::Wrapping { key: next };
+        place.opens_and_syncs(Credential::Device { key }, "opened by the new key");
     });
 }
 

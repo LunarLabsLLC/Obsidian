@@ -312,7 +312,18 @@ impl VaultStore {
             &entries,
             Nonce::generate()?,
         )?;
-        self.apply(vec![Change::Slot(PENDING_IDENTITY_SLOT, sealed)])
+        let mut changes = vec![Change::Slot(PENDING_IDENTITY_SLOT, sealed)];
+        if db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+            let turns_off = self
+                .held_identity_key
+                .as_ref()
+                .is_some_and(|held| held.turns_off_device);
+            changes.push(match turns_off {
+                true => Change::Slot(DEVICE_OFF_SLOT, self.device.0.to_vec()),
+                false => Change::DeleteSlot(DEVICE_OFF_SLOT),
+            });
+        }
+        self.apply(changes)
     }
 
     pub fn pending_identity_rotation(&self) -> Result<Option<PendingIdentity>, VaultError> {
@@ -413,6 +424,10 @@ impl VaultStore {
     }
 
     pub fn device_unlock_left_identity(&self) -> Result<bool, VaultError> {
+        Ok(self.device_off_marked()? && db::slot(&self.connection, DEVICE_SLOT)?.is_none())
+    }
+
+    pub(super) fn device_off_marked(&self) -> Result<bool, VaultError> {
         Ok(self.syncs_registry()?
             && db::slot(&self.connection, DEVICE_OFF_SLOT)?
                 .is_some_and(|device| device == self.device.0))
