@@ -422,3 +422,58 @@ fn an_unfinished_removal_and_a_new_recovery_key_finish_each_other() {
         place.fresh_sign_in().unwrap();
     });
 }
+
+#[test]
+fn a_device_unlock_change_overtaken_by_another_device_blocks_nothing_after_a_restart() {
+    everywhere(|place| {
+        let (other, _) = place.paired();
+        let mut saved = Vec::new();
+        for on in [true, false] {
+            for new_key in [true, false] {
+                for reopened_first in [true, false] {
+                    let key = hardware();
+                    let stopped = place.stopped_at(REGISTRY, false);
+                    let interrupted = if on {
+                        place
+                            .turn_on(&key, MASTER_PASSWORD, place.wire.clone())
+                            .unwrap();
+                        place.turn_off(MASTER_PASSWORD, stopped)
+                    } else {
+                        place.turn_on(&key, MASTER_PASSWORD, stopped)
+                    };
+                    assert_eq!(interrupted, Err(ObsidianError::SyncTransport));
+                    let case = format!("{on} {new_key} {reopened_first}");
+                    let reopen = || {
+                        place.phone.store.lock();
+                        let credential = place.credential(MASTER_PASSWORD);
+                        place.phone.store.unlock(credential).unwrap();
+                    };
+                    let phone = reopened_first.then(|| place.restarted());
+                    if new_key {
+                        let shown = place.replace(&other).unwrap().grouped();
+                        place.confirm_key(&other, &shown).unwrap();
+                        other.store.sync_now(place.wire.clone()).unwrap();
+                    } else {
+                        let wire = Some(place.wire.clone() as Arc<dyn SyncTransport>);
+                        other.store.create_vault(case.clone(), wire).unwrap();
+                    }
+                    let phone = phone.unwrap_or_else(|| place.restarted());
+                    phone.store.sync_now(place.wire.clone()).unwrap();
+                    assert_eq!(save(&phone, &case), Ok(()), "{case}");
+                    saved.push(case);
+                    drop(phone);
+                    reopen();
+                    saved.sort();
+                    assert_eq!(place.titles(&place.phone), saved);
+                    assert_eq!(place.titles(&other), saved);
+                    if on {
+                        place.turn_off(MASTER_PASSWORD, place.wire.clone()).unwrap();
+                    }
+                    assert!(!place.device_unlock_is_on());
+                    reopen();
+                }
+            }
+        }
+        assert_eq!(place.added(), 1);
+    });
+}

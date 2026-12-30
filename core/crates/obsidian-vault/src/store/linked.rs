@@ -330,6 +330,22 @@ impl VaultStore {
         }))
     }
 
+    pub(super) fn identity_rotation_overtaken(
+        &self,
+        registry: &[Vec<u8>],
+    ) -> Result<bool, VaultError> {
+        let Some(sealed) = db::slot(&self.connection, PENDING_IDENTITY_SLOT)? else {
+            return Ok(false);
+        };
+        let wire: WirePendingIdentity = decode_canonical(&sealed, MAX_PENDING_IDENTITY_LEN)?;
+        let first = wire.entries.first().ok_or(VaultError::Malformed)?;
+        let slot = usize::try_from(RegistryEntry::from_cbor(first)?.seq)
+            .map_err(|_| VaultError::Malformed)?;
+        Ok(registry
+            .get(slot)
+            .is_some_and(|entry| entry[..] != first[..]))
+    }
+
     pub fn discard_identity_rotation(&mut self) -> Result<(), VaultError> {
         if db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_none() {
             return Ok(());
@@ -421,6 +437,7 @@ impl VaultStore {
             || (self.device_unlock_left_identity()? && !self.rotation_waits()?);
         Ok(waits
             && (held.turns_off_device || db::slot(&self.connection, DEVICE_SLOT)?.is_none())
+            && !self.identity_rotation_overtaken(&db::registry(&self.connection)?)?
             && self.credential_state(held.state.slot)? == held.state)
     }
 
@@ -622,6 +639,26 @@ mod held_key_tests {
         drop(store);
         let store = VaultStore::unlock(&fixture.path, Unlock::Password(NEXT_PASSWORD)).unwrap();
         assert!(!store.needs_device_enrolment());
+    }
+
+    #[test]
+    fn a_change_overtaken_by_another_entry_is_never_finished() {
+        let fixture = fixture();
+        let mut store = store_at(&fixture.path);
+        hold(&mut store, PASSWORD);
+        leave_open(&mut store);
+        assert_eq!(store.can_finish_identity_rotation(), Ok(true));
+        let mut landed = db::registry(&store.connection).unwrap();
+        let pending = store.pending_identity_rotation().unwrap().unwrap();
+        landed.extend_from_slice(pending.entries());
+        assert_eq!(store.identity_rotation_overtaken(&landed), Ok(false));
+        let mut registry = store.registry.clone();
+        let (_, changes) = store
+            .fresh_identity(&mut registry, Via::PasswordCredential)
+            .unwrap();
+        store.apply(changes.into_iter().take(1).collect()).unwrap();
+        assert_eq!(store.can_finish_identity_rotation(), Ok(false));
+        assert_eq!(store.finish_identity_rotation(), Ok(false));
     }
 
     #[test]
