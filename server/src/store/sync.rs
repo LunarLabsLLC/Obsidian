@@ -640,12 +640,23 @@ pub async fn charge<'e>(
     account: SyncAccountId,
     delta: i64,
 ) -> Result<bool, sqlx::Error> {
+    charge_over(db, account, delta, 0).await
+}
+
+pub async fn charge_over<'e>(
+    db: impl Executor<'e, Database = Any>,
+    account: SyncAccountId,
+    delta: i64,
+    over_quota: usize,
+) -> Result<bool, sqlx::Error> {
     let updated = sqlx::query(
         "UPDATE sync_accounts SET used_bytes = used_bytes + $1 \
-         WHERE id = $2 AND used_bytes + $1 >= 0 AND used_bytes + $1 <= quota_bytes",
+         WHERE id = $2 AND used_bytes + $1 >= 0 \
+         AND ($1 <= 0 OR used_bytes + $1 - $3 <= quota_bytes)",
     )
     .bind(delta)
     .bind(account.to_vec())
+    .bind(int(over_quota as u64))
     .execute(db)
     .await?;
     Ok(updated.rows_affected() == 1)

@@ -200,11 +200,12 @@ impl VaultStore {
             .get(&self.device)
             .copied()
             .ok_or(VaultError::InvalidField)?;
-        let mut pending = vault.0.to_vec();
-        pending.extend_from_slice(&commit.header().seq.to_be_bytes());
-        pending.extend_from_slice(&commit.hash());
-        pending.extend_from_slice(&counter.to_be_bytes());
-        self.apply(vec![Change::Slot(PENDING_VAULT_SLOT, pending)])?;
+        self.set_pending_vault(Some(&ReceiptVault {
+            vault,
+            seq: commit.header().seq,
+            hash: commit.hash(),
+            counter,
+        }))?;
         Ok(PreparedVault {
             vault,
             entries,
@@ -234,6 +235,20 @@ impl VaultStore {
             Signer::Device(self.device),
             &[&self.signer],
         )
+    }
+
+    pub fn set_pending_vault(&mut self, pending: Option<&ReceiptVault>) -> Result<(), VaultError> {
+        let change = match pending {
+            Some(pending) => {
+                let mut bytes = pending.vault.0.to_vec();
+                bytes.extend_from_slice(&pending.seq.to_be_bytes());
+                bytes.extend_from_slice(&pending.hash);
+                bytes.extend_from_slice(&pending.counter.to_be_bytes());
+                Change::Slot(PENDING_VAULT_SLOT, bytes)
+            }
+            None => Change::DeleteSlot(PENDING_VAULT_SLOT),
+        };
+        self.apply(vec![change])
     }
 
     pub fn pending_vault(&self) -> Result<Option<ReceiptVault>, VaultError> {

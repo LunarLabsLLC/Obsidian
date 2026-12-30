@@ -38,12 +38,12 @@ pub fn on_each<C: Copy>(cases: &[C], run: fn(&Harness, C)) {
     }
 }
 
-fn registered(h: &Harness, session: &mut Session<Wire<'_>>) -> Device {
+pub fn registered(h: &Harness, session: &mut Session<Wire<'_>>) -> Device {
     let owner = h.owner();
     registered_device(h, session, &owner, |_| {})
 }
 
-fn hold_first_upload(session: &mut Session<Wire<'_>>, device: &mut Device) -> HttpRequest {
+pub fn hold_first_upload(session: &mut Session<Wire<'_>>, device: &mut Device) -> HttpRequest {
     let pushes = answer_pushes(session, 504, &[]);
     let lost = session.push(&mut device.client, &mut device.store);
     assert_eq!(lost, refusal(504, &None));
@@ -52,7 +52,7 @@ fn hold_first_upload(session: &mut Session<Wire<'_>>, device: &mut Device) -> Ht
     held
 }
 
-fn assert_shared(session: &mut Session<Wire<'_>>, a: &mut Device, item: ItemId, context: &str) {
+pub fn assert_shared(session: &mut Session<Wire<'_>>, a: &mut Device, item: ItemId, context: &str) {
     reopen(a);
     sync(session, a).unwrap();
     let mut b = pair(session, a);
@@ -480,14 +480,28 @@ const EDITS: [(&str, Step, Same); 4] = [
 type Edits = (Step, Step, Step);
 
 fn two_unanswered(h: &Harness, (sent, later, peer): Edits, lands: usize) -> (Device, ItemId) {
+    let sent: [Edit<'_>; 2] = [&|_, _| {}, &sent];
+    unanswered(h, &sent, (&later, &peer), (hold_first_upload, lands))
+}
+
+pub type Hold = fn(&mut Session<Wire<'_>>, &mut Device) -> HttpRequest;
+pub type Edit<'a> = &'a dyn Fn(&mut Device, ItemId);
+
+pub fn unanswered(
+    h: &Harness,
+    sent: &[Edit<'_>],
+    (later, peer): (Edit<'_>, Edit<'_>),
+    (hold, lands): (Hold, usize),
+) -> (Device, ItemId) {
     let mut session = h.session();
     let mut a = registered(h, &mut session);
     let item = add_entry(&mut a, "first", SECRET);
-    let first = hold_first_upload(&mut session, &mut a);
-    sent(&mut a, item);
-    let second = hold_first_upload(&mut session, &mut a);
+    let mut held = Vec::new();
+    for edit in sent {
+        edit(&mut a, item);
+        held.push(hold(&mut session, &mut a));
+    }
     later(&mut a, item);
-    let held = [first, second];
     assert_eq!(arrive(&mut session, &a, &held[lands]), 201);
     let mut informed = copied(&a);
     session
