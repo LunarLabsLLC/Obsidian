@@ -1,4 +1,5 @@
 #if os(iOS)
+import ObsidianVault
 import SwiftUI
 
 struct RecoveryKeyTextView: UIViewRepresentable, PrintsNoSecrets {

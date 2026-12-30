@@ -1,3 +1,4 @@
+import ObsidianVault
 import SwiftUI
 
 struct RecoveryKeyField: View, PrintsNoSecrets {

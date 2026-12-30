@@ -134,6 +134,10 @@ final class PresentationTests: XCTestCase {
         model.revealed = ["password": secret]
         XCTAssertEqual(announced, 1)
         watching.cancel()
+        let field = ItemFieldView(name: "note", kind: "multiline", concealed: false, value: secret)
+        let summary = ItemSummary(
+            vaultId: "", itemId: "", kind: "login", title: "", subtitle: "", host: nil, updatedUnixSeconds: 1
+        )
         let typed = Binding.constant(secret)
         let focused = Binding.constant(false)
         var values: [Any] = [
@@ -147,6 +151,8 @@ final class PresentationTests: XCTestCase {
             LoginInput(
                 vaultId: "", itemId: nil, title: "", username: "", password: Data(secret.utf8), website: "", note: secret
             ),
+            OpenedLogin(title: "", username: "", website: "", note: secret), field,
+            ItemView(summary: summary, fields: [field]), AccountCreated(accountId: "", secretKey: Data(secret.utf8)),
         ]
         #if os(iOS)
         let key = RecoveryKeyTextView(text: typed, focused: focused, size: 1, color: .black, hint: "", submit: {})
@@ -166,7 +172,7 @@ final class PresentationTests: XCTestCase {
             for printed in [String(describing: value), String(reflecting: value), dumped] {
                 XCTAssertFalse(printed.contains(secret), "\(type(of: value))")
             }
-            if value is any View {
+            if value is any PrintsNoSecrets {
                 XCTAssertTrue(Mirror(reflecting: value).children.isEmpty, "\(type(of: value))")
             }
         }
