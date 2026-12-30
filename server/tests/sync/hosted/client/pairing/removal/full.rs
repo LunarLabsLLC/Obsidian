@@ -90,3 +90,79 @@ fn a_removal_on_a_full_account_survives_closing_the_app() {
         }
     });
 }
+
+#[test]
+fn a_refused_device_unlock_change_on_a_full_account_leaves_the_device_usable() {
+    everywhere(|place| {
+        let (other, _) = place.paired();
+        let store = &place.phone.store;
+        let key = hardware();
+        let mut saved = Vec::new();
+        for on in [false, true] {
+            let change = || match on {
+                true => place.turn_off(MASTER_PASSWORD, place.wire.clone()),
+                false => place.turn_on(&key, MASTER_PASSWORD, place.wire.clone()),
+            };
+            for reopened in [false, true] {
+                place.set_room(0);
+                assert_eq!(change(), Err(FULL));
+                assert_eq!(place.wire.paths().last().unwrap(), REGISTRY);
+                if reopened {
+                    store.lock();
+                    store.unlock(place.credential(MASTER_PASSWORD)).unwrap();
+                }
+                let title = format!("{on} {reopened}");
+                assert_eq!(save(&place.phone, &title), Ok(()), "{title}");
+                assert_eq!(store.unlock_methods().unwrap().device_key, on);
+                saved.push(title);
+                place.set_room(1_000_000);
+                assert_eq!(place.titles(&place.phone), saved);
+                assert_eq!(place.titles(&other), saved);
+            }
+            change().unwrap();
+            assert_eq!(store.unlock_methods().unwrap().device_key, !on);
+        }
+        assert_eq!(place.added(), 1);
+    });
+}
+
+#[test]
+fn an_unanswered_device_unlock_change_is_finished_on_a_full_account() {
+    everywhere(|place| {
+        let store = &place.phone.store;
+        for reached in [false, true] {
+            let held = Held::default();
+            let holding = Arc::clone(&held);
+            let wire = place.between(move |wire, request| {
+                if path(wire, &request) != REGISTRY || !matches!(request.method, SyncMethod::Post) {
+                    return wire.send(request);
+                }
+                *holding.lock().unwrap() = Some(request);
+                Err(SyncTransportError::Failed)
+            });
+            let key = hardware();
+            let turn_on = |wire| place.turn_on(&key, MASTER_PASSWORD, wire);
+            assert_eq!(turn_on(wire), Err(ObsidianError::SyncTransport));
+            if reached {
+                assert_eq!(place.arrives(&held), 200);
+            }
+            place.set_room(0);
+            if !reached {
+                assert_eq!(turn_on(place.wire.clone()), Err(FULL));
+                place.set_room(1_000_000);
+                assert_eq!(place.arrives(&held), 200);
+                place.set_room(0);
+            }
+            store.unlock(place.credential(MASTER_PASSWORD)).unwrap();
+            turn_on(place.wire.clone()).unwrap();
+            place.set_room(1_000_000);
+            place.item(&place.phone, "after");
+            store.lock();
+            let key = DeviceKey::Wrapping { key };
+            store.unlock(Credential::Device { key }).unwrap();
+            place.item(&place.phone, "after");
+            place.turn_off(MASTER_PASSWORD, place.wire.clone()).unwrap();
+            assert_eq!(place.added(), 0);
+        }
+    });
+}

@@ -917,6 +917,10 @@ impl<T: Transport> Session<T> {
             let response = self.send(HttpRequest::from_client(rotation.request()))?;
             match response.status {
                 200 | 201 => return Ok(rotation.accept(client, &response.body)?),
+                _ if refused_as_full(&response) => {
+                    store.discard_identity_rotation()?;
+                    return Err(refused(&response));
+                }
                 status if status >= 500 => return Err(refused(&response)),
                 _ => {}
             }
