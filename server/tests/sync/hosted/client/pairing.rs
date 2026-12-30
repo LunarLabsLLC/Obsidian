@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use obsidian_account::SecretKey;
@@ -17,6 +17,7 @@ use super::*;
 
 mod check;
 mod device_unlock;
+mod master_password;
 mod removal;
 mod vaults;
 
@@ -85,6 +86,12 @@ impl WrappingKey for HardwareKey {
     fn protection_level(&self) -> Result<ProtectionLevel, DeviceKeyError> {
         Ok(ProtectionLevel::Tee)
     }
+}
+
+fn hardware() -> Arc<HardwareKey> {
+    Arc::new(HardwareKey(
+        SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
+    ))
 }
 
 struct SoftwareKey;
@@ -379,6 +386,31 @@ fn on(older: bool, check: impl Fn(&Arc<Place>) + Sync) {
         place.wire.older.store(older, Ordering::SeqCst);
         check(place);
     });
+}
+
+fn cut_at(
+    wire: &Arc<ClientWire>,
+    at: usize,
+    answered: bool,
+) -> (Arc<dyn SyncTransport>, Arc<AtomicUsize>) {
+    let sent = Arc::new(AtomicUsize::new(0));
+    let counted = sent.clone();
+    let step = move |wire: &ClientWire, request| {
+        let cut = counted.fetch_add(1, Ordering::SeqCst) == at;
+        if cut && !answered {
+            return Err(SyncTransportError::Failed);
+        }
+        let answer = wire.send(request);
+        if cut {
+            return Err(SyncTransportError::Failed);
+        }
+        answer
+    };
+    let wire = Arc::new(Between {
+        wire: wire.clone(),
+        step: Mutex::new(step),
+    });
+    (wire, sent)
 }
 
 fn path(wire: &ClientWire, request: &SyncRequest) -> String {

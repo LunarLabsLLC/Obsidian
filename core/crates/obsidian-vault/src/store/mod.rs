@@ -83,7 +83,7 @@ use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to
 use crate::store::recovery::{RecoveryBlob, RecoverySlot};
 pub use crate::store::recovery_confirmation::RecoverySetter;
 pub use crate::store::reseal::{MAX_RESEAL_ATTEMPTS, ResealPlan, ResealSwap};
-pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery};
+pub use crate::store::rotation::{Rotation, RotationPassword, RotationRecovery, RotationSeals};
 use crate::{
     AccountId, DeviceId, Folder, ItemId, PasswordSlot, PasswordTarget, Record, RecordContext,
     RecordEdit, StoreId, Vault, VaultError, VaultIcon, VaultId, VaultKind, WrapContext, WrappedKey,
@@ -113,6 +113,7 @@ const PENDING_IDENTITY_SLOT: &str = "pending-identity";
 const PENDING_VAULT_SLOT: &str = "pending-vault";
 const PENDING_ROTATION_SLOT: &str = "pending-rotation";
 const ROTATION_SENT_SLOT: &str = "pending-rotation-sent";
+const DEVICE_OFF_SLOT: &str = "device-off";
 const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
 const RESEAL_SLOT: &str = "attachment-reseal";
 const EMERGENCY_PINS_SLOT: &str = "emergency-pins";
@@ -201,6 +202,13 @@ struct CredentialState {
     carried: Option<Vec<u8>>,
     user_key_id: Hash,
     identity: Option<(DeviceId, VerifyingKey)>,
+}
+
+pub struct CheckedMasterPassword<'a> {
+    password: &'a [u8],
+    profile: Argon2Profile,
+    device_key: Option<&'a dyn DeviceWrappingKey>,
+    state: CredentialState,
 }
 
 struct HeldIdentityKey {
@@ -344,7 +352,7 @@ pub struct VaultStore {
     account_slot: Option<Vec<u8>>,
     recovery_public: Option<SealingPublicKey>,
     recovery_displayed: bool,
-    argon2: Argon2Profile,
+    argon2: Option<Argon2Profile>,
     pub(crate) vaults: BTreeMap<VaultId, VaultState>,
     pub(crate) instance: [u8; crate::ID_LEN],
     pub(crate) revision: u64,
@@ -442,7 +450,7 @@ impl VaultStore {
         let argon2 = match protection {
             Protection::Device(device_key) => {
                 changes.push(device_slot(device_key, store, identity.parts(), &user_key)?);
-                Argon2Profile::Constrained
+                None
             }
             Protection::Password(password, profile) => {
                 crate::keys::require_strength(password)?;
@@ -458,7 +466,7 @@ impl VaultStore {
                     store,
                     identity.parts(),
                 )?);
-                profile
+                Some(profile)
             }
             Protection::Account(credential, profile) => {
                 crate::keys::require_strength(credential.password.as_bytes())?;
@@ -470,7 +478,7 @@ impl VaultStore {
                     store,
                     identity.parts(),
                 )?);
-                profile
+                Some(profile)
             }
         };
         changes.push(Change::Slot(
@@ -686,7 +694,8 @@ impl VaultStore {
         vault_store.anchor = anchor;
         vault_store.reconcile_anchor()?;
         if let Some(key) = &opened.password_identity
-            && db::slot(&vault_store.connection, PENDING_IDENTITY_SLOT)?.is_some()
+            && (db::slot(&vault_store.connection, PENDING_IDENTITY_SLOT)?.is_some()
+                || vault_store.device_unlock_left_identity()?)
         {
             vault_store.hold_opened_key(key, &unlock, false)?;
         }
@@ -1004,11 +1013,13 @@ impl VaultStore {
             _ => false,
         };
         let argon2 = match &password_slot {
-            Some(slot) => slot.profile(),
-            None => db::slot(&connection, ROOT_KEY_SLOT)?
-                .and_then(|slot| obsidian_account::RootKeySlot::from_cbor(&slot).ok())
-                .and_then(|slot| slot.argon2_profile())
-                .unwrap_or(Argon2Profile::Constrained),
+            Some(slot) => Some(slot.profile()),
+            None => db::slot(&connection, ROOT_KEY_SLOT)?.map(|slot| {
+                obsidian_account::RootKeySlot::from_cbor(&slot)
+                    .ok()
+                    .and_then(|slot| slot.argon2_profile())
+                    .unwrap_or(Argon2Profile::Constrained)
+            }),
         };
         let mut vault_store = Self {
             connection,
@@ -1065,10 +1076,11 @@ impl VaultStore {
             }
         }
         vault_store.connection.execute_batch("COMMIT")?;
-        if vault_store.vaults.values().any(|state| {
+        if vault_store.argon2.is_some_and(|argon2| {
             vault_store
-                .argon2
-                .is_weaker_than(state.head.header().argon2)
+                .vaults
+                .values()
+                .any(|state| argon2.is_weaker_than(state.head.header().argon2))
         }) {
             return Err(VaultError::Downgrade);
         }
@@ -1440,6 +1452,11 @@ impl VaultStore {
             return Ok(());
         }
         let enrolled = !self.needs_device_enrolment();
+        let mut turned_off = vec![Change::DeleteSlot(DEVICE_SLOT)];
+        let waits = enrolled && self.rotation_waits()?;
+        if waits {
+            turned_off.push(Change::Slot(DEVICE_OFF_SLOT, self.device.0.to_vec()));
+        }
         let Some(identity_key) = &opened.password_identity else {
             if enrolled
                 && (db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_none()
@@ -1447,18 +1464,21 @@ impl VaultStore {
             {
                 return Err(VaultError::NoMasterPassword);
             }
-            return self.apply(vec![Change::DeleteSlot(DEVICE_SLOT)]);
+            return self.apply(turned_off);
         };
+        if waits {
+            turned_off.push(password_identity_slot(
+                identity_key,
+                self.store,
+                self.parts(),
+            )?);
+            return self.apply(turned_off);
+        }
         let seals = Seals {
             device: None,
             password: Some(identity_key),
         };
-        let removed = self.reseal(
-            seals,
-            Via::PasswordCredential,
-            enrolled,
-            vec![Change::DeleteSlot(DEVICE_SLOT)],
-        );
+        let removed = self.reseal(seals, Via::PasswordCredential, enrolled, turned_off);
         if removed == Err(VaultError::RotationRequired) {
             self.hold_opened_key(identity_key, credential, true)?;
         }
@@ -1508,16 +1528,7 @@ impl VaultStore {
         self.read_only.is_some()
     }
 
-    pub fn set_master_password(
-        &mut self,
-        password: &[u8],
-        profile: Argon2Profile,
-        device_key: Option<&dyn DeviceWrappingKey>,
-    ) -> Result<(), VaultError> {
-        if self.is_account_store()? {
-            return Err(VaultError::CredentialRequired);
-        }
-        crate::keys::require_strength(password)?;
+    fn check_profile(&self, profile: Argon2Profile) -> Result<(), VaultError> {
         if self
             .vaults
             .values()
@@ -1525,10 +1536,55 @@ impl VaultStore {
         {
             return Err(VaultError::Downgrade);
         }
-        let rotate = self.has_master_password()?;
-        if rotate && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
+        Ok(())
+    }
+
+    pub fn check_master_password<'a>(
+        &self,
+        password: &'a [u8],
+        profile: Argon2Profile,
+        device_key: Option<&'a dyn DeviceWrappingKey>,
+    ) -> Result<CheckedMasterPassword<'a>, VaultError> {
+        if self.is_account_store()? {
+            return Err(VaultError::CredentialRequired);
+        }
+        crate::keys::require_strength(password)?;
+        self.check_profile(profile)?;
+        if self.has_master_password()? && db::slot(&self.connection, DEVICE_SLOT)?.is_some() {
             self.check_device_key(device_key.ok_or(VaultError::CredentialRequired)?)?;
         }
+        Ok(CheckedMasterPassword {
+            password,
+            profile,
+            device_key,
+            state: self.credential_state(DEVICE_SLOT)?,
+        })
+    }
+
+    pub fn set_master_password(
+        &mut self,
+        password: &[u8],
+        profile: Argon2Profile,
+        device_key: Option<&dyn DeviceWrappingKey>,
+    ) -> Result<(), VaultError> {
+        let checked = self.check_master_password(password, profile, device_key)?;
+        self.set_checked_master_password(checked)
+    }
+
+    pub fn set_checked_master_password(
+        &mut self,
+        checked: CheckedMasterPassword<'_>,
+    ) -> Result<(), VaultError> {
+        let CheckedMasterPassword {
+            password,
+            profile,
+            device_key,
+            state,
+        } = checked;
+        if self.credential_state(DEVICE_SLOT)? != state {
+            self.check_master_password(password, profile, device_key)?;
+        }
+        let rotate = self.has_master_password()?;
         let (slot, identity_key) = PasswordSlot::seal_deriving(
             password,
             profile,
@@ -1541,7 +1597,7 @@ impl VaultStore {
             device: device_key.filter(|_| rotate),
             password: Some(&identity_key),
         };
-        let previous = std::mem::replace(&mut self.argon2, profile);
+        let previous = self.argon2.replace(profile);
         self.reseal(seals, Via::PasswordCredential, rotate, extra)
             .inspect_err(|_| self.argon2 = previous)?;
         self.identity_rotated = false;
@@ -1557,14 +1613,7 @@ impl VaultStore {
             return Err(VaultError::NotFound);
         }
         crate::keys::require_strength(new.password.as_bytes())?;
-        if self
-            .vaults
-            .values()
-            .any(|state| profile.is_weaker_than(state.head.header().argon2))
-        {
-            return Err(VaultError::Downgrade);
-        }
-        Ok(())
+        self.check_profile(profile)
     }
 
     pub fn change_account_credential(
@@ -1596,7 +1645,7 @@ impl VaultStore {
             device: device_key,
             password: Some(&identity_key),
         };
-        let previous = std::mem::replace(&mut self.argon2, profile);
+        let previous = self.argon2.replace(profile);
         self.reseal(seals, Via::PasswordCredential, !linked, extra)
             .inspect_err(|_| self.argon2 = previous)?;
         self.identity_rotated = false;
@@ -2978,7 +3027,7 @@ impl VaultStore {
         header.registry = registry.head();
         header.epoch = registry.epoch();
         header.min_suite = header.min_suite.max(registry.suite_floor());
-        header.argon2 = self.argon2;
+        header.argon2 = self.argon2.unwrap_or(header.argon2);
         if previous.is_none() {
             header.vault_key = Some(
                 staged

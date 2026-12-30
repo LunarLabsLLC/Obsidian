@@ -315,3 +315,53 @@ fn attachment_manifests_survive_a_rotation_that_replaces_every_item_key() {
         .unwrap();
     assert!(opened.attachments_in_use().is_empty());
 }
+
+#[test]
+fn a_password_slot_deleted_from_the_file_or_put_back_is_refused() {
+    let directory = TempDir::new();
+    let path = directory.path("vault.sqlite");
+    let device_key = MemoryDeviceKey::new();
+    let mut store = VaultStore::create(&path, Protection::Device(&device_key)).unwrap();
+    store
+        .set_master_password(PASSWORD, Argon2Profile::Standard, None)
+        .unwrap();
+    let kept = slot(&path, "password").unwrap();
+    let deleted = directory.path("deleted.sqlite");
+    std::fs::copy(&path, &deleted).unwrap();
+    let removed = Connection::open(&deleted)
+        .unwrap()
+        .execute("DELETE FROM slots WHERE name = 'password'", [])
+        .unwrap();
+    assert_eq!(removed, 1);
+    assert_eq!(
+        VaultStore::unlock(&deleted, Unlock::Device(&device_key)).err(),
+        Some(VaultError::Tampered)
+    );
+
+    let new_key = RecoveryKey::generate().unwrap();
+    store
+        .rotate_keys(Rotation {
+            recovery: RotationRecovery::Replace(&new_key),
+            device_key: Some(&device_key),
+            password: None,
+        })
+        .unwrap();
+    drop(store);
+    for unlock in [Unlock::Device(&device_key), Unlock::RecoveryKey(&new_key)] {
+        VaultStore::unlock(&path, unlock).unwrap();
+    }
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "INSERT INTO slots (name, data) VALUES ('password', ?1)",
+            [kept],
+        )
+        .unwrap();
+    for unlock in [
+        Unlock::Device(&device_key),
+        Unlock::RecoveryKey(&new_key),
+        Unlock::Password(PASSWORD),
+    ] {
+        assert!(VaultStore::unlock(&path, unlock).is_err());
+    }
+}

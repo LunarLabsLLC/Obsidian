@@ -11,6 +11,7 @@ mod elsewhere;
 mod kit;
 mod listed;
 mod long_registry;
+mod lost_key;
 mod organization;
 mod posing;
 mod recovery_key;

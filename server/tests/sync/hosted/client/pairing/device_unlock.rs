@@ -6,14 +6,8 @@ const WRONG_PASSWORD: &[u8] = b"not the master password";
 
 type Changed = Result<(), ObsidianError>;
 
-fn hardware() -> Arc<HardwareKey> {
-    Arc::new(HardwareKey(
-        SymmetricKey::generate().unwrap().derive(Purpose::KeyWrap),
-    ))
-}
-
 impl Place {
-    fn turn_on(
+    pub(super) fn turn_on(
         &self,
         key: &Arc<HardwareKey>,
         password: &[u8],
@@ -24,12 +18,12 @@ impl Place {
         self.phone.store.enrol_device(key, credential, Some(wire))
     }
 
-    fn turn_off(&self, password: &[u8], wire: Arc<dyn SyncTransport>) -> Changed {
+    pub(super) fn turn_off(&self, password: &[u8], wire: Arc<dyn SyncTransport>) -> Changed {
         let credential = self.credential(password);
         self.phone.store.remove_device(credential, Some(wire))
     }
 
-    fn device_unlock_is_on(&self) -> bool {
+    pub(super) fn device_unlock_is_on(&self) -> bool {
         let on = self.phone.store.unlock_methods().unwrap().device_key;
         assert_eq!(self.phone.store.device_protection().unwrap().is_some(), on);
         on

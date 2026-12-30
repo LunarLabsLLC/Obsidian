@@ -1515,7 +1515,7 @@ fn a_master_password_that_may_have_leaked_rotates_with_the_recovery_key() {
             None,
         )
     };
-    assert_eq!(leaked(None).err(), Some(ObsidianError::CredentialTooWeak));
+    assert_eq!(leaked(None), Err(ObsidianError::MasterPasswordRequired));
     let other =
         RecoveryKeyDisplay::grouped(&create(&directory.store("other.sqlite"), new_device(&key)));
     assert_eq!(
@@ -1660,28 +1660,91 @@ fn a_replacement_recovery_key_confirms_only_with_the_master_password_and_after_a
 }
 
 #[test]
-fn a_rotation_that_drops_the_master_password_reports_it() {
-    let directory = TempDir::new();
-    let store = directory.store("vault.sqlite");
-    let key = TestKey::new(Ok(ProtectionLevel::StrongBox));
-    create(&store, new_device(&key));
-    store
-        .set_master_password(
-            device(&key),
-            b"long master password".to_vec().into(),
-            PasswordProfile::Constrained,
-            false,
-            None,
-            None,
-            None,
+fn a_local_key_change_needs_the_master_password_even_when_it_already_started() {
+    use obsidian_vault::{Rotation, RotationRecovery, Unlock, VaultStore};
+
+    for (started, forgotten, may_have_leaked) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let directory = TempDir::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let store = directory.store("local.sqlite");
+        let recovery_key = create(
+            &store,
+            NewProtection::Password {
+                password: master_password(),
+                profile: PasswordProfile::Standard,
+            },
         )
-        .unwrap();
-    store.replace_recovery_key(device(&key)).unwrap();
-    store
-        .confirm_recovery_key(Some(wrapping(&key)), None)
-        .unwrap();
-    assert!(store.master_password_needs_reentry().unwrap());
-    assert!(!store.unlock_methods().unwrap().password);
+        .grouped();
+        store
+            .enrol_device(wrapping(&key), Some(password_credential()), None)
+            .unwrap();
+        store.lock();
+        if started {
+            let path = directory.0.join("local.sqlite");
+            let raw_key = RawKey(key.clone());
+            let mut raw = VaultStore::unlock(&path, Unlock::Device(&raw_key)).unwrap();
+            let recovery_key = obsidian_crypto::RecoveryKey::generate().unwrap();
+            *key.refuse_wraps.lock().unwrap() = true;
+            raw.rotate_keys(Rotation {
+                recovery: RotationRecovery::Replace(&recovery_key),
+                device_key: Some(&raw_key),
+                password: None,
+            })
+            .unwrap_err();
+            *key.refuse_wraps.lock().unwrap() = false;
+            assert!(raw.rotation_pending().unwrap());
+        }
+        store.unlock(device(&key)).unwrap();
+        assert_eq!(
+            store
+                .revoke_device(
+                    "00".repeat(16),
+                    device(&key),
+                    Some(wrapping(&key)),
+                    None,
+                    None,
+                    None,
+                    None
+                )
+                .err(),
+            Some(ObsidianError::MasterPasswordRequired)
+        );
+        let shown = store.replace_recovery_key(device(&key)).unwrap().grouped();
+        let confirm = |password| store.confirm_recovery_key(Some(wrapping(&key)), password);
+        let resume = |password, profile| {
+            store.resume_rotation(Some(wrapping(&key)), password, profile, None)
+        };
+        let next = || Some(SecretBytes::from(NEXT_PASSWORD.to_vec()));
+        let refused = Err(ObsidianError::MasterPasswordRequired);
+        assert_eq!(confirm(None), refused);
+        if started {
+            assert_eq!(resume(None, None), refused);
+            assert_eq!(resume(next(), Some(PasswordProfile::Standard)), refused);
+        }
+        assert_eq!(store.rotation_pending(), Ok(started));
+        if forgotten {
+            let forgotten = recovery_credential(&recovery_key);
+            sets_by(&store, forgotten, &key, may_have_leaked, None).unwrap();
+            assert_eq!(store.rotation_pending(), Ok(!may_have_leaked));
+            let shown = store.replace_recovery_key(next_credential()).unwrap();
+            confirm(next()).unwrap();
+            opens_with(
+                &store,
+                [recovery_credential(&shown.grouped()), next_credential()],
+            );
+            saves(&store, "after").unwrap();
+            opens_with(&store, [device(&key), next_credential()]);
+        } else {
+            confirm(Some(master_password())).unwrap();
+            opens_with(&store, [recovery_credential(&shown), password_credential()]);
+        }
+        assert!(!store.rotation_pending().unwrap());
+    }
 }
 
 #[test]
@@ -2892,7 +2955,7 @@ fn a_linked_native_breach_check_distinguishes_a_refused_source() {
     }
 }
 
-struct RelayWire(Arc<Relay>);
+struct RelayWire(Arc<dyn obsidian_ffi::SyncTransport>);
 
 impl obsidian_sync::session::Transport for RelayWire {
     fn send(
@@ -2981,7 +3044,7 @@ fn paired_store(
     sender.lock();
     let mut raw = VaultStore::unlock(&directory.0.join("linked.sqlite"), unlock()).unwrap();
     let mut client = Client::open(&raw).unwrap();
-    let mut session = Session::new(RelayWire(relay.clone()));
+    let mut session = Session::new(RelayWire(relay.transport()));
     session.sync(&mut client, &mut raw).unwrap();
 
     let mut offer = PairingOffer::new(SYNC_SERVER.to_owned(), now, &info).unwrap();
@@ -4071,13 +4134,1139 @@ fn a_master_password_change_without_an_answer_keeps_the_old_password_and_sync() 
     );
 }
 
+const NEXT_PASSWORD: &[u8] = b"another long master password";
+
+fn next_credential() -> Credential {
+    Credential::Password {
+        password: NEXT_PASSWORD.to_vec().into(),
+    }
+}
+
+fn linked_store_with_device_unlock(
+    directory: &TempDir,
+    relay: &Arc<Relay>,
+    key: &Arc<TestKey>,
+) -> Arc<ObsidianStore> {
+    let protection = NewProtection::Password {
+        password: master_password(),
+        profile: PasswordProfile::Standard,
+    };
+    let (store, _) = linked_store(directory, relay, protection);
+    store
+        .enrol_device(
+            wrapping(key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store
+}
+
+fn opens_with(store: &ObsidianStore, credentials: [Credential; 2]) {
+    for credential in credentials {
+        store.lock();
+        store.unlock(credential).unwrap();
+    }
+}
+
+#[test]
+fn a_refused_linked_master_password_change_sends_nothing_and_changes_nothing() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let store = linked_store_with_device_unlock(&directory, &relay, &key);
+    let change = |key, profile, transport| {
+        store.set_master_password(
+            password_credential(),
+            NEXT_PASSWORD.to_vec().into(),
+            profile,
+            false,
+            None,
+            key,
+            Some(transport),
+        )
+    };
+    let head = relay.registry().head();
+    for (key_given, profile, refusal) in [
+        (
+            None,
+            PasswordProfile::Standard,
+            ObsidianError::CredentialTooWeak,
+        ),
+        (
+            Some(wrapping(&key)),
+            PasswordProfile::Constrained,
+            ObsidianError::NotAllowed,
+        ),
+    ] {
+        assert_eq!(
+            change(key_given, profile, unreachable_transport()),
+            Err(refusal)
+        );
+        opens_with(&store, [device(&key), password_credential()]);
+        assert_eq!(
+            store.sync_now(relay.transport()),
+            Ok(SyncNowOutcome::Synced)
+        );
+        assert_eq!(relay.registry().head(), head);
+    }
+
+    let standard = |transport| {
+        let key = Some(wrapping(&key));
+        change(key, PasswordProfile::Standard, transport)
+    };
+    relay.fail(Fault::After, "/v1/registry");
+    assert_eq!(
+        standard(relay.transport()),
+        Err(ObsidianError::SyncTransport)
+    );
+    opens_with(&store, [device(&key), password_credential()]);
+    *key.calls.lock().unwrap() = (0, 0);
+    standard(relay.transport()).unwrap();
+    assert_eq!(*key.calls.lock().unwrap(), (1, 2));
+    store.lock();
+    assert_eq!(
+        store.unlock(password_credential()),
+        Err(ObsidianError::WrongCredential)
+    );
+    opens_with(&store, [device(&key), next_credential()]);
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+}
+
+#[test]
+fn a_stronger_profile_from_another_device_during_a_change_keeps_the_old_password() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (other, ..) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "other.sqlite",
+    );
+    store.sync_now(relay.transport()).unwrap();
+    let change = |store: &ObsidianStore, profile, transport| {
+        store.set_master_password(
+            password_credential(),
+            NEXT_PASSWORD.to_vec().into(),
+            profile,
+            false,
+            None,
+            None,
+            Some(transport),
+        )
+    };
+    let raised = std::sync::Once::new();
+    let raising = relay.clone();
+    let transport = Arc::new(SyncCallback(move |request| {
+        raised.call_once(|| {
+            change(&other, PasswordProfile::Standard, raising.transport()).unwrap();
+            other.sync_now(raising.transport()).unwrap();
+        });
+        obsidian_ffi::SyncTransport::send(raising.as_ref(), request)
+    }));
+    assert_eq!(
+        change(&store, PasswordProfile::Constrained, transport),
+        Err(ObsidianError::NotAllowed)
+    );
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    change(&store, PasswordProfile::Standard, relay.transport()).unwrap();
+    store.lock();
+    store.unlock(next_credential()).unwrap();
+}
+
+fn cut_at(
+    relay: &Arc<Relay>,
+    at: u32,
+    fault: Fault,
+) -> (Arc<dyn obsidian_ffi::SyncTransport>, Arc<Mutex<u32>>) {
+    let relay = relay.clone();
+    let sent = Arc::new(Mutex::new(0));
+    let counted = sent.clone();
+    let transport = SyncCallback(move |request| {
+        let now = {
+            let mut counted = counted.lock().unwrap();
+            *counted += 1;
+            *counted - 1
+        };
+        if now == at && fault == Fault::Before {
+            return Err(obsidian_ffi::SyncTransportError::Failed);
+        }
+        let answer = obsidian_ffi::SyncTransport::send(relay.as_ref(), request);
+        if now == at {
+            return Err(obsidian_ffi::SyncTransportError::Failed);
+        }
+        answer
+    });
+    (Arc::new(transport), sent)
+}
+
+fn saves(store: &ObsidianStore, title: &str) -> Result<(), ObsidianError> {
+    let vault = personal_vault(store);
+    store
+        .save_login(login(&vault, title, "luna", "a password"))
+        .map(drop)
+}
+
+fn opens_after_a_change_by_device_unlock_alone(
+    store: &ObsidianStore,
+    key: &Arc<TestKey>,
+    shown: &str,
+) {
+    assert!(!store.unlock_methods().unwrap().password);
+    opens_with(store, [recovery_credential(shown), device(key)]);
+    saves(store, "after").unwrap();
+}
+
+fn takes_a_master_password_again(
+    store: &ObsidianStore,
+    key: &Arc<TestKey>,
+    transport: Option<Arc<dyn obsidian_ffi::SyncTransport>>,
+) {
+    let set = |profile| {
+        store.set_master_password(
+            device(key),
+            NEXT_PASSWORD.to_vec().into(),
+            profile,
+            false,
+            None,
+            None,
+            transport.clone(),
+        )
+    };
+    assert_eq!(
+        set(PasswordProfile::Constrained),
+        Err(ObsidianError::NotAllowed)
+    );
+    set(PasswordProfile::Standard).unwrap();
+    opens_with(store, [next_credential(), device(key)]);
+}
+
+#[test]
+fn device_unlock_alone_replaces_the_recovery_key_of_a_vault_without_a_master_password() {
+    for fault in [Fault::Before, Fault::After] {
+        for at in 0.. {
+            let directory = TempDir::new();
+            let relay = Relay::new();
+            let key = TestKey::new(Ok(ProtectionLevel::Tee));
+            let (store, _) = linked_store(&directory, &relay, new_device(&key));
+            let (cut, sent) = cut_at(&relay, at, fault);
+            let replaced = replace_by_device_unlock_alone(&store, &key, cut);
+            let reached = *sent.lock().unwrap() > at;
+            store.lock();
+            store.unlock(device(&key)).unwrap();
+            let shown = replaced.unwrap_or_else(|_| {
+                replace_by_device_unlock_alone(&store, &key, relay.transport()).unwrap()
+            });
+            opens_after_a_change_by_device_unlock_alone(&store, &key, &shown);
+            assert_eq!(
+                store.sync_now(relay.transport()),
+                Ok(SyncNowOutcome::Synced)
+            );
+            if !reached {
+                assert!(at > 3);
+                break;
+            }
+        }
+    }
+}
+
+fn replace_by_device_unlock_alone(
+    store: &ObsidianStore,
+    key: &Arc<TestKey>,
+    transport: Arc<dyn obsidian_ffi::SyncTransport>,
+) -> Result<String, ObsidianError> {
+    store
+        .replace_synced_recovery_key(device(key), Some(wrapping(key)), None, transport, None)
+        .map(|shown| shown.grouped())
+}
+
+#[test]
+fn a_linked_key_change_without_the_master_password_sends_nothing() {
+    for waits in [false, true] {
+        refuses_a_linked_key_change_without_the_master_password(waits);
+    }
+}
+
+fn refuses_a_linked_key_change_without_the_master_password(waits: bool) {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    let (laptop, other, other_id) =
+        paired_store(&directory, &relay, &store, device(&key), "other.sqlite");
+    store.sync_now(relay.transport()).unwrap();
+    let head = relay.registry().head();
+    let change = |removes, password, transport| {
+        let credential = device(&key);
+        let given = Some(wrapping(&key));
+        match removes {
+            true => store.revoke_device(
+                other_id.clone(),
+                credential,
+                given,
+                password,
+                None,
+                Some(transport),
+                None,
+            ),
+            false => {
+                store.replace_synced_recovery_key(credential, given, password, transport, None)
+            }
+        }
+    };
+    if waits {
+        relay.fail(Fault::Before, "/v1/epochs");
+        change(false, Some(master_password()), relay.transport())
+            .err()
+            .unwrap();
+        opens_with(&store, [password_credential(), device(&key)]);
+    }
+    for removes in [true, false] {
+        assert_eq!(
+            change(removes, None, unreachable_transport()).err(),
+            Some(ObsidianError::MasterPasswordRequired)
+        );
+    }
+    opens_with(&store, [password_credential(), device(&key)]);
+    assert_eq!(relay.registry().head(), head);
+    assert_eq!(
+        laptop.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    for removes in [true, false] {
+        let shown = change(removes, Some(master_password()), relay.transport())
+            .unwrap()
+            .grouped();
+        opens_with(&store, [recovery_credential(&shown), password_credential()]);
+        store.confirm_new_recovery_key(master_password()).unwrap();
+        store.lock();
+        store.unlock(device(&key)).unwrap();
+    }
+    assert!(!relay.registry().is_active(other));
+}
+
+fn a_change_an_earlier_version_started_finishes(fault: Fault, at: u32, forgotten: bool) -> bool {
+    use obsidian_sync::Client;
+    use obsidian_sync::session::Session;
+    use obsidian_vault::{Rotation, RotationRecovery, Unlock, VaultStore};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, recovery_key) = linked_store(
+        &directory,
+        &relay,
+        NewProtection::Password {
+            password: master_password(),
+            profile: PasswordProfile::Standard,
+        },
+    );
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store.lock();
+    let raw_key = RawKey(key.clone());
+    let mut raw =
+        VaultStore::unlock(&directory.0.join("linked.sqlite"), Unlock::Device(&raw_key)).unwrap();
+    let mut client = Client::open(&raw).unwrap();
+    let rotation = Rotation {
+        recovery: RotationRecovery::New,
+        device_key: Some(&raw_key),
+        password: None,
+    };
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let finished = Session::new(RelayWire(cut))
+        .rotate_keys(&mut client, &mut raw, rotation, None, None)
+        .is_ok();
+    if *sent.lock().unwrap() <= at {
+        return false;
+    }
+    let waits = raw.pending_linked_epoch().unwrap().is_some();
+    drop(raw);
+    store.unlock(device(&key)).unwrap();
+    if !finished {
+        assert_eq!(
+            replace_by_device_unlock_alone(&store, &key, unreachable_transport()),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+        opens_with(&store, [password_credential(), device(&key)]);
+        if waits {
+            finishes_a_waiting_change(&store, &key, &relay, &recovery_key, forgotten);
+        }
+        return true;
+    }
+    assert_eq!(relay.registry().epoch(), 1);
+    let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    opens_after_a_change_by_device_unlock_alone(&store, &key, &shown);
+    takes_a_master_password_again(&store, &key, Some(relay.transport()));
+    true
+}
+
+#[test]
+fn a_change_started_by_device_unlock_alone_in_an_earlier_version_still_finishes() {
+    for fault in [Fault::Before, Fault::After] {
+        for forgotten in [false, true] {
+            let cuts = (0..)
+                .take_while(|at| {
+                    a_change_an_earlier_version_started_finishes(fault, *at, forgotten)
+                })
+                .count();
+            assert!(cuts > 3);
+        }
+    }
+}
+
+#[test]
+fn a_waiting_change_that_lost_to_another_device_is_not_started_again_by_device_unlock_alone() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    let [(other, ..), (_, _, removed)] = ["other.sqlite", "removed.sqlite"]
+        .map(|name| paired_store(&directory, &relay, &store, device(&key), name));
+    store.sync_now(relay.transport()).unwrap();
+    relay.fail(Fault::Before, "/v1/epochs");
+    store
+        .replace_synced_recovery_key(
+            device(&key),
+            Some(wrapping(&key)),
+            Some(master_password()),
+            relay.transport(),
+            None,
+        )
+        .err()
+        .unwrap();
+    other.sync_now(relay.transport()).unwrap();
+    revoke_over(&other, &removed, Some(relay.transport())).unwrap();
+    let head = relay.registry().head();
+    assert_eq!(
+        replace_by_device_unlock_alone(&store, &key, relay.transport()),
+        Err(ObsidianError::MasterPasswordRequired)
+    );
+    assert_eq!(relay.registry().head(), head);
+    assert!(store.unlock_methods().unwrap().password);
+    opens_with(&store, [password_credential(), device(&key)]);
+}
+
+fn finishes_a_waiting_change(
+    store: &ObsidianStore,
+    key: &Arc<TestKey>,
+    relay: &Arc<Relay>,
+    recovery_key: &str,
+    forgotten: bool,
+) {
+    let resume = |password, profile, transport| {
+        store.resume_rotation(Some(wrapping(key)), password, profile, Some(transport))
+    };
+    for (password, profile) in [
+        (None, None),
+        (
+            Some(NEXT_PASSWORD.to_vec().into()),
+            Some(PasswordProfile::Standard),
+        ),
+    ] {
+        assert_eq!(
+            resume(password, profile, unreachable_transport()),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+    }
+    let password = if forgotten {
+        let transport = Some(relay.transport());
+        sets_by(
+            store,
+            recovery_credential(recovery_key),
+            key,
+            false,
+            transport,
+        )
+        .unwrap();
+        next_credential()
+    } else {
+        resume(Some(master_password()), None, relay.transport()).unwrap();
+        password_credential()
+    };
+    assert_eq!(relay.registry().epoch(), 1);
+    let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    opens_with(store, [recovery_credential(&shown), device(key)]);
+    opens_with(store, [device(key), password]);
+    saves(store, "after").unwrap();
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+}
+
+#[test]
+fn a_waiting_change_is_finished_by_the_owner_and_not_by_device_unlock_alone() {
+    for fault in [Fault::Before, Fault::After] {
+        for forgotten in [false, true] {
+            let directory = TempDir::new();
+            let relay = Relay::new();
+            let key = TestKey::new(Ok(ProtectionLevel::Tee));
+            let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+            store
+                .enrol_device(
+                    wrapping(&key),
+                    Some(password_credential()),
+                    Some(relay.transport()),
+                )
+                .unwrap();
+            relay.fail(fault, "/v1/epochs");
+            store
+                .replace_synced_recovery_key(
+                    password_credential(),
+                    Some(wrapping(&key)),
+                    Some(master_password()),
+                    relay.transport(),
+                    None,
+                )
+                .err()
+                .unwrap();
+            opens_with(&store, [password_credential(), device(&key)]);
+            finishes_a_waiting_change(&store, &key, &relay, &recovery_key, forgotten);
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Waiting {
+    NotLanded,
+    Landed,
+    OvertakenByAnItem,
+    OvertakenByARecoveryKey,
+}
+
+fn a_new_master_password_ends_a_waiting_change(
+    waiting: Waiting,
+    may_have_leaked: bool,
+    fault: Fault,
+    at: u32,
+) -> bool {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, first_key) = linked_store(&directory, &relay, master_protection());
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    let overtaken = matches!(
+        waiting,
+        Waiting::OvertakenByAnItem | Waiting::OvertakenByARecoveryKey
+    );
+    let laptop = overtaken.then(|| {
+        let credential = password_credential();
+        paired_store(&directory, &relay, &store, credential, "laptop.sqlite").0
+    });
+    store.sync_now(relay.transport()).unwrap();
+    let replace = |store: &ObsidianStore, credential, key, password, transport| {
+        store
+            .replace_synced_recovery_key(credential, key, password, transport, None)
+            .map(|shown| shown.grouped())
+    };
+    relay.fail(
+        match waiting {
+            Waiting::Landed => Fault::After,
+            _ => Fault::Before,
+        },
+        "/v1/epochs",
+    );
+    replace(
+        &store,
+        password_credential(),
+        Some(wrapping(&key)),
+        Some(master_password()),
+        relay.transport(),
+    )
+    .unwrap_err();
+    let elsewhere = match (waiting, &laptop) {
+        (Waiting::OvertakenByAnItem, Some(laptop)) => {
+            saves(laptop, "from the laptop").unwrap();
+            laptop.sync_now(relay.transport()).unwrap();
+            None
+        }
+        (Waiting::OvertakenByARecoveryKey, Some(laptop)) => Some(
+            replace(
+                laptop,
+                password_credential(),
+                None,
+                Some(master_password()),
+                relay.transport(),
+            )
+            .unwrap(),
+        ),
+        _ => None,
+    };
+    store.lock();
+    store.unlock(device(&key)).unwrap();
+
+    let set =
+        |credential, transport| sets_by(&store, credential, &key, may_have_leaked, Some(transport));
+    let epoch = relay.registry().epoch();
+    if at == 0 {
+        let head = relay.registry().head();
+        let stranger = create(&directory.store("stranger.sqlite"), master_protection()).grouped();
+        for (credential, refusal) in [
+            (device(&key), ObsidianError::MasterPasswordRequired),
+            (next_credential(), ObsidianError::WrongCredential),
+            (
+                recovery_credential(&stranger),
+                ObsidianError::WrongCredential,
+            ),
+        ] {
+            assert_eq!(set(credential, unreachable_transport()), Err(refusal));
+        }
+        assert_eq!(
+            replace(
+                &store,
+                recovery_credential(&first_key),
+                Some(wrapping(&key)),
+                None,
+                unreachable_transport(),
+            ),
+            Err(ObsidianError::MasterPasswordRequired)
+        );
+        assert_eq!(relay.registry().head(), head);
+        opens_with(&store, [recovery_credential(&first_key), device(&key)]);
+        opens_with(&store, [password_credential(), device(&key)]);
+    }
+
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let first = set(recovery_credential(&first_key), cut);
+    let reached = *sent.lock().unwrap() > at;
+    let recovery_keys = || {
+        store.lock();
+        store.unlock(device(&key)).unwrap();
+        let shown = store.pending_new_recovery_key().unwrap();
+        [
+            shown.map(|shown| shown.grouped()),
+            elsewhere.clone(),
+            Some(first_key.clone()),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|recovery_key| {
+            store.lock();
+            let opened = store.unlock(recovery_credential(recovery_key)).is_ok();
+            store.lock();
+            store.unlock(device(&key)).unwrap();
+            opened
+        })
+        .expect("no recovery key opens the vault")
+    };
+    let opens_password = |credential| {
+        store.lock();
+        store.unlock(credential).is_ok()
+    };
+    if first.is_err() {
+        assert!(opens_password(password_credential()) || opens_password(next_credential()));
+        let recovery_key = recovery_keys();
+        let second = set(recovery_credential(&recovery_key), relay.transport());
+        if second.is_err() {
+            assert_eq!(second, Err(ObsidianError::RecoveryKeyReplacedElsewhere));
+            set(
+                recovery_credential(elsewhere.as_ref().unwrap()),
+                relay.transport(),
+            )
+            .unwrap();
+        }
+    }
+    assert!(!opens_password(password_credential()));
+    let recovery_key = recovery_keys();
+    if may_have_leaked {
+        let landed = u64::from(waiting == Waiting::NotLanded);
+        assert!(relay.registry().epoch() > epoch + landed);
+        assert!(waiting == Waiting::OvertakenByAnItem || recovery_key != first_key);
+    }
+    opens_with(&store, [next_credential(), device(&key)]);
+    saves(&store, "after").unwrap();
+    for store in [&store].into_iter().chain(&laptop) {
+        assert_eq!(
+            store.sync_now(relay.transport()),
+            Ok(SyncNowOutcome::Synced)
+        );
+    }
+    if reached {
+        return true;
+    }
+    if recovery_key != first_key {
+        assert_eq!(
+            set(recovery_credential(&first_key), unreachable_transport()),
+            Err(ObsidianError::WrongCredential)
+        );
+    }
+    let next = Some(SecretBytes::from(NEXT_PASSWORD.to_vec()));
+    let given = Some(wrapping(&key));
+    let shown = replace(&store, next_credential(), given, next, relay.transport()).unwrap();
+    opens_with(&store, [recovery_credential(&shown), device(&key)]);
+    opens_with(&store, [device(&key), next_credential()]);
+    false
+}
+
+fn a_new_master_password_ends_a_waiting_change_at_every_cut(waiting: Waiting, leaked: bool) {
+    let faults: &[Fault] = match leaked {
+        true => &[Fault::After],
+        false => &[Fault::Before, Fault::After],
+    };
+    for &fault in faults {
+        let cuts = (0..)
+            .take_while(|at| {
+                a_new_master_password_ends_a_waiting_change(waiting, leaked, fault, *at)
+            })
+            .count();
+        assert!(cuts > 0);
+    }
+}
+
+#[test]
+fn a_new_master_password_ends_a_change_that_did_not_land() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(Waiting::NotLanded, false);
+}
+
+#[test]
+fn a_new_master_password_ends_a_landed_change() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(Waiting::Landed, false);
+}
+
+#[test]
+fn a_new_master_password_ends_a_change_overtaken_by_an_item() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(Waiting::OvertakenByAnItem, false);
+}
+
+#[test]
+fn a_new_master_password_ends_a_change_overtaken_by_a_recovery_key() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(
+        Waiting::OvertakenByARecoveryKey,
+        false,
+    );
+}
+
+#[test]
+fn a_leaked_master_password_changes_all_keys_after_a_change_that_did_not_land() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(Waiting::NotLanded, true);
+}
+
+#[test]
+fn a_leaked_master_password_changes_all_keys_after_a_landed_change() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(Waiting::Landed, true);
+}
+
+#[test]
+fn a_leaked_master_password_changes_all_keys_after_a_change_overtaken_by_an_item() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(Waiting::OvertakenByAnItem, true);
+}
+
+#[test]
+fn a_leaked_master_password_changes_all_keys_after_a_change_overtaken_by_a_recovery_key() {
+    a_new_master_password_ends_a_waiting_change_at_every_cut(
+        Waiting::OvertakenByARecoveryKey,
+        true,
+    );
+}
+
+#[test]
+fn a_waiting_change_of_a_vault_without_a_master_password_resumes_by_device_unlock_alone() {
+    for fault in [Fault::Before, Fault::After] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let (store, _) = linked_store(&directory, &relay, new_device(&key));
+        relay.fail(fault, "/v1/epochs");
+        replace_by_device_unlock_alone(&store, &key, relay.transport()).unwrap_err();
+        store
+            .resume_rotation(Some(wrapping(&key)), None, None, Some(relay.transport()))
+            .unwrap();
+        let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+        opens_after_a_change_by_device_unlock_alone(&store, &key, &shown);
+    }
+}
+
+#[test]
+fn a_waiting_change_does_not_take_a_new_master_password_without_the_old_one() {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    relay.fail(Fault::Before, "/v1/epochs");
+    store
+        .replace_synced_recovery_key(
+            password_credential(),
+            None,
+            Some(master_password()),
+            relay.transport(),
+            None,
+        )
+        .err()
+        .unwrap();
+    assert_eq!(
+        store.resume_rotation(
+            None,
+            Some(NEXT_PASSWORD.to_vec().into()),
+            Some(PasswordProfile::Standard),
+            Some(unreachable_transport()),
+        ),
+        Err(ObsidianError::MasterPasswordRequired)
+    );
+    store.lock();
+    assert_eq!(store.unlock(password_credential()), Ok(()));
+}
+
+fn sets_by(
+    store: &ObsidianStore,
+    credential: Credential,
+    key: &Arc<TestKey>,
+    may_have_leaked: bool,
+    transport: Option<Arc<dyn obsidian_ffi::SyncTransport>>,
+) -> Result<(), ObsidianError> {
+    store.set_master_password(
+        credential,
+        NEXT_PASSWORD.to_vec().into(),
+        PasswordProfile::Standard,
+        may_have_leaked,
+        None,
+        Some(wrapping(key)),
+        transport,
+    )
+}
+
+#[test]
+fn a_new_master_password_needs_the_old_one_or_the_recovery_key() {
+    for linked in [false, true] {
+        for by_recovery_key in [false, true] {
+            let directory = TempDir::new();
+            let relay = Relay::new();
+            let key = TestKey::new(Ok(ProtectionLevel::Tee));
+            let transport = linked.then(|| relay.transport());
+            let (store, recovery_key) = match linked {
+                true => linked_store(&directory, &relay, master_protection()),
+                false => {
+                    let store = directory.store("local.sqlite");
+                    let recovery_key = create(&store, master_protection()).grouped();
+                    (store, recovery_key)
+                }
+            };
+            store
+                .enrol_device(
+                    wrapping(&key),
+                    Some(password_credential()),
+                    transport.clone(),
+                )
+                .unwrap();
+            store.lock();
+            store.unlock(device(&key)).unwrap();
+            for may_have_leaked in [false, true] {
+                assert_eq!(
+                    sets_by(
+                        &store,
+                        device(&key),
+                        &key,
+                        may_have_leaked,
+                        Some(unreachable_transport()),
+                    ),
+                    Err(ObsidianError::MasterPasswordRequired)
+                );
+            }
+            assert_eq!(
+                store.set_master_password(
+                    device(&key),
+                    NEXT_PASSWORD.to_vec().into(),
+                    PasswordProfile::Standard,
+                    false,
+                    Some(recovery_key.clone().into_bytes().into()),
+                    None,
+                    Some(unreachable_transport()),
+                ),
+                Err(ObsidianError::MasterPasswordRequired)
+            );
+            opens_with(&store, [password_credential(), device(&key)]);
+            let credential = match by_recovery_key {
+                true => recovery_credential(&recovery_key),
+                false => password_credential(),
+            };
+            sets_by(&store, credential, &key, false, transport).unwrap();
+            opens_with(&store, [next_credential(), device(&key)]);
+        }
+    }
+}
+
+fn a_password_change_an_earlier_version_started_finishes(
+    fault: Fault,
+    at: u32,
+    by_recovery_key: bool,
+) -> bool {
+    use obsidian_crypto::Argon2Profile;
+    use obsidian_sync::Client;
+    use obsidian_sync::session::Session;
+    use obsidian_vault::{Unlock, VaultStore, Via};
+
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    store.lock();
+    let raw_key = RawKey(key.clone());
+    let mut raw =
+        VaultStore::unlock(&directory.0.join("linked.sqlite"), Unlock::Device(&raw_key)).unwrap();
+    let mut client = Client::open(&raw).unwrap();
+    let checked = raw
+        .check_master_password(NEXT_PASSWORD, Argon2Profile::Standard, Some(&raw_key))
+        .unwrap();
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let started = Session::new(RelayWire(cut)).rotate_identity_then(
+        &mut client,
+        &mut raw,
+        Via::PasswordCredential,
+        |raw| raw.with_landed_identity(|raw| raw.set_checked_master_password(checked)),
+    );
+    let reached = *sent.lock().unwrap() > at;
+    drop(raw);
+    if store.unlock(next_credential()).is_ok() {
+        opens_with(&store, [device(&key), next_credential()]);
+        return reached;
+    }
+    started.err().unwrap();
+    store.unlock(device(&key)).unwrap();
+    assert_eq!(
+        sets_by(
+            &store,
+            device(&key),
+            &key,
+            false,
+            Some(unreachable_transport()),
+        ),
+        Err(ObsidianError::MasterPasswordRequired)
+    );
+    let credential = match by_recovery_key {
+        true => recovery_credential(&recovery_key),
+        false => password_credential(),
+    };
+    sets_by(&store, credential, &key, false, Some(relay.transport())).unwrap();
+    opens_with(&store, [device(&key), next_credential()]);
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    reached
+}
+
+#[test]
+fn a_password_change_started_by_device_unlock_alone_finishes_with_a_stronger_credential() {
+    for fault in [Fault::Before, Fault::After] {
+        for by_recovery_key in [false, true] {
+            let cuts = (0..)
+                .take_while(|at| {
+                    a_password_change_an_earlier_version_started_finishes(
+                        fault,
+                        *at,
+                        by_recovery_key,
+                    )
+                })
+                .count();
+            assert!(cuts > 2);
+        }
+    }
+}
+
+#[test]
+fn a_stronger_profile_from_another_device_refuses_only_a_weaker_password() {
+    for by_device in [true, false] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let (protection, credential) = match by_device {
+            true => (new_device(&key), device(&key)),
+            false => (master_protection(), password_credential()),
+        };
+        let (store, _) = linked_store(&directory, &relay, protection);
+        let (other, ..) = paired_store(&directory, &relay, &store, credential, "other.sqlite");
+        store.sync_now(relay.transport()).unwrap();
+        other
+            .set_master_password(
+                password_credential(),
+                NEXT_PASSWORD.to_vec().into(),
+                PasswordProfile::Standard,
+                false,
+                None,
+                None,
+                Some(relay.transport()),
+            )
+            .unwrap();
+        other.sync_now(relay.transport()).unwrap();
+        store.sync_now(relay.transport()).unwrap();
+        let refusal = |by_device: bool| match by_device {
+            true => Ok(()),
+            false => Err(ObsidianError::Tampered),
+        };
+        assert_eq!(saves(&store, "in the same session"), refusal(by_device));
+        store.lock();
+        let credential = match by_device {
+            true => device(&key),
+            false => password_credential(),
+        };
+        assert_eq!(store.unlock(credential), refusal(by_device));
+        if by_device {
+            saves(&store, "after opening again").unwrap();
+            assert_eq!(
+                store.sync_now(relay.transport()),
+                Ok(SyncNowOutcome::Synced)
+            );
+        }
+    }
+}
+
+#[test]
+fn a_refused_linked_rotation_resume_sends_nothing_and_changes_nothing() {
+    for fault in [Fault::Before, Fault::After] {
+        for changes_password in [false, true] {
+            let directory = TempDir::new();
+            let relay = Relay::new();
+            let key = TestKey::new(Ok(ProtectionLevel::Tee));
+            let store = linked_store_with_device_unlock(&directory, &relay, &key);
+            relay.fail(fault, "/v1/epochs");
+            assert_eq!(
+                store
+                    .replace_synced_recovery_key(
+                        password_credential(),
+                        Some(wrapping(&key)),
+                        Some(master_password()),
+                        relay.transport(),
+                        None,
+                    )
+                    .err(),
+                Some(ObsidianError::SyncTransport)
+            );
+            let next = || SecretBytes::from(NEXT_PASSWORD.to_vec());
+            let head = relay.registry().head();
+            for (key_given, password, profile, refusal) in [
+                (
+                    None,
+                    master_password(),
+                    None,
+                    ObsidianError::CredentialTooWeak,
+                ),
+                (
+                    None,
+                    next(),
+                    Some(PasswordProfile::Standard),
+                    ObsidianError::MasterPasswordRequired,
+                ),
+                (
+                    Some(wrapping(&key)),
+                    next(),
+                    Some(PasswordProfile::Standard),
+                    ObsidianError::MasterPasswordRequired,
+                ),
+            ] {
+                assert_eq!(
+                    store.resume_rotation(
+                        key_given,
+                        Some(password),
+                        profile,
+                        Some(unreachable_transport()),
+                    ),
+                    Err(refusal)
+                );
+                opens_with(&store, [device(&key), password_credential()]);
+                assert_eq!(relay.registry().head(), head);
+            }
+
+            let set = |given, profile, transport| {
+                store.set_master_password(
+                    password_credential(),
+                    next(),
+                    profile,
+                    false,
+                    None,
+                    given,
+                    Some(transport),
+                )
+            };
+            for (given, profile, refusal) in [
+                (
+                    None,
+                    PasswordProfile::Standard,
+                    ObsidianError::CredentialTooWeak,
+                ),
+                (
+                    Some(wrapping(&key)),
+                    PasswordProfile::Constrained,
+                    ObsidianError::NotAllowed,
+                ),
+            ] {
+                assert_eq!(set(given, profile, unreachable_transport()), Err(refusal));
+                opens_with(&store, [device(&key), password_credential()]);
+                assert_eq!(relay.registry().head(), head);
+            }
+
+            let given = Some(wrapping(&key));
+            let (finished, credential) = match changes_password {
+                true => (
+                    set(given, PasswordProfile::Standard, relay.transport()),
+                    next_credential(),
+                ),
+                false => (
+                    store.resume_rotation(
+                        given,
+                        Some(master_password()),
+                        None,
+                        Some(relay.transport()),
+                    ),
+                    password_credential(),
+                ),
+            };
+            finished.unwrap();
+            assert_eq!(relay.registry().epoch(), 1);
+            opens_with(&store, [device(&key), credential]);
+            assert_eq!(
+                store.sync_now(relay.transport()),
+                Ok(SyncNowOutcome::Synced)
+            );
+        }
+    }
+}
+
 #[test]
 fn a_failed_turn_off_never_decides_a_later_change() {
     for enrols in [false, true] {
         let directory = TempDir::new();
         let relay = Relay::new();
         let key = TestKey::new(Ok(ProtectionLevel::Tee));
-        let (store, _) = linked_store(&directory, &relay, master_protection());
+        let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
         store
             .enrol_device(
                 wrapping(&key),
@@ -4095,12 +5284,12 @@ fn a_failed_turn_off_never_decides_a_later_change() {
             store.enrol_device(wrapping(&next), Some(device(&key)), Some(relay.transport()))
         } else {
             store.set_master_password(
-                device(&key),
+                recovery_credential(&recovery_key),
                 b"another long master password".to_vec().into(),
                 PasswordProfile::Constrained,
                 false,
                 None,
-                None,
+                Some(wrapping(&key)),
                 Some(relay.transport()),
             )
         };
@@ -4141,19 +5330,16 @@ fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhe
     assert!(!relay.registry().is_active(first) && !relay.registry().is_active(second));
 }
 
-#[test]
-fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
+fn an_overtaken_change_replaces_the_identity_device_unlock_left(
+    fault: Fault,
+    at: u32,
+    by_recovery_key: bool,
+    changes_password: bool,
+) -> bool {
     let directory = TempDir::new();
     let relay = Relay::new();
     let key = TestKey::new(Ok(ProtectionLevel::Tee));
-    let (store, _) = linked_store(&directory, &relay, master_protection());
-    let (_, _, revoked_id) = paired_store(
-        &directory,
-        &relay,
-        &store,
-        password_credential(),
-        "revoked.sqlite",
-    );
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
     store
         .enrol_device(
             wrapping(&key),
@@ -4161,50 +5347,252 @@ fn device_unlock_stays_until_an_unfinished_linked_rotation_is_resumed() {
             Some(relay.transport()),
         )
         .unwrap();
-    relay.fail(Fault::Before, "/v1/epochs");
-    assert_eq!(
-        store
-            .revoke_device(
-                revoked_id,
-                password_credential(),
-                Some(wrapping(&key)),
-                Some(master_password()),
-                None,
-                Some(relay.transport()),
-                None
-            )
-            .err(),
-        Some(ObsidianError::SyncTransport)
+    let (laptop, ..) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "laptop.sqlite",
     );
-    assert_eq!(
-        store
-            .remove_device(password_credential(), Some(relay.transport()))
-            .err(),
-        Some(ObsidianError::RotationRequired)
-    );
-    assert!(store.unlock_methods().unwrap().device_key);
-    assert_eq!(
-        store.resume_rotation(
-            Some(wrapping(&key)),
-            Some(b"wrong horse battery".to_vec().into()),
+    store.sync_now(relay.transport()).unwrap();
+    store.lock();
+    std::fs::copy(
+        directory.0.join("linked.sqlite"),
+        directory.0.join("old.sqlite"),
+    )
+    .unwrap();
+    store.unlock(device(&key)).unwrap();
+    let replace = |store: &ObsidianStore, key| {
+        store.replace_synced_recovery_key(
+            password_credential(),
+            key,
+            Some(master_password()),
+            relay.transport(),
             None,
+        )
+    };
+    relay.fail(Fault::Before, "/v1/epochs");
+    replace(&store, Some(wrapping(&key))).err().unwrap();
+    let credential = match by_recovery_key {
+        true => recovery_credential(&recovery_key),
+        false => password_credential(),
+    };
+    store
+        .remove_device(credential, Some(relay.transport()))
+        .unwrap();
+    let shown = replace(&laptop, None).unwrap().grouped();
+
+    let resume = |transport| match changes_password {
+        true => store.set_master_password(
+            password_credential(),
+            NEXT_PASSWORD.to_vec().into(),
+            PasswordProfile::Standard,
+            false,
+            None,
+            None,
+            Some(transport),
+        ),
+        false => store.resume_rotation(None, Some(master_password()), None, Some(transport)),
+    };
+    let password = || match changes_password {
+        true => next_credential(),
+        false => password_credential(),
+    };
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let resumed = resume(cut);
+    let reached = *sent.lock().unwrap() > at;
+    if reached {
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        if store.sync_now(relay.transport()) == Err(ObsidianError::RotationRequired) {
+            resume(relay.transport()).unwrap();
+        }
+    } else {
+        resumed.unwrap();
+    }
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced),
+        "{at}"
+    );
+    saves(&store, "after turning off").unwrap();
+    store.sync_now(relay.transport()).unwrap();
+    laptop.sync_now(relay.transport()).unwrap();
+    opens_with(&store, [recovery_credential(&shown), password()]);
+    let titles = |store: &ObsidianStore| {
+        let items = store.items(None).unwrap();
+        items.into_iter().map(|item| item.title).collect::<Vec<_>>()
+    };
+    assert!(titles(&laptop).contains(&"after turning off".to_owned()));
+
+    let old = directory.store("old.sqlite");
+    old.unlock(device(&key)).unwrap();
+    old.sync_now(relay.transport()).unwrap_err();
+    assert!(!titles(&old).contains(&"after turning off".to_owned()));
+    reached
+}
+
+#[test]
+fn device_unlock_turned_off_during_an_overtaken_change_does_not_keep_its_identity() {
+    let turned_off = an_overtaken_change_replaces_the_identity_device_unlock_left;
+    for fault in [Fault::Before, Fault::After] {
+        let cuts = (0..)
+            .take_while(|at| turned_off(fault, *at, false, false))
+            .count();
+        assert!(cuts > 5);
+    }
+    assert!(!turned_off(Fault::After, u32::MAX, true, false));
+    assert!(!turned_off(Fault::After, u32::MAX, false, true));
+}
+
+fn an_unfinished_removal_finishes_after_the_device_key_is_lost(fault: Fault, at: u32) -> bool {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, _) = linked_store(&directory, &relay, master_protection());
+    let (_, revoked, revoked_id) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "revoked.sqlite",
+    );
+    let enrol = |key| {
+        store
+            .enrol_device(key, Some(password_credential()), Some(relay.transport()))
+            .unwrap()
+    };
+    enrol(wrapping(&key));
+    let revoke = |key, transport| {
+        store.revoke_device(
+            revoked_id.clone(),
+            password_credential(),
+            key,
+            Some(master_password()),
+            None,
+            Some(transport),
+            None,
+        )
+    };
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let finished = revoke(Some(wrapping(&key)), cut).is_ok();
+    let reached = *sent.lock().unwrap() > at;
+    if finished {
+        return reached;
+    }
+    key.refuse_with(Some(DeviceKeyError::Invalidated));
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+
+    let head = relay.registry().head();
+    let stranger = TestKey::new(Ok(ProtectionLevel::Tee));
+    let invalidated = ObsidianError::DeviceKey {
+        reason: DeviceKeyError::Invalidated,
+    };
+    for (given, refusal) in [
+        (None, ObsidianError::CredentialTooWeak),
+        (Some(wrapping(&key)), invalidated),
+        (Some(wrapping(&stranger)), invalidated),
+    ] {
+        assert_eq!(
+            revoke(given, unreachable_transport()).err(),
+            Some(refusal),
+            "{at}"
+        );
+    }
+    assert_eq!(
+        store.remove_device(
+            Credential::Password {
+                password: b"wrong horse battery".to_vec().into(),
+            },
             Some(unreachable_transport()),
         ),
         Err(ObsidianError::WrongCredential)
     );
-    store
-        .resume_rotation(
-            Some(wrapping(&key)),
-            Some(master_password()),
-            None,
-            Some(relay.transport()),
-        )
-        .unwrap();
-    store.sync_now(relay.transport()).unwrap();
+    assert!(store.unlock_methods().unwrap().device_key);
     store
         .remove_device(password_credential(), Some(relay.transport()))
         .unwrap();
     assert!(!store.unlock_methods().unwrap().device_key);
+    assert_eq!(store.device_protection().unwrap(), None);
+    store.lock();
+    store.unlock(password_credential()).unwrap();
+    if store.revocation_unfinished().unwrap() {
+        assert_eq!(relay.registry().head(), head);
+        assert_eq!(
+            store.resume_rotation(
+                None,
+                Some(b"wrong horse battery".to_vec().into()),
+                None,
+                Some(unreachable_transport()),
+            ),
+            Err(ObsidianError::WrongCredential)
+        );
+        store
+            .resume_rotation(None, Some(master_password()), None, Some(relay.transport()))
+            .unwrap();
+    }
+    if relay.registry().is_active(revoked) {
+        revoke(None, relay.transport()).unwrap();
+    }
+    assert!(!relay.registry().is_active(revoked));
+    assert_eq!(relay.registry().epoch(), 1);
+    let shown = store.pending_new_recovery_key().unwrap().unwrap().grouped();
+    opens_with(&store, [recovery_credential(&shown), password_credential()]);
+    saves(&store, "after").unwrap();
+    enrol(wrapping(&stranger));
+    opens_with(&store, [device(&stranger), password_credential()]);
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced)
+    );
+    assert!(!relay.registry().is_active(revoked));
+    true
+}
+
+#[test]
+fn a_removal_finishes_with_the_master_password_after_the_device_key_is_lost() {
+    for fault in [Fault::Before, Fault::After] {
+        let cuts = (0..)
+            .take_while(|at| {
+                an_unfinished_removal_finishes_after_the_device_key_is_lost(fault, *at)
+            })
+            .count();
+        assert!(cuts > 3);
+    }
+}
+
+#[test]
+fn a_repeated_recovery_key_replacement_with_a_wrong_device_key_sends_nothing() {
+    for fault in [Fault::Before, Fault::After] {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let key = TestKey::new(Ok(ProtectionLevel::Tee));
+        let store = linked_store_with_device_unlock(&directory, &relay, &key);
+        let replace = |key, transport| {
+            store.replace_synced_recovery_key(
+                password_credential(),
+                key,
+                Some(master_password()),
+                transport,
+                None,
+            )
+        };
+        relay.fail(fault, "/v1/epochs");
+        assert_eq!(
+            replace(Some(wrapping(&key)), relay.transport()).err(),
+            Some(ObsidianError::SyncTransport)
+        );
+        let stranger = TestKey::new(Ok(ProtectionLevel::Tee));
+        for given in [None, Some(wrapping(&stranger))] {
+            replace(given, unreachable_transport()).err().unwrap();
+            opens_with(&store, [device(&key), password_credential()]);
+        }
+        let shown = replace(Some(wrapping(&key)), relay.transport())
+            .unwrap()
+            .grouped();
+        opens_with(&store, [recovery_credential(&shown), device(&key)]);
+    }
 }
 
 #[test]

@@ -138,7 +138,7 @@ impl VaultStore {
         }
     }
 
-    fn rotation_waits(&self) -> Result<bool, VaultError> {
+    pub(super) fn rotation_waits(&self) -> Result<bool, VaultError> {
         Ok(db::slot(&self.connection, PENDING_ROTATION_SLOT)?.is_some()
             || db::slot(&self.connection, PENDING_EPOCH_SLOT)?.is_some())
     }
