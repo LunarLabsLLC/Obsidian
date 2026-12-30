@@ -268,9 +268,10 @@ fn set_login_fields(
         });
     let mut stored = built.take_fields();
     let mut website = website.map(|index| stored.remove(index));
+    let kept = |field: &Field| *field.kind() == FieldKind::Url;
     let mut typed = site
         .filter(|site| !site.is_empty())
-        .map(|_| (0, website.is_none()));
+        .map(|_| (0, !website.as_ref().is_some_and(kept)));
     let mut fields = Vec::new();
     for (name, kind, value) in [
         (
@@ -563,8 +564,12 @@ mod tests {
         );
         assert_eq!(save(&[], "", "typed"), ["url=typed"]);
         assert_eq!(save(&[], "gone", "typed"), ["url=typed"]);
-        let text = ("url", FieldKind::Text, "not a url");
-        assert_eq!(save(&[text], "not a url", "typed"), ["url=typed"]);
+        let both = [("url", FieldKind::Text, "not a url"), url("url", "one")];
+        assert_eq!(save(&both[..1], "not a url", "typed"), ["url=typed"]);
+        assert_eq!(
+            save(&both, "not a url", "typed"),
+            ["website-2=typed", "url=one"]
+        );
     }
 
     #[test]
