@@ -490,6 +490,10 @@ pub enum DeviceCommand {
     },
     #[command(about = "Revoke a device and replace the account keys and the Recovery Key")]
     Revoke { device: String },
+    #[command(
+        about = "Name a device; devices on Obsidian 1.0.0 must be updated to keep syncing after this"
+    )]
+    Rename { device: String, name: String },
     #[command(about = "End the warning about replaced sign-in data after checking the devices")]
     DismissWarning,
 }

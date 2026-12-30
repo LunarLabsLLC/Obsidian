@@ -77,6 +77,7 @@ use crate::registry::{
     Entry as RegistryEntry, EntryKind, Hash, RecoveryInfo, Registry, Signer, Via,
 };
 use crate::store::account::{AccountState, Keyring, RecoveryPublic};
+pub use crate::store::device_label::DeviceNaming;
 pub(crate) use crate::store::device_label::LabelUse;
 use crate::store::device_label::labels_to_drop;
 use crate::store::identity::{Identity, StoredIdentity, store_from_cbor, store_to_cbor};
@@ -325,6 +326,8 @@ struct Staged {
     entry_counts: BTreeMap<VaultId, usize>,
     outbox: BTreeMap<VaultId, VaultOutbox>,
 }
+
+pub type SentMarks = BTreeMap<ItemId, Option<u64>>;
 
 pub struct UnansweredPush {
     pub commit: Vec<u8>,
@@ -3420,11 +3423,13 @@ impl VaultStore {
     pub fn mark_sent(
         &mut self,
         vault: VaultId,
-        push: Option<(&[u8], &[SyncRecord], u64)>,
-    ) -> Result<(), VaultError> {
+        push: Option<(&[u8], &[SyncRecord])>,
+        until: u64,
+    ) -> Result<SentMarks, VaultError> {
         let mut outbox = self.outbox.get(&vault).cloned().unwrap_or_default();
+        let mut marks = SentMarks::new();
         let mut repeated = false;
-        if let Some((commit, records, until)) = push {
+        if let Some((commit, records)) = push {
             let hash = Commit::from_cbor(commit)?.hash();
             let head = self.vaults.get(&vault).map(|state| state.head.hash());
             repeated = head != Some(hash);
@@ -3438,20 +3443,65 @@ impl VaultStore {
             });
         }
         if !repeated {
-            for item in outbox.items.values_mut() {
-                if let Presence::Live(local) = &item.local {
-                    item.sent.version = Some(local.version);
+            for (id, item) in &mut outbox.items {
+                if let Presence::Live(local) = &item.local
+                    && item.sent.version != Some(local.version)
+                {
+                    marks.insert(*id, item.sent.version.replace(local.version));
                 }
+            }
+        }
+        if push.is_none() && !outbox.items.is_empty() {
+            outbox.sent_until = outbox.sent_until.max(Some(until));
+        }
+        self.replace_outbox(vault, outbox)?;
+        Ok(marks)
+    }
+
+    pub fn unmark_sent(&mut self, vault: VaultId, marks: SentMarks) -> Result<(), VaultError> {
+        let mut outbox = self.outbox.get(&vault).cloned().unwrap_or_default();
+        for (id, version) in marks {
+            if let Some(item) = outbox.items.get_mut(&id) {
+                item.sent.version = version;
             }
         }
         self.replace_outbox(vault, outbox)
     }
 
+    pub fn awaits_first_upload(&mut self, vault: VaultId, latest: u64) -> Result<bool, VaultError> {
+        let Some(outbox) = self.outbox.get(&vault) else {
+            return Ok(false);
+        };
+        let Some(until) = outbox.sent_until else {
+            return Ok(false);
+        };
+        if !outbox.holds_too_many_copies() {
+            return Ok(false);
+        }
+        let mut outbox = outbox.clone();
+        outbox.sent_until = Some(until.min(latest));
+        self.replace_outbox(vault, outbox)?;
+        Ok(true)
+    }
+
     pub fn mark_refused(&mut self, vault: VaultId, earlier: Option<u64>) -> Result<(), VaultError> {
+        self.settle_repeat(vault, earlier, true)
+    }
+
+    pub fn mark_full(&mut self, vault: VaultId, earlier: Option<u64>) -> Result<(), VaultError> {
+        self.settle_repeat(vault, earlier, false)
+    }
+
+    fn settle_repeat(
+        &mut self,
+        vault: VaultId,
+        earlier: Option<u64>,
+        refused: bool,
+    ) -> Result<(), VaultError> {
         let mut outbox = self.outbox.get(&vault).cloned().unwrap_or_default();
         outbox.sent_push = outbox.sent_push.zip(earlier).map(|(sent, until)| SentPush {
             until,
-            refused: true,
+            refused,
             ..sent
         });
         self.replace_outbox(vault, outbox)

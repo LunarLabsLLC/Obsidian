@@ -31,7 +31,7 @@ fn send(synced: &mut Synced, id: VaultId, until: u64) {
         .unwrap();
     synced
         .store
-        .mark_sent(id, Some((&commit, &records, until)))
+        .mark_sent(id, Some((&commit, &records)), until)
         .unwrap();
 }
 
@@ -77,8 +77,9 @@ fn a_repeat_extends_the_wait_and_keeps_the_copy_of_the_sent_edit() {
     let id = folders.id;
     let sent = unanswered(&synced, id).unwrap();
     let kept = synced.store.outbox[&id].items.clone();
-    let push = (&sent.commit[..], &sent.records[..], sent.until + 30);
-    synced.store.mark_sent(id, Some(push)).unwrap();
+    let push = (&sent.commit[..], &sent.records[..]);
+    let until = sent.until + 30;
+    synced.store.mark_sent(id, Some(push), until).unwrap();
     let repeated = unanswered(&synced, id).unwrap();
     assert_eq!(
         (repeated.since, repeated.until),
@@ -93,8 +94,8 @@ fn a_shorter_wait_never_replaces_a_longer_one() {
     let (mut synced, folders) = sent_and_changed_twice(&fixture, |now| now + 100);
     let id = folders.id;
     let sent = unanswered(&synced, id).unwrap();
-    let push = (&sent.commit[..], &sent.records[..], 1);
-    synced.store.mark_sent(id, Some(push)).unwrap();
+    let push = (&sent.commit[..], &sent.records[..]);
+    synced.store.mark_sent(id, Some(push), 1).unwrap();
     assert_eq!(unanswered(&synced, id).unwrap().until, sent.until);
 }
 

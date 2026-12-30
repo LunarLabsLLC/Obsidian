@@ -1,5 +1,6 @@
 use super::*;
 use crate::commit::Leaf;
+use crate::merge::Sent;
 use crate::{
     MAX_REGISTRY_ENTRIES, MAX_SIGN_UP_BYTES, Receipt, ReceiptVault, SIGN_UP_RESERVED_ENTRIES,
     counter_drift,
@@ -1536,6 +1537,7 @@ impl VaultStore {
                     if local_head != Some(next_head) {
                         return Err(VaultError::Stale);
                     }
+                    self.forget_answered(&mut staged, id, next, authenticated);
                     continue;
                 }
                 let commits = next.received.get(&id).map_or(&[][..], Vec::as_slice);
@@ -1563,6 +1565,9 @@ impl VaultStore {
                             .sent_on(&tx, id, next_head.0)?
                             .is_some_and(|(_, sent)| authenticated / 1000 <= sent.until))
                 {
+                    if !acknowledged.contains(&id) {
+                        self.forget_answered(&mut staged, id, next, authenticated);
+                    }
                     continue;
                 }
                 let vault = &next.vaults[&id];
@@ -1656,6 +1661,39 @@ impl VaultStore {
         self.vaults.extend(installs);
         self.absorb(changes, staged);
         Ok(())
+    }
+
+    fn forget_answered(
+        &self,
+        staged: &mut Staged,
+        vault: VaultId,
+        next: &SyncState,
+        authenticated: u64,
+    ) {
+        let Some(outbox) = self.outbox.get(&vault) else {
+            return;
+        };
+        let mut kept = outbox.clone();
+        let expired = kept
+            .sent_until
+            .is_some_and(|until| authenticated / 1000 > until);
+        if expired {
+            kept.sent_until = None;
+            for item in kept.items.values_mut() {
+                item.sent = Sent::default();
+            }
+        }
+        if let Some(confirmed) = next.confirmed(vault) {
+            kept.sent_until = None;
+            for (id, item) in &mut kept.items {
+                if let Some(record) = confirmed.records.get(id) {
+                    item.sent.forget_until(record.version);
+                }
+            }
+        }
+        if kept != *outbox {
+            staged.outbox.insert(vault, kept);
+        }
     }
 
     fn prepare_sync_install(
@@ -1861,12 +1899,12 @@ impl VaultStore {
             {
                 let edited = outbox.items.get_mut(item).ok_or(VaultError::NotFound)?;
                 let confirmed = landed.get(item).copied();
-                if let Some(sent) = edited
-                    .sent
-                    .copy
-                    .take_if(|sent| confirmed == Some(sent.version))
-                {
-                    edited.base = Some(sent);
+                if let Some(sent) = confirmed.and_then(|version| edited.sent.landed(version)) {
+                    edited.base = Some(sent.clone());
+                    continue;
+                }
+                let kept = edited.base.as_ref().map(|kept| kept.version);
+                if confirmed.is_some() && kept == confirmed {
                     continue;
                 }
                 let written = confirmed.and_then(|version| written_at(history.1, *item, version));
@@ -1878,7 +1916,6 @@ impl VaultStore {
                     edited.base = Some(local.landed_at(written, remote.as_ref()));
                     continue;
                 }
-                let kept = edited.base.as_ref().map(|kept| kept.version);
                 match before.map(|record| record.row(id)).transpose()?.flatten() {
                     None => edited.base = self.moved_from(synced, *item),
                     Some(row) if kept != Some(row.version) && same_epoch => {

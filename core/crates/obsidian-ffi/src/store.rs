@@ -110,6 +110,7 @@ pub struct ObsidianStore {
     path: PathBuf,
     state: Mutex<State>,
     anchor: Mutex<Option<Arc<PlatformAnchor>>>,
+    device_name: Mutex<Option<(String, i32)>>,
     breach_run: Mutex<()>,
     unlocked: AtomicBool,
     tickets: AtomicU64,
@@ -123,6 +124,7 @@ impl ObsidianStore {
             path: PathBuf::from(path),
             state: Mutex::new(State::Locked),
             anchor: Mutex::new(None),
+            device_name: Mutex::new(None),
             breach_run: Mutex::new(()),
             unlocked: AtomicBool::new(false),
             tickets: AtomicU64::new(0),
@@ -1297,6 +1299,21 @@ impl ObsidianStore {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
             .map(|anchor| anchor as Arc<dyn obsidian_vault::FreshnessAnchor>)
+    }
+
+    fn device_name(&self) -> MutexGuard<'_, Option<(String, i32)>> {
+        self.device_name
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn name_new_device(&self, store: &mut VaultStore) -> Result<(), VaultError> {
+        let device = self.device_name();
+        let device = device
+            .as_ref()
+            .map(|(name, offset)| (name.as_str(), *offset));
+        let (name, offset) = device.unzip();
+        store.settle_device_labels(name, offset).map(drop)
     }
 
     fn open_store(&self, unlock: Unlock<'_>) -> Result<VaultStore, VaultError> {

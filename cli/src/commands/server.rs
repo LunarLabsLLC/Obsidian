@@ -137,6 +137,7 @@ pub fn signup(
         }
     };
     if client.state().registry_receipt().is_none() {
+        store.settle_device_labels(super::device::system_name().as_deref(), Some(0))?;
         let (owner_key, owner_device) = auth::enrol(&http, &login)?;
         session.register(&mut client, &mut store, |request| {
             let stamp = stamp()?;
@@ -250,7 +251,8 @@ pub fn install(
             None,
         )
         .map_err(CliError::from)
-        .and_then(|store| {
+        .and_then(|mut store| {
+            store.settle_device_labels(super::device::system_name().as_deref(), Some(0))?;
             paths.secret_keys().save(&secret_key.encode(account))?;
             Ok(store)
         });
@@ -416,7 +418,8 @@ pub fn delete_vault(
 pub fn sync(store: &mut VaultStore) -> Result<Reply, CliError> {
     let (mut client, http) = linked(store)?;
     let mut session = Session::new(&http);
-    let outcome = session.sync_unless_maintenance(&mut client, store)?;
+    let name = super::device::system_name();
+    let outcome = session.sync_unless_maintenance(&mut client, store, name.as_deref())?;
     let replaced = store.sign_in_replaced()?;
     let sign_in = super::device::sign_in_json(replaced.as_ref());
     let sign_in_warning = super::device::sign_in_warning(replaced.as_ref());

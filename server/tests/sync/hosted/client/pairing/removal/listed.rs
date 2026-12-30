@@ -5,14 +5,14 @@ use super::super::check::Paired;
 use super::replaced::device_of;
 use super::*;
 
-fn this(phone: &Phone) -> DeviceView {
+pub(super) fn this(phone: &Phone) -> DeviceView {
     let mut listed = phone.store.devices().unwrap();
     listed.retain(|device| device.this_device);
     assert_eq!(listed.len(), 1);
     listed.remove(0)
 }
 
-fn entry(phone: &Phone, device: &str) -> Option<DeviceView> {
+pub(super) fn entry(phone: &Phone, device: &str) -> Option<DeviceView> {
     let mut listed = phone.store.devices().unwrap().into_iter();
     listed.find(|entry| entry.device_id == device)
 }

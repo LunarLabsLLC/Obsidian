@@ -168,20 +168,33 @@ pub(crate) struct OutboxItem {
 pub(crate) struct Sent {
     pub(crate) version: Option<u64>,
     pub(crate) copy: Option<LiveRecord>,
+    pub(crate) earlier: Vec<LiveRecord>,
+}
+
+impl Sent {
+    pub(crate) fn copies(&self) -> impl Iterator<Item = &LiveRecord> {
+        self.earlier.iter().chain(&self.copy)
+    }
+
+    pub(crate) fn landed(&self, version: u64) -> Option<&LiveRecord> {
+        self.copies().find(|copy| copy.version == version)
+    }
+
+    pub(crate) fn forget_until(&mut self, confirmed: u64) {
+        self.earlier.retain(|copy| copy.version > confirmed);
+        self.copy.take_if(|copy| copy.version <= confirmed);
+    }
 }
 
 impl OutboxItem {
     pub(crate) fn sent_before_edit(&self) -> Sent {
-        let copy = match &self.local {
-            Presence::Live(local) if Some(local.version) == self.sent.version => {
-                Some((**local).clone())
-            }
-            _ => self.sent.copy.clone(),
-        };
-        Sent {
-            version: self.sent.version,
-            copy,
+        let mut sent = self.sent.clone();
+        if let Presence::Live(local) = &self.local
+            && Some(local.version) == sent.version
+        {
+            sent.earlier.extend(sent.copy.replace((**local).clone()));
         }
+        sent
     }
 }
 
@@ -623,6 +636,24 @@ pub(crate) struct VaultOutbox {
     pub(crate) meta: Option<MetaDelta>,
     pub(crate) delete_vault: bool,
     pub(crate) sent_push: Option<SentPush>,
+    pub(crate) sent_until: Option<u64>,
+}
+
+impl VaultOutbox {
+    pub(crate) fn holds_too_many_copies(&self) -> bool {
+        let mut changed = self
+            .items
+            .values()
+            .filter(|item| {
+                matches!(&item.local, Presence::Live(local) if Some(local.version) != item.sent.version)
+            })
+            .peekable();
+        let copies = self.items.values().flat_map(|item| item.sent.copies());
+        changed.peek().is_some()
+            && (changed.any(|item| item.sent.copies().count() >= MAX_SENT_COPIES)
+                || encode_secret(&copies.map(WireLive::from_live).collect::<Vec<_>>(), 0).len()
+                    > MAX_SENT_COPIES_LEN)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -635,6 +666,8 @@ pub(crate) struct SentPush {
 }
 
 pub(crate) const OUTBOX_LIMIT: usize = 128 * 1024 * 1024;
+pub(crate) const MAX_SENT_COPIES: usize = 8;
+pub(crate) const MAX_SENT_COPIES_LEN: usize = 16 * 1024 * 1024;
 
 pub(crate) fn live_from_record(
     record: &Record,
@@ -701,6 +734,7 @@ fn outbox_within(outbox: &VaultOutbox, limit: usize) -> Result<Zeroizing<Vec<u8>
         for item in &mut wire.items {
             item.sent = None;
             item.sent_version = None;
+            item.earlier.clear();
         }
         bytes = encode_secret(&wire, 0);
     }
@@ -726,6 +760,8 @@ struct WireVaultOutbox {
     meta: Option<WireMetaDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_push: Option<WireSentPush>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sent_until: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -749,6 +785,8 @@ struct WireItem {
     sent: Option<WireLive>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sent_version: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<WireLive>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -853,6 +891,7 @@ impl WireVaultOutbox {
                 .collect(),
             meta: outbox.meta.as_ref().map(WireMetaDelta::from_delta),
             sent_push: outbox.sent_push.as_ref().map(WireSentPush::from_sent),
+            sent_until: outbox.sent_until,
         }
     }
 
@@ -869,6 +908,7 @@ impl WireVaultOutbox {
             meta: self.meta.map(WireMetaDelta::into_delta).transpose()?,
             delete_vault: self.delete_vault,
             sent_push: self.sent_push.map(WireSentPush::into_sent),
+            sent_until: self.sent_until,
         })
     }
 }
@@ -908,6 +948,7 @@ impl WireItem {
             local,
             sent: slot.sent.copy.as_ref().map(WireLive::from_live),
             sent_version: slot.sent.version,
+            earlier: slot.sent.earlier.iter().map(WireLive::from_live).collect(),
         }
     }
 
@@ -925,6 +966,11 @@ impl WireItem {
                 sent: Sent {
                     version: self.sent_version,
                     copy: self.sent.map(WireLive::into_live).transpose()?,
+                    earlier: self
+                        .earlier
+                        .into_iter()
+                        .map(WireLive::into_live)
+                        .collect::<Result<_, _>>()?,
                 },
             },
         ))
@@ -1433,6 +1479,7 @@ mod tests {
             meta: None,
             delete_vault: false,
             sent_push: None,
+            sent_until: None,
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
@@ -1551,6 +1598,7 @@ mod tests {
             meta: None,
             delete_vault: false,
             sent_push: None,
+            sent_until: None,
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         let read = vault_outbox_from_cbor(&bytes).unwrap();
@@ -1645,6 +1693,7 @@ mod tests {
             }),
             delete_vault: false,
             sent_push: None,
+            sent_until: None,
         };
         let bytes = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&bytes).unwrap(), outbox);
@@ -1665,6 +1714,7 @@ mod tests {
                     sent: Sent {
                         version: Some(2),
                         copy: Some(sent),
+                        earlier: vec![entry("Earlier", hlc(15, 1))],
                     },
                 },
             )]),
@@ -1691,6 +1741,7 @@ mod tests {
                 until: 9,
                 refused: true,
             }),
+            sent_until: Some(11),
         };
         let full = vault_outbox_to_cbor(&outbox).unwrap();
         assert_eq!(vault_outbox_from_cbor(&full).unwrap(), outbox);
@@ -1709,6 +1760,40 @@ mod tests {
             outbox_within(&outbox, reduced.len() - 1),
             Err(VaultError::TooLarge)
         );
+    }
+
+    #[test]
+    fn copies_are_held_back_by_number_and_size() {
+        let held = |copies: usize, len: usize, sent: u64| {
+            let mut copy = entry("Sent", hlc(10, 1));
+            copy.fields.item = Zeroizing::new(vec![7; len]);
+            let local = Presence::Live(Box::new(entry("Local", hlc(20, 1))));
+            let earlier = vec![copy; copies];
+            let sent = Sent {
+                version: Some(sent),
+                copy: None,
+                earlier,
+            };
+            let item = OutboxItem {
+                base: None,
+                local,
+                sent,
+            };
+            let items = BTreeMap::from([(FIRST, item)]);
+            let outbox = VaultOutbox {
+                items,
+                ..VaultOutbox::default()
+            };
+            outbox.holds_too_many_copies()
+        };
+        let current = entry("Local", hlc(20, 1)).version;
+        let changed = current + 1;
+        assert!(!held(MAX_SENT_COPIES - 1, 9, changed));
+        assert!(held(MAX_SENT_COPIES, 9, changed));
+        assert!(!held(MAX_SENT_COPIES, 9, current));
+        assert!(!held(1, MAX_SENT_COPIES_LEN - 1024, changed));
+        assert!(held(1, MAX_SENT_COPIES_LEN, changed));
+        assert!(!held(1, MAX_SENT_COPIES_LEN, current));
     }
 
     #[derive(Clone, Copy, Debug)]

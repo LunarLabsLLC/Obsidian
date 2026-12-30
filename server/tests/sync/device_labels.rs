@@ -1,7 +1,8 @@
-use super::devices::{revoke, three_devices};
-use super::epochs::reopen;
+use super::devices::{revoke, rotation, three_devices};
+use super::epochs::{reopen, rotate_keys};
 use super::*;
-use obsidian_vault::{DeviceId, DeviceLabel};
+use obsidian_sync::EpochRotation;
+use obsidian_vault::{DeviceId, DeviceLabel, DeviceNaming};
 
 fn label(name: &str) -> DeviceLabel {
     DeviceLabel {
@@ -116,5 +117,83 @@ fn device_names_reach_every_device_but_not_the_server_on_sqlite() {
 fn device_names_reach_every_device_but_not_the_server_on_postgres() {
     if let Some(h) = Harness::postgres() {
         names_reach_every_device_but_not_the_server(&h);
+    }
+}
+
+fn sync_as(session: &mut Session<Wire<'_>>, device: &mut Device, name: Option<&str>) {
+    session
+        .sync_unless_maintenance(&mut device.client, &mut device.store, name)
+        .unwrap();
+}
+
+fn devices_name_themselves_after_a_pull(h: &Harness) {
+    let (mut session, mut a, mut b, mut c) = three_devices(h);
+    let first: [DeviceId; 3] = [&a, &b, &c].map(|device| device.store.device_id());
+    let names = ["Kestrel desk", "Kestrel phone", "Kestrel tablet"];
+    let shown = |device: &Device| first.map(|id| device.store.device_label(id).name);
+    for (device, name) in [&mut a, &mut b, &mut c].into_iter().zip(names) {
+        sync_as(&mut session, device, Some(name));
+        assert_eq!(shown(device), [None, None, None]);
+    }
+    a.store.set_account_name(Some("Mara Demo")).unwrap();
+    for device in [&mut a, &mut b, &mut c] {
+        sync_as(&mut session, device, None);
+    }
+    for (device, name) in [(&mut b, names[1]), (&mut c, names[2])] {
+        let named = device.store.settle_device_labels(Some(name), None);
+        assert_eq!(named, Ok(DeviceNaming::Named));
+    }
+    sync_as(&mut session, &mut a, Some(names[0]));
+    for _ in 0..2 {
+        for device in [&mut b, &mut c, &mut a] {
+            sync_as(&mut session, device, Some("Kestrel other"));
+        }
+    }
+    let all = names.map(|name| Some(name.to_owned()));
+    for device in [&a, &b, &c] {
+        assert_eq!(shown(device), all);
+        for id in first {
+            assert_eq!(device.store.device_label(id).added_on, None);
+        }
+    }
+
+    revoke(&mut session, &mut a, first[2]);
+    assert_ne!(a.store.device_id(), first[0]);
+    assert_eq!(shown(&a), all);
+    for device in [&mut b, &mut a] {
+        sync_as(&mut session, device, Some("Kestrel other"));
+        assert_eq!(shown(device), [all[0].clone(), all[1].clone(), None]);
+    }
+    let keys = first.map(|id| format!("device.{}", data_encoding::HEXLOWER.encode(&id.0)));
+    assert_no_plaintext(h, &["Kestrel", &keys[0], &keys[1], &keys[2]]);
+}
+
+#[test]
+fn a_device_names_itself_only_after_a_started_key_change_is_over() {
+    let h = Harness::sqlite();
+    let (mut session, mut a, _) = two_devices(&h);
+    a.store.set_account_name(Some("Mara Demo")).unwrap();
+    sync(&mut session, &mut a).unwrap();
+    drop(EpochRotation::prepare(&a.client, &mut a.store, rotation(), None, None, stamp()).unwrap());
+    reopen(&mut a);
+    let named = a.store.settle_device_labels(Some("Kestrel desk"), None);
+    assert_eq!(named, Ok(DeviceNaming::NotNamedYet));
+    rotate_keys(&mut session, &mut a);
+    let this = a.store.device_id();
+    assert_eq!(a.store.device_label(this), DeviceLabel::default());
+    sync_as(&mut session, &mut a, Some("Kestrel desk"));
+    let name = a.store.device_label(this).name;
+    assert_eq!(name.as_deref(), Some("Kestrel desk"));
+}
+
+#[test]
+fn devices_name_themselves_after_a_pull_on_sqlite() {
+    devices_name_themselves_after_a_pull(&Harness::sqlite());
+}
+
+#[test]
+fn devices_name_themselves_after_a_pull_on_postgres() {
+    if let Some(h) = Harness::postgres() {
+        devices_name_themselves_after_a_pull(&h);
     }
 }

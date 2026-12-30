@@ -7066,3 +7066,54 @@ fn opened_from([title, username, website, note, _]: [String; 5]) -> OpenedLogin 
         note,
     }
 }
+
+#[test]
+fn turning_sync_on_names_the_first_device_and_dates_it_where_it_is() {
+    use obsidian_ffi::{SyncRequest, SyncTransportError};
+
+    let dated = |offset: i32| {
+        let directory = TempDir::new();
+        let relay = Relay::new();
+        let store = directory.store("linked.sqlite");
+        store
+            .use_device_name("Kestrel phone".to_owned(), offset)
+            .unwrap();
+        for outside in [14 * 3600 + 1, -14 * 3600 - 1, i32::MIN, i32::MAX] {
+            assert_eq!(
+                store.use_device_name("Kestrel other".to_owned(), outside),
+                Err(ObsidianError::InvalidInput)
+            );
+        }
+        create(&store, master_protection());
+        let label = || {
+            let device = store.devices().unwrap().remove(0);
+            assert_eq!(device.name.as_deref(), Some("Kestrel phone"));
+            device.added_on.unwrap()
+        };
+        let wire = relay.transport();
+        let unregistered = Arc::new(SyncCallback(move |request: SyncRequest| {
+            if request.url.ends_with("/v1/accounts") {
+                return Err(SyncTransportError::Failed);
+            }
+            wire.send(request)
+        }));
+        let refused = store.turn_on_sync(SYNC_SERVER.to_owned(), None, unregistered);
+        assert_eq!(refused.err(), Some(ObsidianError::SyncTransport));
+        let named = label();
+        store
+            .turn_on_sync(SYNC_SERVER.to_owned(), None, relay.transport())
+            .unwrap();
+        assert_eq!(label(), named);
+        named
+    };
+    let now = || {
+        let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap();
+        elapsed.as_secs().cast_signed()
+    };
+    for offset in [14 * 3600, 0, -14 * 3600] {
+        let before = obsidian_model::date_of(now() + i64::from(offset));
+        let shown = dated(offset);
+        let after = obsidian_model::date_of(now() + i64::from(offset));
+        assert!([before, after].contains(&shown));
+    }
+}

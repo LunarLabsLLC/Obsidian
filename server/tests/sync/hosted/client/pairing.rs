@@ -148,9 +148,18 @@ impl Place {
     }
 
     fn sign_up(&self, phone: &Phone, created: &AccountCreated, sub: [u8; 16]) {
+        self.try_sign_up(phone, created, sub).unwrap();
+    }
+
+    fn try_sign_up(
+        &self,
+        phone: &Phone,
+        created: &AccountCreated,
+        sub: [u8; 16],
+    ) -> Result<(), ObsidianError> {
         if self.hosted {
             let (sign_in, _) = entered(&self.wire, sub);
-            phone.sign_up(&sign_in, created, &self.wire).unwrap();
+            phone.sign_up(&sign_in, created, &self.wire)
         } else {
             phone
                 .store
@@ -161,7 +170,7 @@ impl Place {
                     password(),
                     self.wire.clone(),
                 )
-                .unwrap();
+                .map(drop)
         }
     }
 
