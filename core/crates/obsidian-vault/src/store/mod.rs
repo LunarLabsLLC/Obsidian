@@ -113,6 +113,7 @@ const PENDING_IDENTITY_SLOT: &str = "pending-identity";
 const PENDING_VAULT_SLOT: &str = "pending-vault";
 const PENDING_ROTATION_SLOT: &str = "pending-rotation";
 const ROTATION_SENT_SLOT: &str = "pending-rotation-sent";
+const DEVICE_OFF_SLOT: &str = "device-off";
 const CARRIED_EPOCH_SLOT: &str = "epoch-blob";
 const RESEAL_SLOT: &str = "attachment-reseal";
 const EMERGENCY_PINS_SLOT: &str = "emergency-pins";
@@ -693,7 +694,8 @@ impl VaultStore {
         vault_store.anchor = anchor;
         vault_store.reconcile_anchor()?;
         if let Some(key) = &opened.password_identity
-            && db::slot(&vault_store.connection, PENDING_IDENTITY_SLOT)?.is_some()
+            && (db::slot(&vault_store.connection, PENDING_IDENTITY_SLOT)?.is_some()
+                || vault_store.device_unlock_left_identity()?)
         {
             vault_store.hold_opened_key(key, &unlock, false)?;
         }
@@ -1450,6 +1452,11 @@ impl VaultStore {
             return Ok(());
         }
         let enrolled = !self.needs_device_enrolment();
+        let mut turned_off = vec![Change::DeleteSlot(DEVICE_SLOT)];
+        let waits = enrolled && self.rotation_waits()?;
+        if waits {
+            turned_off.push(Change::Slot(DEVICE_OFF_SLOT, self.device.0.to_vec()));
+        }
         let Some(identity_key) = &opened.password_identity else {
             if enrolled
                 && (db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_none()
@@ -1457,24 +1464,21 @@ impl VaultStore {
             {
                 return Err(VaultError::NoMasterPassword);
             }
-            return self.apply(vec![Change::DeleteSlot(DEVICE_SLOT)]);
+            return self.apply(turned_off);
         };
-        if enrolled && self.rotation_waits()? {
-            return self.apply(vec![
-                password_identity_slot(identity_key, self.store, self.parts())?,
-                Change::DeleteSlot(DEVICE_SLOT),
-            ]);
+        if waits {
+            turned_off.push(password_identity_slot(
+                identity_key,
+                self.store,
+                self.parts(),
+            )?);
+            return self.apply(turned_off);
         }
         let seals = Seals {
             device: None,
             password: Some(identity_key),
         };
-        let removed = self.reseal(
-            seals,
-            Via::PasswordCredential,
-            enrolled,
-            vec![Change::DeleteSlot(DEVICE_SLOT)],
-        );
+        let removed = self.reseal(seals, Via::PasswordCredential, enrolled, turned_off);
         if removed == Err(VaultError::RotationRequired) {
             self.hold_opened_key(identity_key, credential, true)?;
         }

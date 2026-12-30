@@ -830,7 +830,7 @@ impl<T: Transport> Session<T> {
         if !store.can_finish_identity_rotation()? {
             return Ok(false);
         }
-        match self.resume_identity_rotation(client, store) {
+        match self.settle_identity(client, store) {
             Ok(true) if store.finish_identity_rotation()? => {
                 *client = Client::open(store)?;
                 Ok(true)
@@ -838,6 +838,25 @@ impl<T: Transport> Session<T> {
             Ok(_) | Err(SessionError::Refused { .. } | SessionError::Contended) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    fn settle_identity(
+        &mut self,
+        client: &mut Client,
+        store: &mut VaultStore,
+    ) -> Result<bool, SessionError> {
+        if self.resume_identity_rotation(client, store)? {
+            return Ok(true);
+        }
+        if !store.device_unlock_left_identity()? {
+            return Ok(false);
+        }
+        self.pull(client, store)?;
+        if !store.can_finish_identity_rotation()? {
+            return Ok(false);
+        }
+        self.land_identity(client, store, Via::PasswordCredential)?;
+        Ok(true)
     }
 
     fn land_identity(
@@ -873,6 +892,10 @@ impl<T: Transport> Session<T> {
         let landed = self.resume_landing(client, store, &mut None)?;
         if landed {
             self.complete_sealed_rotation(client, store, seals)?;
+        } else if store.device_unlock_left_identity()? {
+            self.pull(client, store)?;
+            store.hold_sealed_identity_key(seals)?;
+            self.finish_identity_rotation(client, store)?;
         }
         Ok(landed)
     }

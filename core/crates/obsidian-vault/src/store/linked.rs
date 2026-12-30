@@ -381,11 +381,30 @@ impl VaultStore {
         Ok(())
     }
 
+    pub fn device_unlock_left_identity(&self) -> Result<bool, VaultError> {
+        Ok(self.syncs_registry()?
+            && db::slot(&self.connection, DEVICE_OFF_SLOT)?
+                .is_some_and(|device| device == self.device.0))
+    }
+
+    pub fn hold_sealed_identity_key(
+        &mut self,
+        seals: &RotationSeals<'_>,
+    ) -> Result<(), VaultError> {
+        if let Some(password) = seals.current_password() {
+            let proven = self.prove(Unlock::Password(password))?;
+            self.hold_identity_key(&proven);
+        }
+        Ok(())
+    }
+
     pub fn can_finish_identity_rotation(&self) -> Result<bool, VaultError> {
         let Some(held) = &self.held_identity_key else {
             return Ok(false);
         };
-        Ok(db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_some()
+        let waits = db::slot(&self.connection, PENDING_IDENTITY_SLOT)?.is_some()
+            || (self.device_unlock_left_identity()? && !self.rotation_waits()?);
+        Ok(waits
             && (held.turns_off_device || db::slot(&self.connection, DEVICE_SLOT)?.is_none())
             && self.credential_state(held.state.slot)? == held.state)
     }

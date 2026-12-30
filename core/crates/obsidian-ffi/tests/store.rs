@@ -5330,6 +5330,121 @@ fn a_repeated_linked_revocation_tells_that_the_recovery_key_was_replaced_elsewhe
     assert!(!relay.registry().is_active(first) && !relay.registry().is_active(second));
 }
 
+fn an_overtaken_change_replaces_the_identity_device_unlock_left(
+    fault: Fault,
+    at: u32,
+    by_recovery_key: bool,
+    changes_password: bool,
+) -> bool {
+    let directory = TempDir::new();
+    let relay = Relay::new();
+    let key = TestKey::new(Ok(ProtectionLevel::Tee));
+    let (store, recovery_key) = linked_store(&directory, &relay, master_protection());
+    store
+        .enrol_device(
+            wrapping(&key),
+            Some(password_credential()),
+            Some(relay.transport()),
+        )
+        .unwrap();
+    let (laptop, ..) = paired_store(
+        &directory,
+        &relay,
+        &store,
+        password_credential(),
+        "laptop.sqlite",
+    );
+    store.sync_now(relay.transport()).unwrap();
+    store.lock();
+    std::fs::copy(
+        directory.0.join("linked.sqlite"),
+        directory.0.join("old.sqlite"),
+    )
+    .unwrap();
+    store.unlock(device(&key)).unwrap();
+    let replace = |store: &ObsidianStore, key| {
+        store.replace_synced_recovery_key(
+            password_credential(),
+            key,
+            Some(master_password()),
+            relay.transport(),
+            None,
+        )
+    };
+    relay.fail(Fault::Before, "/v1/epochs");
+    replace(&store, Some(wrapping(&key))).err().unwrap();
+    let credential = match by_recovery_key {
+        true => recovery_credential(&recovery_key),
+        false => password_credential(),
+    };
+    store
+        .remove_device(credential, Some(relay.transport()))
+        .unwrap();
+    let shown = replace(&laptop, None).unwrap().grouped();
+
+    let resume = |transport| match changes_password {
+        true => store.set_master_password(
+            password_credential(),
+            NEXT_PASSWORD.to_vec().into(),
+            PasswordProfile::Standard,
+            false,
+            None,
+            None,
+            Some(transport),
+        ),
+        false => store.resume_rotation(None, Some(master_password()), None, Some(transport)),
+    };
+    let password = || match changes_password {
+        true => next_credential(),
+        false => password_credential(),
+    };
+    let (cut, sent) = cut_at(&relay, at, fault);
+    let resumed = resume(cut);
+    let reached = *sent.lock().unwrap() > at;
+    if reached {
+        store.lock();
+        store.unlock(password_credential()).unwrap();
+        if store.sync_now(relay.transport()) == Err(ObsidianError::RotationRequired) {
+            resume(relay.transport()).unwrap();
+        }
+    } else {
+        resumed.unwrap();
+    }
+    assert_eq!(
+        store.sync_now(relay.transport()),
+        Ok(SyncNowOutcome::Synced),
+        "{at}"
+    );
+    saves(&store, "after turning off").unwrap();
+    store.sync_now(relay.transport()).unwrap();
+    laptop.sync_now(relay.transport()).unwrap();
+    opens_with(&store, [recovery_credential(&shown), password()]);
+    let titles = |store: &ObsidianStore| {
+        let items = store.items(None).unwrap();
+        items.into_iter().map(|item| item.title).collect::<Vec<_>>()
+    };
+    assert!(titles(&laptop).contains(&"after turning off".to_owned()));
+
+    let old = directory.store("old.sqlite");
+    old.unlock(device(&key)).unwrap();
+    old.sync_now(relay.transport()).unwrap_err();
+    assert!(!titles(&old).contains(&"after turning off".to_owned()));
+    reached
+}
+
+#[test]
+fn device_unlock_turned_off_during_an_overtaken_change_does_not_keep_its_identity() {
+    let turned_off = an_overtaken_change_replaces_the_identity_device_unlock_left;
+    for fault in [Fault::Before, Fault::After] {
+        let cuts = (0..)
+            .take_while(|at| turned_off(fault, *at, false, false))
+            .count();
+        assert!(cuts > 5);
+    }
+    assert!(!turned_off(Fault::After, u32::MAX, true, false));
+    assert!(!turned_off(Fault::After, u32::MAX, false, true));
+}
+
 fn an_unfinished_removal_finishes_after_the_device_key_is_lost(fault: Fault, at: u32) -> bool {
     let directory = TempDir::new();
     let relay = Relay::new();

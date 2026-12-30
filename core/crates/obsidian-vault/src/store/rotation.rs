@@ -267,6 +267,12 @@ pub struct RotationSeals<'a> {
     pub(super) via: Via,
 }
 
+impl<'a> RotationSeals<'a> {
+    pub(super) fn current_password(&self) -> Option<&'a [u8]> {
+        self.password.filter(|_| !self.new_password)
+    }
+}
+
 pub(super) struct EpochRecovery {
     pub(super) blob: Option<Vec<u8>>,
     pub(super) public: Option<SealingPublicKey>,

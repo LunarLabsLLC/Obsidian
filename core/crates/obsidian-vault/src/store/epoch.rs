@@ -1311,11 +1311,11 @@ impl VaultStore {
             }
             _ => return Ok(()),
         };
-        if let Some(identity_key) = identity_key
+        if let Some(identity_key) = &identity_key
             && db::slot(&self.connection, PASSWORD_IDENTITY_SLOT)?.is_some()
         {
             changes.push(password_identity_slot(
-                &identity_key,
+                identity_key,
                 self.store,
                 self.parts(),
             )?);
@@ -1335,7 +1335,13 @@ impl VaultStore {
                 }),
             )
         });
-        self.apply(changes)
+        self.apply(changes)?;
+        if let Some(identity_key) = identity_key
+            && self.device_unlock_left_identity()?
+        {
+            self.hold_opened_key(&identity_key.into(), unlock, false)?;
+        }
+        Ok(())
     }
 }
 
