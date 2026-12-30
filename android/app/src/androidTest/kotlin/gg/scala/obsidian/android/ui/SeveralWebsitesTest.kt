@@ -96,18 +96,44 @@ class SeveralWebsitesTest {
         compose.onNodeWithText("secret of e").performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithContentDescription("Hide code").assertCountEquals(1)
         compose.onAllNodesWithContentDescription("Show code").assertCountEquals(1)
-        compose.runOnIdle { assertEquals(listOf("e"), revealed) }
+        compose.runOnIdle {
+            assertEquals(listOf("e"), revealed)
+            state.value = state.value.copy(revealedField = null, revealedValue = null, expiredReveal = "e")
+        }
+        compose.onAllNodesWithContentDescription("code hidden", useUnmergedTree = true).assertCountEquals(1)
     }
 
     @Test
-    fun aWebsiteWithoutASchemeOpensOverHttps() {
-        val fields = listOf("dock.example.com/path", "ftp://dock.example.com", "not a website")
-            .mapIndexed { index, value -> ItemFieldView("website-$index", "url", false, value) }
+    fun theCopyBarTakesTheSavedPassword() {
+        val fields = listOf(
+            ItemFieldView("password", "hidden", true, null, id = "saved"),
+            ItemFieldView("password", "text", false, "hint", id = "hint"),
+        )
         state.value = state.value.copy(detail = detail.copy(fields = fields))
-        fields.forEach { compose.onAllNodesWithText(it.value!!).assertCountEquals(1) }
-        compose.onAllNodesWithContentDescription("Open website").assertCountEquals(1)
-        tap("Open website")
-        compose.runOnIdle { assertEquals(listOf("https://dock.example.com/path"), opened) }
+        compose.onAllNodesWithContentDescription("Copy password")[1].performClick()
+        compose.onNodeWithContentDescription("Password copied").assertExists()
+        compose.runOnIdle { assertEquals(listOf("saved"), copied) }
+    }
+
+    @Test
+    fun onlyAWebAddressWithAHostOpens() {
+        val fields = listOf(
+            "dock.example.com/path",
+            "HTTPS://quay.example.com",
+            "ftp://dock.example.com",
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "\\\\dock.example.com",
+            "https://:8080",
+            "https://not a website",
+        ).mapIndexed { index, value -> ItemFieldView("website-$index", "url", false, value) }
+        state.value = state.value.copy(detail = detail.copy(fields = fields))
+        fields.forEach { compose.onAllNodesWithText(it.value!!.removePrefix("HTTPS://")).assertCountEquals(1) }
+        compose.onAllNodesWithContentDescription("Open website").assertCountEquals(2)
+        repeat(2) { tap("Open website", it) }
+        compose.runOnIdle {
+            assertEquals(listOf("https://dock.example.com/path", "https://quay.example.com"), opened)
+        }
     }
 
     private companion object {
