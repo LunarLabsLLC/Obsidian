@@ -20,6 +20,8 @@ pub const MAX_ACTIVE_DEVICES: usize = 50;
 pub const MAX_VAULTS: usize = 100;
 pub const MAX_REGISTRY_ENTRIES: usize = 4_096;
 pub const MAX_REGISTRY_BYTES: u64 = 4 * 1024 * 1024;
+pub const SIGN_UP_RESERVED_ENTRIES: usize = 64;
+pub const MAX_SIGN_UP_BYTES: usize = (2 * 1024 - 64) * 1024;
 pub(crate) const LOCAL_SERVER: &str = "local";
 
 pub type Hash = [u8; KEY_LEN];

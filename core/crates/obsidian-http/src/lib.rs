@@ -13,6 +13,7 @@ use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 const MAX_RESPONSE_LEN: u64 = 8 * 1024 * 1024;
+const TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy)]
 pub enum ProxyMode {
@@ -44,8 +45,13 @@ pub struct HttpClient {
 
 impl HttpClient {
     pub fn new(user_agent: &str) -> Self {
+        Self::within(user_agent, TIMEOUT)
+    }
+
+    pub fn within(user_agent: &str, timeout: Duration) -> Self {
+        let config = config(user_agent, ProxyMode::Environment, timeout);
         Self {
-            agent: ureq::Agent::new_with_config(config(user_agent, ProxyMode::Environment)),
+            agent: ureq::Agent::new_with_config(config),
             max_response_len: MAX_RESPONSE_LEN,
             proxy_hides_source: false,
         }
@@ -57,7 +63,7 @@ impl HttpClient {
         linked_server: Option<&str>,
         proxy: ProxyMode,
     ) -> Self {
-        let config = config(user_agent, proxy);
+        let config = config(user_agent, proxy, TIMEOUT);
         let allowed = loopback_breach_source_allowed(linked_server);
         let proxy_hides_source = !allowed
             && config.proxy().is_some_and(|proxy| {
@@ -140,7 +146,7 @@ impl HttpClient {
     }
 }
 
-fn config(user_agent: &str, proxy: ProxyMode) -> Config {
+fn config(user_agent: &str, proxy: ProxyMode, timeout: Duration) -> Config {
     let mut builder = ureq::Agent::config_builder();
     if matches!(proxy, ProxyMode::Direct) {
         builder = builder.proxy(None);
@@ -148,7 +154,7 @@ fn config(user_agent: &str, proxy: ProxyMode) -> Config {
     builder
         .http_status_as_error(false)
         .max_redirects(0)
-        .timeout_global(Some(Duration::from_secs(60)))
+        .timeout_global(Some(timeout))
         .user_agent(user_agent)
         .build()
 }

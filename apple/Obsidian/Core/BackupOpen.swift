@@ -132,7 +132,7 @@ enum BackupAddition: Equatable, Sendable {
     case outdated(RestoreReview)
 }
 
-struct BackupOpen {
+struct BackupOpen: CustomReflectable {
     enum Stage: Equatable {
         case choosing
         case entering
@@ -152,6 +152,8 @@ struct BackupOpen {
     private(set) var recounts = 0
     private(set) var era = -1
     private var request: UUID?
+
+    var customMirror: Mirror { Mirror(self, children: [:]) }
 
     var busy: Bool {
         request != nil

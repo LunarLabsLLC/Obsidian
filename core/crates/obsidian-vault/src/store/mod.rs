@@ -6020,6 +6020,40 @@ mod tests {
     }
 
     #[test]
+    fn sign_up_needs_room_for_entries_and_bytes_and_a_linked_store_does_not() {
+        let fixture = fixture();
+        let mut store = VaultStore::create(&fixture.path, password()).unwrap();
+        let held = db::registry(&store.connection).unwrap();
+        let bytes: usize = held.iter().map(Vec::len).sum();
+        let most = crate::MAX_REGISTRY_ENTRIES - crate::SIGN_UP_RESERVED_ENTRIES;
+        let room = |store: &VaultStore, entries: usize, bytes: usize| {
+            let tx = store.connection.unchecked_transaction().unwrap();
+            for index in 0..entries {
+                let len = bytes / entries + usize::from(index < bytes % entries);
+                let seq = (held.len() + index) as u64;
+                db::put_registry(&tx, seq, &vec![0; len]).unwrap();
+            }
+            let room = store.require_sign_up_room();
+            tx.rollback().unwrap();
+            room
+        };
+        let full = Err(VaultError::TooMuchHistory);
+        let left = most - held.len();
+        assert_eq!(room(&store, left, left), Ok(()));
+        assert_eq!(room(&store, left + 1, left + 1), full);
+        let spare = crate::MAX_SIGN_UP_BYTES - bytes;
+        assert_eq!(room(&store, 200, spare), Ok(()));
+        assert_eq!(room(&store, 200, spare + 1), full);
+
+        let receipt_key = SigningKey::generate().unwrap().verifying_key();
+        let linked = store.prepare_server_pin("https://sync.example.com", receipt_key);
+        store.registry = linked.unwrap().registry;
+        assert!(store.linked_server().is_some());
+        assert_eq!(room(&store, left + 1, left + 1), Ok(()));
+        assert_eq!(room(&store, 200, spare + 1), Ok(()));
+    }
+
+    #[test]
     fn a_pending_or_skipped_recovery_key_blocks_recovery_copies_and_re_keys() {
         let fixture = fixture();
         let mut store = VaultStore::create(&fixture.path, password()).unwrap();

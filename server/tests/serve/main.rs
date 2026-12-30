@@ -40,7 +40,8 @@ use obsidian_sync::{
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
+use tokio::task::yield_now;
 use tokio::time::{Instant, Sleep, sleep, timeout};
 use tower::ServiceExt;
 
@@ -427,31 +428,44 @@ async fn a_connection_does_not_buffer_more_than_a_generous_header() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_request_in_progress_is_answered_before_the_server_stops() {
+    const REQUEST: &[u8] = b"GET / HTTP/1.1\r\nhost: x\r\n\r\n";
     let (entered, mut working) = tokio::sync::mpsc::channel(1);
+    let finish = Arc::new(Notify::new());
+    let finishing = Arc::clone(&finish);
     let router = Router::new().route(
         "/",
         get(async move |ConnectInfo(peer): ConnectInfo<SocketAddr>| {
             entered.send(()).await.unwrap();
-            sleep(Duration::from_secs(5)).await;
+            finishing.notified().await;
             peer.to_string()
         }),
     );
     let (address, stop, server) = listen(router, untrusting()).await;
     let mut client = TcpStream::connect(address).await.unwrap();
-    client
-        .write_all(b"GET / HTTP/1.1\r\nhost: x\r\n\r\n")
-        .await
-        .unwrap();
+    client.write_all(REQUEST).await.unwrap();
     working.recv().await.unwrap();
     stop.send(()).unwrap();
+    yield_now().await;
+    let late = async {
+        let mut late = TcpStream::connect(address).await?;
+        late.write_all(REQUEST).await?;
+        late.read(&mut [0]).await
+    };
+    tokio::select! {
+        ended = timeout(Duration::from_secs(10), late) => {
+            assert!(ended.is_ok(), "the port stayed open while the server was stopping");
+        }
+        _ = working.recv() => panic!("a request was taken while the server was stopping"),
+    }
+    finish.notify_one();
     let mut answer = String::new();
     client.read_to_string(&mut answer).await.unwrap();
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     assert!(answer.ends_with(&client.local_addr().unwrap().to_string()));
     server.await;
-    assert!(TcpStream::connect(address).await.is_err());
+    assert_eq!(working.recv().await, None);
 }
 
 fn hold(connections: &Connections, peer: &str, count: usize) -> Vec<Option<Admitted>> {

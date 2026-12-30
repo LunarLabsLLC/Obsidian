@@ -1,4 +1,4 @@
-mod account;
+pub mod account;
 mod attachment;
 pub mod cache;
 mod emergency;
@@ -96,7 +96,11 @@ pub fn routes(state: &AppState, key_changes: bool) -> Router<AppState> {
             state.clone(),
             crate::instance::writable_sync,
         ));
-    let signed = Router::new()
+    let mut signed = Router::new();
+    if key_changes {
+        signed = signed.route("/v1/account/synced-devices", get(vault::synced_devices));
+    }
+    let signed = signed
         .route("/v1/heads", get(vault::heads))
         .route("/v1/registry", get(registry::read))
         .route(

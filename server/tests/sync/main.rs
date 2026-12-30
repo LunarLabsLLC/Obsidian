@@ -19,6 +19,7 @@ mod kept_originals;
 mod late_pushes;
 mod linked;
 mod links;
+mod long_sign_ups;
 mod lost_replies;
 mod membership;
 mod org_owner;

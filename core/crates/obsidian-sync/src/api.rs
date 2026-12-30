@@ -1,7 +1,7 @@
 use obsidian_crypto::{KEY_LEN, PUBLIC_KEY_LEN, VerifyingKey};
 use obsidian_vault::{
-    DeviceId, Hash, ID_LEN, ItemId, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_RECEIPT_LEN, MAX_VAULTS,
-    ServerReceipt, VaultId,
+    DeviceId, Hash, ID_LEN, ItemId, MAX_ACTIVE_DEVICES, MAX_ENTRY_LEN, MAX_RECEIPT_LEN,
+    MAX_REGISTRY_ENTRIES, MAX_VAULTS, ServerReceipt, VaultId,
 };
 use serde::{Deserialize, Serialize};
 use serde_bytes::{ByteArray, ByteBuf};
@@ -313,7 +313,7 @@ impl AccountCreateRequest {
     }
 
     fn validate(&self) -> Result<(), SyncError> {
-        validate_registry_entries(&self.entries, false)?;
+        validate_entries(&self.entries, false, MAX_REGISTRY_ENTRIES)?;
         if let Some(invite) = &self.invite {
             if invite.is_empty() {
                 return Err(SyncError::InvalidField);
@@ -344,6 +344,39 @@ impl AccountCreateResponse {
 
     pub fn parsed_receipt(&self) -> Result<ServerReceipt, SyncError> {
         Ok(ServerReceipt::from_cbor(&self.receipt)?)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncedDevicesResponse {
+    pub synced: Vec<DeviceId>,
+    pub unsynced: Vec<DeviceId>,
+}
+
+impl SyncedDevicesResponse {
+    pub fn to_cbor(&self) -> Vec<u8> {
+        let wire = |ids: &[DeviceId]| ids.iter().map(|id| ByteArray::new(id.0)).collect();
+        encode(&WireSyncedDevices {
+            v: WIRE_VERSION,
+            synced: wire(&self.synced),
+            unsynced: wire(&self.unsynced),
+        })
+    }
+
+    pub fn from_cbor(bytes: &[u8]) -> Result<Self, SyncError> {
+        let wire: WireSyncedDevices = decode_canonical(bytes, MAX_COMMIT_REQUEST_LEN)?;
+        if wire.v != WIRE_VERSION {
+            return Err(SyncError::UnsupportedVersion);
+        }
+        let ids = |wire: Vec<ByteArray<ID_LEN>>| {
+            wire.into_iter()
+                .map(|id| DeviceId(id.into_array()))
+                .collect()
+        };
+        Ok(Self {
+            synced: ids(wire.synced),
+            unsynced: ids(wire.unsynced),
+        })
     }
 }
 
@@ -1346,10 +1379,14 @@ impl SyncErrorBody {
 }
 
 fn validate_registry_entries(entries: &[Vec<u8>], allow_empty: bool) -> Result<(), SyncError> {
+    validate_entries(entries, allow_empty, MAX_REGISTRY_BATCH_ENTRIES)
+}
+
+fn validate_entries(entries: &[Vec<u8>], allow_empty: bool, most: usize) -> Result<(), SyncError> {
     if !allow_empty && entries.is_empty() {
         return Err(SyncError::InvalidField);
     }
-    if entries.len() > MAX_REGISTRY_BATCH_ENTRIES {
+    if entries.len() > most {
         return Err(SyncError::TooLarge);
     }
     for entry in entries {
@@ -1579,6 +1616,14 @@ struct WireHeadsResponse {
     vaults: Vec<WireVaultHead>,
     receipt: ByteBuf,
     registry: WireHeadRef,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireSyncedDevices {
+    v: u64,
+    synced: Vec<ByteArray<ID_LEN>>,
+    unsynced: Vec<ByteArray<ID_LEN>>,
 }
 
 #[derive(Serialize, Deserialize)]

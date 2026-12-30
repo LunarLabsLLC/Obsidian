@@ -1,8 +1,12 @@
 use std::time::Duration;
 
-use obsidian_sync::session::{Session, SessionError};
-use obsidian_sync::{PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError};
-use obsidian_vault::{AccountCredential, DeviceId, SignInReplaced, Unlock, VaultStore};
+use obsidian_sync::session::{HttpRequest, Session, SessionError, stamp};
+use obsidian_sync::{
+    Client, PairingApproval, PairingJoin, PairingQr, ServerInfo, SyncError, SyncedDevicesResponse,
+};
+use obsidian_vault::{
+    AccountCredential, DeviceId, ListedDevice, SignInReplaced, Unlock, VaultError, VaultStore, Via,
+};
 use serde_json::{Value, json};
 
 use super::init::read_secret_key;
@@ -14,6 +18,7 @@ use crate::paths::Paths;
 use crate::secret::prompt;
 
 const POLL: Duration = Duration::from_secs(2);
+const ANSWER_WAIT: Duration = Duration::from_secs(3);
 
 pub fn sign_in_warning(replaced: Option<&SignInReplaced>) -> String {
     let Some(replaced) = replaced else {
@@ -62,10 +67,28 @@ pub fn dismiss_warning(store: &mut VaultStore) -> Result<Reply, CliError> {
     ))
 }
 
+fn synced_devices(store: &VaultStore) -> Option<SyncedDevicesResponse> {
+    let client = Client::open(store).ok()?;
+    let http = Http::within(store.linked_server()?, ANSWER_WAIT).ok()?;
+    let signer = store.sync_signer().ok()?;
+    let request = client.synced_devices(&signer, stamp().ok()?).ok()?;
+    let response = http.exchange(HttpRequest::from_client(&request)).ok()?;
+    SyncedDevicesResponse::from_cbor(&expect_ok(response).ok()?).ok()
+}
+
 pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
     let this = store.device_id();
     let replaced = store.sign_in_replaced()?;
     let devices = store.devices();
+    let known = synced_devices(store);
+    let synced = |listed: &ListedDevice| {
+        let known = known.as_ref()?;
+        if known.synced.contains(&listed.device) {
+            return Some(true);
+        }
+        let unsynced = known.unsynced.contains(&listed.device);
+        (unsynced && listed.joined != Some(Via::PasswordCredential)).then_some(false)
+    };
     let mut text = String::new();
     for listed in &devices {
         let status = match listed.revoked {
@@ -80,8 +103,16 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
         };
         let label = store.device_label(listed.device);
         let missing = || "unknown".to_owned();
+        let shown =
+            listed.revoked.is_none() && listed.device != this && store.linked_server().is_some();
+        let sync = match synced(listed) {
+            _ if !shown => "",
+            Some(true) => ", sync recorded by server",
+            Some(false) => ", no sync recorded by server",
+            None => ", sync unknown",
+        };
         text.push_str(&format!(
-            "{}  {status}  joined by {joined} at registry entry {}{marker}  name {}, added on {}\n",
+            "{}  {status}  joined by {joined} at registry entry {}{marker}  name {}, added on {}{sync}\n",
             hex(listed.device.0),
             listed.added,
             label.name.map_or_else(missing, |name| format!("{name:?}")),
@@ -109,6 +140,7 @@ pub fn list(store: &VaultStore) -> Result<Reply, CliError> {
                     "revoked": listed.revoked,
                     "name": label.name,
                     "added_on": label.added_on,
+                    "synced": synced(listed),
                     "suspicious": suspicious(listed.device),
                 }))
                 .collect::<Vec<_>>()
@@ -238,13 +270,28 @@ pub fn approve(
         .map_err(|_| CliError::Invalid("that is not a pairing request".to_owned()))?;
     let added = hex(device.0);
     let mut session = over(&http);
-    let lapsed = |session: &mut Session<Wire<'_>>, store: &VaultStore, error| match error {
-        SessionError::Sync(SyncError::Expired) if store.active_devices().contains(&device) => {
-            CliError::Invalid(format!(
-                "the pairing request expired; if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
-            ))
-        }
-        error => failed(session, error),
+    let lapsed = |session: &mut Session<Wire<'_>>, store: &VaultStore, error| {
+        let active = store.active_devices().contains(&device);
+        let why = match &error {
+            SessionError::Sync(SyncError::Expired) if active => "the pairing request expired",
+            SessionError::Sync(SyncError::Vault(VaultError::NotFound)) if active => {
+                "this pairing can no longer be finished"
+            }
+            _ => return failed(session, error),
+        };
+        let paired = store.devices().iter().any(|listed| {
+            listed.device == device
+                && listed.joined == Some(Via::Pairing)
+                && device != store.device_id()
+        });
+        let removal = if paired {
+            format!(
+                ", and if device {added} never finished signing in, remove it with `obsidian device revoke {added}`"
+            )
+        } else {
+            String::new()
+        };
+        CliError::Invalid(format!("{why}; check `obsidian device list`{removal}"))
     };
     let info = ServerInfo::from_cbor(&expect_ok(http.get("/v1/info")?)?)?;
     let mut approval = PairingApproval::start(

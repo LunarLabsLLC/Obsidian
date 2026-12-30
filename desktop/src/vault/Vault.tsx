@@ -567,6 +567,18 @@ export function Vault({
     void api.lock();
   };
 
+  useEffect(() => {
+    const lockKeys = (event: globalThis.KeyboardEvent) => {
+      const key = event.key.toLowerCase();
+      const pressed = key === 'l' || (event.code === 'KeyL' && !/\p{Script=Latin}/u.test(key));
+      if (!(event.ctrlKey || event.metaKey) || !event.shiftKey || !pressed) return;
+      event.preventDefault();
+      lock();
+    };
+    addEventListener('keydown', lockKeys);
+    return () => removeEventListener('keydown', lockKeys);
+  });
+
   const openForm = (mode: FormMode) =>
     guard(() => {
       dirty.current = false;
@@ -1022,12 +1034,8 @@ export function Vault({
     const mod = event.ctrlKey || event.metaKey;
     const typing = (event.target as HTMLElement).matches('input, textarea, select');
     const key = event.key.toLowerCase();
-    if (mod && event.shiftKey && key === 'l') {
-      event.preventDefault();
-      lock();
-    } else if ((event.target as HTMLElement).closest('dialog')) {
-      return;
-    } else if ((mod && key === 'f') || (event.key === '/' && !typing)) {
+    if ((event.target as HTMLElement).closest('dialog')) return;
+    if ((mod && key === 'f') || (event.key === '/' && !typing)) {
       event.preventDefault();
       if (restoring.current || saving.current) return;
       if (page) setPage(null);

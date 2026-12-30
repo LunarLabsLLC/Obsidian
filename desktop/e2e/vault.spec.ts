@@ -534,3 +534,155 @@ test('scrolling the page closes a menu and scrolling the menu keeps it', async (
   await expect(menu).toHaveCount(0);
   await expect(page.getByRole('listbox')).toBeFocused();
 });
+
+test('scrolling the page keeps a popover open', async ({ page }) => {
+  await openVault(page);
+  await page.getByRole('button', { name: 'New item' }).first().click();
+  const picker = page.getByRole('dialog', { name: 'New item' });
+  await expect(picker).toBeVisible();
+  await page.mouse.move(1000, 700);
+  await page.mouse.wheel(0, 60);
+  await page.waitForTimeout(200);
+  await expect(picker).toBeVisible();
+});
+
+const overlays: Record<string, (page: Page) => Promise<Locator>> = {
+  'a right-click menu': async page => {
+    await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
+    return page.getByRole('menu', { name: 'Example Mail' });
+  },
+  'a button menu': async page => {
+    await page.getByRole('button', { name: 'Filter: All types' }).click();
+    return page.getByRole('menu', { name: 'Filter by type' });
+  },
+  'a popover': async page => {
+    await page.getByRole('button', { name: 'New item' }).first().click();
+    return page.getByRole('dialog', { name: 'New item' });
+  },
+  'a popover in a form': async page => {
+    await page.getByRole('button', { name: 'New item' }).first().click();
+    await page.getByRole('option', { name: 'Login' }).click();
+    await page.getByRole('button', { name: 'Generate' }).click();
+    return page.getByRole('dialog', { name: 'Password generator' });
+  },
+  'a dialog': async page => {
+    await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'History' }).click();
+    return page.locator('dialog[open]');
+  }
+};
+
+for (const [name, open] of Object.entries(overlays)) {
+  for (const keys of ['Control+Shift+L', 'Meta+Shift+L']) {
+    test(`${keys} locks the vault while ${name} is open`, async ({ page }) => {
+      await openVault(page);
+      const overlay = await open(page);
+      await expect(overlay).toBeVisible();
+      await page.keyboard.press(keys);
+      await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+      await expect(overlay).toHaveCount(0);
+      await expect(page.locator('.menu, .popover, dialog')).toHaveCount(0);
+      expect(await calls(page, 'lock')).toHaveLength(1);
+    });
+  }
+}
+
+const pressL = (page: Page, key: string, code = 'KeyL') =>
+  page.getByRole('listbox', { name: 'Items' }).dispatchEvent('keydown', { key, code, ctrlKey: true, shiftKey: true });
+
+for (const [layout, key] of Object.entries({ Russian: 'Д', Greek: 'Λ', Hebrew: 'ך', Arabic: '/' })) {
+  test(`the lock shortcut works on a ${layout} keyboard`, async ({ page }) => {
+    await openVault(page);
+    await pressL(page, key);
+    await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+    expect(await calls(page, 'lock')).toHaveLength(1);
+  });
+}
+
+test('on another Latin keyboard the lock shortcut follows the letter and not the key', async ({ page }) => {
+  await openVault(page);
+  for (const key of ['I', 'Í', 'R', 'Ľ', 'N']) await pressL(page, key);
+  await expect(page.getByRole('dialog', { name: 'New item' })).toBeVisible();
+  expect(await calls(page, 'lock')).toEqual([]);
+  await pressL(page, 'L', 'KeyP');
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+});
+
+const holdAnswer = (page: Page, held: string) =>
+  page.evaluate(name => {
+    const internals = (
+      window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args: unknown) => Promise<unknown> } }
+    ).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    const released = new Promise(resolve => Object.assign(window, { __answer: resolve }));
+    internals.invoke = async (cmd, args) => {
+      const answer = await invoke(cmd, args);
+      if (cmd === name) await released;
+      return answer;
+    };
+  }, held);
+
+const slowDialogs: Record<string, [string, (page: Page) => Promise<void>]> = {
+  History: [
+    'item_history',
+    async page => {
+      await page.locator('.row', { hasText: 'Example Mail' }).click({ button: 'right' });
+      await page.getByRole('menuitem', { name: 'History' }).click();
+    }
+  ],
+  'the sign-out question': [
+    'unsynced_changes',
+    async page => {
+      await page.getByRole('button', { name: /^Account/ }).click();
+      await page.getByRole('menuitem', { name: 'Sign out of this device' }).click();
+    }
+  ]
+};
+
+for (const [name, [command, open]] of Object.entries(slowDialogs)) {
+  test(`${name} never opens after the vault was locked`, async ({ page }) => {
+    await openVault(page, { server: 'https://vault.example.org' });
+    await holdAnswer(page, command);
+    await open(page);
+    await expect.poll(async () => (await calls(page, command)).length).toBe(1);
+    await page.keyboard.press('Control+Shift+L');
+    await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+    await page.evaluate(() => (window as unknown as { __answer: () => void }).__answer());
+    await page.waitForTimeout(300);
+    await expect(page.locator('dialog')).toHaveCount(0);
+  });
+}
+
+test('a dialog that is about to open when the vault locks never opens', async ({ page }) => {
+  await openVault(page);
+  await holdAnswer(page, 'item_history');
+  await slowDialogs.History[1](page);
+  await expect.poll(async () => (await calls(page, 'item_history')).length).toBe(1);
+  await page.evaluate(async () => {
+    (window as unknown as { __answer: () => void }).__answer();
+    for (let turn = 0; turn < 50; turn += 1) await Promise.resolve();
+    dispatchEvent(new KeyboardEvent('keydown', { key: 'L', code: 'KeyL', ctrlKey: true, shiftKey: true }));
+  });
+  await expect(page.getByRole('heading', { name: 'Unlock Obsidian' })).toBeVisible();
+  await page.waitForTimeout(300);
+  await expect(page.locator('dialog')).toHaveCount(0);
+});
+
+test('other shortcuts do nothing behind an open menu or popover', async ({ page }) => {
+  await openVault(page);
+  for (const name of ['a right-click menu', 'a popover']) {
+    const overlay = await overlays[name](page);
+    await expect(overlay).toBeVisible();
+    for (const keys of ['Control+f', '/', 'Control+n', 'Control+\\', 'Control+e', 'F6']) {
+      await page.keyboard.press(keys);
+      await expect(overlay).toBeVisible();
+      await expect(page.locator('.menu, .popover')).toHaveCount(1);
+      await expect(page.locator('.vault')).toHaveAttribute('data-sidebar', 'expanded');
+      await expect(page.getByRole('searchbox')).not.toBeFocused();
+      await expect(page.locator('.detail__head .btn--primary')).toHaveCount(0);
+    }
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+  }
+  expect(await calls(page, 'lock')).toEqual([]);
+});

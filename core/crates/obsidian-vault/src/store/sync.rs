@@ -1,6 +1,9 @@
 use super::*;
 use crate::commit::Leaf;
-use crate::{Receipt, ReceiptVault, counter_drift};
+use crate::{
+    MAX_REGISTRY_ENTRIES, MAX_SIGN_UP_BYTES, Receipt, ReceiptVault, SIGN_UP_RESERVED_ENTRIES,
+    counter_drift,
+};
 use obsidian_keys::{ItemRecord, WrappedItemKey};
 use serde::{Deserialize, Serialize};
 use serde_bytes::ByteBuf;
@@ -331,16 +334,18 @@ impl VaultStore {
             return Err(VaultError::NotFound);
         }
         let entry = RegistryEntry::from_cbor(state.entries.last().ok_or(VaultError::NotFound)?)?;
-        if entry.signer != Signer::Device(self.device)
-            || entry.kind
-                != (EntryKind::AddDevice {
-                    device,
-                    key: dsk,
-                    encryption: Some(dek),
-                    via: Via::Pairing,
-                    browser: false,
-                })
+        if entry.kind
+            != (EntryKind::AddDevice {
+                device,
+                key: dsk,
+                encryption: Some(dek),
+                via: Via::Pairing,
+                browser: false,
+            })
         {
+            return Err(VaultError::NotFound);
+        }
+        if entry.signer != Signer::Device(self.device) {
             return Err(VaultError::Tampered);
         }
         let opened = self.reauthenticated(&credential)?;
@@ -428,6 +433,19 @@ impl SyncSigner<'_> {
 impl VaultStore {
     pub fn linked_server(&self) -> Option<&str> {
         self.registry.receipt_key().map(|_| self.registry.server())
+    }
+
+    pub fn require_sign_up_room(&self) -> Result<(), VaultError> {
+        if self.linked_server().is_some() {
+            return Ok(());
+        }
+        let entries = db::registry(&self.connection)?;
+        if entries.len() + SIGN_UP_RESERVED_ENTRIES > MAX_REGISTRY_ENTRIES
+            || entries.iter().map(Vec::len).sum::<usize>() > MAX_SIGN_UP_BYTES
+        {
+            return Err(VaultError::TooMuchHistory);
+        }
+        Ok(())
     }
 }
 

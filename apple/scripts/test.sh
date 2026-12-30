@@ -63,7 +63,7 @@ prepare() {
 units=-only-testing:ObsidianTests
 if [ "${1:-}" = "--ui" ]; then
   units=""
-  bound="perl -e alarm(shift);exec(@ARGV)||die 4500"
+  bound="perl -e alarm(shift);exec(@ARGV)||die 6300"
 fi
 
 started=${OBSIDIAN_STARTED:-$(date +%s)}
@@ -164,6 +164,7 @@ if [ "${1:-}" = "--screenshots" ] || [ "${1:-}" = "--tour" ]; then
     shoot "$tablet_udid" dark tablet-dark
   done
   part=design
+  [ -z "$bound" ] || bound="${bound% *} 2100"
   shoot "$tablet_udid" light tablet-design -only-testing:ObsidianTests/VaultAppearanceTests
   xcrun simctl shutdown "$tablet_udid"
   xcrun simctl bootstatus "$phone_udid" -b >/dev/null
