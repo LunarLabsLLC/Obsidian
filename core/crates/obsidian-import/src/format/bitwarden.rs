@@ -28,7 +28,7 @@ const SSH_KEY: u8 = 5;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
 const BOOLEAN_FIELD: u8 = 2;
-const EXACT: u64 = 3;
+const BASE_DOMAIN: u64 = 0;
 const REGULAR_EXPRESSION: u64 = 4;
 const NEVER: u64 = 5;
 const PBKDF2_SHA256: u8 = 0;
@@ -330,7 +330,7 @@ fn add_websites(builder: &mut Builder, uris: &[Uri]) {
             };
             builder.text(&name, FieldKind::Text, Some(address));
         } else {
-            exact |= rule == Some(EXACT);
+            exact |= !uri.rule.is_null() && rule != Some(BASE_DOMAIN);
             builder.text("url", FieldKind::Url, Some(address));
         }
     }

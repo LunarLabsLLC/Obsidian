@@ -202,27 +202,22 @@ fn bitwarden_match_settings_keep_every_address_and_offer_only_websites() {
     const PAY: &str = "https://pay.example";
     let shop = "url:url=https://shop.example/login";
     let pay = "website-2:url=https://pay.example";
-    let cases: [(Uris, &[&str]); 16] = [
+    let exact = "url-exact=Some(true)";
+    let cases: [(Uris, &[&str]); 20] = [
         (&[("null", SHOP), ("null", PAY)], &[shop, pay]),
         (&[("0", SHOP), ("0", PAY)], &[shop, pay]),
-        (&[("1", SHOP), ("1", PAY)], &[shop, pay]),
-        (&[("2", SHOP), ("2", PAY)], &[shop, pay]),
-        (&[("9", SHOP), ("\"3\"", PAY)], &[shop, pay]),
-        (
-            &[("3", SHOP), ("3", PAY)],
-            &[shop, pay, "url-exact=Some(true)"],
-        ),
-        (
-            &[("0", SHOP), ("3", PAY)],
-            &[shop, pay, "url-exact=Some(true)"],
-        ),
+        (&[("0", SHOP), ("null", PAY)], &[shop, pay]),
+        (&[("1", SHOP), ("1", PAY)], &[shop, pay, exact]),
+        (&[("2", SHOP), ("2", PAY)], &[shop, pay, exact]),
+        (&[("0", SHOP), ("1", PAY)], &[shop, pay, exact]),
+        (&[("2", SHOP), ("null", PAY)], &[shop, pay, exact]),
+        (&[("9", SHOP), ("0", PAY)], &[shop, pay, exact]),
+        (&[("null", SHOP), ("\"3\"", PAY)], &[shop, pay, exact]),
+        (&[("3", SHOP), ("3", PAY)], &[shop, pay, exact]),
+        (&[("0", SHOP), ("3", PAY)], &[shop, pay, exact]),
         (
             &[("5", PAY), ("3", SHOP)],
-            &[
-                "url-never:text=https://pay.example",
-                shop,
-                "url-exact=Some(true)",
-            ],
+            &["url-never:text=https://pay.example", shop, exact],
         ),
         (&[("0", SHOP), ("3", " ")], &[shop]),
         (
@@ -236,14 +231,14 @@ fn bitwarden_match_settings_keep_every_address_and_offer_only_websites() {
             &[("5", "pay.example/a b")],
             &["url-never:text=pay.example/a b"],
         ),
-        (&[("4", SHOP), ("4", PAY)], &[shop, pay]),
+        (&[("4", SHOP), ("4", PAY)], &[shop, pay, exact]),
         (
             &[("4", "pay.example:8443/.*")],
-            &["url:url=pay.example:8443/.*"],
+            &["url:url=pay.example:8443/.*", exact],
         ),
         (
             &[("4", r"https://pay\.example/.*"), ("4", SHOP)],
-            &[r"url-never:text=https://pay\.example/.*", shop],
+            &[r"url-never:text=https://pay\.example/.*", shop, exact],
         ),
         (
             &[("4", r"^https://.*"), ("4", "https?://pay.example")],
@@ -269,7 +264,8 @@ fn bitwarden_match_settings_keep_every_address_and_offer_only_websites() {
 
 #[test]
 fn bitwarden_logins_with_match_settings_are_known_when_imported_again() {
-    let shapes: [Uris; 6] = [
+    let shapes: [Uris; 7] = [
+        &[("1", "https://shop.example"), ("4", "pay.example")],
         &[("3", "https://shop.example")],
         &[("5", "https://shop.example")],
         &[
