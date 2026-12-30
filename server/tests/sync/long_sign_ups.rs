@@ -3,9 +3,14 @@ use std::sync::Arc;
 use std::sync::mpsc::channel;
 use std::task::{Context, Poll, Waker};
 
+use axum::Extension;
 use axum::body::Bytes;
-use axum::http::StatusCode;
+use axum::extract::State;
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, HeaderValue};
 use obsidian_account::AccountId;
+use obsidian_server::auth::proof::Principal;
+use obsidian_server::sync::account::create;
 use obsidian_server::sync::cache::RegistryCache;
 use obsidian_server::sync::error::SyncFailure;
 use obsidian_sync::{AccountCreateRequest, MAX_REGISTRY_BATCH_ENTRIES};
@@ -86,18 +91,17 @@ fn a_waiting_sign_up_no_longer_holds_its_upload() {
     }
     .to_cbor()
     .unwrap();
-    let path = "/v1/accounts";
-    let now = common::now_secs();
-    let (id, post) = (owner.account.id, HttpMethod::Post);
-    let proof = common::proof(&owner.key, id, owner.device, post, path, &body, now);
     let turns = &h.server.state.registry_cache.long_sign_ups;
     let turn = turns.clone().try_acquire_owned().unwrap();
-    let request = Request::post(path)
-        .header("x-forwarded-for", CLIENT_IP)
-        .header("content-type", "application/cbor")
-        .header(PROOF_HEADER, proof)
-        .body(Body::from(Bytes::from_owner(Upload { body, _turn: turn })))
-        .unwrap();
-    let answer = h.rt.block_on(h.server.app.clone().oneshot(request));
-    assert_eq!(answer.unwrap().status(), StatusCode::BAD_REQUEST);
+    let principal = Principal {
+        account: owner.account.id,
+        device: owner.device,
+    };
+    let answer = h.rt.block_on(create(
+        State(h.server.state.clone()),
+        Extension(principal),
+        HeaderMap::from_iter([(CONTENT_TYPE, HeaderValue::from_static("application/cbor"))]),
+        Bytes::from_owner(Upload { body, _turn: turn }),
+    ));
+    assert_eq!(answer.err(), Some(SyncFailure::invalid()));
 }
