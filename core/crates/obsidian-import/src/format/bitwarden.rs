@@ -8,8 +8,9 @@ use hmac::{Hmac, KeyInit, Mac};
 use std::collections::HashMap;
 
 use obsidian_model::{FieldKind, ItemKind};
-use serde::Deserialize;
 use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -28,9 +29,10 @@ const SSH_KEY: u8 = 5;
 const TEXT_FIELD: u8 = 0;
 const HIDDEN_FIELD: u8 = 1;
 const BOOLEAN_FIELD: u8 = 2;
-const BASE_DOMAIN: u64 = 0;
-const REGULAR_EXPRESSION: u64 = 4;
-const NEVER: u64 = 5;
+const BASE_DOMAIN: u8 = 0;
+const REGULAR_EXPRESSION: u8 = 4;
+const NEVER: u8 = 5;
+const UNKNOWN_RULE: u8 = u8::MAX;
 const PBKDF2_SHA256: u8 = 0;
 const ARGON2ID: u8 = 1;
 const PBKDF2_ITERATIONS: std::ops::RangeInclusive<u32> = 5_000..=2_000_000;
@@ -123,8 +125,27 @@ struct Login {
 #[derive(Deserialize)]
 struct Uri {
     uri: Option<String>,
-    #[serde(rename = "match", default)]
-    rule: serde_json::Value,
+    #[serde(rename = "match", default, deserialize_with = "match_rule")]
+    rule: Option<u8>,
+}
+
+impl Uri {
+    fn address(&self) -> Option<&str> {
+        non_empty(self.uri.as_deref())
+    }
+
+    fn is_offered(&self) -> bool {
+        self.address().is_some_and(|address| match self.rule {
+            Some(NEVER) => false,
+            Some(REGULAR_EXPRESSION) => is_plain_address(address),
+            _ => true,
+        })
+    }
+}
+
+fn match_rule<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u8>, D::Error> {
+    let raw = <&RawValue>::deserialize(deserializer)?.get();
+    Ok((raw != "null").then(|| raw.parse().unwrap_or(UNKNOWN_RULE)))
 }
 
 #[derive(Deserialize)]
@@ -316,26 +337,22 @@ fn collect(export: Export, format: Format) -> Result<Import, ImportError> {
 }
 
 fn add_websites(builder: &mut Builder, uris: &[Uri]) {
-    let (mut exact, mut never) = (false, 0);
-    for uri in uris {
-        let Some(address) = non_empty(uri.uri.as_deref()) else {
-            continue;
-        };
-        let rule = uri.rule.as_u64();
-        if rule == Some(NEVER) || (rule == Some(REGULAR_EXPRESSION) && !is_plain_address(address)) {
-            never += 1;
-            let name = match never {
-                1 => NEVER_OFFERED.to_owned(),
-                number => format!("{NEVER_OFFERED}-{number}"),
-            };
-            builder.text(&name, FieldKind::Text, Some(address));
-        } else {
-            exact |= !uri.rule.is_null() && rule != Some(BASE_DOMAIN);
-            builder.text("url", FieldKind::Url, Some(address));
-        }
-    }
-    if exact {
+    let narrow = |uri: &Uri| !matches!(uri.rule, None | Some(BASE_DOMAIN));
+    if uris.iter().any(|uri| uri.is_offered() && narrow(uri)) {
         builder.flag("url-exact", true);
+    }
+    let mut never = 0;
+    for uri in uris.iter().filter(|uri| uri.address().is_some()) {
+        if uri.is_offered() {
+            builder.text("url", FieldKind::Url, uri.address());
+            continue;
+        }
+        never += 1;
+        let name = match never {
+            1 => NEVER_OFFERED.to_owned(),
+            number => format!("{NEVER_OFFERED}-{number}"),
+        };
+        builder.text(&name, FieldKind::Text, uri.address());
     }
 }
 
